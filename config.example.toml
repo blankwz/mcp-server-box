@@ -1,0 +1,118 @@
+[server]
+bind = "127.0.0.1:8787"
+db_path = "mcp-server-box.db"
+
+[admin]
+# Admin Web UI login password (SHA-256 hex digest); strictly isolated from MCP Bearer Tokens
+password_hash = ""
+session_ttl_hours = 24
+
+[security]
+# "readonly" | "readwrite"
+mode = "readonly"
+kill_switch = false
+# Optional global IP whitelist for /mcp (empty = allow all)
+ip_whitelist = []
+max_output_bytes = 32768
+shell_timeout_secs = 30
+
+# Three built-in security policy tiers bound to individual MCP Tokens:
+#   - "low"    : Read-only troubleshooting (10 tools)
+#   - "medium" : Daily development with auto-snapshot writes (13 tools)
+#   - "full"   : Full ops including whitelisted shell_exec & background process pool (17 tools)
+[[policies]]
+id = "low"
+name = "低权限 · 只读排查"
+level = "low"
+description = "仅允许只读文件检索、环境检查、系统排查与本机接口探测，禁止一切写入与命令执行。"
+shell_whitelist = []
+proc_whitelist = []
+
+[policies.enabled_tools]
+fs_tree = true
+fs_read = true
+fs_search = true
+fs_patch = false
+fs_write = false
+fs_delete = false
+env_runtime = true
+env_vars = true
+env_ports = true
+sys_overview = true
+sys_processes = true
+sys_log_tail = true
+local_http_probe = true
+shell_exec = false
+proc_start = false
+proc_logs = false
+proc_stop = false
+
+[[policies]]
+id = "medium"
+name = "中权限 · 日常开发"
+level = "medium"
+description = "在只读排查基础上开放代码读写与增量补丁（每次写入自动快照可回滚），禁止 Shell 与后台进程。"
+shell_whitelist = ["git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go"]
+proc_whitelist = []
+
+[policies.enabled_tools]
+fs_tree = true
+fs_read = true
+fs_search = true
+fs_patch = true
+fs_write = true
+fs_delete = true
+env_runtime = true
+env_vars = true
+env_ports = true
+sys_overview = true
+sys_processes = true
+sys_log_tail = true
+local_http_probe = true
+shell_exec = false
+proc_start = false
+proc_logs = false
+proc_stop = false
+
+[[policies]]
+id = "full"
+name = "全权限 · 完整运维"
+level = "full"
+description = "开放全部 17 个工具，包含白名单受控 Shell 命令与后台进程池托管（仍受全局模式与熔断保护）。"
+shell_whitelist = ["git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls", "cat", "pwd"]
+proc_whitelist = ["uvicorn", "npm", "node", "python", "python3", "cargo", "go"]
+
+[policies.enabled_tools]
+fs_tree = true
+fs_read = true
+fs_search = true
+fs_patch = true
+fs_write = true
+fs_delete = true
+env_runtime = true
+env_vars = true
+env_ports = true
+sys_overview = true
+sys_processes = true
+sys_log_tail = true
+local_http_probe = true
+shell_exec = true
+proc_start = true
+proc_logs = true
+proc_stop = true
+
+[[workspaces]]
+name = "default"
+path = "."
+permission = "RO"
+
+# MCP client tokens (managed via CLI `init` or Admin Web UI)
+# [[tokens]]
+# id = "tok_..."
+# name = "cursor-dev"
+# token_hash = "<sha256>"
+# token_prefix = "mcp_live_xxxx"
+# policy_id = "medium"
+# allowed_workspaces = ["default"] # empty = all configured workspaces
+# ip_whitelist = []
+# revoked = false

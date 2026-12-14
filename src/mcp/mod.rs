@@ -1,0 +1,252 @@
+pub mod tools;
+
+use crate::config::SecurityMode;
+use crate::security::{
+    check_tool_gate, is_mutating_or_exec_tool, verify_mcp_bearer, AuthenticatedClient,
+};
+use crate::state::AppState;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, Content, Implementation, ListToolsResult,
+    PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerInfo,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::{
+    session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+};
+use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Instant;
+
+#[derive(Clone)]
+pub struct McpBoxHandler {
+    pub state: Arc<AppState>,
+}
+
+impl McpBoxHandler {
+    pub fn new(state: Arc<AppState>) -> Self {
+        Self { state }
+    }
+}
+
+fn extract_client(context: &RequestContext<RoleServer>) -> AuthenticatedClient {
+    context
+        .extensions
+        .get::<http::request::Parts>()
+        .and_then(|p| p.extensions.get::<AuthenticatedClient>())
+        .cloned()
+        .unwrap_or(AuthenticatedClient {
+            token_name: "unknown".to_string(),
+            client_ip: "unknown".to_string(),
+            policy_id: "low".to_string(),
+            allowed_workspaces: vec![],
+        })
+}
+
+impl ServerHandler for McpBoxHandler {
+    fn get_info(&self) -> ServerInfo {
+        let mut info = ServerInfo::default();
+        info.protocol_version = ProtocolVersion::V_2025_03_26;
+        info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info.server_info = Implementation::new("mcp-server-box", env!("CARGO_PKG_VERSION"));
+        info.instructions = Some(
+            "mcp-server-box remote development & ops MCP server with token-bound security policies."
+                .to_string(),
+        );
+        info
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        let client = extract_client(&context);
+        let cfg = self.state.config.read().await;
+        if cfg.security.kill_switch {
+            return Ok(ListToolsResult::with_all_items(vec![]));
+        }
+        let mode = cfg.security.mode;
+        let filtered = tools::all_tool_definitions()
+            .into_iter()
+            .filter(|t| {
+                let name = t.name.as_ref();
+                if !cfg.is_tool_enabled_for_policy(&client.policy_id, name) {
+                    return false;
+                }
+                if mode == SecurityMode::Readonly && is_mutating_or_exec_tool(name) {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        Ok(ListToolsResult::with_all_items(filtered))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let started = Instant::now();
+        let tool_name = request.name.to_string();
+        let args = request.arguments.unwrap_or_default();
+        let client = extract_client(&context);
+        let args_summary = summarize_args(&args);
+
+        // Gates 1, 3, 4 (Kill Switch, Global Mode, Token-bound Policy)
+        let gate_res = {
+            let cfg = self.state.config.read().await;
+            check_tool_gate(&cfg, &client.policy_id, &tool_name)
+        };
+
+        if let Err(err) = gate_res {
+            let msg = err.to_string();
+            let dur = started.elapsed().as_millis() as i64;
+            if let Ok(rec) = self.state.db.insert_audit(
+                &client.token_name,
+                &client.client_ip,
+                &tool_name,
+                &args_summary,
+                dur,
+                "blocked",
+                Some(&msg),
+            ) {
+                self.state.emit_audit(rec);
+            }
+            return Ok(CallToolResult::error(vec![Content::text(msg)]));
+        }
+
+        // Execute tool (includes Gate 5: path sandbox / env masking / probe host / policy cmd whitelist)
+        match tools::dispatch_tool(&self.state, &client, &tool_name, &args).await {
+            Ok(output) => {
+                let dur = started.elapsed().as_millis() as i64;
+                if let Ok(rec) = self.state.db.insert_audit(
+                    &client.token_name,
+                    &client.client_ip,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "ok",
+                    None,
+                ) {
+                    self.state.emit_audit(rec);
+                }
+                Ok(CallToolResult::success(vec![Content::text(output)]))
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                let dur = started.elapsed().as_millis() as i64;
+                let status = if msg.starts_with("PATH_")
+                    || msg.starts_with("WORKSPACE_")
+                    || msg.starts_with("HOST_FORBIDDEN")
+                    || msg.starts_with("COMMAND_")
+                    || msg.starts_with("POLICY_")
+                    || msg.starts_with("KILLED_BY_KILL_SWITCH")
+                {
+                    "blocked"
+                } else {
+                    "error"
+                };
+                if let Ok(rec) = self.state.db.insert_audit(
+                    &client.token_name,
+                    &client.client_ip,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    status,
+                    Some(&msg),
+                ) {
+                    self.state.emit_audit(rec);
+                }
+                Ok(CallToolResult::error(vec![Content::text(msg)]))
+            }
+        }
+    }
+}
+
+fn summarize_args(args: &rmcp::model::JsonObject) -> String {
+    let raw = serde_json::to_string(args).unwrap_or_else(|_| "{}".to_string());
+    if raw.len() <= 240 {
+        raw
+    } else {
+        let mut cut = 240;
+        while cut > 0 && !raw.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        format!("{}...", &raw[..cut])
+    }
+}
+
+pub fn build_mcp_service(
+    state: Arc<AppState>,
+) -> StreamableHttpService<McpBoxHandler, LocalSessionManager> {
+    let mut http_cfg = StreamableHttpServerConfig::default();
+    http_cfg.stateful_mode = true;
+    if let Ok(cfg) = state.config.try_read() {
+        if !cfg.server.bind.starts_with("127.0.0.1") && !cfg.server.bind.starts_with("localhost") {
+            http_cfg.allowed_hosts.clear();
+        }
+    }
+    StreamableHttpService::new(
+        move || Ok(McpBoxHandler::new(Arc::clone(&state))),
+        LocalSessionManager::default().into(),
+        http_cfg,
+    )
+}
+
+pub async fn mcp_auth_middleware(
+    State(state): State<Arc<AppState>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let client_ip = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+
+    let bearer = req
+        .headers()
+        .get(http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")));
+
+    let auth_res = {
+        let cfg = state.config.read().await;
+        verify_mcp_bearer(&cfg, bearer, &client_ip)
+    };
+
+    match auth_res {
+        Ok(client) => {
+            req.extensions_mut().insert(client);
+            next.run(req).await
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            let code = if msg.starts_with("KILL_SWITCH_ACTIVE") {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else if msg.starts_with("IP_NOT_ALLOWED") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            if let Ok(rec) = state.db.insert_audit(
+                "unauthenticated",
+                &client_ip,
+                "mcp_http_auth",
+                req.uri().path(),
+                0,
+                "blocked",
+                Some(&msg),
+            ) {
+                state.emit_audit(rec);
+            }
+            (code, axum::Json(serde_json::json!({ "error": msg }))).into_response()
+        }
+    }
+}

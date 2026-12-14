@@ -1,0 +1,306 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Col,
+  InputNumber,
+  Row,
+  Select,
+  Space,
+  Switch,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
+import { SafetyCertificateOutlined, SaveOutlined } from '@ant-design/icons';
+import { PoliciesOverview, PolicyProfile, TokenItem, apiFetch } from '../api';
+
+const TOOL_GROUPS: { title: string; risk?: string; tools: { name: string; desc: string }[] }[] = [
+  {
+    title: '工作空间（只读）',
+    tools: [
+      { name: 'fs_tree', desc: '查看目录树' },
+      { name: 'fs_read', desc: '按行号分页读取文件' },
+      { name: 'fs_search', desc: '正则全文搜索' },
+    ],
+  },
+  {
+    title: '工作空间（写入，自动快照）',
+    risk: '写入',
+    tools: [
+      { name: 'fs_patch', desc: 'Diff 增量修改' },
+      { name: 'fs_write', desc: '新建或覆写文件' },
+      { name: 'fs_delete', desc: '删除文件' },
+    ],
+  },
+  {
+    title: '开发环境与系统排查（只读）',
+    tools: [
+      { name: 'env_runtime', desc: '检测运行时版本' },
+      { name: 'env_vars', desc: '读取脱敏环境变量' },
+      { name: 'env_ports', desc: '查询本机监听端口' },
+      { name: 'sys_overview', desc: 'CPU/内存/磁盘概况' },
+      { name: 'sys_processes', desc: '进程列表排序过滤' },
+      { name: 'sys_log_tail', desc: '日志文件尾部检索' },
+      { name: 'local_http_probe', desc: '本机 127.0.0.1 接口自测' },
+    ],
+  },
+  {
+    title: '受控命令与后台进程池（高危）',
+    risk: '高危',
+    tools: [
+      { name: 'shell_exec', desc: '白名单短命令执行' },
+      { name: 'proc_start', desc: '启动后台长时服务' },
+      { name: 'proc_logs', desc: '读取后台进程日志' },
+      { name: 'proc_stop', desc: '停止后台进程' },
+    ],
+  },
+];
+
+const LEVEL_META: Record<string, { color: string; badge: string }> = {
+  low: { color: 'green', badge: '低档 · 只读' },
+  medium: { color: 'orange', badge: '中档 · 开发' },
+  full: { color: 'red', badge: '全档 · 运维' },
+};
+
+export const ToolsPage: React.FC = () => {
+  const [overview, setOverview] = useState<PoliciesOverview | null>(null);
+  const [tokens, setTokens] = useState<TokenItem[]>([]);
+  const [activeId, setActiveId] = useState<string>('low');
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    try {
+      const [polData, tokData] = await Promise.all([
+        apiFetch<PoliciesOverview>('/api/admin/policies'),
+        apiFetch<TokenItem[]>('/api/admin/tokens'),
+      ]);
+      setOverview(polData);
+      setTokens(tokData);
+      if (polData.policies.length > 0 && !polData.policies.some((p) => p.id === activeId)) {
+        setActiveId(polData.policies[0].id);
+      }
+    } catch (e: any) {
+      message.error(e.message);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  if (!overview) return null;
+
+  const activePolicy = overview.policies.find((p) => p.id === activeId) || overview.policies[0];
+  if (!activePolicy) return null;
+
+  const updateActivePolicy = (updater: (p: PolicyProfile) => PolicyProfile) => {
+    setOverview({
+      ...overview,
+      policies: overview.policies.map((p) => (p.id === activePolicy.id ? updater(p) : p)),
+    });
+  };
+
+  const handleSavePolicy = async () => {
+    setSaving(true);
+    try {
+      await apiFetch(`/api/admin/policies/${encodeURIComponent(activePolicy.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: activePolicy.name,
+          description: activePolicy.description,
+          enabled_tools: activePolicy.enabled_tools,
+          shell_whitelist: activePolicy.shell_whitelist,
+          proc_whitelist: activePolicy.proc_whitelist,
+        }),
+      });
+      await apiFetch('/api/admin/limits', {
+        method: 'PUT',
+        body: JSON.stringify({
+          max_output_bytes: overview.max_output_bytes,
+          shell_timeout_secs: overview.shell_timeout_secs,
+        }),
+      });
+      message.success(`策略「${activePolicy.name}」与全局限制已保存并实时生效`);
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const boundTokens = tokens.filter((t) => !t.revoked && t.policy_id === activePolicy.id);
+
+  return (
+    <Space direction="vertical" size="large" style={{ width: '100%' }}>
+      <Alert
+        type="info"
+        showIcon
+        icon={<SafetyCertificateOutlined />}
+        message="安全策略与 Token 绑定机制"
+        description="系统内置低、中、全三档安全策略，每个 MCP Bearer Token 绑定其中一个档位。修改档位配置后，所有绑定该档位的客户端将实时生效（同时受顶部全局只读模式与紧急熔断总闸兜底）。"
+      />
+
+      <Row gutter={16}>
+        {overview.policies.map((p) => {
+          const meta = LEVEL_META[p.level] || { color: 'blue', badge: p.level };
+          const count = tokens.filter((t) => !t.revoked && t.policy_id === p.id).length;
+          const enabledCount = Object.values(p.enabled_tools).filter(Boolean).length;
+          const isSelected = p.id === activePolicy.id;
+          return (
+            <Col span={8} key={p.id}>
+              <Card
+                hoverable
+                onClick={() => setActiveId(p.id)}
+                style={{
+                  borderColor: isSelected ? '#1677ff' : undefined,
+                  borderWidth: isSelected ? 2 : 1,
+                  background: isSelected ? '#f0f7ff' : '#fff',
+                }}
+              >
+                <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Typography.Text strong style={{ fontSize: 15 }}>
+                      {p.name}
+                    </Typography.Text>
+                    <Tag color={meta.color}>{meta.badge}</Tag>
+                  </div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {p.description}
+                  </Typography.Text>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      已启用工具：<strong>{enabledCount}</strong> / 17
+                    </Typography.Text>
+                    <Badge
+                      count={`已绑定 ${count} 个 Token`}
+                      style={{ backgroundColor: count > 0 ? '#1677ff' : '#bfbfbf' }}
+                    />
+                  </div>
+                </Space>
+              </Card>
+            </Col>
+          );
+        })}
+      </Row>
+
+      <Card
+        title={
+          <Space>
+            <span>当前编辑策略：{activePolicy.name}</span>
+            <Tag color={(LEVEL_META[activePolicy.level] || { color: 'blue' }).color}>
+              {activePolicy.id}
+            </Tag>
+            {boundTokens.length > 0 && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                （关联凭证：{boundTokens.map((t) => t.name).join('、')}）
+              </Typography.Text>
+            )}
+          </Space>
+        }
+        extra={
+          <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleSavePolicy}>
+            保存当前档位策略
+          </Button>
+        }
+      >
+        <Row gutter={[16, 16]}>
+          {TOOL_GROUPS.map((g) => (
+            <Col span={12} key={g.title}>
+              <Card
+                size="small"
+                title={
+                  <Space>
+                    <span>{g.title}</span>
+                    {g.risk && <Tag color={g.risk === '高危' ? 'red' : 'orange'}>{g.risk}</Tag>}
+                  </Space>
+                }
+              >
+                <Space direction="vertical" style={{ width: '100%' }}>
+                  {g.tools.map((t) => (
+                    <div
+                      key={t.name}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <div>
+                        <Typography.Text code>{t.name}</Typography.Text>{' '}
+                        <Typography.Text type="secondary">{t.desc}</Typography.Text>
+                      </div>
+                      <Switch
+                        checked={!!activePolicy.enabled_tools[t.name]}
+                        onChange={(checked) =>
+                          updateActivePolicy((p) => ({
+                            ...p,
+                            enabled_tools: { ...p.enabled_tools, [t.name]: checked },
+                          }))
+                        }
+                      />
+                    </div>
+                  ))}
+                </Space>
+              </Card>
+            </Col>
+          ))}
+        </Row>
+      </Card>
+
+      <Card title={`命令白名单（${activePolicy.name}）与全局执行限制`}>
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <div>
+            <Typography.Text strong>shell_exec 命令白名单（仅当前策略档位生效）：</Typography.Text>
+            <Select
+              mode="tags"
+              style={{ width: '100%', marginTop: 8 }}
+              value={activePolicy.shell_whitelist}
+              placeholder="留空表示不允许执行任何命令"
+              onChange={(vals) =>
+                updateActivePolicy((p) => ({ ...p, shell_whitelist: vals }))
+              }
+            />
+          </div>
+          <div>
+            <Typography.Text strong>proc_start 后台进程命令白名单（仅当前策略档位生效）：</Typography.Text>
+            <Select
+              mode="tags"
+              style={{ width: '100%', marginTop: 8 }}
+              value={activePolicy.proc_whitelist}
+              placeholder="留空表示不允许启动任何后台进程"
+              onChange={(vals) =>
+                updateActivePolicy((p) => ({ ...p, proc_whitelist: vals }))
+              }
+            />
+          </div>
+          <Space size="large">
+            <div>
+              <Typography.Text strong>全局单次输出截断上限 (Bytes)：</Typography.Text>
+              <InputNumber
+                min={1024}
+                max={524288}
+                step={4096}
+                value={overview.max_output_bytes}
+                onChange={(v) => setOverview({ ...overview, max_output_bytes: v || 32768 })}
+                style={{ marginLeft: 8 }}
+              />
+            </div>
+            <div>
+              <Typography.Text strong>全局 shell_exec 超时强杀 (秒)：</Typography.Text>
+              <InputNumber
+                min={1}
+                max={300}
+                value={overview.shell_timeout_secs}
+                onChange={(v) => setOverview({ ...overview, shell_timeout_secs: v || 30 })}
+                style={{ marginLeft: 8 }}
+              />
+            </div>
+          </Space>
+        </Space>
+      </Card>
+    </Space>
+  );
+};

@@ -1,0 +1,203 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Button,
+  Card,
+  Form,
+  Input,
+  Layout,
+  Menu,
+  Popconfirm,
+  Space,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
+import {
+  AuditOutlined,
+  DashboardOutlined,
+  FolderOutlined,
+  KeyOutlined,
+  LogoutOutlined,
+  PoweroffOutlined,
+  ToolOutlined,
+} from '@ant-design/icons';
+import { ServerStatus, apiFetch, getAdminToken, setAdminToken } from './api';
+import { DashboardPage } from './pages/DashboardPage';
+import { WorkspacesPage } from './pages/WorkspacesPage';
+import { ToolsPage } from './pages/ToolsPage';
+import { TokensPage } from './pages/TokensPage';
+import { AuditPage } from './pages/AuditPage';
+
+const { Header, Sider, Content } = Layout;
+
+export default function App() {
+  const [authed, setAuthed] = useState<boolean>(!!getAdminToken());
+  const [page, setPage] = useState<string>('dashboard');
+  const [status, setStatus] = useState<ServerStatus | null>(null);
+  const [loginLoading, setLoginLoading] = useState(false);
+
+  const loadStatus = async () => {
+    try {
+      const s = await apiFetch<ServerStatus>('/api/admin/status');
+      setStatus(s);
+    } catch (e: any) {
+      if (e.message === 'UNAUTHORIZED') {
+        setAuthed(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (authed) {
+      loadStatus();
+    }
+  }, [authed]);
+
+  const handleLogin = async (vals: { password: string }) => {
+    setLoginLoading(true);
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: vals.password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || '登录失败');
+      }
+      setAdminToken(data.token);
+      setAuthed(true);
+      message.success('管理员登录成功');
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleKillSwitch = async () => {
+    const next = !status?.kill_switch;
+    try {
+      const res = await apiFetch<{ kill_switch: boolean; killed_processes: number }>(
+        '/api/admin/kill-switch',
+        {
+          method: 'POST',
+          body: JSON.stringify({ enabled: next }),
+        }
+      );
+      if (res.kill_switch) {
+        message.error(`紧急熔断已开启！已强制终止 ${res.killed_processes} 个运行中进程`);
+      } else {
+        message.success('紧急熔断已解除，服务恢复接收请求');
+      }
+      loadStatus();
+    } catch (e: any) {
+      message.error(e.message);
+    }
+  };
+
+  if (!authed) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '100vh' }}>
+        <Card title="mcp-server-box 管理后台登录" style={{ width: 380 }}>
+          <Form layout="vertical" onFinish={handleLogin}>
+            <Form.Item
+              name="password"
+              label="管理员密码（与 MCP Bearer Token 隔离）"
+              rules={[{ required: true, message: '请输入管理员密码' }]}
+            >
+              <Input.Password placeholder="输入 init 时生成的管理员密码" autoFocus />
+            </Form.Item>
+            <Button type="primary" htmlType="submit" block loading={loginLoading}>
+              登录控制台
+            </Button>
+          </Form>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <Layout style={{ minHeight: '100vh' }}>
+      <Header
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          background: '#001529',
+          padding: '0 24px',
+        }}
+      >
+        <Space size="middle">
+          <Typography.Title level={4} style={{ color: '#fff', margin: 0 }}>
+            mcp-server-box
+          </Typography.Title>
+          {status && (
+            <Tag color={status.mode === 'readwrite' ? 'orange' : 'green'}>
+              {status.mode.toUpperCase()}
+            </Tag>
+          )}
+        </Space>
+
+        <Space size="middle">
+          <Popconfirm
+            title={
+              status?.kill_switch
+                ? '确认解除紧急熔断？解除后将重新接受 MCP 请求。'
+                : '确认立即开启紧急熔断？将拒绝所有 MCP 请求并强杀全部运行中进程！'
+            }
+            onConfirm={handleKillSwitch}
+          >
+            <Button
+              type="primary"
+              danger={!status?.kill_switch}
+              icon={<PoweroffOutlined />}
+              style={
+                status?.kill_switch
+                  ? { background: '#faad14', borderColor: '#faad14', color: '#000', fontWeight: 600 }
+                  : { fontWeight: 600 }
+              }
+            >
+              {status?.kill_switch ? '解除紧急熔断' : '紧急熔断 (KILL SWITCH)'}
+            </Button>
+          </Popconfirm>
+          <Button
+            ghost
+            icon={<LogoutOutlined />}
+            onClick={() => {
+              setAdminToken(null);
+              setAuthed(false);
+            }}
+          >
+            退出
+          </Button>
+        </Space>
+      </Header>
+
+      <Layout>
+        <Sider width={210} theme="light">
+          <Menu
+            mode="inline"
+            selectedKeys={[page]}
+            onClick={(e) => setPage(e.key)}
+            style={{ height: '100%', borderRight: 0 }}
+            items={[
+              { key: 'dashboard', icon: <DashboardOutlined />, label: '控制台' },
+              { key: 'workspaces', icon: <FolderOutlined />, label: '工作空间管理' },
+              { key: 'tools', icon: <ToolOutlined />, label: '工具与安全策略' },
+              { key: 'tokens', icon: <KeyOutlined />, label: '凭证与接入' },
+              { key: 'audit', icon: <AuditOutlined />, label: '审计与快照回滚' },
+            ]}
+          />
+        </Sider>
+        <Content style={{ padding: 24 }}>
+          {page === 'dashboard' && <DashboardPage status={status} onRefreshStatus={loadStatus} />}
+          {page === 'workspaces' && <WorkspacesPage />}
+          {page === 'tools' && <ToolsPage />}
+          {page === 'tokens' && <TokensPage />}
+          {page === 'audit' && <AuditPage />}
+        </Content>
+      </Layout>
+    </Layout>
+  );
+}

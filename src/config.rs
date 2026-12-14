@@ -1,0 +1,308 @@
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub server: ServerConfig,
+    pub admin: AdminConfig,
+    pub security: SecurityConfig,
+    /// Named security policy profiles (default: "low", "medium", "full") bound to individual tokens
+    #[serde(default = "default_policies")]
+    pub policies: Vec<PolicyProfile>,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceConfig>,
+    #[serde(default)]
+    pub tokens: Vec<TokenConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfig {
+    #[serde(default = "default_bind")]
+    pub bind: String,
+    #[serde(default = "default_db_path")]
+    pub db_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminConfig {
+    pub password_hash: String,
+    #[serde(default = "default_session_ttl_hours")]
+    pub session_ttl_hours: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecurityMode {
+    Readonly,
+    Readwrite,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityConfig {
+    #[serde(default = "default_mode")]
+    pub mode: SecurityMode,
+    #[serde(default)]
+    pub kill_switch: bool,
+    #[serde(default)]
+    pub ip_whitelist: Vec<String>,
+    #[serde(default = "default_max_output_bytes")]
+    pub max_output_bytes: usize,
+    #[serde(default = "default_shell_timeout_secs")]
+    pub shell_timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyProfile {
+    pub id: String,          // "low" | "medium" | "full" | custom
+    pub name: String,        // Display name
+    pub level: String,       // "low" | "medium" | "full"
+    pub description: String,
+    pub enabled_tools: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub shell_whitelist: Vec<String>,
+    #[serde(default)]
+    pub proc_whitelist: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum WorkspacePermission {
+    Ro,
+    Rw,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceConfig {
+    pub name: String,
+    pub path: String,
+    pub permission: WorkspacePermission,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenConfig {
+    pub id: String,
+    pub name: String,
+    pub token_hash: String,
+    pub token_prefix: String,
+    #[serde(default = "default_policy_id")]
+    pub policy_id: String,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub allowed_workspaces: Vec<String>,
+    #[serde(default)]
+    pub ip_whitelist: Vec<String>,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+fn default_bind() -> String {
+    "127.0.0.1:8787".to_string()
+}
+
+fn default_db_path() -> String {
+    "mcp-server-box.db".to_string()
+}
+
+fn default_session_ttl_hours() -> u64 {
+    24
+}
+
+fn default_mode() -> SecurityMode {
+    SecurityMode::Readonly
+}
+
+fn default_max_output_bytes() -> usize {
+    32 * 1024
+}
+
+fn default_shell_timeout_secs() -> u64 {
+    30
+}
+
+fn default_policy_id() -> String {
+    "low".to_string()
+}
+
+const READONLY_TOOLS: [&str; 10] = [
+    "fs_tree",
+    "fs_read",
+    "fs_search",
+    "env_runtime",
+    "env_vars",
+    "env_ports",
+    "sys_overview",
+    "sys_processes",
+    "sys_log_tail",
+    "local_http_probe",
+];
+
+const WRITE_TOOLS: [&str; 3] = ["fs_patch", "fs_write", "fs_delete"];
+const EXEC_TOOLS: [&str; 4] = ["shell_exec", "proc_start", "proc_logs", "proc_stop"];
+
+fn build_tool_map(allow_write: bool, allow_exec: bool) -> BTreeMap<String, bool> {
+    let mut m = BTreeMap::new();
+    for t in READONLY_TOOLS {
+        m.insert(t.to_string(), true);
+    }
+    for t in WRITE_TOOLS {
+        m.insert(t.to_string(), allow_write);
+    }
+    for t in EXEC_TOOLS {
+        m.insert(t.to_string(), allow_exec);
+    }
+    m
+}
+
+pub fn default_policies() -> Vec<PolicyProfile> {
+    vec![
+        PolicyProfile {
+            id: "low".to_string(),
+            name: "低权限 · 只读排查".to_string(),
+            level: "low".to_string(),
+            description: "仅允许只读文件检索、环境检查、系统排查与本机接口探测，禁止一切写入与命令执行。".to_string(),
+            enabled_tools: build_tool_map(false, false),
+            shell_whitelist: vec![],
+            proc_whitelist: vec![],
+        },
+        PolicyProfile {
+            id: "medium".to_string(),
+            name: "中权限 · 日常开发".to_string(),
+            level: "medium".to_string(),
+            description: "在只读排查基础上开放代码读写与增量补丁（每次写入自动快照可回滚），禁止 Shell 与后台进程。".to_string(),
+            enabled_tools: build_tool_map(true, false),
+            shell_whitelist: ["git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            proc_whitelist: vec![],
+        },
+        PolicyProfile {
+            id: "full".to_string(),
+            name: "全权限 · 完整运维".to_string(),
+            level: "full".to_string(),
+            description: "开放全部 17 个工具，包含白名单受控 Shell 命令与后台进程池托管（仍受全局模式与熔断保护）。".to_string(),
+            enabled_tools: build_tool_map(true, true),
+            shell_whitelist: [
+                "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls",
+                "cat", "pwd",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            proc_whitelist: ["uvicorn", "npm", "node", "python", "python3", "cargo", "go"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        },
+    ]
+}
+
+pub fn sha256_hex(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub fn generate_secret(prefix: &str, bytes_len: usize) -> String {
+    use rand::RngCore;
+    let mut buf = vec![0u8; bytes_len];
+    rand::rng().fill_bytes(&mut buf);
+    format!("{}{}", prefix, hex::encode(buf))
+}
+
+impl AppConfig {
+    pub fn new_default(
+        admin_password_plain: &str,
+        initial_token_plain: &str,
+        workspace_path: &Path,
+    ) -> Self {
+        let now = Utc::now();
+        let token_prefix: String = initial_token_plain.chars().take(14).collect();
+        Self {
+            server: ServerConfig {
+                bind: default_bind(),
+                db_path: default_db_path(),
+            },
+            admin: AdminConfig {
+                password_hash: sha256_hex(admin_password_plain),
+                session_ttl_hours: default_session_ttl_hours(),
+            },
+            security: SecurityConfig {
+                mode: SecurityMode::Readonly,
+                kill_switch: false,
+                ip_whitelist: vec![],
+                max_output_bytes: default_max_output_bytes(),
+                shell_timeout_secs: default_shell_timeout_secs(),
+            },
+            policies: default_policies(),
+            workspaces: vec![WorkspaceConfig {
+                name: "default".to_string(),
+                path: workspace_path.to_string_lossy().to_string(),
+                permission: WorkspacePermission::Ro,
+            }],
+            tokens: vec![TokenConfig {
+                id: format!("tok_{}", uuid::Uuid::new_v4().simple()),
+                name: "initial-client".to_string(),
+                token_hash: sha256_hex(initial_token_plain),
+                token_prefix,
+                policy_id: "low".to_string(),
+                created_at: now,
+                expires_at: None,
+                allowed_workspaces: vec![],
+                ip_whitelist: vec![],
+                revoked: false,
+            }],
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read config file {}", path.display()))?;
+        let mut cfg: Self = toml::from_str(&raw)
+            .with_context(|| format!("failed to parse TOML config {}", path.display()))?;
+        if cfg.policies.is_empty() {
+            cfg.policies = default_policies();
+        }
+        Ok(cfg)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let content = toml::to_string_pretty(self).context("failed to serialize config to TOML")?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(path, content)
+            .with_context(|| format!("failed to write config file {}", path.display()))?;
+        Ok(())
+    }
+
+    pub fn get_policy(&self, policy_id: &str) -> Option<&PolicyProfile> {
+        self.policies.iter().find(|p| p.id == policy_id)
+    }
+
+    pub fn is_tool_enabled_for_policy(&self, policy_id: &str, tool_name: &str) -> bool {
+        self.get_policy(policy_id)
+            .and_then(|p| p.enabled_tools.get(tool_name).copied())
+            .unwrap_or(false)
+    }
+
+    pub fn resolve_db_path(&self, config_path: &Path) -> PathBuf {
+        let db = PathBuf::from(&self.server.db_path);
+        if db.is_absolute() {
+            db
+        } else {
+            config_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(db)
+        }
+    }
+}

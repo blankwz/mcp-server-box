@@ -1,0 +1,66 @@
+[package]
+name = "mcp-server-box"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform single-file HTTP MCP server with embedded Web UI"
+
+[dependencies]
+# MCP official Rust SDK (Streamable HTTP)
+rmcp = { version = "1.4", features = ["server", "transport-streamable-http-server", "transport-worker"] }
+schemars = "1.0"
+
+# HTTP server, WebSocket & middleware
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tokio = { version = "1", features = ["full"] }
+http = "1"
+futures-util = "0.3"
+
+# Search, diff, path safety
+ignore = "0.4"
+similar = "2.7"
+dunce = "1.0"
+regex = "1.11"
+
+# System & process info
+sysinfo = "0.33"
+
+# Local HTTP probe (rustls avoids OpenSSL static-linking pain on musl/Windows)
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+# Single-file web embedding & embedded SQLite
+rust-embed = "8.7"
+mime_guess = "2.0"
+rusqlite = { version = "0.34", features = ["bundled"] }
+
+# Cross-platform system service registration
+service-manager = "0.10"
+
+# CLI, config, serialization, auth, logging
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+rand = "0.9"
+sha2 = "0.10"
+hex = "0.4"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

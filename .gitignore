@@ -1,0 +1,18 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Frontend build & dependencies
+/web/node_modules/
+/web/dist/
+
+# Local runtime config & database
+config.toml
+*.db
+*.db-wal
+*.db-shm
+
+# Archives & OS files
+*.zip
+.DS_Store
+Thumbs.db

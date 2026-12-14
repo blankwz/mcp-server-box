@@ -1,0 +1,296 @@
+use anyhow::{Context, Result};
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+
+pub const SCHEMA_SQL: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp     TEXT    NOT NULL,
+    token_name    TEXT    NOT NULL,
+    client_ip     TEXT    NOT NULL,
+    tool_name     TEXT    NOT NULL,
+    args_summary  TEXT    NOT NULL,
+    duration_ms   INTEGER NOT NULL,
+    status        TEXT    NOT NULL, -- "ok" | "blocked" | "error"
+    error_message TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_tool_name ON audit_logs(tool_name);
+
+CREATE TABLE IF NOT EXISTS file_snapshots (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id      TEXT    NOT NULL,
+    timestamp     TEXT    NOT NULL,
+    token_name    TEXT    NOT NULL,
+    workspace     TEXT    NOT NULL,
+    rel_path      TEXT    NOT NULL,
+    abs_path      TEXT    NOT NULL,
+    operation     TEXT    NOT NULL, -- "write" | "patch" | "delete"
+    existed       INTEGER NOT NULL, -- 1 if file existed before op, 0 if newly created
+    original_blob BLOB,
+    rolled_back   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_timestamp ON file_snapshots(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_batch_id  ON file_snapshots(batch_id);
+"#;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogRecord {
+    pub id: i64,
+    pub timestamp: String,
+    pub token_name: String,
+    pub client_ip: String,
+    pub tool_name: String,
+    pub args_summary: String,
+    pub duration_ms: i64,
+    pub status: String,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotSummary {
+    pub id: i64,
+    pub batch_id: String,
+    pub timestamp: String,
+    pub token_name: String,
+    pub workspace: String,
+    pub rel_path: String,
+    pub abs_path: String,
+    pub operation: String,
+    pub existed: bool,
+    pub size_bytes: usize,
+    pub rolled_back: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SnapshotFull {
+    pub summary: SnapshotSummary,
+    pub original_blob: Option<Vec<u8>>,
+}
+
+pub struct Database {
+    conn: Mutex<Connection>,
+}
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("failed to open SQLite database at {}", path.display()))?;
+        conn.execute_batch(SCHEMA_SQL)
+            .context("failed to initialize SQLite schema")?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_audit(
+        &self,
+        token_name: &str,
+        client_ip: &str,
+        tool_name: &str,
+        args_summary: &str,
+        duration_ms: i64,
+        status: &str,
+        error_message: Option<&str>,
+    ) -> Result<AuditLogRecord> {
+        let timestamp = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO audit_logs (timestamp, token_name, client_ip, tool_name, args_summary, duration_ms, status, error_message)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                timestamp,
+                token_name,
+                client_ip,
+                tool_name,
+                args_summary,
+                duration_ms,
+                status,
+                error_message
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(AuditLogRecord {
+            id,
+            timestamp,
+            token_name: token_name.to_string(),
+            client_ip: client_ip.to_string(),
+            tool_name: tool_name.to_string(),
+            args_summary: args_summary.to_string(),
+            duration_ms,
+            status: status.to_string(),
+            error_message: error_message.map(String::from),
+        })
+    }
+
+    pub fn query_audits(
+        &self,
+        tool_filter: Option<&str>,
+        status_filter: Option<&str>,
+        keyword: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<AuditLogRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let limit = limit.clamp(1, 500);
+        let tool_pat = tool_filter.unwrap_or("").trim().to_string();
+        let status_pat = status_filter.unwrap_or("").trim().to_string();
+        let kw_pat = format!("%{}%", keyword.unwrap_or("").trim());
+
+        let mut stmt = conn.prepare(
+            "SELECT id, timestamp, token_name, client_ip, tool_name, args_summary, duration_ms, status, error_message
+             FROM audit_logs
+             WHERE (?1 = '' OR tool_name = ?1)
+               AND (?2 = '' OR status = ?2)
+               AND (args_summary LIKE ?3 OR token_name LIKE ?3 OR tool_name LIKE ?3 OR COALESCE(error_message, '') LIKE ?3)
+             ORDER BY id DESC
+             LIMIT ?4",
+        )?;
+
+        let rows = stmt.query_map(params![tool_pat, status_pat, kw_pat, limit], |row| {
+            Ok(AuditLogRecord {
+                id: row.get(0)?,
+                timestamp: row.get(1)?,
+                token_name: row.get(2)?,
+                client_ip: row.get(3)?,
+                tool_name: row.get(4)?,
+                args_summary: row.get(5)?,
+                duration_ms: row.get(6)?,
+                status: row.get(7)?,
+                error_message: row.get(8)?,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_snapshot(
+        &self,
+        batch_id: &str,
+        token_name: &str,
+        workspace: &str,
+        rel_path: &str,
+        abs_path: &str,
+        operation: &str,
+        existed: bool,
+        original_blob: Option<&[u8]>,
+    ) -> Result<i64> {
+        let timestamp = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO file_snapshots (batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, original_blob, rolled_back)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
+            params![
+                batch_id,
+                timestamp,
+                token_name,
+                workspace,
+                rel_path,
+                abs_path,
+                operation,
+                if existed { 1 } else { 0 },
+                original_blob
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_snapshots(&self, limit: i64) -> Result<Vec<SnapshotSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let limit = limit.clamp(1, 200);
+        let mut stmt = conn.prepare(
+            "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, COALESCE(LENGTH(original_blob), 0), rolled_back
+             FROM file_snapshots
+             ORDER BY id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok(SnapshotSummary {
+                id: row.get(0)?,
+                batch_id: row.get(1)?,
+                timestamp: row.get(2)?,
+                token_name: row.get(3)?,
+                workspace: row.get(4)?,
+                rel_path: row.get(5)?,
+                abs_path: row.get(6)?,
+                operation: row.get(7)?,
+                existed: row.get::<_, i64>(8)? != 0,
+                size_bytes: row.get::<_, i64>(9)? as usize,
+                rolled_back: row.get::<_, i64>(10)? != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_snapshot(&self, id: i64) -> Result<Option<SnapshotFull>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, original_blob, rolled_back
+             FROM file_snapshots WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![id], |row| {
+            let blob: Option<Vec<u8>> = row.get(9)?;
+            let size_bytes = blob.as_ref().map(|b| b.len()).unwrap_or(0);
+            Ok(SnapshotFull {
+                summary: SnapshotSummary {
+                    id: row.get(0)?,
+                    batch_id: row.get(1)?,
+                    timestamp: row.get(2)?,
+                    token_name: row.get(3)?,
+                    workspace: row.get(4)?,
+                    rel_path: row.get(5)?,
+                    abs_path: row.get(6)?,
+                    operation: row.get(7)?,
+                    existed: row.get::<_, i64>(8)? != 0,
+                    size_bytes,
+                    rolled_back: row.get::<_, i64>(10)? != 0,
+                },
+                original_blob: blob,
+            })
+        })?;
+        match rows.next() {
+            Some(r) => Ok(Some(r?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn mark_snapshot_rolled_back(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE file_snapshots SET rolled_back = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+}
