@@ -11,6 +11,7 @@ mod service;
 mod skills;
 mod state;
 mod term_pool;
+mod tray;
 mod web;
 
 use anyhow::{Context, Result};
@@ -32,7 +33,7 @@ use tracing_subscriber::EnvFilter;
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -50,6 +51,12 @@ enum Commands {
     Run {
         #[arg(short, long, default_value = "config.toml")]
         config: PathBuf,
+        /// Show native system tray icon (Windows)
+        #[arg(long, default_value_t = false)]
+        tray: bool,
+        /// Automatically open the Admin Web UI in default browser
+        #[arg(long, default_value_t = false)]
+        open: bool,
     },
     /// Install or uninstall as a native OS service (systemd / Windows Service)
     Service {
@@ -84,7 +91,7 @@ enum ServiceAction {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let is_stdio = matches!(cli.command, Commands::Stdio { .. });
+    let is_stdio = matches!(cli.command, Some(Commands::Stdio { .. }));
 
     // In stdio mode, redirect all tracing logs strictly to stderr so stdout carries only JSON-RPC frames
     if is_stdio {
@@ -104,17 +111,27 @@ async fn main() -> Result<()> {
     }
 
     match cli.command {
-        Commands::Init {
+        None => {
+            if let Err(e) = cmd_desktop_launch().await {
+                tray::show_error_dialog(
+                    "mcp-server-box 启动失败",
+                    &format!("启动过程中发生错误：\n\n{}\n\n请检查配置文件或端口占用情况。", e),
+                );
+                return Err(e);
+            }
+            Ok(())
+        }
+        Some(Commands::Init {
             config,
             workspace,
             force,
-        } => cmd_init(config, workspace, force),
-        Commands::Run { config } => cmd_run(config).await,
-        Commands::Service { action } => match action {
+        }) => cmd_init(config, workspace, force),
+        Some(Commands::Run { config, tray, open }) => cmd_run(config, tray, open).await,
+        Some(Commands::Service { action }) => match action {
             ServiceAction::Install { config } => service::install_service(&config),
             ServiceAction::Uninstall => service::uninstall_service(),
         },
-        Commands::Doctor { config, public_url } => {
+        Some(Commands::Doctor { config, public_url }) => {
             let report = doctor::run_doctor(&config, public_url.as_deref()).await?;
             report.print();
             if report.has_failures() {
@@ -122,8 +139,73 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Commands::Stdio { config, policy } => cmd_stdio(config, policy).await,
+        Some(Commands::Stdio { config, policy }) => cmd_stdio(config, policy).await,
     }
+}
+
+/// Zero-config desktop launch when user double-clicks the executable with no CLI arguments:
+/// 1. Uses `config.toml` next to the executable (auto-initializes on first run + saves & displays credentials).
+/// 2. If already running on the configured port, opens the Web UI in browser instead of failing.
+/// 3. Starts the HTTP MCP server, mounts the Windows system tray icon, and opens the Web UI automatically.
+async fn cmd_desktop_launch() -> Result<()> {
+    let base_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let config_path = base_dir.join("config.toml");
+
+    if !config_path.exists() {
+        let ws_abs = dunce::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
+        let admin_password = config::generate_secret("adm_", 10);
+        let mcp_token = config::generate_secret("mcp_live_", 20);
+        let cfg = config::AppConfig::new_default(&admin_password, &mcp_token, &ws_abs);
+        cfg.save(&config_path)?;
+
+        let ui_url = format!("http://{}/", cfg.server.bind);
+        let cred_file = base_dir.join("初始登录信息.txt");
+        let cred_text = format!(
+            "mcp-server-box 首次启动自动初始化成功\n\
+             ============================================================\n\
+             管理控制台地址 : {ui_url}\n\
+             管理员账号     : admin\n\
+             管理员密码     : {admin_password}\n\
+             MCP 接入端点   : http://{bind}/mcp\n\
+             首个 MCP Token : {mcp_token}\n\
+             配置文件路径   : {cfg_path}\n\
+             ============================================================\n\
+             提示：登录后可在「系统设置」中修改管理员账号密码与端口。\n",
+            ui_url = ui_url,
+            admin_password = admin_password,
+            bind = cfg.server.bind,
+            mcp_token = mcp_token,
+            cfg_path = config_path.display()
+        );
+        let _ = std::fs::write(&cred_file, &cred_text);
+        println!("{}", cred_text);
+
+        tray::show_first_run_dialog(
+            "mcp-server-box 首次启动初始化成功",
+            &format!(
+                "已自动创建配置文件 config.toml，登录信息也已保存到同目录「初始登录信息.txt」：\n\n\
+                 管理控制台：{}\n\
+                 管理员账号：admin\n\
+                 管理员密码：{}\n\n\
+                 点击确定后将自动打开浏览器，程序将在右下角系统托盘常驻运行。",
+                ui_url, admin_password
+            ),
+        );
+    }
+
+    // If port is already occupied (likely already running), open browser directly instead of crashing
+    let cfg = config::AppConfig::load(&config_path)?;
+    let ui_url = format!("http://{}/", cfg.server.bind);
+    if std::net::TcpListener::bind(&cfg.server.bind).is_err() {
+        tracing::info!("Port {} already in use; opening existing Web UI at {}", cfg.server.bind, ui_url);
+        tray::open_browser(&ui_url);
+        return Ok(());
+    }
+
+    cmd_run(config_path, true, true).await
 }
 
 async fn cmd_stdio(config_path: PathBuf, policy: String) -> Result<()> {
@@ -188,9 +270,15 @@ fn cmd_init(config_path: PathBuf, workspace: Option<PathBuf>, force: bool) -> Re
     Ok(())
 }
 
-async fn cmd_run(config_path: PathBuf) -> Result<()> {
+async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) -> Result<()> {
     let cfg = config::AppConfig::load(&config_path)?;
     let bind_addr = cfg.server.bind.clone();
+    let ui_url = format!("http://{}/", bind_addr);
+    let config_dir = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let db_path = cfg.resolve_db_path(&config_path);
     let database = Arc::new(db::Database::open(&db_path)?);
     let state = state::AppState::new(config_path, cfg, database);
@@ -242,13 +330,34 @@ async fn cmd_run(config_path: PathBuf) -> Result<()> {
         }
     });
 
+    let tray_shutdown_rx = if enable_tray {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tray::spawn_system_tray(ui_url.clone(), config_dir, tx);
+        Some(rx)
+    } else {
+        None
+    };
+    if open_browser {
+        tray::open_browser(&ui_url);
+    }
+
     let state_shutdown = Arc::clone(&state);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        let tray_wait = async move {
+            if let Some(rx) = tray_shutdown_rx {
+                let _ = rx.await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = tray_wait => {}
+        }
         tracing::info!("Shutting down mcp-server-box, terminating managed processes and terminal sessions...");
         let _ = state_shutdown.proc_pool.kill_all().await;
         let _ = state_shutdown.term_pool.kill_all().await;
