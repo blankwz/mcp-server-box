@@ -16,6 +16,7 @@ import {
 } from 'antd';
 import { SafetyCertificateOutlined, SaveOutlined } from '@ant-design/icons';
 import { PoliciesOverview, PolicyProfile, TokenItem, apiFetch } from '../api';
+import { ToolNameBadge } from '../components/ToolNameBadge';
 
 const TOOL_GROUPS: { title: string; risk?: string; tools: { name: string; desc: string }[] }[] = [
   {
@@ -258,9 +259,11 @@ export const ToolsPage: React.FC = () => {
                         alignItems: 'center',
                       }}
                     >
-                      <div>
-                        <Typography.Text code>{t.name}</Typography.Text>{' '}
-                        <Typography.Text type="secondary">{t.desc}</Typography.Text>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <ToolNameBadge name={t.name} />
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {t.desc}
+                        </Typography.Text>
                       </div>
                       <Switch
                         checked={!!activePolicy.enabled_tools[t.name]}

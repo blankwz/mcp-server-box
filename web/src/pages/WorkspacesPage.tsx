@@ -17,19 +17,36 @@ import {
 } from 'antd';
 import {
   ArrowUpOutlined,
+  AuditOutlined,
   BranchesOutlined,
+  CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
   FolderOutlined,
+  HistoryOutlined,
   HomeOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
-import { BrowseFsEntry, BrowseFsResponse, WorkspaceItem, apiFetch } from '../api';
+import {
+  AuditRecord,
+  BrowseFsEntry,
+  BrowseFsResponse,
+  SnapshotItem,
+  WorkspaceItem,
+  apiFetch,
+} from '../api';
+import { WorkspaceActivityDrawer } from '../components/WorkspaceActivityDrawer';
 
 export const WorkspacesPage: React.FC = () => {
   const [list, setList] = useState<WorkspaceItem[]>([]);
+  const [snapCounts, setSnapCounts] = useState<Record<string, { pending: number; total: number }>>({});
+  const [auditCounts, setAuditCounts] = useState<Record<string, number>>({});
+  const [activityDrawer, setActivityDrawer] = useState<{
+    ws: WorkspaceItem;
+    tab: 'snapshots' | 'audits';
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [editingWs, setEditingWs] = useState<WorkspaceItem | null>(null);
@@ -46,7 +63,26 @@ export const WorkspacesPage: React.FC = () => {
   const load = async () => {
     setLoading(true);
     try {
-      setList(await apiFetch<WorkspaceItem[]>('/api/admin/workspaces'));
+      const [wsList, snaps, audits] = await Promise.all([
+        apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
+        apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=300').catch(() => [] as SnapshotItem[]),
+        apiFetch<AuditRecord[]>('/api/admin/audits?limit=300').catch(() => [] as AuditRecord[]),
+      ]);
+      setList(wsList);
+      const sc: Record<string, { pending: number; total: number }> = {};
+      for (const s of snaps) {
+        if (!sc[s.workspace]) sc[s.workspace] = { pending: 0, total: 0 };
+        sc[s.workspace].total += 1;
+        if (!s.rolled_back) sc[s.workspace].pending += 1;
+      }
+      setSnapCounts(sc);
+      const ac: Record<string, number> = {};
+      for (const a of audits) {
+        if (a.workspace) {
+          ac[a.workspace] = (ac[a.workspace] || 0) + 1;
+        }
+      }
+      setAuditCounts(ac);
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -268,30 +304,89 @@ export const WorkspacesPage: React.FC = () => {
           {
             title: '权限',
             dataIndex: 'permission',
-            width: 100,
+            width: 95,
             render: (p: string) => (
               <Tag color={p === 'RW' ? 'orange' : 'blue'}>{p === 'RW' ? 'RW 读写' : 'RO 只读'}</Tag>
             ),
           },
           {
+            title: '快照与日志',
+            width: 175,
+            render: (_, rec) => {
+              const sc = snapCounts[rec.name] || { pending: 0, total: 0 };
+              const ac = auditCounts[rec.name] || 0;
+              return (
+                <Space size={6} wrap>
+                  <Tooltip title="点击查看本工作空间的文件快照与一键回滚">
+                    <Tag
+                      color={sc.pending > 0 ? 'blue' : 'default'}
+                      icon={<HistoryOutlined />}
+                      style={{ cursor: 'pointer', margin: 0 }}
+                      onClick={() => setActivityDrawer({ ws: rec, tab: 'snapshots' })}
+                    >
+                      快照 {sc.pending}/{sc.total}
+                    </Tag>
+                  </Tooltip>
+                  <Tooltip title="点击查看本工作空间的审计调用日志">
+                    <Tag
+                      color={ac > 0 ? 'green' : 'default'}
+                      icon={<AuditOutlined />}
+                      style={{ cursor: 'pointer', margin: 0 }}
+                      onClick={() => setActivityDrawer({ ws: rec, tab: 'audits' })}
+                    >
+                      日志 {ac}
+                    </Tag>
+                  </Tooltip>
+                </Space>
+              );
+            },
+          },
+          {
             title: '操作',
-            width: 310,
+            width: 390,
             align: 'right',
             render: (_, rec) => (
-              <Space>
+              <Space size={4} wrap>
+                <Tooltip title="复制包含工作空间名与别名的提示语，直接粘贴给 AI">
+                  <Button
+                    size="small"
+                    icon={<CopyOutlined />}
+                    onClick={() => {
+                      const aliasText =
+                        rec.aliases && rec.aliases.length > 0
+                          ? `（别名：${rec.aliases.join(' / ')}）`
+                          : '';
+                      navigator.clipboard?.writeText(
+                        `请在工作空间「${rec.name}」${aliasText}中帮我处理以下任务：`
+                      );
+                      message.success('已复制 AI 指代指令');
+                    }}
+                  >
+                    AI 指令
+                  </Button>
+                </Tooltip>
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  icon={<HistoryOutlined />}
+                  onClick={() => setActivityDrawer({ ws: rec, tab: 'snapshots' })}
+                >
+                  日志/回滚
+                </Button>
                 <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(rec)}>
                   编辑
                 </Button>
                 <Button size="small" onClick={() => handleTogglePerm(rec)}>
-                  切换为 {rec.permission === 'RO' ? 'RW' : 'RO'}
+                  {rec.permission === 'RO' ? '切RW' : '切RO'}
                 </Button>
-                <Button
-                  size="small"
-                  icon={<FileTextOutlined />}
-                  onClick={() => openIgnoreEditor(rec.name)}
-                >
-                  .mcpignore
-                </Button>
+                <Tooltip title="编辑 .mcpignore 敏感文件屏蔽规则">
+                  <Button
+                    size="small"
+                    icon={<FileTextOutlined />}
+                    onClick={() => openIgnoreEditor(rec.name)}
+                  />
+                </Tooltip>
                 <Popconfirm title={`确认删除 ${rec.name}？`} onConfirm={() => handleDelete(rec.name)}>
                   <Button size="small" danger icon={<DeleteOutlined />} />
                 </Popconfirm>
@@ -492,6 +587,12 @@ export const WorkspacesPage: React.FC = () => {
           style={{ fontFamily: 'monospace' }}
         />
       </Modal>
+      <WorkspaceActivityDrawer
+        workspace={activityDrawer?.ws || null}
+        initialTab={activityDrawer?.tab || 'snapshots'}
+        onClose={() => setActivityDrawer(null)}
+        onChanged={load}
+      />
     </Card>
   );
 };

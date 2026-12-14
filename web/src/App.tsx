@@ -101,24 +101,47 @@ export default function App() {
 
   if (!authed) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '100vh' }}>
-        <Card title="mcp-server-box 管理后台登录" style={{ width: 380 }}>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          minHeight: '100vh',
+          background: 'linear-gradient(135deg, #f0f5ff 0%, #f5f7fa 50%, #f6ffed 100%)',
+          padding: 16,
+        }}
+      >
+        <Card
+          style={{
+            width: 400,
+            borderRadius: 12,
+            boxShadow: '0 8px 28px rgba(15, 23, 42, 0.08)',
+          }}
+        >
+          <div style={{ textAlign: 'center', marginBottom: 20 }}>
+            <Typography.Title level={4} style={{ margin: '0 0 4px' }}>
+              mcp-server-box 管理控制台
+            </Typography.Title>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              跨平台安全受控 HTTP MCP 服务端
+            </Typography.Text>
+          </div>
           <Form layout="vertical" initialValues={{ username: 'admin' }} onFinish={handleLogin}>
             <Form.Item
               name="username"
               label="管理员账号"
               rules={[{ required: true, message: '请输入管理员账号' }]}
             >
-              <Input prefix={<UserOutlined />} placeholder="默认 admin" />
+              <Input prefix={<UserOutlined />} placeholder="默认 admin" size="large" />
             </Form.Item>
             <Form.Item
               name="password"
               label="管理员密码（与 MCP Bearer Token 隔离）"
               rules={[{ required: true, message: '请输入管理员密码' }]}
             >
-              <Input.Password placeholder="输入管理员密码" autoFocus />
+              <Input.Password placeholder="输入管理员密码" size="large" autoFocus />
             </Form.Item>
-            <Button type="primary" htmlType="submit" block loading={loginLoading}>
+            <Button type="primary" htmlType="submit" size="large" block loading={loginLoading}>
               登录控制台
             </Button>
           </Form>
@@ -134,17 +157,22 @@ export default function App() {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          background: '#001529',
+          background: 'linear-gradient(90deg, #0b192c 0%, #102a4c 100%)',
           padding: '0 24px',
+          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.15)',
+          zIndex: 10,
         }}
       >
         <Space size="middle">
-          <Typography.Title level={4} style={{ color: '#fff', margin: 0 }}>
+          <Typography.Title level={4} style={{ color: '#fff', margin: 0, letterSpacing: 0.3 }}>
             mcp-server-box
           </Typography.Title>
           {status && (
-            <Tag color={status.mode === 'readwrite' ? 'orange' : 'green'}>
-              {status.mode.toUpperCase()}
+            <Tag
+              color={status.mode === 'readwrite' ? 'orange' : 'green'}
+              style={{ borderRadius: 12, paddingInline: 10, fontWeight: 600 }}
+            >
+              {status.mode === 'readwrite' ? '开发写入模式' : '只读排查模式'}
             </Tag>
           )}
         </Space>

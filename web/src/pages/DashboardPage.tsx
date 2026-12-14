@@ -31,6 +31,7 @@ import {
 } from '@ant-design/icons';
 import { AuditRecord, ManagedProcess, ServerStatus, SnapshotItem, apiFetch } from '../api';
 import { OverviewGuideCard } from '../components/OverviewGuideCard';
+import { ToolNameBadge } from '../components/ToolNameBadge';
 
 interface Props {
   status: ServerStatus | null;
@@ -368,9 +369,12 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus, onNavi
                       {formatTime(item.timestamp)}
                     </Typography.Text>
                     <Tag style={{ margin: 0 }}>{item.token_name}</Tag>
-                    <Typography.Text code style={{ fontSize: 12 }}>
-                      {item.tool_name}
-                    </Typography.Text>
+                    {item.workspace && (
+                      <Tag color="geekblue" style={{ margin: 0 }}>
+                        {item.workspace}
+                      </Tag>
+                    )}
+                    <ToolNameBadge name={item.tool_name} compact />
                   </Space>
                 </List.Item>
               )}

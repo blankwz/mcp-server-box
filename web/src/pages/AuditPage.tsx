@@ -43,6 +43,7 @@ import {
   apiFetch,
   getAdminToken,
 } from '../api';
+import { ToolNameBadge } from '../components/ToolNameBadge';
 
 function formatDateTime(iso: string): string {
   const d = new Date(iso);
@@ -547,10 +548,10 @@ export const AuditPage: React.FC = () => {
                     },
                     { title: 'Token', dataIndex: 'token_name', width: 135 },
                     {
-                      title: '工具',
+                      title: '工具名称',
                       dataIndex: 'tool_name',
-                      width: 145,
-                      render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
+                      width: 230,
+                      render: (v: string) => <ToolNameBadge name={v} />,
                     },
                     {
                       title: '参数 / 拦截原因',
@@ -1025,8 +1026,15 @@ export const AuditPage: React.FC = () => {
               </Descriptions.Item>
               <Descriptions.Item label="调用凭证">{detailAudit.token_name}</Descriptions.Item>
               <Descriptions.Item label="客户端 IP">{detailAudit.client_ip}</Descriptions.Item>
-              <Descriptions.Item label="工具名称">
-                <code>{detailAudit.tool_name}</code>
+              <Descriptions.Item label="工作空间">
+                {detailAudit.workspace ? (
+                  <Tag color="geekblue">{detailAudit.workspace}</Tag>
+                ) : (
+                  <Typography.Text type="secondary">全局/系统</Typography.Text>
+                )}
+              </Descriptions.Item>
+              <Descriptions.Item label="工具名称" span={2}>
+                <ToolNameBadge name={detailAudit.tool_name} />
               </Descriptions.Item>
               <Descriptions.Item label="执行耗时">{detailAudit.duration_ms} ms</Descriptions.Item>
               <Descriptions.Item label="状态" span={2}>
