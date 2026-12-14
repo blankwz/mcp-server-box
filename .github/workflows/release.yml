@@ -50,3 +50,31 @@ jobs:
         with:
           name: mcp-server-box-windows-x86_64-msvc
           path: target/x86_64-pc-windows-msvc/release/mcp-server-box.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Build Web UI
+        working-directory: web
+        run: npm ci && npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build macOS Apple Silicon (arm64) binary
+        run: cargo build --release --target aarch64-apple-darwin
+      - name: Build macOS Intel (x86_64) binary
+        run: cargo build --release --target x86_64-apple-darwin
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-server-box-macos-aarch64
+          path: target/aarch64-apple-darwin/release/mcp-server-box
+      - name: Upload macOS x86_64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-server-box-macos-x86_64
+          path: target/x86_64-apple-darwin/release/mcp-server-box

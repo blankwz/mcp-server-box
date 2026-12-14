@@ -45,6 +45,19 @@ export interface ServerStatus {
   running_processes: number;
 }
 
+export interface SystemSettings {
+  username: string;
+  session_ttl_hours: number;
+  bind: string;
+  host: string;
+  port: number;
+  active_bind: string;
+  restart_required: boolean;
+  db_path: string;
+  os: string;
+  arch: string;
+}
+
 export interface ManagedProcess {
   id: string;
   workspace: string;
@@ -89,6 +102,7 @@ export interface PoliciesOverview {
   policies: PolicyProfile[];
   max_output_bytes: number;
   shell_timeout_secs: number;
+  blocked_command_patterns?: string[];
 }
 
 export interface TokenItem {

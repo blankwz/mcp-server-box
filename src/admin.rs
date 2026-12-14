@@ -49,6 +49,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/oauth-clients/{client_id}", delete(delete_oauth_client))
         .route("/api/admin/fs/browse", get(browse_fs))
         .route("/api/admin/audits", get(list_audits))
+        .route("/api/admin/audits/purge", post(purge_audits))
+        .route("/api/admin/settings", get(get_settings))
+        .route("/api/admin/account", put(update_account))
+        .route("/api/admin/network", put(update_network))
         .route("/api/admin/snapshots", get(list_snapshots))
         .route("/api/admin/snapshots/{id}/diff", get(snapshot_diff))
         .route("/api/admin/snapshots/{id}/rollback", post(rollback_snapshot))
@@ -96,6 +100,8 @@ async fn admin_auth_middleware(
 
 #[derive(Deserialize)]
 struct LoginReq {
+    #[serde(default)]
+    username: Option<String>,
     password: String,
 }
 
@@ -103,14 +109,27 @@ async fn admin_login(
     State(state): State<Arc<AppState>>,
     Json(req): Json<LoginReq>,
 ) -> impl IntoResponse {
-    let (expected_hash, ttl_hours) = {
+    let (expected_user, expected_hash, ttl_hours) = {
         let cfg = state.config.read().await;
-        (cfg.admin.password_hash.clone(), cfg.admin.session_ttl_hours)
+        (
+            cfg.admin.username.clone(),
+            cfg.admin.password_hash.clone(),
+            cfg.admin.session_ttl_hours,
+        )
     };
+    if let Some(u) = req.username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if u != expected_user {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "invalid admin username or password" })),
+            )
+                .into_response();
+        }
+    }
     if sha256_hex(&req.password) != expected_hash {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "invalid admin password" })),
+            Json(json!({ "error": "invalid admin username or password" })),
         )
             .into_response();
     }
@@ -126,6 +145,7 @@ async fn admin_login(
         StatusCode::OK,
         Json(json!({
             "token": session_token,
+            "username": expected_user,
             "expires_at": expires_at.to_rfc3339()
         })),
     )
@@ -400,6 +420,7 @@ struct PoliciesOverviewDto {
     policies: Vec<PolicyProfile>,
     max_output_bytes: usize,
     shell_timeout_secs: u64,
+    blocked_command_patterns: Vec<String>,
 }
 
 async fn list_policies(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -408,6 +429,7 @@ async fn list_policies(State(state): State<Arc<AppState>>) -> impl IntoResponse 
         policies: cfg.policies.clone(),
         max_output_bytes: cfg.security.max_output_bytes,
         shell_timeout_secs: cfg.security.shell_timeout_secs,
+        blocked_command_patterns: cfg.security.blocked_command_patterns.clone(),
     })
 }
 
@@ -451,6 +473,8 @@ async fn update_policy(
 struct UpdateLimitsReq {
     max_output_bytes: usize,
     shell_timeout_secs: u64,
+    #[serde(default)]
+    blocked_command_patterns: Option<Vec<String>>,
 }
 
 async fn update_limits(
@@ -461,6 +485,13 @@ async fn update_limits(
         let mut cfg = state.config.write().await;
         cfg.security.max_output_bytes = req.max_output_bytes.clamp(1024, 512 * 1024);
         cfg.security.shell_timeout_secs = req.shell_timeout_secs.clamp(1, 300);
+        if let Some(patterns) = req.blocked_command_patterns {
+            cfg.security.blocked_command_patterns = patterns
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
     }
     if let Err(e) = state.persist_config().await {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
@@ -1176,4 +1207,246 @@ async fn delete_oauth_client(
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
     }
     Json(json!({ "deleted": client_id })).into_response()
+}
+
+// =========================================================================
+// System Settings: Admin Account/Password, Bind Port, Password-Protected Log Purge
+// =========================================================================
+
+async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let bind = cfg.server.bind.clone();
+    let (host, port) = bind
+        .rsplit_once(':')
+        .map(|(h, p)| (h.to_string(), p.parse::<u16>().unwrap_or(8787)))
+        .unwrap_or_else(|| ("127.0.0.1".to_string(), 8787));
+    Json(json!({
+        "username": cfg.admin.username,
+        "session_ttl_hours": cfg.admin.session_ttl_hours,
+        "bind": bind,
+        "host": host,
+        "port": port,
+        "active_bind": state.active_bind,
+        "restart_required": bind != state.active_bind,
+        "db_path": cfg.server.db_path,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH
+    }))
+}
+
+#[derive(Deserialize)]
+struct UpdateAccountReq {
+    current_password: String,
+    #[serde(default)]
+    new_username: Option<String>,
+    #[serde(default)]
+    new_password: Option<String>,
+    #[serde(default)]
+    session_ttl_hours: Option<u64>,
+}
+
+async fn update_account(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateAccountReq>,
+) -> impl IntoResponse {
+    let mut password_changed = false;
+    {
+        let mut cfg = state.config.write().await;
+        if sha256_hex(&req.current_password) != cfg.admin.password_hash {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "当前管理员密码不正确" })),
+            )
+                .into_response();
+        }
+        if let Some(u) = req.new_username.as_deref().map(str::trim) {
+            if u.is_empty() || u.len() > 64 {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "管理员账号长度需为 1-64 个字符" })),
+                )
+                    .into_response();
+            }
+            cfg.admin.username = u.to_string();
+        }
+        if let Some(pw) = req.new_password.as_deref() {
+            if !pw.is_empty() {
+                if pw.len() < 6 {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": "新密码长度至少需要 6 位" })),
+                    )
+                        .into_response();
+                }
+                cfg.admin.password_hash = sha256_hex(pw);
+                password_changed = true;
+            }
+        }
+        if let Some(ttl) = req.session_ttl_hours {
+            cfg.admin.session_ttl_hours = ttl.clamp(1, 720);
+        }
+    }
+
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    if password_changed {
+        state.admin_sessions.write().await.clear();
+    }
+
+    let username = state.config.read().await.admin.username.clone();
+    Json(json!({
+        "saved": true,
+        "username": username,
+        "relogin_required": password_changed
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct UpdateNetworkReq {
+    host: String,
+    port: u16,
+}
+
+async fn update_network(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateNetworkReq>,
+) -> impl IntoResponse {
+    let host = req.host.trim();
+    if host.is_empty() || req.port == 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "监听地址不能为空且端口需在 1-65535 之间" })),
+        )
+            .into_response();
+    }
+    let bind_str = if host.contains(':') && !host.starts_with('[') {
+        format!("[{}]:{}", host, req.port)
+    } else {
+        format!("{}:{}", host, req.port)
+    };
+    if bind_str.parse::<std::net::SocketAddr>().is_err() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("无效的监听地址: '{}'（示例：127.0.0.1 或 0.0.0.0）", bind_str) })),
+        )
+            .into_response();
+    }
+
+    // Probe port availability if different from currently active bind
+    let port_available = if bind_str == state.active_bind {
+        true
+    } else {
+        std::net::TcpListener::bind(&bind_str).is_ok()
+    };
+
+    {
+        let mut cfg = state.config.write().await;
+        cfg.server.bind = bind_str.clone();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    Json(json!({
+        "saved": true,
+        "bind": bind_str,
+        "active_bind": state.active_bind,
+        "port_available": port_available,
+        "restart_required": bind_str != state.active_bind
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PurgeAuditsReq {
+    password: String,
+    #[serde(default = "default_purge_scope")]
+    scope: String, // "all" | "older_than_days"
+    #[serde(default)]
+    days: Option<i64>,
+    #[serde(default)]
+    include_snapshots: bool,
+    #[serde(default)]
+    only_rolled_back_snapshots: bool,
+}
+
+fn default_purge_scope() -> String {
+    "all".to_string()
+}
+
+async fn purge_audits(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PurgeAuditsReq>,
+) -> impl IntoResponse {
+    let (expected_user, expected_hash) = {
+        let cfg = state.config.read().await;
+        (cfg.admin.username.clone(), cfg.admin.password_hash.clone())
+    };
+    if sha256_hex(&req.password) != expected_hash {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "管理员密码验证失败，已拒绝清除日志" })),
+        )
+            .into_response();
+    }
+
+    let older_than = match req.scope.as_str() {
+        "older_than_days" => Some(req.days.unwrap_or(7).max(1)),
+        _ => None,
+    };
+
+    let deleted_audits = match state.db.purge_audits(older_than) {
+        Ok(n) => n,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let deleted_snapshots = if req.include_snapshots {
+        state
+            .db
+            .purge_snapshots(req.only_rolled_back_snapshots)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    state.db.vacuum();
+
+    // Leave a tamper-evident audit marker recording the purge action itself
+    let summary = format!(
+        "scope={} deleted_audits={} deleted_snapshots={}",
+        req.scope, deleted_audits, deleted_snapshots
+    );
+    if let Ok(rec) = state.db.insert_audit(
+        &format!("admin:{}", expected_user),
+        "admin-ui",
+        "admin_purge_logs",
+        &summary,
+        0,
+        "ok",
+        None,
+    ) {
+        state.emit_audit(rec);
+    }
+
+    Json(json!({
+        "deleted_audits": deleted_audits,
+        "deleted_snapshots": deleted_snapshots
+    }))
+    .into_response()
 }

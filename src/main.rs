@@ -1,12 +1,15 @@
 mod admin;
 mod config;
 mod db;
+mod desktop;
+mod doctor;
 mod mcp;
 mod oauth;
 mod proc_pool;
 mod security;
 mod service;
 mod state;
+mod term_pool;
 mod web;
 
 use anyhow::{Context, Result};
@@ -52,6 +55,13 @@ enum Commands {
         #[command(subcommand)]
         action: ServiceAction,
     },
+    /// Run health & connectivity diagnostics for config, SQLite, workspaces, schemas, and OAuth 2.1
+    Doctor {
+        #[arg(short, long, default_value = "config.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        public_url: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -83,6 +93,14 @@ async fn main() -> Result<()> {
             ServiceAction::Install { config } => service::install_service(&config),
             ServiceAction::Uninstall => service::uninstall_service(),
         },
+        Commands::Doctor { config, public_url } => {
+            let report = doctor::run_doctor(&config, public_url.as_deref()).await?;
+            report.print();
+            if report.has_failures() {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -157,8 +175,9 @@ async fn cmd_run(config_path: PathBuf) -> Result<()> {
     )
     .with_graceful_shutdown(async move {
         let _ = tokio::signal::ctrl_c().await;
-        tracing::info!("Shutting down mcp-server-box, terminating managed processes...");
+        tracing::info!("Shutting down mcp-server-box, terminating managed processes and terminal sessions...");
         let _ = state_shutdown.proc_pool.kill_all().await;
+        let _ = state_shutdown.term_pool.kill_all().await;
     })
     .await?;
 
@@ -368,5 +387,216 @@ mod tests {
         });
         assert_eq!(cfg.find_workspace("gtool").unwrap().name, "202603_gTool");
         assert_eq!(cfg.find_workspace("工具箱项目").unwrap().name, "202603_gTool");
+    }
+
+    #[test]
+    fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
+        let tools = crate::mcp::tools::all_tool_definitions();
+        assert_eq!(tools.len(), 28);
+        for t in &tools {
+            assert!(
+                t.annotations.is_some(),
+                "tool '{}' is missing ToolAnnotations",
+                t.name
+            );
+            crate::mcp::tools::validate_gemini_schema(t.name.as_ref(), t.input_schema.as_ref())
+                .unwrap_or_else(|e| panic!("schema validation failed: {}", e));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_fs_read_batch_patch_tolerance_move_and_write_guard() {
+        use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
+        use crate::db::Database;
+        use crate::mcp::tools::dispatch_tool;
+        use crate::security::AuthenticatedClient;
+        use crate::state::AppState;
+        use serde_json::{json, Map};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha\nbeta\ngamma\nbeta\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "line1\nline2\nline3\n").unwrap();
+
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+        cfg.security.mode = SecurityMode::Readwrite;
+        cfg.workspaces[0].permission = WorkspacePermission::Rw;
+        cfg.save(&cfg_path).unwrap();
+
+        let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
+        let state = AppState::new(cfg_path, cfg, db);
+        let client = AuthenticatedClient {
+            token_name: "tester".to_string(),
+            client_ip: "127.0.0.1".to_string(),
+            policy_id: "full".to_string(),
+            allowed_workspaces: vec![],
+        };
+
+        // 1. Write guard blocks overwriting unread existing file unless force=true
+        let mut w_args = Map::new();
+        w_args.insert("path".into(), json!("b.txt"));
+        w_args.insert("content".into(), json!("overwritten"));
+        let err = dispatch_tool(&state, &client, "fs_write", &w_args)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("WRITE_GUARD"));
+
+        // 2. fs_read_batch reads both files and marks them as read
+        let mut b_args = Map::new();
+        b_args.insert("paths".into(), json!(["a.txt", "b.txt"]));
+        let res = dispatch_tool(&state, &client, "fs_read_batch", &b_args)
+            .await
+            .unwrap();
+        let text = format!("{:?}", res);
+        assert!(text.contains("a.txt") && text.contains("b.txt"));
+
+        // Now fs_write succeeds without force because b.txt was read
+        dispatch_tool(&state, &client, "fs_write", &w_args)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("b.txt")).unwrap(), "overwritten");
+
+        // 3. fs_patch expected_replacements catches ambiguous matches (2 occurrences of 'beta')
+        let mut p_args = Map::new();
+        p_args.insert("path".into(), json!("a.txt"));
+        p_args.insert("old_str".into(), json!("beta"));
+        p_args.insert("new_str".into(), json!("BETA"));
+        let err = dispatch_tool(&state, &client, "fs_patch", &p_args)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("expected 1 replacement"));
+
+        // 4. fs_patch mismatch returns closest context with line numbers
+        let mut p_miss = Map::new();
+        p_miss.insert("path".into(), json!("a.txt"));
+        p_miss.insert("old_str".into(), json!("alphX\nbeta"));
+        p_miss.insert("new_str".into(), json!("fixed"));
+        let err = dispatch_tool(&state, &client, "fs_patch", &p_miss)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Closest context"));
+
+        // 5. fs_move renames file and snapshots it
+        let mut m_args = Map::new();
+        m_args.insert("from".into(), json!("b.txt"));
+        m_args.insert("to".into(), json!("sub/b_moved.txt"));
+        dispatch_tool(&state, &client, "fs_move", &m_args)
+            .await
+            .unwrap();
+        assert!(!dir.path().join("b.txt").exists());
+        assert!(dir.path().join("sub/b_moved.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn test_persistent_terminal_lifecycle_and_kill_switch() {
+        use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
+        use crate::db::Database;
+        use crate::state::AppState;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("nested")).unwrap();
+
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+        cfg.security.mode = SecurityMode::Readwrite;
+        cfg.workspaces[0].permission = WorkspacePermission::Rw;
+        cfg.save(&cfg_path).unwrap();
+
+        let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
+        let state = AppState::new(cfg_path, cfg, db);
+
+        let (info, _) = state
+            .term_pool
+            .open_session("default".to_string(), dir.path(), None)
+            .await
+            .unwrap();
+        assert_eq!(state.term_pool.active_count().await, 1);
+
+        let (_out, cwd, completed) = state
+            .term_pool
+            .send_input(&info.session_id, "cd nested", 4000)
+            .await
+            .unwrap();
+        assert!(completed);
+        assert!(cwd.to_lowercase().ends_with("nested"));
+
+        // Kill switch terminates all active terminal sessions
+        let killed = state.trigger_kill_switch(true).await.unwrap();
+        assert!(killed >= 1);
+        assert_eq!(state.term_pool.active_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_doctor_validates_config_and_schemas() {
+        use crate::config::AppConfig;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let cfg = AppConfig::new_default("pw", "tok", dir.path());
+        cfg.save(&cfg_path).unwrap();
+
+        let report = crate::doctor::run_doctor(&cfg_path, None).await.unwrap();
+        assert!(!report.has_failures(), "doctor reported failures: {:?}", report.items);
+        assert!(report
+            .items
+            .iter()
+            .any(|i| i.name == "MCP Tool Schemas" && i.level == crate::doctor::CheckLevel::Pass));
+    }
+
+    #[test]
+    fn test_dangerous_command_denylist_and_custom_patterns() {
+        use crate::security::{check_dangerous_command, validate_command_with_denylist};
+        let wl = vec![
+            "git".to_string(),
+            "python".to_string(),
+            "cat".to_string(),
+            "docker".to_string(),
+        ];
+
+        // Normal safe commands pass
+        assert!(validate_command_with_denylist("git status", &wl, &[]).is_ok());
+        assert!(validate_command_with_denylist("python --version", &wl, &[]).is_ok());
+
+        // Destructive git ops blocked even though `git` is whitelisted
+        assert!(validate_command_with_denylist("git push --force origin main", &wl, &[]).is_err());
+        assert!(validate_command_with_denylist("git reset --hard HEAD~1", &wl, &[]).is_err());
+        assert!(validate_command_with_denylist("git branch -D main", &wl, &[]).is_err());
+
+        // Secret/config file exfiltration via whitelisted `cat` blocked
+        assert!(validate_command_with_denylist("cat config.toml", &wl, &[]).is_err());
+
+        // Dangerous inline interpreter payload blocked
+        assert!(
+            validate_command_with_denylist("python -c \"import shutil; shutil.rmtree('.')\"", &wl, &[])
+                .is_err()
+        );
+
+        // Chained builtin bypass blocked
+        assert!(check_dangerous_command("cd subdir && rm -rf /", &[]).is_err());
+
+        // User-defined custom blocked pattern works
+        let custom = vec!["docker rm".to_string()];
+        assert!(validate_command_with_denylist("docker ps", &wl, &custom).is_ok());
+        assert!(validate_command_with_denylist("docker rm -f app", &wl, &custom).is_err());
+    }
+
+    #[test]
+    fn test_admin_username_default_and_audit_purge() {
+        use crate::config::AppConfig;
+        use crate::db::Database;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = AppConfig::new_default("secret123", "tok", dir.path());
+        assert_eq!(cfg.admin.username, "admin");
+
+        let db = Database::open(&dir.path().join("purge.db")).unwrap();
+        db.insert_audit("t1", "127.0.0.1", "fs_read", "a", 1, "ok", None)
+            .unwrap();
+        db.insert_audit("t1", "127.0.0.1", "fs_read", "b", 1, "ok", None)
+            .unwrap();
+        assert_eq!(db.query_audits(None, None, None, 10).unwrap().len(), 2);
+
+        let deleted = db.purge_audits(None).unwrap();
+        assert_eq!(deleted, 2);
+        assert_eq!(db.query_audits(None, None, None, 10).unwrap().len(), 0);
     }
 }

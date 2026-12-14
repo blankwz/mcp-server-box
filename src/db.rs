@@ -190,6 +190,32 @@ impl Database {
         Ok(out)
     }
 
+    pub fn purge_audits(&self, older_than_days: Option<i64>) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let deleted = if let Some(days) = older_than_days {
+            let cutoff = (Utc::now() - chrono::Duration::days(days.max(0))).to_rfc3339();
+            conn.execute("DELETE FROM audit_logs WHERE timestamp < ?1", params![cutoff])?
+        } else {
+            conn.execute("DELETE FROM audit_logs", [])?
+        };
+        Ok(deleted)
+    }
+
+    pub fn purge_snapshots(&self, only_rolled_back: bool) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let deleted = if only_rolled_back {
+            conn.execute("DELETE FROM file_snapshots WHERE rolled_back = 1", [])?
+        } else {
+            conn.execute("DELETE FROM file_snapshots", [])?
+        };
+        Ok(deleted)
+    }
+
+    pub fn vacuum(&self) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute_batch("VACUUM;");
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn insert_snapshot(
         &self,

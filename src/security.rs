@@ -24,7 +24,17 @@ pub struct ResolvedPath {
 pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
-        "fs_patch" | "fs_write" | "fs_delete" | "shell_exec" | "proc_start" | "proc_stop"
+        "fs_patch"
+            | "fs_write"
+            | "fs_delete"
+            | "fs_move"
+            | "shell_exec"
+            | "proc_start"
+            | "proc_stop"
+            | "term_open"
+            | "term_send"
+            | "term_close"
+            | "desktop_open"
     )
 }
 
@@ -289,15 +299,17 @@ pub fn validate_local_probe_url(raw_url: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-/// Validate command against policy whitelist and block shell injection metacharacters
-pub fn validate_command_whitelist(command: &str, whitelist: &[String]) -> Result<()> {
+/// Hardcoded high-risk command denylist + shell injection guard (inspired by Claude Code / Cursor command safety).
+/// Runs BEFORE whitelist checks and ALSO guards persistent terminal builtins.
+pub fn check_dangerous_command(command: &str, custom_blocked: &[String]) -> Result<()> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         bail!("EMPTY_COMMAND: command cannot be empty");
     }
 
-    const FORBIDDEN: [&str; 9] = [";", "&&", "||", "|", "`", "$(", "\n", "\r", ">"];
-    for pat in FORBIDDEN {
+    // 1. Block shell chaining / redirection / command substitution / variable expansion metacharacters
+    const FORBIDDEN_META: [&str; 12] = [";", "&&", "||", "|", "`", "$(", "${", "\n", "\r", ">", "<", "&"];
+    for pat in FORBIDDEN_META {
         if trimmed.contains(pat) {
             bail!(
                 "COMMAND_FORBIDDEN: shell metacharacter '{}' is not allowed",
@@ -306,6 +318,133 @@ pub fn validate_command_whitelist(command: &str, whitelist: &[String]) -> Result
         }
     }
 
+    // Normalize whitespace & lowercase for pattern checks
+    let norm = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = norm.to_ascii_lowercase();
+
+    // 2. Hardcoded destructive / privilege-escalation / RCE / sensitive-path patterns
+    const HARD_DENY_PATTERNS: &[(&str, &str)] = &[
+        // Destructive filesystem & disk ops
+        ("rm -rf", "recursive forced deletion"),
+        ("rm -fr", "recursive forced deletion"),
+        ("rmdir /s", "recursive directory deletion"),
+        ("del /f", "forced file deletion"),
+        ("remove-item", "PowerShell destructive Remove-Item"),
+        ("format ", "disk formatting"),
+        ("diskpart", "disk partitioning"),
+        ("mkfs", "filesystem formatting"),
+        ("dd if=", "raw disk write"),
+        ("cipher /w", "disk wipe"),
+        ("bcdedit", "boot configuration modification"),
+        ("reg delete", "Windows registry deletion"),
+        // Power / system state
+        ("shutdown", "system shutdown"),
+        ("reboot", "system reboot"),
+        ("poweroff", "system poweroff"),
+        ("stop-computer", "PowerShell shutdown"),
+        ("restart-computer", "PowerShell reboot"),
+        // Privilege escalation & account tampering
+        ("sudo ", "privilege escalation (sudo)"),
+        ("runas ", "privilege escalation (runas)"),
+        ("chmod 777", "overly permissive chmod 777"),
+        ("chown -r", "recursive ownership change"),
+        ("net user", "Windows user account modification"),
+        ("net localgroup", "Windows group modification"),
+        ("icacls ", "Windows ACL modification"),
+        ("passwd", "password modification"),
+        // Remote code execution / obfuscation / persistence
+        ("invoke-expression", "PowerShell Invoke-Expression"),
+        ("iex ", "PowerShell IEX execution"),
+        ("-encodedcommand", "encoded PowerShell command"),
+        ("-enc ", "encoded PowerShell command"),
+        ("certutil", "certutil download/decode abuse"),
+        ("bitsadmin", "bitsadmin download abuse"),
+        ("nc -e", "reverse shell"),
+        ("ncat -e", "reverse shell"),
+        ("schtasks", "scheduled task persistence"),
+        ("crontab", "cron persistence"),
+        // Destructive git operations
+        ("git push --force", "destructive git force push"),
+        ("git push -f", "destructive git force push"),
+        ("git reset --hard", "destructive git hard reset"),
+        ("git clean -f", "destructive git clean"),
+        ("git clean -fd", "destructive git clean"),
+        ("git clean -fx", "destructive git clean"),
+        ("git clean -df", "destructive git clean"),
+        // Sensitive host/server secrets & system files
+        ("config.toml", "access to mcp-server-box config/secrets"),
+        ("mcp-server-box.db", "access to mcp-server-box SQLite database"),
+        (".ssh/id_rsa", "SSH private key access"),
+        (".ssh\\id_rsa", "SSH private key access"),
+        (".ssh/id_ed25519", "SSH private key access"),
+        (".ssh\\id_ed25519", "SSH private key access"),
+        ("/etc/shadow", "system password file access"),
+        ("windows\\system32", "Windows System32 directory access"),
+        ("windows/system32", "Windows System32 directory access"),
+    ];
+
+    for (pat, reason) in HARD_DENY_PATTERNS {
+        if lower.contains(pat) {
+            bail!(
+                "DANGEROUS_COMMAND_BLOCKED: matched built-in guard '{}' ({})",
+                pat,
+                reason
+            );
+        }
+    }
+
+    // Case-sensitive check for `git branch -D` (force delete branch)
+    if norm.contains("git branch -D") {
+        bail!("DANGEROUS_COMMAND_BLOCKED: 'git branch -D' (force branch deletion) is blocked");
+    }
+
+    // 3. Guard dangerous inline interpreter one-liners (python -c / node -e)
+    let is_inline_script = (lower.starts_with("python ") || lower.starts_with("python3 ") || lower.starts_with("node "))
+        && (lower.contains(" -c ") || lower.contains(" -e "));
+    if is_inline_script {
+        const DANGEROUS_INLINE: &[&str] = &[
+            "rmtree",
+            "rmsync",
+            "unlink",
+            "os.system",
+            "subprocess",
+            "child_process",
+            "exec(",
+            "eval(",
+        ];
+        for pat in DANGEROUS_INLINE {
+            if lower.contains(pat) {
+                bail!(
+                    "DANGEROUS_COMMAND_BLOCKED: dangerous inline interpreter call '{}' is blocked",
+                    pat
+                );
+            }
+        }
+    }
+
+    // 4. User-configured custom blocked patterns (case-insensitive substring match)
+    for pat in custom_blocked {
+        let p = pat.trim();
+        if !p.is_empty() && lower.contains(&p.to_ascii_lowercase()) {
+            bail!(
+                "DANGEROUS_COMMAND_BLOCKED: matched custom security rule '{}'",
+                p
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// Validate command against dangerous-command denylist AND policy whitelist.
+pub fn validate_command_with_denylist(
+    command: &str,
+    whitelist: &[String],
+    custom_blocked: &[String],
+) -> Result<()> {
+    check_dangerous_command(command, custom_blocked)?;
+
+    let trimmed = command.trim();
     let first_token = trimmed
         .split_whitespace()
         .next()
@@ -324,6 +463,11 @@ pub fn validate_command_whitelist(command: &str, whitelist: &[String]) -> Result
         );
     }
     Ok(())
+}
+
+/// Validate command against policy whitelist and built-in dangerous command guard.
+pub fn validate_command_whitelist(command: &str, whitelist: &[String]) -> Result<()> {
+    validate_command_with_denylist(command, whitelist, &[])
 }
 
 /// UTF-8 safe truncation to max_bytes (default 32KB)

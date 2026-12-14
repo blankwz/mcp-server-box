@@ -19,10 +19,13 @@ import { PoliciesOverview, PolicyProfile, TokenItem, apiFetch } from '../api';
 
 const TOOL_GROUPS: { title: string; risk?: string; tools: { name: string; desc: string }[] }[] = [
   {
-    title: '工作空间（只读）',
+    title: '工作空间（只读与发现）',
     tools: [
+      { name: 'workspace_list', desc: '列出工作空间名称、别名与项目说明' },
       { name: 'fs_tree', desc: '查看目录树' },
-      { name: 'fs_read', desc: '按行号分页读取文件' },
+      { name: 'fs_read', desc: '按行号或 tail_lines 读取文件' },
+      { name: 'fs_read_batch', desc: '单次批量读取最多 10 个文件' },
+      { name: 'fs_read_image', desc: '读取工作空间图片供 AI 直接查看' },
       { name: 'fs_search', desc: '正则全文搜索' },
     ],
   },
@@ -30,9 +33,10 @@ const TOOL_GROUPS: { title: string; risk?: string; tools: { name: string; desc: 
     title: '工作空间（写入，自动快照）',
     risk: '写入',
     tools: [
-      { name: 'fs_patch', desc: 'Diff 增量修改' },
-      { name: 'fs_write', desc: '新建或覆写文件' },
-      { name: 'fs_delete', desc: '删除文件' },
+      { name: 'fs_patch', desc: 'Diff 增量修改（支持次数校验与模糊纠错）' },
+      { name: 'fs_write', desc: '新建或覆写文件（含先读后改防护）' },
+      { name: 'fs_delete', desc: '删除文件（可回滚）' },
+      { name: 'fs_move', desc: '移动或重命名文件/目录（可回滚）' },
     ],
   },
   {
@@ -48,6 +52,25 @@ const TOOL_GROUPS: { title: string; risk?: string; tools: { name: string; desc: 
     ],
   },
   {
+    title: '持久交互式终端（高危）',
+    risk: '高危',
+    tools: [
+      { name: 'term_open', desc: '启动持久 Shell/REPL 会话（保留 cwd/venv）' },
+      { name: 'term_send', desc: '向会话发送命令并智能等待增量输出' },
+      { name: 'term_close', desc: '关闭会话并强杀整个进程树' },
+    ],
+  },
+  {
+    title: '桌面轻量控制（AI 控电脑）',
+    risk: '桌面',
+    tools: [
+      { name: 'desktop_windows', desc: '列出当前桌面可见窗口与进程（只读）' },
+      { name: 'desktop_screenshot', desc: '截取主屏幕画面供 AI 查看（只读）' },
+      { name: 'desktop_clipboard', desc: '读写系统剪贴板文本' },
+      { name: 'desktop_open', desc: '用系统默认程序打开 URL 或授权目录文件' },
+    ],
+  },
+  {
     title: '受控命令与后台进程池（高危）',
     risk: '高危',
     tools: [
@@ -58,6 +81,8 @@ const TOOL_GROUPS: { title: string; risk?: string; tools: { name: string; desc: 
     ],
   },
 ];
+
+const TOTAL_TOOLS = TOOL_GROUPS.reduce((sum, g) => sum + g.tools.length, 0);
 
 const LEVEL_META: Record<string, { color: string; badge: string }> = {
   low: { color: 'green', badge: '低档 · 只读' },
@@ -121,6 +146,7 @@ export const ToolsPage: React.FC = () => {
         body: JSON.stringify({
           max_output_bytes: overview.max_output_bytes,
           shell_timeout_secs: overview.shell_timeout_secs,
+          blocked_command_patterns: overview.blocked_command_patterns || [],
         }),
       });
       message.success(`策略「${activePolicy.name}」与全局限制已保存并实时生效`);
@@ -172,7 +198,7 @@ export const ToolsPage: React.FC = () => {
                   </Typography.Text>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      已启用工具：<strong>{enabledCount}</strong> / 17
+                      已启用工具：<strong>{enabledCount}</strong> / {TOTAL_TOOLS}
                     </Typography.Text>
                     <Badge
                       count={`已绑定 ${count} 个 Token`}
@@ -214,7 +240,11 @@ export const ToolsPage: React.FC = () => {
                 title={
                   <Space>
                     <span>{g.title}</span>
-                    {g.risk && <Tag color={g.risk === '高危' ? 'red' : 'orange'}>{g.risk}</Tag>}
+                    {g.risk && (
+                      <Tag color={g.risk === '高危' ? 'red' : g.risk === '桌面' ? 'purple' : 'orange'}>
+                        {g.risk}
+                      </Tag>
+                    )}
                   </Space>
                 }
               >
@@ -274,6 +304,25 @@ export const ToolsPage: React.FC = () => {
               onChange={(vals) =>
                 updateActivePolicy((p) => ({ ...p, proc_whitelist: vals }))
               }
+            />
+          </div>
+          <div>
+            <Typography.Text strong>
+              高危命令全局黑名单（最高优先级，覆盖 shell_exec / proc_start / 持久终端）：
+            </Typography.Text>
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginTop: 8, marginBottom: 8 }}
+              message="已内置不可绕过的硬拦截规则（参考 Claude Code / Cursor 实践）"
+              description="自动拦截 Shell 注入/管道重定向（; && || | > < $(））、毁灭性删除/格式化/关机（rm -rf / Remove-Item / diskpart / shutdown）、提权与编码绕过（sudo / iex / -enc）、高危 Git（push -f / reset --hard / clean -f / branch -D）、危险解释器内联（python -c rmtree / node -e child_process）以及读取 config.toml / SSH 私钥。"
+            />
+            <Select
+              mode="tags"
+              style={{ width: '100%' }}
+              value={overview.blocked_command_patterns || []}
+              placeholder="可追加自定义拦截关键词（忽略大小写），例如：docker rm、kubectl delete、npm publish、DROP TABLE"
+              onChange={(vals) => setOverview({ ...overview, blocked_command_patterns: vals })}
             />
           </div>
           <Space size="large">

@@ -30,6 +30,7 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import { AuditRecord, ManagedProcess, ServerStatus, SnapshotItem, apiFetch } from '../api';
+import { OverviewGuideCard } from '../components/OverviewGuideCard';
 
 interface Props {
   status: ServerStatus | null;
@@ -246,6 +247,9 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus, onNavi
           </Card>
         </Col>
       </Row>
+
+      {/* 一图看懂：泳道流程图 + 优缺点速览 */}
+      <OverviewGuideCard onNavigate={onNavigate} />
 
       {/* 双栏：左侧安全态势与快捷入口 + 右侧最近活动流 */}
       <Row gutter={[16, 16]}>

@@ -19,7 +19,9 @@ import {
   KeyOutlined,
   LogoutOutlined,
   PoweroffOutlined,
+  SettingOutlined,
   ToolOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { ServerStatus, apiFetch, getAdminToken, setAdminToken } from './api';
 import { DashboardPage } from './pages/DashboardPage';
@@ -27,6 +29,7 @@ import { WorkspacesPage } from './pages/WorkspacesPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { TokensPage } from './pages/TokensPage';
 import { AuditPage } from './pages/AuditPage';
+import { SettingsPage } from './pages/SettingsPage';
 
 const { Header, Sider, Content } = Layout;
 
@@ -53,13 +56,13 @@ export default function App() {
     }
   }, [authed]);
 
-  const handleLogin = async (vals: { password: string }) => {
+  const handleLogin = async (vals: { username?: string; password: string }) => {
     setLoginLoading(true);
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: vals.password }),
+        body: JSON.stringify({ username: vals.username, password: vals.password }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -100,13 +103,20 @@ export default function App() {
     return (
       <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '100vh' }}>
         <Card title="mcp-server-box 管理后台登录" style={{ width: 380 }}>
-          <Form layout="vertical" onFinish={handleLogin}>
+          <Form layout="vertical" initialValues={{ username: 'admin' }} onFinish={handleLogin}>
+            <Form.Item
+              name="username"
+              label="管理员账号"
+              rules={[{ required: true, message: '请输入管理员账号' }]}
+            >
+              <Input prefix={<UserOutlined />} placeholder="默认 admin" />
+            </Form.Item>
             <Form.Item
               name="password"
               label="管理员密码（与 MCP Bearer Token 隔离）"
               rules={[{ required: true, message: '请输入管理员密码' }]}
             >
-              <Input.Password placeholder="输入 init 时生成的管理员密码" autoFocus />
+              <Input.Password placeholder="输入管理员密码" autoFocus />
             </Form.Item>
             <Button type="primary" htmlType="submit" block loading={loginLoading}>
               登录控制台
@@ -187,6 +197,7 @@ export default function App() {
               { key: 'tools', icon: <ToolOutlined />, label: '工具与安全策略' },
               { key: 'tokens', icon: <KeyOutlined />, label: '凭证与接入' },
               { key: 'audit', icon: <AuditOutlined />, label: '审计与快照回滚' },
+              { key: 'settings', icon: <SettingOutlined />, label: '系统设置' },
             ]}
           />
         </Sider>
@@ -202,6 +213,15 @@ export default function App() {
           {page === 'tools' && <ToolsPage />}
           {page === 'tokens' && <TokensPage />}
           {page === 'audit' && <AuditPage />}
+          {page === 'settings' && (
+            <SettingsPage
+              onRefreshStatus={loadStatus}
+              onRequireRelogin={() => {
+                setAdminToken(null);
+                setAuthed(false);
+              }}
+            />
+          )}
         </Content>
       </Layout>
     </Layout>

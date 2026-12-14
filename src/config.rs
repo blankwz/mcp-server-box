@@ -31,6 +31,8 @@ pub struct ServerConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminConfig {
+    #[serde(default = "default_admin_username")]
+    pub username: String,
     pub password_hash: String,
     #[serde(default = "default_session_ttl_hours")]
     pub session_ttl_hours: u64,
@@ -55,6 +57,9 @@ pub struct SecurityConfig {
     pub max_output_bytes: usize,
     #[serde(default = "default_shell_timeout_secs")]
     pub shell_timeout_secs: u64,
+    /// User-defined extra dangerous command patterns (case-insensitive substring match) always blocked across shell_exec / proc_start / term_send
+    #[serde(default)]
+    pub blocked_command_patterns: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +165,10 @@ fn default_db_path() -> String {
     "mcp-server-box.db".to_string()
 }
 
+fn default_admin_username() -> String {
+    "admin".to_string()
+}
+
 fn default_session_ttl_hours() -> u64 {
     24
 }
@@ -180,10 +189,12 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 11] = [
+const READONLY_TOOLS: [&str; 14] = [
     "workspace_list",
     "fs_tree",
     "fs_read",
+    "fs_read_batch",
+    "fs_read_image",
     "fs_search",
     "env_runtime",
     "env_vars",
@@ -192,18 +203,36 @@ const READONLY_TOOLS: [&str; 11] = [
     "sys_processes",
     "sys_log_tail",
     "local_http_probe",
+    "desktop_windows",
 ];
 
-const WRITE_TOOLS: [&str; 3] = ["fs_patch", "fs_write", "fs_delete"];
-const EXEC_TOOLS: [&str; 4] = ["shell_exec", "proc_start", "proc_logs", "proc_stop"];
+const MEDIUM_TOOLS: [&str; 6] = [
+    "fs_patch",
+    "fs_write",
+    "fs_delete",
+    "fs_move",
+    "desktop_screenshot",
+    "desktop_clipboard",
+];
 
-fn build_tool_map(allow_write: bool, allow_exec: bool) -> BTreeMap<String, bool> {
+const EXEC_TOOLS: [&str; 8] = [
+    "shell_exec",
+    "proc_start",
+    "proc_logs",
+    "proc_stop",
+    "term_open",
+    "term_send",
+    "term_close",
+    "desktop_open",
+];
+
+fn build_tool_map(allow_medium: bool, allow_exec: bool) -> BTreeMap<String, bool> {
     let mut m = BTreeMap::new();
     for t in READONLY_TOOLS {
         m.insert(t.to_string(), true);
     }
-    for t in WRITE_TOOLS {
-        m.insert(t.to_string(), allow_write);
+    for t in MEDIUM_TOOLS {
+        m.insert(t.to_string(), allow_medium);
     }
     for t in EXEC_TOOLS {
         m.insert(t.to_string(), allow_exec);
@@ -238,7 +267,7 @@ pub fn default_policies() -> Vec<PolicyProfile> {
             id: "full".to_string(),
             name: "全权限 · 完整运维".to_string(),
             level: "full".to_string(),
-            description: "开放全部 17 个工具，包含白名单受控 Shell 命令与后台进程池托管（仍受全局模式与熔断保护）。".to_string(),
+            description: "开放全部 28 个工具，包含持久终端、受控 Shell、后台进程池与桌面操控（仍受全局模式与熔断保护）。".to_string(),
             enabled_tools: build_tool_map(true, true),
             shell_whitelist: [
                 "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls",
@@ -282,6 +311,7 @@ impl AppConfig {
                 db_path: default_db_path(),
             },
             admin: AdminConfig {
+                username: default_admin_username(),
                 password_hash: sha256_hex(admin_password_plain),
                 session_ttl_hours: default_session_ttl_hours(),
             },
@@ -291,6 +321,7 @@ impl AppConfig {
                 ip_whitelist: vec![],
                 max_output_bytes: default_max_output_bytes(),
                 shell_timeout_secs: default_shell_timeout_secs(),
+                blocked_command_patterns: vec![],
             },
             policies: default_policies(),
             workspaces: vec![WorkspaceConfig {
@@ -326,9 +357,14 @@ impl AppConfig {
             cfg.policies = default_policies();
         } else {
             for p in &mut cfg.policies {
-                p.enabled_tools
-                    .entry("workspace_list".to_string())
-                    .or_insert(true);
+                let (allow_medium, allow_exec) = match p.level.as_str() {
+                    "full" => (true, true),
+                    "medium" => (true, false),
+                    _ => (false, false),
+                };
+                for (k, v) in build_tool_map(allow_medium, allow_exec) {
+                    p.enabled_tools.entry(k).or_insert(v);
+                }
             }
         }
         for ws in &mut cfg.workspaces {

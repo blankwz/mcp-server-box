@@ -9,7 +9,9 @@ import {
   Drawer,
   Empty,
   Input,
+  Modal,
   Popconfirm,
+  Radio,
   Segmented,
   Select,
   Space,
@@ -23,6 +25,7 @@ import {
 } from 'antd';
 import {
   AppstoreOutlined,
+  DeleteOutlined,
   DiffOutlined,
   DownloadOutlined,
   EyeOutlined,
@@ -408,6 +411,66 @@ export const AuditPage: React.FC = () => {
                   />
                   <Button type="primary" icon={<ReloadOutlined />} onClick={loadAudits}>
                     刷新
+                  </Button>
+                  <Button
+                    danger
+                    icon={<DeleteOutlined />}
+                    onClick={() => {
+                      let pw = '';
+                      let scope: 'all' | 'older_than_days' = 'all';
+                      Modal.confirm({
+                        title: '清除审计日志（需管理员密码）',
+                        okText: '确认清除',
+                        okButtonProps: { danger: true },
+                        cancelText: '取消',
+                        content: (
+                          <Space direction="vertical" style={{ width: '100%', marginTop: 12 }}>
+                            <Radio.Group
+                              defaultValue="all"
+                              onChange={(e) => {
+                                scope = e.target.value;
+                              }}
+                            >
+                              <Radio value="all">清空全部日志</Radio>
+                              <Radio value="older_than_days">仅清理 7 天前日志</Radio>
+                            </Radio.Group>
+                            <Input.Password
+                              placeholder="请输入管理员密码确认"
+                              onChange={(e) => {
+                                pw = e.target.value;
+                              }}
+                            />
+                          </Space>
+                        ),
+                        onOk: async () => {
+                          if (!pw) {
+                            message.error('请输入管理员密码');
+                            return Promise.reject();
+                          }
+                          try {
+                            const res = await apiFetch<{ deleted_audits: number }>(
+                              '/api/admin/audits/purge',
+                              {
+                                method: 'POST',
+                                body: JSON.stringify({
+                                  password: pw,
+                                  scope,
+                                  days: 7,
+                                  include_snapshots: false,
+                                }),
+                              }
+                            );
+                            message.success(`已清除 ${res.deleted_audits} 条审计日志`);
+                            loadAudits();
+                          } catch (e: any) {
+                            message.error(e.message);
+                            return Promise.reject();
+                          }
+                        },
+                      });
+                    }}
+                  >
+                    清除日志
                   </Button>
                 </Space>
 

@@ -677,8 +677,19 @@ export const TokensPage: React.FC = () => {
                             items={[
                               {
                                 title: '通过公网 HTTPS 暴露服务',
-                                description:
-                                  '使用 Cloudflare Tunnel 或 Tailscale Serve 将本机端口映射为公网 HTTPS 域名（如 https://mcp.example.com）。',
+                                description: (
+                                  <span>
+                                    推荐使用可视化隧道工具{' '}
+                                    <Typography.Link
+                                      href="https://github.com/blankwz/zt-tunnel-gui"
+                                      target="_blank"
+                                      rel="noreferrer"
+                                    >
+                                      zt-tunnel-gui
+                                    </Typography.Link>
+                                    （或 Cloudflare Tunnel / Tailscale Serve）将本机 <code>127.0.0.1:8787</code> 映射为公网 HTTPS 域名（如 <code>https://mcp.example.com</code>）。
+                                  </span>
+                                ),
                               },
                               {
                                 title: '创建 OAuth 客户端并复制 ID 与 Secret',

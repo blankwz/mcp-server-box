@@ -186,7 +186,7 @@ impl ServerHandler for McpBoxHandler {
 
         // Execute tool (includes Gate 5: path sandbox / env masking / probe host / policy cmd whitelist)
         match tools::dispatch_tool(&self.state, &client, &tool_name, &args).await {
-            Ok(output) => {
+            Ok(contents) => {
                 let dur = started.elapsed().as_millis() as i64;
                 if let Ok(rec) = self.state.db.insert_audit(
                     &client.token_name,
@@ -199,7 +199,7 @@ impl ServerHandler for McpBoxHandler {
                 ) {
                     self.state.emit_audit(rec);
                 }
-                Ok(CallToolResult::success(vec![Content::text(output)]))
+                Ok(CallToolResult::success(contents))
             }
             Err(err) => {
                 let msg = err.to_string();
@@ -208,6 +208,8 @@ impl ServerHandler for McpBoxHandler {
                     || msg.starts_with("WORKSPACE_")
                     || msg.starts_with("HOST_FORBIDDEN")
                     || msg.starts_with("COMMAND_")
+                    || msg.starts_with("DANGEROUS_COMMAND_BLOCKED")
+                    || msg.starts_with("WRITE_GUARD")
                     || msg.starts_with("POLICY_")
                     || msg.starts_with("KILLED_BY_KILL_SWITCH")
                 {
