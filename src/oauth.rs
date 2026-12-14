@@ -43,19 +43,56 @@ pub fn oauth_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+fn is_local_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    let host_only = if trimmed.starts_with('[') {
+        trimmed
+            .split(']')
+            .next()
+            .map(|s| s.trim_start_matches('['))
+            .unwrap_or(trimmed)
+    } else {
+        trimmed.split(':').next().unwrap_or(trimmed)
+    };
+    matches!(
+        host_only.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "0.0.0.0"
+    )
+}
+
 /// Infer the public origin (scheme + host) from reverse-proxy headers (Cloudflare Tunnel / Nginx) or Host header.
 pub fn infer_origin(headers: &HeaderMap, fallback_bind: &str) -> String {
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or("http").trim())
-        .unwrap_or("http");
     let host = headers
         .get("x-forwarded-host")
         .or_else(|| headers.get(http::header::HOST))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(',').next().unwrap_or(fallback_bind).trim())
+        .filter(|s| !s.is_empty())
         .unwrap_or(fallback_bind);
+
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            headers
+                .get("cf-visitor")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .and_then(|val| val.get("scheme").and_then(|s| s.as_str()).map(str::to_string))
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| {
+            if is_local_host(host) {
+                "http".to_string()
+            } else {
+                "https".to_string()
+            }
+        });
+
     format!("{}://{}", proto, host)
 }
 
@@ -445,6 +482,39 @@ fn verify_pkce(verifier: &str, challenge: &str, method: Option<&str>) -> bool {
     }
 }
 
+fn oauth_token_response(status: StatusCode, body: serde_json::Value) -> Response {
+    (
+        status,
+        [
+            (http::header::CACHE_CONTROL, "no-store"),
+            (http::header::PRAGMA, "no-cache"),
+        ],
+        Json(body),
+    )
+        .into_response()
+}
+
+fn oauth_token_error(
+    status: StatusCode,
+    client_id: &str,
+    grant_type: &str,
+    error: &str,
+    description: Option<&str>,
+) -> Response {
+    tracing::warn!(
+        client_id = %client_id,
+        grant_type = %grant_type,
+        error = %error,
+        description = description.unwrap_or(""),
+        "OAuth token error"
+    );
+    let body = match description {
+        Some(desc) => json!({ "error": error, "error_description": desc }),
+        None => json!({ "error": error }),
+    };
+    oauth_token_response(status, body)
+}
+
 async fn token_endpoint(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -475,6 +545,7 @@ async fn token_endpoint(
         .get("client_secret")
         .cloned()
         .or_else(|| basic.as_ref().map(|(_, sec)| sec.clone()));
+    let grant_type = params.get("grant_type").map(String::as_str).unwrap_or("");
 
     let client_opt = {
         let cfg = state.config.read().await;
@@ -485,11 +556,13 @@ async fn token_endpoint(
     };
 
     let Some(client) = client_opt else {
-        return (
+        return oauth_token_error(
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "invalid_client", "error_description": "unknown client_id" })),
-        )
-            .into_response();
+            &client_id,
+            grant_type,
+            "invalid_client",
+            Some("unknown client_id"),
+        );
     };
 
     // If confidential client (has secret hash), verify client_secret
@@ -499,15 +572,16 @@ async fn token_endpoint(
             .map(|s| sha256_hex(s) == *expected_hash)
             .unwrap_or(false);
         if !provided_ok {
-            return (
+            return oauth_token_error(
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "invalid_client", "error_description": "invalid client_secret" })),
-            )
-                .into_response();
+                &client.client_id,
+                grant_type,
+                "invalid_client",
+                Some("invalid client_secret"),
+            );
         }
     }
 
-    let grant_type = params.get("grant_type").map(String::as_str).unwrap_or("");
     let (policy_id, allowed_workspaces) = match grant_type {
         "authorization_code" => {
             let code = params.get("code").cloned().unwrap_or_default();
@@ -516,41 +590,51 @@ async fn token_endpoint(
 
             let auth_code = state.oauth_codes.write().await.remove(&code);
             let Some(record) = auth_code else {
-                return (
+                return oauth_token_error(
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "invalid_grant", "error_description": "invalid or already used authorization code" })),
-                )
-                    .into_response();
+                    &client.client_id,
+                    grant_type,
+                    "invalid_grant",
+                    Some("invalid or already used authorization code"),
+                );
             };
 
             if record.expires_at < Utc::now() {
-                return (
+                return oauth_token_error(
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "invalid_grant", "error_description": "authorization code expired" })),
-                )
-                    .into_response();
+                    &client.client_id,
+                    grant_type,
+                    "invalid_grant",
+                    Some("authorization code expired"),
+                );
             }
             if record.client_id != client.client_id {
-                return (
+                return oauth_token_error(
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "invalid_grant", "error_description": "client_id mismatch" })),
-                )
-                    .into_response();
+                    &client.client_id,
+                    grant_type,
+                    "invalid_grant",
+                    Some("client_id mismatch"),
+                );
             }
             if !redirect_uri.is_empty() && record.redirect_uri != redirect_uri {
-                return (
+                return oauth_token_error(
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "invalid_grant", "error_description": "redirect_uri mismatch" })),
-                )
-                    .into_response();
+                    &client.client_id,
+                    grant_type,
+                    "invalid_grant",
+                    Some("redirect_uri mismatch"),
+                );
             }
             if let Some(challenge) = &record.code_challenge {
                 if !verify_pkce(&code_verifier, challenge, record.code_challenge_method.as_deref()) {
-                    return (
+                    return oauth_token_error(
                         StatusCode::BAD_REQUEST,
-                        Json(json!({ "error": "invalid_grant", "error_description": "PKCE code_verifier mismatch" })),
-                    )
-                        .into_response();
+                        &client.client_id,
+                        grant_type,
+                        "invalid_grant",
+                        Some("PKCE code_verifier mismatch"),
+                    );
                 }
             }
             (record.policy_id, record.allowed_workspaces)
@@ -559,27 +643,33 @@ async fn token_endpoint(
             let rt = params.get("refresh_token").cloned().unwrap_or_default();
             let rec_opt = state.oauth_refresh_tokens.read().await.get(&rt).cloned();
             let Some(rec) = rec_opt else {
-                return (
+                return oauth_token_error(
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "invalid_grant", "error_description": "invalid refresh_token" })),
-                )
-                    .into_response();
+                    &client.client_id,
+                    grant_type,
+                    "invalid_grant",
+                    Some("invalid refresh_token"),
+                );
             };
             if rec.expires_at < Utc::now() || rec.client_id != client.client_id {
-                return (
+                return oauth_token_error(
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "invalid_grant", "error_description": "refresh_token expired or client mismatch" })),
-                )
-                    .into_response();
+                    &client.client_id,
+                    grant_type,
+                    "invalid_grant",
+                    Some("refresh_token expired or client mismatch"),
+                );
             }
             (rec.policy_id, rec.allowed_workspaces)
         }
         _ => {
-            return (
+            return oauth_token_error(
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "unsupported_grant_type" })),
-            )
-                .into_response();
+                &client.client_id,
+                grant_type,
+                "unsupported_grant_type",
+                None,
+            );
         }
     };
 
@@ -608,6 +698,8 @@ async fn token_endpoint(
     }
     let _ = state.persist_config().await;
 
+    let issued_client_id = client.client_id.clone();
+    let issued_client_name = client.name.clone();
     state.oauth_refresh_tokens.write().await.insert(
         refresh_token.clone(),
         OAuthRefreshRecord {
@@ -619,17 +711,25 @@ async fn token_endpoint(
         },
     );
 
-    (
+    tracing::info!(
+        client_id = %issued_client_id,
+        client_name = %issued_client_name,
+        grant_type = %grant_type,
+        policy_id = %policy_id,
+        expires_in = expires_in_secs,
+        "OAuth token issued"
+    );
+
+    oauth_token_response(
         StatusCode::OK,
-        Json(json!({
+        json!({
             "access_token": access_token,
             "token_type": "Bearer",
             "expires_in": expires_in_secs,
             "refresh_token": refresh_token,
             "scope": format!("mcp:{}", policy_id)
-        })),
+        }),
     )
-        .into_response()
 }
 
 async fn revoke_endpoint(
@@ -651,4 +751,38 @@ async fn revoke_endpoint(
         let _ = state.persist_config().await;
     }
     StatusCode::OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn infer_origin_prefers_x_forwarded_proto_and_cf_visitor_and_https_for_public_host() {
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, HeaderValue::from_static("mcp.example.com"));
+        assert_eq!(infer_origin(&h, "127.0.0.1:8787"), "https://mcp.example.com");
+
+        let mut cf = HeaderMap::new();
+        cf.insert(http::header::HOST, HeaderValue::from_static("mcp.example.com"));
+        cf.insert("cf-visitor", HeaderValue::from_static(r#"{"scheme":"https"}"#));
+        assert_eq!(infer_origin(&cf, "127.0.0.1:8787"), "https://mcp.example.com");
+
+        let mut xfp = HeaderMap::new();
+        xfp.insert("x-forwarded-host", HeaderValue::from_static("tunnel.example.com"));
+        xfp.insert("x-forwarded-proto", HeaderValue::from_static("https, http"));
+        assert_eq!(infer_origin(&xfp, "127.0.0.1:8787"), "https://tunnel.example.com");
+
+        let mut local = HeaderMap::new();
+        local.insert(http::header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
+        assert_eq!(infer_origin(&local, "127.0.0.1:8787"), "http://127.0.0.1:8787");
+    }
+
+    #[test]
+    fn oauth_token_response_sets_no_store_headers() {
+        let resp = oauth_token_response(StatusCode::OK, json!({ "ok": true }));
+        assert_eq!(resp.headers().get(http::header::CACHE_CONTROL).unwrap(), "no-store");
+        assert_eq!(resp.headers().get(http::header::PRAGMA).unwrap(), "no-cache");
+    }
 }

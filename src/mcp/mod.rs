@@ -187,11 +187,9 @@ pub fn build_mcp_service(
 ) -> StreamableHttpService<McpBoxHandler, LocalSessionManager> {
     let mut http_cfg = StreamableHttpServerConfig::default();
     http_cfg.stateful_mode = true;
-    if let Ok(cfg) = state.config.try_read() {
-        if !cfg.server.bind.starts_with("127.0.0.1") && !cfg.server.bind.starts_with("localhost") {
-            http_cfg.allowed_hosts.clear();
-        }
-    }
+    // `/mcp` already enforces Bearer / OAuth 2.1 authentication, so allow reverse-proxied public Host headers
+    // (e.g. Cloudflare Tunnel / Tailscale Serve / Nginx forwarding to 127.0.0.1:8787).
+    http_cfg.allowed_hosts.clear();
     StreamableHttpService::new(
         move || Ok(McpBoxHandler::new(Arc::clone(&state))),
         LocalSessionManager::default().into(),
