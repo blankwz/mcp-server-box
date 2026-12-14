@@ -161,6 +161,40 @@ impl ServerHandler for McpBoxHandler {
         let client = extract_client(&context);
         let args_summary = summarize_args(&args);
 
+        // Resolve canonical workspace name (if this tool targets a workspace) for workspace-scoped audit logs
+        let audit_workspace = {
+            let explicit_ws = args
+                .get("workspace")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let is_ws_tool = matches!(
+                tool_name.as_str(),
+                "fs_tree"
+                    | "fs_read"
+                    | "fs_read_batch"
+                    | "fs_read_image"
+                    | "fs_search"
+                    | "fs_patch"
+                    | "fs_write"
+                    | "fs_delete"
+                    | "fs_move"
+                    | "sys_log_tail"
+                    | "shell_exec"
+                    | "proc_start"
+                    | "term_open"
+            );
+            let raw_ws = explicit_ws.or(if is_ws_tool { Some("default") } else { None });
+            if let Some(raw) = raw_ws {
+                let cfg = self.state.config.read().await;
+                cfg.find_workspace(raw)
+                    .map(|w| w.name.clone())
+                    .unwrap_or_else(|| raw.to_string())
+            } else {
+                String::new()
+            }
+        };
+
         // Gates 1, 3, 4 (Kill Switch, Global Mode, Token-bound Policy)
         let gate_res = {
             let cfg = self.state.config.read().await;
@@ -170,9 +204,10 @@ impl ServerHandler for McpBoxHandler {
         if let Err(err) = gate_res {
             let msg = err.to_string();
             let dur = started.elapsed().as_millis() as i64;
-            if let Ok(rec) = self.state.db.insert_audit(
+            if let Ok(rec) = self.state.db.insert_audit_with_workspace(
                 &client.token_name,
                 &client.client_ip,
+                &audit_workspace,
                 &tool_name,
                 &args_summary,
                 dur,
@@ -188,9 +223,10 @@ impl ServerHandler for McpBoxHandler {
         match tools::dispatch_tool(&self.state, &client, &tool_name, &args).await {
             Ok(contents) => {
                 let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = self.state.db.insert_audit(
+                if let Ok(rec) = self.state.db.insert_audit_with_workspace(
                     &client.token_name,
                     &client.client_ip,
+                    &audit_workspace,
                     &tool_name,
                     &args_summary,
                     dur,
@@ -217,9 +253,10 @@ impl ServerHandler for McpBoxHandler {
                 } else {
                     "error"
                 };
-                if let Ok(rec) = self.state.db.insert_audit(
+                if let Ok(rec) = self.state.db.insert_audit_with_workspace(
                     &client.token_name,
                     &client.client_ip,
+                    &audit_workspace,
                     &tool_name,
                     &args_summary,
                     dur,

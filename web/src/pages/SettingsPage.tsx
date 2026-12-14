@@ -24,7 +24,7 @@ import {
   SaveOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { SystemSettings, apiFetch } from '../api';
+import { SystemSettings, WorkspaceItem, apiFetch } from '../api';
 
 interface Props {
   onRequireRelogin: () => void;
@@ -33,6 +33,7 @@ interface Props {
 
 export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatus }) => {
   const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [accountSaving, setAccountSaving] = useState(false);
   const [netSaving, setNetSaving] = useState(false);
   const [purging, setPurging] = useState(false);
@@ -43,8 +44,12 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
 
   const load = async () => {
     try {
-      const data = await apiFetch<SystemSettings>('/api/admin/settings');
+      const [data, wsList] = await Promise.all([
+        apiFetch<SystemSettings>('/api/admin/settings'),
+        apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
+      ]);
       setSettings(data);
+      setWorkspaces(wsList);
       accountForm.setFieldsValue({
         new_username: data.username,
         session_ttl_hours: data.session_ttl_hours,
@@ -132,6 +137,7 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
     password: string;
     scope: 'all' | 'older_than_days';
     days?: number;
+    workspace?: string;
     include_snapshots?: boolean;
     only_rolled_back_snapshots?: boolean;
   }) => {
@@ -145,6 +151,7 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
             password: vals.password,
             scope: vals.scope,
             days: vals.days,
+            workspace: vals.workspace || undefined,
             include_snapshots: !!vals.include_snapshots,
             only_rolled_back_snapshots: !!vals.only_rolled_back_snapshots,
           }),
@@ -350,6 +357,16 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
               <Radio value="all">清空全部审计日志</Radio>
               <Radio value="older_than_days">仅清理指定天数前的旧日志</Radio>
             </Radio.Group>
+          </Form.Item>
+          <Form.Item name="workspace" label="按工作空间定向清理（可选）">
+            <Select
+              allowClear
+              placeholder="留空表示清理全部工作空间的日志"
+              options={workspaces.map((w) => ({
+                value: w.name,
+                label: `${w.name}（${w.path}）`,
+              }))}
+            />
           </Form.Item>
           <Form.Item noStyle shouldUpdate={(prev, cur) => prev.scope !== cur.scope}>
             {({ getFieldValue }) =>

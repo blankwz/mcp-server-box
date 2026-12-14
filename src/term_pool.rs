@@ -12,6 +12,8 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, RwLock};
 
 const MAX_TERM_BUFFER_BYTES: usize = 256 * 1024;
+pub const MAX_ACTIVE_TERMINALS: usize = 10;
+pub const DEFAULT_IDLE_REAP_SECS: u64 = 30 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerminalSessionInfo {
@@ -36,6 +38,7 @@ struct TerminalEntry {
     stdin: Arc<Mutex<ChildStdin>>,
     output: Arc<Mutex<SharedOutput>>,
     child: Arc<Mutex<Child>>,
+    last_used_at: Instant,
 }
 
 pub struct TerminalPool {
@@ -55,6 +58,15 @@ impl TerminalPool {
         cwd: &Path,
         shell_override: Option<&str>,
     ) -> Result<(TerminalSessionInfo, String)> {
+        // Proactively reap idle sessions before enforcing the concurrency cap
+        self.reap_idle(DEFAULT_IDLE_REAP_SECS).await;
+        if self.sessions.read().await.len() >= MAX_ACTIVE_TERMINALS {
+            bail!(
+                "TERM_LIMIT_REACHED: maximum active terminal sessions ({}) reached; close unused sessions via term_close",
+                MAX_ACTIVE_TERMINALS
+            );
+        }
+
         let (program, args, is_powershell) = resolve_shell(shell_override);
         let mut cmd = Command::new(&program);
         cmd.args(&args)
@@ -124,6 +136,7 @@ impl TerminalPool {
             stdin: Arc::new(Mutex::new(stdin)),
             output,
             child: Arc::new(Mutex::new(child)),
+            last_used_at: Instant::now(),
         };
 
         self.sessions
@@ -151,6 +164,7 @@ impl TerminalPool {
         if entry.info.status != "running" {
             bail!("terminal session '{}' is already closed", session_id);
         }
+        entry.last_used_at = Instant::now();
 
         // Clear any leftover unread bytes before sending
         let pre_buf = {
@@ -285,6 +299,32 @@ impl TerminalPool {
 
     pub async fn active_count(&self) -> usize {
         self.sessions.read().await.len()
+    }
+
+    /// Reap and forcefully terminate terminal sessions idle longer than `idle_secs`.
+    pub async fn reap_idle(&self, idle_secs: u64) -> usize {
+        let threshold = Duration::from_secs(idle_secs);
+        let mut stale_ids = Vec::new();
+        {
+            let map = self.sessions.read().await;
+            for (id, entry_arc) in map.iter() {
+                if let Ok(entry) = entry_arc.try_lock() {
+                    if entry.last_used_at.elapsed() >= threshold {
+                        stale_ids.push(id.clone());
+                    }
+                }
+            }
+        }
+        let mut reaped = 0usize;
+        for id in stale_ids {
+            if self.close_session(&id).await.is_ok() {
+                reaped += 1;
+            }
+        }
+        if reaped > 0 {
+            tracing::info!(reaped = reaped, "Reaped idle persistent terminal sessions");
+        }
+        reaped
     }
 }
 

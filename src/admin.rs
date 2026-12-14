@@ -697,6 +697,7 @@ async fn delete_token(
 struct AuditQuery {
     tool: Option<String>,
     status: Option<String>,
+    workspace: Option<String>,
     keyword: Option<String>,
     limit: Option<i64>,
 }
@@ -708,6 +709,7 @@ async fn list_audits(
     match state.db.query_audits(
         q.tool.as_deref(),
         q.status.as_deref(),
+        q.workspace.as_deref(),
         q.keyword.as_deref(),
         q.limit.unwrap_or(100),
     ) {
@@ -1375,6 +1377,8 @@ struct PurgeAuditsReq {
     #[serde(default)]
     days: Option<i64>,
     #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
     include_snapshots: bool,
     #[serde(default)]
     only_rolled_back_snapshots: bool,
@@ -1405,7 +1409,7 @@ async fn purge_audits(
         _ => None,
     };
 
-    let deleted_audits = match state.db.purge_audits(older_than) {
+    let deleted_audits = match state.db.purge_audits(older_than, req.workspace.as_deref()) {
         Ok(n) => n,
         Err(e) => {
             return (
@@ -1428,13 +1432,18 @@ async fn purge_audits(
     state.db.vacuum();
 
     // Leave a tamper-evident audit marker recording the purge action itself
+    let ws_tag = req.workspace.as_deref().unwrap_or("").trim();
     let summary = format!(
-        "scope={} deleted_audits={} deleted_snapshots={}",
-        req.scope, deleted_audits, deleted_snapshots
+        "scope={} workspace={} deleted_audits={} deleted_snapshots={}",
+        req.scope,
+        if ws_tag.is_empty() { "ALL" } else { ws_tag },
+        deleted_audits,
+        deleted_snapshots
     );
-    if let Ok(rec) = state.db.insert_audit(
+    if let Ok(rec) = state.db.insert_audit_with_workspace(
         &format!("admin:{}", expected_user),
         "admin-ui",
+        ws_tag,
         "admin_purge_logs",
         &summary,
         0,

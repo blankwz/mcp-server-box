@@ -70,6 +70,7 @@ export const AuditPage: React.FC = () => {
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [toolFilter, setToolFilter] = useState<string>('');
+  const [wsFilter, setWsFilter] = useState<string>('');
   const [tokenFilter, setTokenFilter] = useState<string>('');
   const [detailAudit, setDetailAudit] = useState<AuditRecord | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -95,6 +96,7 @@ export const AuditPage: React.FC = () => {
       if (keyword) qs.set('keyword', keyword);
       if (statusFilter) qs.set('status', statusFilter);
       if (toolFilter) qs.set('tool', toolFilter);
+      if (wsFilter) qs.set('workspace', wsFilter);
       qs.set('limit', '200');
       setAudits(await apiFetch<AuditRecord[]>(`/api/admin/audits?${qs.toString()}`));
     } catch (e: any) {
@@ -156,18 +158,23 @@ export const AuditPage: React.FC = () => {
     return audits.filter((a) => {
       if (statusFilter && a.status !== statusFilter) return false;
       if (toolFilter && a.tool_name !== toolFilter) return false;
+      if (wsFilter && (a.workspace || '') !== wsFilter) return false;
       if (tokenFilter && a.token_name !== tokenFilter) return false;
       if (keyword.trim()) {
         const kw = keyword.trim().toLowerCase();
-        const hay = `${a.tool_name} ${a.token_name} ${a.args_summary} ${a.error_message || ''}`.toLowerCase();
+        const hay = `${a.workspace || ''} ${a.tool_name} ${a.token_name} ${a.args_summary} ${a.error_message || ''}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
     });
-  }, [audits, statusFilter, toolFilter, tokenFilter, keyword]);
+  }, [audits, statusFilter, toolFilter, wsFilter, tokenFilter, keyword]);
 
   const auditTools = useMemo(
     () => Array.from(new Set(audits.map((a) => a.tool_name))).sort(),
+    [audits]
+  );
+  const auditWorkspaces = useMemo(
+    () => Array.from(new Set(audits.map((a) => a.workspace || '').filter(Boolean))).sort(),
     [audits]
   );
   const auditTokens = useMemo(
@@ -398,6 +405,18 @@ export const AuditPage: React.FC = () => {
                     ]}
                   />
                   <Select
+                    value={wsFilter}
+                    onChange={setWsFilter}
+                    style={{ width: 160 }}
+                    placeholder="全部工作空间"
+                    allowClear
+                    onClear={() => setWsFilter('')}
+                    options={[
+                      { value: '', label: '全部工作空间' },
+                      ...auditWorkspaces.map((w) => ({ value: w, label: w })),
+                    ]}
+                  />
+                  <Select
                     value={tokenFilter}
                     onChange={setTokenFilter}
                     style={{ width: 155 }}
@@ -418,6 +437,7 @@ export const AuditPage: React.FC = () => {
                     onClick={() => {
                       let pw = '';
                       let scope: 'all' | 'older_than_days' = 'all';
+                      let targetWs = wsFilter || '';
                       Modal.confirm({
                         title: '清除审计日志（需管理员密码）',
                         okText: '确认清除',
@@ -434,6 +454,20 @@ export const AuditPage: React.FC = () => {
                               <Radio value="all">清空全部日志</Radio>
                               <Radio value="older_than_days">仅清理 7 天前日志</Radio>
                             </Radio.Group>
+                            <Select
+                              defaultValue={targetWs}
+                              style={{ width: '100%' }}
+                              onChange={(v) => {
+                                targetWs = v;
+                              }}
+                              options={[
+                                { value: '', label: '所有工作空间（不限定）' },
+                                ...auditWorkspaces.map((w) => ({
+                                  value: w,
+                                  label: `仅工作空间：${w}`,
+                                })),
+                              ]}
+                            />
                             <Input.Password
                               placeholder="请输入管理员密码确认"
                               onChange={(e) => {
@@ -456,6 +490,7 @@ export const AuditPage: React.FC = () => {
                                   password: pw,
                                   scope,
                                   days: 7,
+                                  workspace: targetWs || undefined,
                                   include_snapshots: false,
                                 }),
                               }
@@ -494,6 +529,21 @@ export const AuditPage: React.FC = () => {
                           {formatDateTime(v)}
                         </Typography.Text>
                       ),
+                    },
+                    {
+                      title: '工作空间',
+                      dataIndex: 'workspace',
+                      width: 130,
+                      render: (v?: string) =>
+                        v ? (
+                          <Tag color="geekblue" style={{ margin: 0 }}>
+                            {v}
+                          </Tag>
+                        ) : (
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            全局/系统
+                          </Typography.Text>
+                        ),
                     },
                     { title: 'Token', dataIndex: 'token_name', width: 135 },
                     {

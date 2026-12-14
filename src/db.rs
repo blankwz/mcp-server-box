@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     timestamp     TEXT    NOT NULL,
     token_name    TEXT    NOT NULL,
     client_ip     TEXT    NOT NULL,
+    workspace     TEXT    NOT NULL DEFAULT '',
     tool_name     TEXT    NOT NULL,
     args_summary  TEXT    NOT NULL,
     duration_ms   INTEGER NOT NULL,
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_tool_name ON audit_logs(tool_name);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_workspace ON audit_logs(workspace);
 
 CREATE TABLE IF NOT EXISTS file_snapshots (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -48,6 +50,8 @@ pub struct AuditLogRecord {
     pub timestamp: String,
     pub token_name: String,
     pub client_ip: String,
+    #[serde(default)]
+    pub workspace: String,
     pub tool_name: String,
     pub args_summary: String,
     pub duration_ms: i64,
@@ -89,11 +93,37 @@ impl Database {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open SQLite database at {}", path.display()))?;
+        Self::migrate_schema(&conn)?;
         conn.execute_batch(SCHEMA_SQL)
             .context("failed to initialize SQLite schema")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    fn migrate_schema(conn: &Connection) -> Result<()> {
+        // Smooth migration for existing databases created before `audit_logs.workspace` existed
+        let table_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_logs')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if table_exists {
+            let mut stmt = conn.prepare("PRAGMA table_info(audit_logs)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .collect();
+            if !cols.iter().any(|c| c == "workspace") {
+                conn.execute(
+                    "ALTER TABLE audit_logs ADD COLUMN workspace TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -116,15 +146,40 @@ impl Database {
         status: &str,
         error_message: Option<&str>,
     ) -> Result<AuditLogRecord> {
+        self.insert_audit_with_workspace(
+            token_name,
+            client_ip,
+            "",
+            tool_name,
+            args_summary,
+            duration_ms,
+            status,
+            error_message,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_audit_with_workspace(
+        &self,
+        token_name: &str,
+        client_ip: &str,
+        workspace: &str,
+        tool_name: &str,
+        args_summary: &str,
+        duration_ms: i64,
+        status: &str,
+        error_message: Option<&str>,
+    ) -> Result<AuditLogRecord> {
         let timestamp = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO audit_logs (timestamp, token_name, client_ip, tool_name, args_summary, duration_ms, status, error_message)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO audit_logs (timestamp, token_name, client_ip, workspace, tool_name, args_summary, duration_ms, status, error_message)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 timestamp,
                 token_name,
                 client_ip,
+                workspace,
                 tool_name,
                 args_summary,
                 duration_ms,
@@ -138,6 +193,7 @@ impl Database {
             timestamp,
             token_name: token_name.to_string(),
             client_ip: client_ip.to_string(),
+            workspace: workspace.to_string(),
             tool_name: tool_name.to_string(),
             args_summary: args_summary.to_string(),
             duration_ms,
@@ -150,6 +206,7 @@ impl Database {
         &self,
         tool_filter: Option<&str>,
         status_filter: Option<&str>,
+        workspace_filter: Option<&str>,
         keyword: Option<&str>,
         limit: i64,
     ) -> Result<Vec<AuditLogRecord>> {
@@ -157,29 +214,32 @@ impl Database {
         let limit = limit.clamp(1, 500);
         let tool_pat = tool_filter.unwrap_or("").trim().to_string();
         let status_pat = status_filter.unwrap_or("").trim().to_string();
+        let ws_pat = workspace_filter.unwrap_or("").trim().to_string();
         let kw_pat = format!("%{}%", keyword.unwrap_or("").trim());
 
         let mut stmt = conn.prepare(
-            "SELECT id, timestamp, token_name, client_ip, tool_name, args_summary, duration_ms, status, error_message
+            "SELECT id, timestamp, token_name, client_ip, workspace, tool_name, args_summary, duration_ms, status, error_message
              FROM audit_logs
              WHERE (?1 = '' OR tool_name = ?1)
                AND (?2 = '' OR status = ?2)
-               AND (args_summary LIKE ?3 OR token_name LIKE ?3 OR tool_name LIKE ?3 OR COALESCE(error_message, '') LIKE ?3)
+               AND (?3 = '' OR workspace = ?3)
+               AND (args_summary LIKE ?4 OR token_name LIKE ?4 OR tool_name LIKE ?4 OR workspace LIKE ?4 OR COALESCE(error_message, '') LIKE ?4)
              ORDER BY id DESC
-             LIMIT ?4",
+             LIMIT ?5",
         )?;
 
-        let rows = stmt.query_map(params![tool_pat, status_pat, kw_pat, limit], |row| {
+        let rows = stmt.query_map(params![tool_pat, status_pat, ws_pat, kw_pat, limit], |row| {
             Ok(AuditLogRecord {
                 id: row.get(0)?,
                 timestamp: row.get(1)?,
                 token_name: row.get(2)?,
                 client_ip: row.get(3)?,
-                tool_name: row.get(4)?,
-                args_summary: row.get(5)?,
-                duration_ms: row.get(6)?,
-                status: row.get(7)?,
-                error_message: row.get(8)?,
+                workspace: row.get(4)?,
+                tool_name: row.get(5)?,
+                args_summary: row.get(6)?,
+                duration_ms: row.get(7)?,
+                status: row.get(8)?,
+                error_message: row.get(9)?,
             })
         })?;
 
@@ -190,13 +250,29 @@ impl Database {
         Ok(out)
     }
 
-    pub fn purge_audits(&self, older_than_days: Option<i64>) -> Result<usize> {
+    pub fn purge_audits(
+        &self,
+        older_than_days: Option<i64>,
+        workspace_filter: Option<&str>,
+    ) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
-        let deleted = if let Some(days) = older_than_days {
-            let cutoff = (Utc::now() - chrono::Duration::days(days.max(0))).to_rfc3339();
-            conn.execute("DELETE FROM audit_logs WHERE timestamp < ?1", params![cutoff])?
-        } else {
-            conn.execute("DELETE FROM audit_logs", [])?
+        let ws = workspace_filter.unwrap_or("").trim();
+        let deleted = match (older_than_days, ws.is_empty()) {
+            (Some(days), true) => {
+                let cutoff = (Utc::now() - chrono::Duration::days(days.max(0))).to_rfc3339();
+                conn.execute("DELETE FROM audit_logs WHERE timestamp < ?1", params![cutoff])?
+            }
+            (Some(days), false) => {
+                let cutoff = (Utc::now() - chrono::Duration::days(days.max(0))).to_rfc3339();
+                conn.execute(
+                    "DELETE FROM audit_logs WHERE timestamp < ?1 AND workspace = ?2",
+                    params![cutoff, ws],
+                )?
+            }
+            (None, true) => conn.execute("DELETE FROM audit_logs", [])?,
+            (None, false) => {
+                conn.execute("DELETE FROM audit_logs WHERE workspace = ?1", params![ws])?
+            }
         };
         Ok(deleted)
     }

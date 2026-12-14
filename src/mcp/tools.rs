@@ -564,8 +564,11 @@ pub async fn dispatch_tool(
         "env_runtime" => tool_env_runtime().await?,
         "env_vars" => tool_env_vars(args)?,
         "env_ports" => tool_env_ports().await?,
-        "sys_overview" => tool_sys_overview()?,
-        "sys_processes" => tool_sys_processes(args)?,
+        "sys_overview" => tokio::task::spawn_blocking(tool_sys_overview).await??,
+        "sys_processes" => {
+            let args_owned = args.clone();
+            tokio::task::spawn_blocking(move || tool_sys_processes(&args_owned)).await??
+        }
         "sys_log_tail" => tool_sys_log_tail(state, args).await?,
         "local_http_probe" => tool_local_http_probe(args).await?,
         "shell_exec" => tool_shell_exec(state, &client.policy_id, args).await?,
@@ -624,40 +627,43 @@ async fn tool_fs_tree(state: &Arc<AppState>, args: &JsonObject) -> Result<String
         bail!("path '{}' is not a directory", rel);
     }
 
-    let mut builder = WalkBuilder::new(&resolved.abs_path);
-    builder
-        .max_depth(Some(max_depth))
-        .hidden(false)
-        .git_ignore(true)
-        .add_custom_ignore_filename(".mcpignore");
+    tokio::task::spawn_blocking(move || {
+        let mut builder = WalkBuilder::new(&resolved.abs_path);
+        builder
+            .max_depth(Some(max_depth))
+            .hidden(false)
+            .git_ignore(true)
+            .add_custom_ignore_filename(".mcpignore");
 
-    let mut lines = Vec::new();
-    for entry in builder.build().flatten() {
-        let p = entry.path();
-        if p == resolved.abs_path {
-            continue;
+        let mut lines = Vec::new();
+        for entry in builder.build().flatten() {
+            let p = entry.path();
+            if p == resolved.abs_path {
+                continue;
+            }
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_mcpignored(&resolved.root, p, is_dir) {
+                continue;
+            }
+            let rel_display = p
+                .strip_prefix(&resolved.abs_path)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if is_dir {
+                lines.push(format!("{}/", rel_display));
+            } else {
+                lines.push(rel_display);
+            }
+            if lines.len() >= 1000 {
+                lines.push("... [tree entry limit reached: 1000]".to_string());
+                break;
+            }
         }
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        if is_mcpignored(&resolved.root, p, is_dir) {
-            continue;
-        }
-        let rel_display = p
-            .strip_prefix(&resolved.abs_path)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if is_dir {
-            lines.push(format!("{}/", rel_display));
-        } else {
-            lines.push(rel_display);
-        }
-        if lines.len() >= 1000 {
-            lines.push("... [tree entry limit reached: 1000]".to_string());
-            break;
-        }
-    }
-    lines.sort();
-    Ok(lines.join("\n"))
+        lines.sort();
+        Ok(lines.join("\n"))
+    })
+    .await?
 }
 
 async fn tool_fs_read(
@@ -833,52 +839,55 @@ async fn tool_fs_search(state: &Arc<AppState>, args: &JsonObject) -> Result<Stri
         resolve_workspace_path(&cfg, ws, rel, false)?
     };
 
-    let mut builder = WalkBuilder::new(&resolved.abs_path);
-    builder
-        .hidden(false)
-        .git_ignore(true)
-        .add_custom_ignore_filename(".mcpignore");
+    tokio::task::spawn_blocking(move || {
+        let mut builder = WalkBuilder::new(&resolved.abs_path);
+        builder
+            .hidden(false)
+            .git_ignore(true)
+            .add_custom_ignore_filename(".mcpignore");
 
-    let mut hits = Vec::new();
-    for entry in builder.build().flatten() {
-        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-            continue;
-        }
-        let p = entry.path();
-        if is_mcpignored(&resolved.root, p, false) {
-            continue;
-        }
-        if let Ok(meta) = entry.metadata() {
-            if meta.len() > 2 * 1024 * 1024 {
+        let mut hits = Vec::new();
+        for entry in builder.build().flatten() {
+            if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 continue;
             }
-        }
-        let Ok(content) = std::fs::read_to_string(p) else {
-            continue;
-        };
-        let rel_file = p
-            .strip_prefix(&resolved.root)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .replace('\\', "/");
-        for (idx, line) in content.lines().enumerate() {
-            if re.is_match(line) {
-                hits.push(format!("{}:{}: {}", rel_file, idx + 1, line));
-                if hits.len() >= max_matches {
-                    break;
+            let p = entry.path();
+            if is_mcpignored(&resolved.root, p, false) {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if meta.len() > 2 * 1024 * 1024 {
+                    continue;
                 }
             }
+            let Ok(content) = std::fs::read_to_string(p) else {
+                continue;
+            };
+            let rel_file = p
+                .strip_prefix(&resolved.root)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (idx, line) in content.lines().enumerate() {
+                if re.is_match(line) {
+                    hits.push(format!("{}:{}: {}", rel_file, idx + 1, line));
+                    if hits.len() >= max_matches {
+                        break;
+                    }
+                }
+            }
+            if hits.len() >= max_matches {
+                break;
+            }
         }
-        if hits.len() >= max_matches {
-            break;
-        }
-    }
 
-    if hits.is_empty() {
-        Ok("No matches found.".to_string())
-    } else {
-        Ok(hits.join("\n"))
-    }
+        if hits.is_empty() {
+            Ok("No matches found.".to_string())
+        } else {
+            Ok(hits.join("\n"))
+        }
+    })
+    .await?
 }
 
 /// Locate the closest matching snippet (with 1-based line numbers) in `original` for a failed `fs_patch`.

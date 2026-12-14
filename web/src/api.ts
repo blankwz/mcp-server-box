@@ -123,6 +123,7 @@ export interface AuditRecord {
   timestamp: string;
   token_name: string;
   client_ip: string;
+  workspace?: string;
   tool_name: string;
   args_summary: string;
   duration_ms: number;

@@ -168,6 +168,29 @@ async fn cmd_run(config_path: PathBuf) -> Result<()> {
     tracing::info!("MCP Streamable HTTP endpoint: http://{}/mcp", bind_addr);
     tracing::info!("Embedded Admin Web UI       : http://{}/", bind_addr);
 
+    let state_reaper = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
+        loop {
+            ticker.tick().await;
+            let _ = state_reaper
+                .term_pool
+                .reap_idle(term_pool::DEFAULT_IDLE_REAP_SECS)
+                .await;
+            let now = chrono::Utc::now();
+            state_reaper
+                .admin_sessions
+                .write()
+                .await
+                .retain(|_, exp| *exp > now);
+            state_reaper
+                .oauth_codes
+                .write()
+                .await
+                .retain(|_, c| c.expires_at > now);
+        }
+    });
+
     let state_shutdown = Arc::clone(&state);
     axum::serve(
         listener,
@@ -589,14 +612,27 @@ mod tests {
         assert_eq!(cfg.admin.username, "admin");
 
         let db = Database::open(&dir.path().join("purge.db")).unwrap();
-        db.insert_audit("t1", "127.0.0.1", "fs_read", "a", 1, "ok", None)
+        db.insert_audit_with_workspace("t1", "127.0.0.1", "proj_a", "fs_read", "a", 1, "ok", None)
             .unwrap();
-        db.insert_audit("t1", "127.0.0.1", "fs_read", "b", 1, "ok", None)
+        db.insert_audit_with_workspace("t1", "127.0.0.1", "proj_b", "fs_read", "b", 1, "ok", None)
             .unwrap();
-        assert_eq!(db.query_audits(None, None, None, 10).unwrap().len(), 2);
+        assert_eq!(db.query_audits(None, None, None, None, 10).unwrap().len(), 2);
+        assert_eq!(
+            db.query_audits(None, None, Some("proj_a"), None, 10)
+                .unwrap()
+                .len(),
+            1
+        );
 
-        let deleted = db.purge_audits(None).unwrap();
-        assert_eq!(deleted, 2);
-        assert_eq!(db.query_audits(None, None, None, 10).unwrap().len(), 0);
+        // Workspace-scoped purge only removes proj_a logs
+        let deleted_a = db.purge_audits(None, Some("proj_a")).unwrap();
+        assert_eq!(deleted_a, 1);
+        let remaining = db.query_audits(None, None, None, None, 10).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].workspace, "proj_b");
+
+        let deleted_rest = db.purge_audits(None, None).unwrap();
+        assert_eq!(deleted_rest, 1);
+        assert_eq!(db.query_audits(None, None, None, None, 10).unwrap().len(), 0);
     }
 }
