@@ -191,7 +191,13 @@ export default function App() {
           />
         </Sider>
         <Content style={{ padding: 24 }}>
-          {page === 'dashboard' && <DashboardPage status={status} onRefreshStatus={loadStatus} />}
+          {page === 'dashboard' && (
+            <DashboardPage
+              status={status}
+              onRefreshStatus={loadStatus}
+              onNavigate={(target) => setPage(target)}
+            />
+          )}
           {page === 'workspaces' && <WorkspacesPage />}
           {page === 'tools' && <ToolsPage />}
           {page === 'tokens' && <TokensPage />}

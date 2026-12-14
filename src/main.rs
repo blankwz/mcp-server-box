@@ -2,6 +2,7 @@ mod admin;
 mod config;
 mod db;
 mod mcp;
+mod oauth;
 mod proc_pool;
 mod security;
 mod service;
@@ -135,6 +136,7 @@ async fn cmd_run(config_path: PathBuf) -> Result<()> {
 
     let app = Router::new()
         .merge(mcp_router)
+        .merge(oauth::oauth_router(Arc::clone(&state)))
         .merge(admin::admin_router(Arc::clone(&state)))
         .fallback(web::static_handler)
         .layer(CorsLayer::permissive())

@@ -7,6 +7,26 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 
+#[derive(Debug, Clone)]
+pub struct OAuthAuthCode {
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub code_challenge: Option<String>,
+    pub code_challenge_method: Option<String>,
+    pub policy_id: String,
+    pub allowed_workspaces: Vec<String>,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OAuthRefreshRecord {
+    pub client_id: String,
+    pub client_name: String,
+    pub policy_id: String,
+    pub allowed_workspaces: Vec<String>,
+    pub expires_at: DateTime<Utc>,
+}
+
 pub struct AppState {
     pub config_path: PathBuf,
     pub config: RwLock<AppConfig>,
@@ -14,6 +34,8 @@ pub struct AppState {
     pub proc_pool: Arc<ProcessPool>,
     pub audit_tx: broadcast::Sender<AuditLogRecord>,
     pub admin_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
+    pub oauth_codes: RwLock<HashMap<String, OAuthAuthCode>>,
+    pub oauth_refresh_tokens: RwLock<HashMap<String, OAuthRefreshRecord>>,
     pub started_at: DateTime<Utc>,
 }
 
@@ -27,6 +49,8 @@ impl AppState {
             proc_pool: Arc::new(ProcessPool::new()),
             audit_tx,
             admin_sessions: RwLock::new(HashMap::new()),
+            oauth_codes: RwLock::new(HashMap::new()),
+            oauth_refresh_tokens: RwLock::new(HashMap::new()),
             started_at: Utc::now(),
         })
     }

@@ -1,6 +1,6 @@
 use crate::config::{
-    generate_secret, sha256_hex, PolicyProfile, SecurityMode, TokenConfig, WorkspaceConfig,
-    WorkspacePermission,
+    generate_secret, sha256_hex, OAuthClientConfig, PolicyProfile, SecurityMode, TokenConfig,
+    WorkspaceConfig, WorkspacePermission,
 };
 use crate::state::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -45,9 +45,14 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/tokens/{id}/workspaces", put(update_token_workspaces))
         .route("/api/admin/tokens/{id}/revoke", post(revoke_token))
         .route("/api/admin/tokens/{id}", delete(delete_token))
+        .route("/api/admin/oauth-clients", get(list_oauth_clients).post(create_oauth_client))
+        .route("/api/admin/oauth-clients/{client_id}", delete(delete_oauth_client))
+        .route("/api/admin/fs/browse", get(browse_fs))
         .route("/api/admin/audits", get(list_audits))
         .route("/api/admin/snapshots", get(list_snapshots))
+        .route("/api/admin/snapshots/{id}/diff", get(snapshot_diff))
         .route("/api/admin/snapshots/{id}/rollback", post(rollback_snapshot))
+        .route("/api/admin/snapshots/batch-rollback", post(batch_rollback_snapshots))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             admin_auth_middleware,
@@ -447,6 +452,7 @@ struct TokenView {
     id: String,
     name: String,
     token_prefix: String,
+    token: Option<String>,
     policy_id: String,
     allowed_workspaces: Vec<String>,
     created_at: String,
@@ -464,6 +470,7 @@ async fn list_tokens(State(state): State<Arc<AppState>>) -> impl IntoResponse {
             id: t.id.clone(),
             name: t.name.clone(),
             token_prefix: t.token_prefix.clone(),
+            token: t.token_value.clone(),
             policy_id: t.policy_id.clone(),
             allowed_workspaces: t.allowed_workspaces.clone(),
             created_at: t.created_at.to_rfc3339(),
@@ -521,6 +528,7 @@ async fn create_token(
             name: req.name.trim().to_string(),
             token_hash: sha256_hex(&plain_token),
             token_prefix: prefix,
+            token_value: Some(plain_token.clone()),
             policy_id: req.policy_id.clone(),
             allowed_workspaces: req.allowed_workspaces.clone(),
             created_at: now,
@@ -656,14 +664,233 @@ async fn list_audits(
     }
 }
 
-async fn list_snapshots(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    match state.db.list_snapshots(100) {
+#[derive(Deserialize)]
+struct BrowseFsQuery {
+    path: Option<String>,
+}
+
+#[derive(Serialize)]
+struct BrowseFsEntry {
+    name: String,
+    path: String,
+    has_git: bool,
+}
+
+async fn browse_fs(Query(q): Query<BrowseFsQuery>) -> impl IntoResponse {
+    let raw = q.path.unwrap_or_default().trim().to_string();
+
+    #[cfg(windows)]
+    if raw == "__drives__" {
+        let mut entries = Vec::new();
+        for letter in b'A'..=b'Z' {
+            let root = format!("{}:\\", letter as char);
+            let p = std::path::Path::new(&root);
+            if p.exists() {
+                entries.push(BrowseFsEntry {
+                    name: root.clone(),
+                    path: root,
+                    has_git: false,
+                });
+            }
+        }
+        return Json(json!({
+            "current_path": "__drives__",
+            "parent_path": serde_json::Value::Null,
+            "entries": entries,
+        }))
+        .into_response();
+    }
+
+    let target = if raw.is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"))
+    } else {
+        std::path::PathBuf::from(&raw)
+    };
+
+    let canonical = std::fs::canonicalize(&target).unwrap_or(target.clone());
+    if !canonical.exists() || !canonical.is_dir() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("目录不存在或不可访问: {}", canonical.display()) })),
+        )
+            .into_response();
+    }
+
+    let mut entries = Vec::new();
+    match std::fs::read_dir(&canonical) {
+        Ok(rd) => {
+            for ent in rd.flatten() {
+                let path = ent.path();
+                if path.is_dir() {
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    let has_git = path.join(".git").exists();
+                    entries.push(BrowseFsEntry {
+                        name,
+                        path: path.to_string_lossy().to_string(),
+                        has_git,
+                    });
+                }
+            }
+        }
+        Err(e) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": format!("无法读取目录: {}", e) })),
+            )
+                .into_response();
+        }
+    }
+
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    let parent_path = canonical.parent().map(|p| p.to_string_lossy().to_string());
+    #[cfg(windows)]
+    let parent_path = parent_path.or_else(|| Some("__drives__".to_string()));
+
+    Json(json!({
+        "current_path": canonical.to_string_lossy().to_string(),
+        "parent_path": parent_path,
+        "entries": entries,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct SnapshotQuery {
+    workspace: Option<String>,
+    operation: Option<String>,
+    keyword: Option<String>,
+    status: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn list_snapshots(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<SnapshotQuery>,
+) -> impl IntoResponse {
+    match state.db.list_snapshots(
+        q.workspace.as_deref(),
+        q.operation.as_deref(),
+        q.keyword.as_deref(),
+        q.status.as_deref(),
+        q.limit.unwrap_or(200),
+    ) {
         Ok(rows) => Json(rows).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
 
-async fn rollback_snapshot(
+#[derive(Serialize)]
+struct DiffLine {
+    kind: &'static str, // "same" | "add" | "del"
+    old_line: Option<usize>,
+    new_line: Option<usize>,
+    text: String,
+}
+
+fn compute_line_diff(old_text: &str, new_text: &str) -> (Vec<DiffLine>, usize, usize) {
+    let old_lines: Vec<&str> = if old_text.is_empty() {
+        vec![]
+    } else {
+        old_text.lines().collect()
+    };
+    let new_lines: Vec<&str> = if new_text.is_empty() {
+        vec![]
+    } else {
+        new_text.lines().collect()
+    };
+
+    // Guard against huge O(N*M) DP matrices
+    if old_lines.len() * new_lines.len() > 250_000 {
+        let mut out = Vec::new();
+        for (i, l) in old_lines.iter().take(400).enumerate() {
+            out.push(DiffLine {
+                kind: "del",
+                old_line: Some(i + 1),
+                new_line: None,
+                text: (*l).to_string(),
+            });
+        }
+        for (i, l) in new_lines.iter().take(400).enumerate() {
+            out.push(DiffLine {
+                kind: "add",
+                old_line: None,
+                new_line: Some(i + 1),
+                text: (*l).to_string(),
+            });
+        }
+        return (out, new_lines.len(), old_lines.len());
+    }
+
+    let n = old_lines.len();
+    let m = new_lines.len();
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            if old_lines[i] == new_lines[j] {
+                dp[i][j] = dp[i + 1][j + 1] + 1;
+            } else {
+                dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    let (mut added, mut removed) = (0usize, 0usize);
+    while i < n && j < m {
+        if old_lines[i] == new_lines[j] {
+            out.push(DiffLine {
+                kind: "same",
+                old_line: Some(i + 1),
+                new_line: Some(j + 1),
+                text: old_lines[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(DiffLine {
+                kind: "del",
+                old_line: Some(i + 1),
+                new_line: None,
+                text: old_lines[i].to_string(),
+            });
+            removed += 1;
+            i += 1;
+        } else {
+            out.push(DiffLine {
+                kind: "add",
+                old_line: None,
+                new_line: Some(j + 1),
+                text: new_lines[j].to_string(),
+            });
+            added += 1;
+            j += 1;
+        }
+    }
+    while i < n {
+        out.push(DiffLine {
+            kind: "del",
+            old_line: Some(i + 1),
+            new_line: None,
+            text: old_lines[i].to_string(),
+        });
+        removed += 1;
+        i += 1;
+    }
+    while j < m {
+        out.push(DiffLine {
+            kind: "add",
+            old_line: None,
+            new_line: Some(j + 1),
+            text: new_lines[j].to_string(),
+        });
+        added += 1;
+        j += 1;
+    }
+    (out, added, removed)
+}
+
+async fn snapshot_diff(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
@@ -672,6 +899,60 @@ async fn rollback_snapshot(
         Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({ "error": "snapshot not found" }))).into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     };
+
+    let target = std::path::Path::new(&snap.summary.abs_path);
+    let current_exists = target.exists();
+    let current_bytes = if current_exists {
+        std::fs::read(target).ok()
+    } else {
+        None
+    };
+
+    let orig_bytes = snap.original_blob.as_deref().unwrap_or(&[]);
+    let cur_bytes = current_bytes.as_deref().unwrap_or(&[]);
+    let max_preview = 256 * 1024;
+    let is_binary = orig_bytes.len() > max_preview
+        || cur_bytes.len() > max_preview
+        || orig_bytes.contains(&0)
+        || cur_bytes.contains(&0);
+
+    if is_binary {
+        return Json(json!({
+            "summary": snap.summary,
+            "current_exists": current_exists,
+            "is_binary": true,
+            "original_text": "",
+            "current_text": "",
+            "added": 0,
+            "removed": 0,
+            "diff_lines": [],
+        }))
+        .into_response();
+    }
+
+    let original_text = String::from_utf8_lossy(orig_bytes).to_string();
+    let current_text = String::from_utf8_lossy(cur_bytes).to_string();
+    let (diff_lines, added, removed) = compute_line_diff(&original_text, &current_text);
+
+    Json(json!({
+        "summary": snap.summary,
+        "current_exists": current_exists,
+        "is_binary": false,
+        "original_text": original_text,
+        "current_text": current_text,
+        "added": added,
+        "removed": removed,
+        "diff_lines": diff_lines,
+    }))
+    .into_response()
+}
+
+fn apply_single_rollback(state: &AppState, id: i64) -> Result<(String, bool), String> {
+    let snap = state
+        .db
+        .get_snapshot(id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("snapshot {} not found", id))?;
 
     let target = std::path::Path::new(&snap.summary.abs_path);
     let res = if snap.summary.existed {
@@ -685,14 +966,190 @@ async fn rollback_snapshot(
         Ok(())
     };
 
-    if let Err(e) = res {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
-    }
+    res.map_err(|e| e.to_string())?;
     let _ = state.db.mark_snapshot_rolled_back(id);
+    Ok((snap.summary.rel_path, snap.summary.existed))
+}
+
+async fn rollback_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match apply_single_rollback(&state, id) {
+        Ok((path, existed)) => Json(json!({
+            "rolled_back": id,
+            "path": path,
+            "restored_existed": existed
+        }))
+        .into_response(),
+        Err(msg) if msg.contains("not found") => {
+            (StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response()
+        }
+        Err(msg) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": msg }))).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct BatchRollbackReq {
+    #[serde(default)]
+    ids: Vec<i64>,
+    batch_id: Option<String>,
+}
+
+async fn batch_rollback_snapshots(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BatchRollbackReq>,
+) -> impl IntoResponse {
+    let mut target_ids = req.ids;
+    if let Some(bid) = req.batch_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        match state.db.list_snapshot_ids_by_batch(bid) {
+            Ok(ids) => target_ids.extend(ids),
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    // Deduplicate and sort descending so newest changes undo first
+    target_ids.sort_unstable();
+    target_ids.dedup();
+    target_ids.reverse();
+
+    if target_ids.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "no snapshot ids specified" })),
+        )
+            .into_response();
+    }
+
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    for id in target_ids {
+        match apply_single_rollback(&state, id) {
+            Ok((path, _)) => succeeded.push(json!({ "id": id, "path": path })),
+            Err(err) => failed.push(json!({ "id": id, "error": err })),
+        }
+    }
+
     Json(json!({
-        "rolled_back": id,
-        "path": snap.summary.rel_path,
-        "restored_existed": snap.summary.existed
+        "succeeded": succeeded,
+        "failed": failed,
     }))
     .into_response()
+}
+
+
+#[derive(Serialize)]
+struct OAuthClientView {
+    client_id: String,
+    name: String,
+    client_secret_prefix: Option<String>,
+    client_secret: Option<String>,
+    default_policy_id: String,
+    allowed_workspaces: Vec<String>,
+    redirect_uris: Vec<String>,
+    created_at: String,
+}
+
+async fn list_oauth_clients(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let views: Vec<OAuthClientView> = cfg
+        .oauth_clients
+        .iter()
+        .map(|c| OAuthClientView {
+            client_id: c.client_id.clone(),
+            name: c.name.clone(),
+            client_secret_prefix: c.client_secret_prefix.clone(),
+            client_secret: c.client_secret.clone(),
+            default_policy_id: c.default_policy_id.clone(),
+            allowed_workspaces: c.allowed_workspaces.clone(),
+            redirect_uris: c.redirect_uris.clone(),
+            created_at: c.created_at.to_rfc3339(),
+        })
+        .collect();
+    Json(views)
+}
+
+#[derive(Deserialize)]
+struct CreateOAuthClientReq {
+    name: String,
+    #[serde(default = "default_low")]
+    default_policy_id: String,
+    #[serde(default)]
+    allowed_workspaces: Vec<String>,
+    #[serde(default)]
+    redirect_uris: Vec<String>,
+}
+
+async fn create_oauth_client(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateOAuthClientReq>,
+) -> impl IntoResponse {
+    if req.name.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "name is required" }))).into_response();
+    }
+    let client_id = generate_secret("mcp_cid_", 12);
+    let client_secret = generate_secret("mcp_sec_", 20);
+    let secret_prefix: String = client_secret.chars().take(12).collect();
+
+    let entry = OAuthClientConfig {
+        client_id: client_id.clone(),
+        name: req.name.trim().to_string(),
+        client_secret_hash: Some(sha256_hex(&client_secret)),
+        client_secret_prefix: Some(secret_prefix),
+        client_secret: Some(client_secret.clone()),
+        default_policy_id: req.default_policy_id.clone(),
+        allowed_workspaces: req.allowed_workspaces.clone(),
+        redirect_uris: req.redirect_uris.clone(),
+        created_at: Utc::now(),
+    };
+
+    {
+        let mut cfg = state.config.write().await;
+        if cfg.get_policy(&req.default_policy_id).is_none() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("policy '{}' not found", req.default_policy_id) })),
+            )
+                .into_response();
+        }
+        cfg.oauth_clients.push(entry);
+    }
+    if let Err(e) = state.persist_config().await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "name": req.name,
+            "default_policy_id": req.default_policy_id
+        })),
+    )
+        .into_response()
+}
+
+async fn delete_oauth_client(
+    State(state): State<Arc<AppState>>,
+    Path(client_id): Path<String>,
+) -> impl IntoResponse {
+    {
+        let mut cfg = state.config.write().await;
+        let before = cfg.oauth_clients.len();
+        cfg.oauth_clients.retain(|c| c.client_id != client_id);
+        if cfg.oauth_clients.len() == before {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "oauth client not found" }))).into_response();
+        }
+    }
+    if let Err(e) = state.persist_config().await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    Json(json!({ "deleted": client_id })).into_response()
 }

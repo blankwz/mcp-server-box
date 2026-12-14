@@ -246,7 +246,19 @@ pub async fn mcp_auth_middleware(
             ) {
                 state.emit_audit(rec);
             }
-            (code, axum::Json(serde_json::json!({ "error": msg }))).into_response()
+            let mut resp = (code, axum::Json(serde_json::json!({ "error": msg }))).into_response();
+            if code == StatusCode::UNAUTHORIZED {
+                let bind = state.config.read().await.server.bind.clone();
+                let origin = crate::oauth::infer_origin(req.headers(), &bind);
+                let www = format!(
+                    "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\", scope=\"mcp:low\"",
+                    origin
+                );
+                if let Ok(val) = http::HeaderValue::from_str(&www) {
+                    resp.headers_mut().insert(http::header::WWW_AUTHENTICATE, val);
+                }
+            }
+            resp
         }
     }
 }

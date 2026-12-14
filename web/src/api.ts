@@ -61,6 +61,18 @@ export interface WorkspaceItem {
   permission: 'RO' | 'RW';
 }
 
+export interface BrowseFsEntry {
+  name: string;
+  path: string;
+  has_git: boolean;
+}
+
+export interface BrowseFsResponse {
+  current_path: string;
+  parent_path: string | null;
+  entries: BrowseFsEntry[];
+}
+
 export interface PolicyProfile {
   id: string;
   name: string;
@@ -81,6 +93,7 @@ export interface TokenItem {
   id: string;
   name: string;
   token_prefix: string;
+  token?: string | null;
   policy_id: string;
   allowed_workspaces: string[];
   created_at: string;
@@ -113,4 +126,33 @@ export interface SnapshotItem {
   existed: boolean;
   size_bytes: number;
   rolled_back: boolean;
+}
+
+export interface DiffLine {
+  kind: 'same' | 'add' | 'del';
+  old_line: number | null;
+  new_line: number | null;
+  text: string;
+}
+
+export interface SnapshotDiffResponse {
+  summary: SnapshotItem;
+  current_exists: boolean;
+  is_binary: boolean;
+  original_text: string;
+  current_text: string;
+  added: number;
+  removed: number;
+  diff_lines: DiffLine[];
+}
+
+export interface OAuthClientItem {
+  client_id: string;
+  name: string;
+  client_secret_prefix: string | null;
+  client_secret?: string | null;
+  default_policy_id: string;
+  allowed_workspaces: string[];
+  redirect_uris: string[];
+  created_at: string;
 }

@@ -1,0 +1,654 @@
+use crate::config::{generate_secret, sha256_hex, OAuthClientConfig, TokenConfig};
+use crate::state::{AppState, OAuthAuthCode, OAuthRefreshRecord};
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
+use chrono::{Duration, Utc};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub fn oauth_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(authorization_server_metadata),
+        )
+        .route(
+            "/.well-known/openid-configuration",
+            get(authorization_server_metadata),
+        )
+        .route("/oauth/register", post(dynamic_client_register))
+        .route(
+            "/oauth/authorize",
+            get(authorize_get).post(authorize_post),
+        )
+        .route("/oauth/token", post(token_endpoint))
+        .route("/oauth/revoke", post(revoke_endpoint))
+        .with_state(state)
+}
+
+/// Infer the public origin (scheme + host) from reverse-proxy headers (Cloudflare Tunnel / Nginx) or Host header.
+pub fn infer_origin(headers: &HeaderMap, fallback_bind: &str) -> String {
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').next().unwrap_or("http").trim())
+        .unwrap_or("http");
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(http::header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').next().unwrap_or(fallback_bind).trim())
+        .unwrap_or(fallback_bind);
+    format!("{}://{}", proto, host)
+}
+
+async fn protected_resource_metadata(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let bind = state.config.read().await.server.bind.clone();
+    let origin = infer_origin(&headers, &bind);
+    Json(json!({
+        "resource": format!("{}/mcp", origin),
+        "authorization_servers": [origin],
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": ["mcp:low", "mcp:medium", "mcp:full"]
+    }))
+}
+
+async fn authorization_server_metadata(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let bind = state.config.read().await.server.bind.clone();
+    let origin = infer_origin(&headers, &bind);
+    Json(json!({
+        "issuer": origin,
+        "authorization_endpoint": format!("{}/oauth/authorize", origin),
+        "token_endpoint": format!("{}/oauth/token", origin),
+        "registration_endpoint": format!("{}/oauth/register", origin),
+        "revocation_endpoint": format!("{}/oauth/revoke", origin),
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic", "none"],
+        "scopes_supported": ["mcp:low", "mcp:medium", "mcp:full"],
+        "authorization_response_iss_parameter_supported": true
+    }))
+}
+
+#[derive(Deserialize)]
+struct DcrRequest {
+    #[serde(default)]
+    client_name: Option<String>,
+    #[serde(default)]
+    redirect_uris: Vec<String>,
+    #[serde(default)]
+    token_endpoint_auth_method: Option<String>,
+}
+
+/// RFC 7591 Dynamic Client Registration
+async fn dynamic_client_register(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<DcrRequest>,
+) -> impl IntoResponse {
+    let client_id = generate_secret("mcp_cid_", 12);
+    let auth_method = req
+        .token_endpoint_auth_method
+        .unwrap_or_else(|| "client_secret_post".to_string());
+    let is_public = auth_method == "none";
+    let plain_secret = if is_public {
+        None
+    } else {
+        Some(generate_secret("mcp_sec_", 20))
+    };
+
+    let entry = OAuthClientConfig {
+        client_id: client_id.clone(),
+        name: req
+            .client_name
+            .unwrap_or_else(|| "dynamic-mcp-client".to_string()),
+        client_secret_hash: plain_secret.as_deref().map(sha256_hex),
+        client_secret_prefix: plain_secret
+            .as_deref()
+            .map(|s| s.chars().take(12).collect()),
+        client_secret: plain_secret.clone(),
+        default_policy_id: "low".to_string(),
+        allowed_workspaces: vec![],
+        redirect_uris: req.redirect_uris.clone(),
+        created_at: Utc::now(),
+    };
+
+    {
+        let mut cfg = state.config.write().await;
+        cfg.oauth_clients.push(entry);
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "server_error", "error_description": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    let mut resp = json!({
+        "client_id": client_id,
+        "client_id_issued_at": Utc::now().timestamp(),
+        "redirect_uris": req.redirect_uris,
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": auth_method,
+    });
+    if let Some(sec) = plain_secret {
+        resp["client_secret"] = json!(sec);
+        resp["client_secret_expires_at"] = json!(0);
+    }
+    (StatusCode::CREATED, Json(resp)).into_response()
+}
+
+#[derive(Deserialize)]
+struct AuthorizeQuery {
+    client_id: String,
+    redirect_uri: String,
+    #[serde(default)]
+    response_type: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    code_challenge: String,
+    #[serde(default)]
+    code_challenge_method: String,
+    #[serde(default)]
+    scope: String,
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn redirect_uri_allowed(client: &OAuthClientConfig, uri: &str) -> bool {
+    if !client.redirect_uris.is_empty() {
+        return client.redirect_uris.iter().any(|u| u == uri);
+    }
+    // If no explicit redirect_uris configured, permit HTTPS or localhost callbacks
+    uri.starts_with("https://")
+        || uri.starts_with("http://127.0.0.1")
+        || uri.starts_with("http://localhost")
+}
+
+async fn authorize_get(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AuthorizeQuery>,
+) -> Response {
+    if !q.response_type.is_empty() && q.response_type != "code" {
+        return (StatusCode::BAD_REQUEST, "unsupported response_type (expected 'code')").into_response();
+    }
+
+    let (client_opt, policies) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.oauth_clients
+                .iter()
+                .find(|c| c.client_id == q.client_id)
+                .cloned(),
+            cfg.policies.clone(),
+        )
+    };
+
+    let Some(client) = client_opt else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(format!(
+                "<h3>未知 OAuth Client ID</h3><p>请先在 mcp-server-box 管理后台「凭证与接入」中创建 OAuth 客户端，当前收到：<code>{}</code></p>",
+                html_escape(&q.client_id)
+            )),
+        )
+            .into_response();
+    };
+
+    if !redirect_uri_allowed(&client, &q.redirect_uri) {
+        return (StatusCode::BAD_REQUEST, "invalid redirect_uri").into_response();
+    }
+
+    let options_html: String = policies
+        .iter()
+        .map(|p| {
+            let selected = if p.id == client.default_policy_id {
+                "selected"
+            } else {
+                ""
+            };
+            format!(
+                r#"<option value="{}" {}>{} — {}</option>"#,
+                html_escape(&p.id),
+                selected,
+                html_escape(&p.name),
+                html_escape(&p.description)
+            )
+        })
+        .collect();
+
+    let page = format!(
+        r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>mcp-server-box OAuth 授权确认</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#f5f7fa; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }}
+  .card {{ background:#fff; border-radius:12px; box-shadow:0 6px 24px rgba(0,0,0,.08); padding:28px; width:440px; max-width:92vw; }}
+  h2 {{ margin:0 0 8px; font-size:20px; }}
+  .meta {{ background:#f6f8fa; border-radius:8px; padding:12px; font-size:13px; color:#333; margin:14px 0; word-break:break-all; }}
+  label {{ display:block; font-size:13px; font-weight:600; margin:14px 0 6px; }}
+  input, select {{ width:100%; box-sizing:border-box; padding:10px 12px; border:1px solid #d9d9d9; border-radius:8px; font-size:14px; }}
+  .btns {{ display:flex; gap:10px; margin-top:20px; }}
+  button {{ flex:1; padding:11px; border:none; border-radius:8px; font-size:15px; font-weight:600; cursor:pointer; }}
+  .allow {{ background:#1677ff; color:#fff; }}
+  .deny {{ background:#f0f0f0; color:#333; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h2>授权远程 AI 访问 mcp-server-box</h2>
+    <div class="meta">
+      <div><strong>客户端名称：</strong>{client_name}</div>
+      <div><strong>Client ID：</strong><code>{client_id}</code></div>
+      <div><strong>回调地址：</strong><code>{redirect_uri}</code></div>
+    </div>
+    <form method="POST" action="/oauth/authorize">
+      <input type="hidden" name="client_id" value="{client_id}" />
+      <input type="hidden" name="redirect_uri" value="{redirect_uri}" />
+      <input type="hidden" name="state" value="{state}" />
+      <input type="hidden" name="code_challenge" value="{code_challenge}" />
+      <input type="hidden" name="code_challenge_method" value="{code_challenge_method}" />
+      <input type="hidden" name="scope" value="{scope}" />
+
+      <label>本次授权绑定的安全策略档位</label>
+      <select name="policy_id">{options_html}</select>
+
+      <label>管理员密码（验证你是服务器所有者）</label>
+      <input type="password" name="password" required autofocus placeholder="输入 init 时生成的管理员密码" />
+
+      <div class="btns">
+        <button type="submit" name="decision" value="deny" class="deny" formnovalidate>拒绝</button>
+        <button type="submit" name="decision" value="allow" class="allow">确认授权</button>
+      </div>
+    </form>
+  </div>
+</body>
+</html>"#,
+        client_name = html_escape(&client.name),
+        client_id = html_escape(&client.client_id),
+        redirect_uri = html_escape(&q.redirect_uri),
+        state = html_escape(&q.state),
+        code_challenge = html_escape(&q.code_challenge),
+        code_challenge_method = html_escape(&q.code_challenge_method),
+        scope = html_escape(&q.scope),
+        options_html = options_html,
+    );
+
+    Html(page).into_response()
+}
+
+fn parse_form_urlencoded(body: &[u8]) -> HashMap<String, String> {
+    url::form_urlencoded::parse(body)
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+fn append_query_params(base: &str, params: &[(&str, &str)]) -> String {
+    if let Ok(mut parsed) = reqwest::Url::parse(base) {
+        {
+            let mut pairs = parsed.query_pairs_mut();
+            for (k, v) in params {
+                if !v.is_empty() {
+                    pairs.append_pair(k, v);
+                }
+            }
+        }
+        parsed.to_string()
+    } else {
+        base.to_string()
+    }
+}
+
+async fn authorize_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let form = parse_form_urlencoded(&body);
+    let client_id = form.get("client_id").cloned().unwrap_or_default();
+    let redirect_uri = form.get("redirect_uri").cloned().unwrap_or_default();
+    let oauth_state = form.get("state").cloned().unwrap_or_default();
+    let code_challenge = form.get("code_challenge").cloned().filter(|s| !s.is_empty());
+    let code_challenge_method = form
+        .get("code_challenge_method")
+        .cloned()
+        .filter(|s| !s.is_empty());
+    let decision = form.get("decision").cloned().unwrap_or_default();
+    let password = form.get("password").cloned().unwrap_or_default();
+    let requested_policy = form.get("policy_id").cloned().unwrap_or_else(|| "low".to_string());
+
+    let (bind, expected_pw_hash, client_opt, policy_exists) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.server.bind.clone(),
+            cfg.admin.password_hash.clone(),
+            cfg.oauth_clients
+                .iter()
+                .find(|c| c.client_id == client_id)
+                .cloned(),
+            cfg.get_policy(&requested_policy).is_some(),
+        )
+    };
+
+    let Some(client) = client_opt else {
+        return (StatusCode::BAD_REQUEST, "unknown client_id").into_response();
+    };
+    if !redirect_uri_allowed(&client, &redirect_uri) {
+        return (StatusCode::BAD_REQUEST, "invalid redirect_uri").into_response();
+    }
+
+    let issuer = infer_origin(&headers, &bind);
+
+    if decision != "allow" {
+        let loc = append_query_params(
+            &redirect_uri,
+            &[
+                ("error", "access_denied"),
+                ("state", &oauth_state),
+                ("iss", &issuer),
+            ],
+        );
+        return Redirect::to(&loc).into_response();
+    }
+
+    if sha256_hex(&password) != expected_pw_hash {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Html("<h3>管理员密码错误</h3><p>请返回上一页重新输入正确的管理员密码。</p>"),
+        )
+            .into_response();
+    }
+
+    let policy_id = if policy_exists {
+        requested_policy
+    } else {
+        client.default_policy_id.clone()
+    };
+
+    let code = generate_secret("mcp_code_", 24);
+    state.oauth_codes.write().await.insert(
+        code.clone(),
+        OAuthAuthCode {
+            client_id: client.client_id.clone(),
+            redirect_uri: redirect_uri.clone(),
+            code_challenge,
+            code_challenge_method,
+            policy_id,
+            allowed_workspaces: client.allowed_workspaces.clone(),
+            expires_at: Utc::now() + Duration::minutes(5),
+        },
+    );
+
+    let loc = append_query_params(
+        &redirect_uri,
+        &[("code", &code), ("state", &oauth_state), ("iss", &issuer)],
+    );
+    Redirect::to(&loc).into_response()
+}
+
+fn extract_basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
+    let raw = headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic ").or_else(|| v.strip_prefix("basic ")))?;
+    let decoded = STANDARD.decode(raw.trim()).ok()?;
+    let text = String::from_utf8(decoded).ok()?;
+    let (id, secret) = text.split_once(':')?;
+    Some((id.to_string(), secret.to_string()))
+}
+
+fn verify_pkce(verifier: &str, challenge: &str, method: Option<&str>) -> bool {
+    match method.unwrap_or("S256") {
+        "S256" => {
+            let mut hasher = Sha256::new();
+            hasher.update(verifier.as_bytes());
+            let computed = URL_SAFE_NO_PAD.encode(hasher.finalize());
+            computed == challenge
+        }
+        "plain" => verifier == challenge,
+        _ => false,
+    }
+}
+
+async fn token_endpoint(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let params: HashMap<String, String> = if headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.contains("application/json"))
+        .unwrap_or(false)
+    {
+        serde_json::from_slice::<HashMap<String, serde_json::Value>>(&body)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+            .collect()
+    } else {
+        parse_form_urlencoded(&body)
+    };
+
+    let basic = extract_basic_auth(&headers);
+    let client_id = params
+        .get("client_id")
+        .cloned()
+        .or_else(|| basic.as_ref().map(|(id, _)| id.clone()))
+        .unwrap_or_default();
+    let client_secret = params
+        .get("client_secret")
+        .cloned()
+        .or_else(|| basic.as_ref().map(|(_, sec)| sec.clone()));
+
+    let client_opt = {
+        let cfg = state.config.read().await;
+        cfg.oauth_clients
+            .iter()
+            .find(|c| c.client_id == client_id)
+            .cloned()
+    };
+
+    let Some(client) = client_opt else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "invalid_client", "error_description": "unknown client_id" })),
+        )
+            .into_response();
+    };
+
+    // If confidential client (has secret hash), verify client_secret
+    if let Some(expected_hash) = &client.client_secret_hash {
+        let provided_ok = client_secret
+            .as_deref()
+            .map(|s| sha256_hex(s) == *expected_hash)
+            .unwrap_or(false);
+        if !provided_ok {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "invalid_client", "error_description": "invalid client_secret" })),
+            )
+                .into_response();
+        }
+    }
+
+    let grant_type = params.get("grant_type").map(String::as_str).unwrap_or("");
+    let (policy_id, allowed_workspaces) = match grant_type {
+        "authorization_code" => {
+            let code = params.get("code").cloned().unwrap_or_default();
+            let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
+            let code_verifier = params.get("code_verifier").cloned().unwrap_or_default();
+
+            let auth_code = state.oauth_codes.write().await.remove(&code);
+            let Some(record) = auth_code else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant", "error_description": "invalid or already used authorization code" })),
+                )
+                    .into_response();
+            };
+
+            if record.expires_at < Utc::now() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant", "error_description": "authorization code expired" })),
+                )
+                    .into_response();
+            }
+            if record.client_id != client.client_id {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant", "error_description": "client_id mismatch" })),
+                )
+                    .into_response();
+            }
+            if !redirect_uri.is_empty() && record.redirect_uri != redirect_uri {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant", "error_description": "redirect_uri mismatch" })),
+                )
+                    .into_response();
+            }
+            if let Some(challenge) = &record.code_challenge {
+                if !verify_pkce(&code_verifier, challenge, record.code_challenge_method.as_deref()) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": "invalid_grant", "error_description": "PKCE code_verifier mismatch" })),
+                    )
+                        .into_response();
+                }
+            }
+            (record.policy_id, record.allowed_workspaces)
+        }
+        "refresh_token" => {
+            let rt = params.get("refresh_token").cloned().unwrap_or_default();
+            let rec_opt = state.oauth_refresh_tokens.read().await.get(&rt).cloned();
+            let Some(rec) = rec_opt else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant", "error_description": "invalid refresh_token" })),
+                )
+                    .into_response();
+            };
+            if rec.expires_at < Utc::now() || rec.client_id != client.client_id {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant", "error_description": "refresh_token expired or client mismatch" })),
+                )
+                    .into_response();
+            }
+            (rec.policy_id, rec.allowed_workspaces)
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "unsupported_grant_type" })),
+            )
+                .into_response();
+        }
+    };
+
+    // Issue real MCP Bearer access_token (persisted in config.tokens so it passes all 5 security gates & can be revoked in Web UI)
+    let access_token = generate_secret("mcp_oa_", 24);
+    let refresh_token = generate_secret("mcp_rt_", 24);
+    let now = Utc::now();
+    let expires_in_secs = 24 * 3600;
+    let token_entry = TokenConfig {
+        id: format!("tok_{}", uuid::Uuid::new_v4().simple()),
+        name: format!("oauth:{}", client.name),
+        token_hash: sha256_hex(&access_token),
+        token_prefix: access_token.chars().take(14).collect(),
+        token_value: Some(access_token.clone()),
+        policy_id: policy_id.clone(),
+        allowed_workspaces: allowed_workspaces.clone(),
+        created_at: now,
+        expires_at: Some(now + Duration::seconds(expires_in_secs)),
+        ip_whitelist: vec![],
+        revoked: false,
+    };
+
+    {
+        let mut cfg = state.config.write().await;
+        cfg.tokens.push(token_entry);
+    }
+    let _ = state.persist_config().await;
+
+    state.oauth_refresh_tokens.write().await.insert(
+        refresh_token.clone(),
+        OAuthRefreshRecord {
+            client_id: client.client_id,
+            client_name: client.name,
+            policy_id: policy_id.clone(),
+            allowed_workspaces,
+            expires_at: now + Duration::days(30),
+        },
+    );
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_in": expires_in_secs,
+            "refresh_token": refresh_token,
+            "scope": format!("mcp:{}", policy_id)
+        })),
+    )
+        .into_response()
+}
+
+async fn revoke_endpoint(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let params = parse_form_urlencoded(&body);
+    if let Some(tok) = params.get("token") {
+        let digest = sha256_hex(tok);
+        {
+            let mut cfg = state.config.write().await;
+            for t in &mut cfg.tokens {
+                if t.token_hash == digest {
+                    t.revoked = true;
+                }
+            }
+        }
+        state.oauth_refresh_tokens.write().await.remove(tok);
+        let _ = state.persist_config().await;
+    }
+    StatusCode::OK
+}

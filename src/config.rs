@@ -17,6 +17,8 @@ pub struct AppConfig {
     pub workspaces: Vec<WorkspaceConfig>,
     #[serde(default)]
     pub tokens: Vec<TokenConfig>,
+    #[serde(default)]
+    pub oauth_clients: Vec<OAuthClientConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +90,8 @@ pub struct TokenConfig {
     pub name: String,
     pub token_hash: String,
     pub token_prefix: String,
+    #[serde(default)]
+    pub token_value: Option<String>,
     #[serde(default = "default_policy_id")]
     pub policy_id: String,
     pub created_at: DateTime<Utc>,
@@ -99,6 +103,25 @@ pub struct TokenConfig {
     pub ip_whitelist: Vec<String>,
     #[serde(default)]
     pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthClientConfig {
+    pub client_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub client_secret_hash: Option<String>,
+    #[serde(default)]
+    pub client_secret_prefix: Option<String>,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default = "default_policy_id")]
+    pub default_policy_id: String,
+    #[serde(default)]
+    pub allowed_workspaces: Vec<String>,
+    #[serde(default)]
+    pub redirect_uris: Vec<String>,
+    pub created_at: DateTime<Utc>,
 }
 
 fn default_bind() -> String {
@@ -251,6 +274,7 @@ impl AppConfig {
                 name: "initial-client".to_string(),
                 token_hash: sha256_hex(initial_token_plain),
                 token_prefix,
+                token_value: Some(initial_token_plain.to_string()),
                 policy_id: "low".to_string(),
                 created_at: now,
                 expires_at: None,
@@ -258,6 +282,7 @@ impl AppConfig {
                 ip_whitelist: vec![],
                 revoked: false,
             }],
+            oauth_clients: vec![],
         }
     }
 

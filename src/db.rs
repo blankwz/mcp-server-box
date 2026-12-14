@@ -222,16 +222,35 @@ impl Database {
         Ok(conn.last_insert_rowid())
     }
 
-    pub fn list_snapshots(&self, limit: i64) -> Result<Vec<SnapshotSummary>> {
+    pub fn list_snapshots(
+        &self,
+        workspace: Option<&str>,
+        operation: Option<&str>,
+        keyword: Option<&str>,
+        status: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<SnapshotSummary>> {
         let conn = self.conn.lock().unwrap();
-        let limit = limit.clamp(1, 200);
+        let limit = limit.clamp(1, 500);
+        let ws_pat = workspace.unwrap_or("").trim().to_string();
+        let op_pat = operation.unwrap_or("").trim().to_string();
+        let kw_pat = format!("%{}%", keyword.unwrap_or("").trim());
+        let rb_filter: i64 = match status.unwrap_or("").trim() {
+            "pending" => 0,
+            "rolled_back" => 1,
+            _ => -1,
+        };
         let mut stmt = conn.prepare(
             "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, COALESCE(LENGTH(original_blob), 0), rolled_back
              FROM file_snapshots
+             WHERE (?1 = '' OR workspace = ?1)
+               AND (?2 = '' OR operation = ?2)
+               AND (rel_path LIKE ?3 OR token_name LIKE ?3 OR batch_id LIKE ?3)
+               AND (?4 = -1 OR rolled_back = ?4)
              ORDER BY id DESC
-             LIMIT ?1",
+             LIMIT ?5",
         )?;
-        let rows = stmt.query_map(params![limit], |row| {
+        let rows = stmt.query_map(params![ws_pat, op_pat, kw_pat, rb_filter, limit], |row| {
             Ok(SnapshotSummary {
                 id: row.get(0)?,
                 batch_id: row.get(1)?,
@@ -246,6 +265,19 @@ impl Database {
                 rolled_back: row.get::<_, i64>(10)? != 0,
             })
         })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_snapshot_ids_by_batch(&self, batch_id: &str) -> Result<Vec<i64>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM file_snapshots WHERE batch_id = ?1 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![batch_id], |row| row.get::<_, i64>(0))?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
