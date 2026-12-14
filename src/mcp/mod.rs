@@ -186,7 +186,11 @@ pub fn build_mcp_service(
     state: Arc<AppState>,
 ) -> StreamableHttpService<McpBoxHandler, LocalSessionManager> {
     let mut http_cfg = StreamableHttpServerConfig::default();
-    http_cfg.stateful_mode = true;
+    // Use stateless JSON-direct responses (allowed by MCP Streamable HTTP spec) to avoid
+    // SSE priming-event / chunked-stream incompatibilities with Gemini Web & reverse proxies.
+    http_cfg.stateful_mode = false;
+    http_cfg.json_response = true;
+    http_cfg.sse_retry = None;
     // `/mcp` already enforces Bearer / OAuth 2.1 authentication, so allow reverse-proxied public Host headers
     // (e.g. Cloudflare Tunnel / Tailscale Serve / Nginx forwarding to 127.0.0.1:8787).
     http_cfg.allowed_hosts.clear();
@@ -221,8 +225,32 @@ pub async fn mcp_auth_middleware(
 
     match auth_res {
         Ok(client) => {
+            let method = req.method().clone();
+            let path = req.uri().path().to_string();
+            let proto_ver = req
+                .headers()
+                .get("mcp-protocol-version")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("-")
+                .to_string();
+            let token_name = client.token_name.clone();
             req.extensions_mut().insert(client);
-            next.run(req).await
+            let resp = next.run(req).await;
+            let ct = resp
+                .headers()
+                .get(http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("-");
+            tracing::info!(
+                method = %method,
+                path = %path,
+                status = %resp.status().as_u16(),
+                content_type = %ct,
+                mcp_protocol_version = %proto_ver,
+                token = %token_name,
+                "MCP HTTP request"
+            );
+            resp
         }
         Err(err) => {
             let msg = err.to_string();
