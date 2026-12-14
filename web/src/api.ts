@@ -59,6 +59,8 @@ export interface WorkspaceItem {
   name: string;
   path: string;
   permission: 'RO' | 'RW';
+  description?: string;
+  aliases?: string[];
 }
 
 export interface BrowseFsEntry {

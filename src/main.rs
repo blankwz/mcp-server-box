@@ -323,4 +323,50 @@ mod tests {
         assert!(truncated.len() <= 32 * 1024 + 128);
         assert!(truncated.contains("[truncated:"));
     }
+
+    #[test]
+    fn test_extract_client_ip_and_windows_path_and_workspace_aliases() {
+        use crate::config::{normalize_display_path, WorkspaceConfig, WorkspacePermission};
+        use crate::security::extract_client_ip;
+        use http::{HeaderMap, HeaderValue};
+
+        // 1. Real client IP extraction across Cloudflare / XFF / X-Real-IP / fallback
+        let mut h = HeaderMap::new();
+        h.insert("cf-connecting-ip", HeaderValue::from_static("198.51.100.42"));
+        h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9, 10.0.0.1"));
+        assert_eq!(extract_client_ip(&h, "127.0.0.1"), "198.51.100.42");
+
+        let mut xff = HeaderMap::new();
+        xff.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9, 10.0.0.1"));
+        assert_eq!(extract_client_ip(&xff, "127.0.0.1"), "203.0.113.9");
+
+        let mut xri = HeaderMap::new();
+        xri.insert("x-real-ip", HeaderValue::from_static("::ffff:192.0.2.55"));
+        assert_eq!(extract_client_ip(&xri, "127.0.0.1"), "192.0.2.55");
+
+        assert_eq!(extract_client_ip(&HeaderMap::new(), "127.0.0.1"), "127.0.0.1");
+
+        // 2. Windows extended-length path stripping
+        assert_eq!(
+            normalize_display_path(r"\\?\G:\AICODE\nonexistent_demo_dir"),
+            r"G:\AICODE\nonexistent_demo_dir"
+        );
+        assert_eq!(
+            normalize_display_path(r"\\?\UNC\server\share\repo"),
+            r"\\server\share\repo"
+        );
+
+        // 3. Workspace alias matching
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+        cfg.workspaces.push(WorkspaceConfig {
+            name: "202603_gTool".to_string(),
+            path: dir.path().to_string_lossy().to_string(),
+            permission: WorkspacePermission::Rw,
+            description: "Windows efficiency toolkit".to_string(),
+            aliases: vec!["gTool".to_string(), "工具箱项目".to_string()],
+        });
+        assert_eq!(cfg.find_workspace("gtool").unwrap().name, "202603_gTool");
+        assert_eq!(cfg.find_workspace("工具箱项目").unwrap().name, "202603_gTool");
+    }
 }

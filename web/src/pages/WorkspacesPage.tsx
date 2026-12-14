@@ -19,6 +19,7 @@ import {
   ArrowUpOutlined,
   BranchesOutlined,
   DeleteOutlined,
+  EditOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
   FolderOutlined,
@@ -31,6 +32,7 @@ export const WorkspacesPage: React.FC = () => {
   const [list, setList] = useState<WorkspaceItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [editingWs, setEditingWs] = useState<WorkspaceItem | null>(null);
   const [ignoreModal, setIgnoreModal] = useState<{ name: string; content: string } | null>(null);
   const [form] = Form.useForm();
 
@@ -95,15 +97,59 @@ export const WorkspacesPage: React.FC = () => {
     setBrowseOpen(false);
   };
 
-  const handleAdd = async () => {
+  const openAddModal = () => {
+    setEditingWs(null);
+    form.resetFields();
+    form.setFieldsValue({ permission: 'RO', aliasesText: '', description: '' });
+    setAddOpen(true);
+  };
+
+  const openEditModal = (ws: WorkspaceItem) => {
+    setEditingWs(ws);
+    form.setFieldsValue({
+      name: ws.name,
+      path: ws.path,
+      permission: ws.permission,
+      aliasesText: (ws.aliases || []).join(', '),
+      description: ws.description || '',
+    });
+    setAddOpen(true);
+  };
+
+  const handleSave = async () => {
     const vals = await form.validateFields();
+    const aliases = String(vals.aliasesText || '')
+      .split(/[,，\n]/)
+      .map((s: string) => s.trim())
+      .filter(Boolean);
+    const payload = {
+      name: vals.name,
+      path: vals.path,
+      permission: vals.permission,
+      description: vals.description || '',
+      aliases,
+    };
     try {
-      await apiFetch('/api/admin/workspaces', {
-        method: 'POST',
-        body: JSON.stringify(vals),
-      });
-      message.success('工作空间已添加');
+      if (editingWs) {
+        await apiFetch(`/api/admin/workspaces/${encodeURIComponent(editingWs.name)}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            path: payload.path,
+            permission: payload.permission,
+            description: payload.description,
+            aliases: payload.aliases,
+          }),
+        });
+        message.success('工作空间已更新');
+      } else {
+        await apiFetch('/api/admin/workspaces', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        message.success('工作空间已添加');
+      }
       setAddOpen(false);
+      setEditingWs(null);
       form.resetFields();
       load();
     } catch (e: any) {
@@ -164,7 +210,7 @@ export const WorkspacesPage: React.FC = () => {
     <Card
       title="工作空间白名单管理"
       extra={
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>
+        <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
           新增工作空间
         </Button>
       }
@@ -177,10 +223,38 @@ export const WorkspacesPage: React.FC = () => {
         scroll={{ x: 'max-content' }}
         columns={[
           {
-            title: '名称',
+            title: '标识与 AI 代称',
             dataIndex: 'name',
-            width: 160,
-            render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+            width: 220,
+            render: (v: string, rec: WorkspaceItem) => (
+              <Space direction="vertical" size={2}>
+                <Typography.Text strong copyable>
+                  {v}
+                </Typography.Text>
+                {rec.aliases && rec.aliases.length > 0 && (
+                  <Space size={4} wrap>
+                    {rec.aliases.map((a) => (
+                      <Tag key={a} color="geekblue" style={{ marginInlineEnd: 0 }}>
+                        {a}
+                      </Tag>
+                    ))}
+                  </Space>
+                )}
+              </Space>
+            ),
+          },
+          {
+            title: 'AI 项目说明 / 职责指引',
+            dataIndex: 'description',
+            width: 260,
+            render: (v?: string) =>
+              v ? (
+                <Typography.Text style={{ fontSize: 13 }}>{v}</Typography.Text>
+              ) : (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  未填写（建议补充项目用途，便于 AI 精准识别）
+                </Typography.Text>
+              ),
           },
           {
             title: '服务器目录路径',
@@ -201,10 +275,13 @@ export const WorkspacesPage: React.FC = () => {
           },
           {
             title: '操作',
-            width: 260,
+            width: 310,
             align: 'right',
             render: (_, rec) => (
               <Space>
+                <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(rec)}>
+                  编辑
+                </Button>
                 <Button size="small" onClick={() => handleTogglePerm(rec)}>
                   切换为 {rec.permission === 'RO' ? 'RW' : 'RO'}
                 </Button>
@@ -225,10 +302,13 @@ export const WorkspacesPage: React.FC = () => {
       />
 
       <Modal
-        title="新增工作空间"
+        title={editingWs ? `编辑工作空间：${editingWs.name}` : '新增工作空间'}
         open={addOpen}
-        onOk={handleAdd}
-        onCancel={() => setAddOpen(false)}
+        onOk={handleSave}
+        onCancel={() => {
+          setAddOpen(false);
+          setEditingWs(null);
+        }}
       >
         <Form form={form} layout="vertical" initialValues={{ permission: 'RO' }}>
           <Form.Item
@@ -252,10 +332,27 @@ export const WorkspacesPage: React.FC = () => {
           <Form.Item
             name="name"
             label="工作空间标识"
-            tooltip="选择目录后会自动按文件夹名填充，也可手动修改"
+            tooltip="选择目录后会自动按文件夹名填充，也可手动修改；AI 调用工具时传入此标识"
             rules={[{ required: true, message: '请输入工作空间标识' }]}
           >
-            <Input placeholder="例如 backend-api" />
+            <Input placeholder="例如 gTool" disabled={!!editingWs} />
+          </Form.Item>
+          <Form.Item
+            name="aliasesText"
+            label="AI 代称 / 别名（可选，逗号分隔）"
+            tooltip="你在对话中提到这些别名（如“工具箱项目”“gTool”）时，AI 会自动匹配并路由到此工作空间"
+          >
+            <Input placeholder="例如：工具箱项目, gTool空间, 日常工具" />
+          </Form.Item>
+          <Form.Item
+            name="description"
+            label="项目说明 / AI 职责指引（可选）"
+            tooltip="会注入到 MCP Server Instructions 与 workspace_list 中，让 AI 清楚这个空间是什么项目、应该怎么操作"
+          >
+            <Input.TextArea
+              rows={3}
+              placeholder="例如：Windows 效率工具箱（Rust + React），负责代码排查、构建与日志分析；修改前先运行 cargo test"
+            />
           </Form.Item>
           <Form.Item name="permission" label="读写权限" rules={[{ required: true }]}>
             <Select

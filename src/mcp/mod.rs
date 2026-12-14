@@ -1,8 +1,9 @@
 pub mod tools;
 
-use crate::config::SecurityMode;
+use crate::config::{SecurityMode, WorkspacePermission};
 use crate::security::{
-    check_tool_gate, is_mutating_or_exec_tool, verify_mcp_bearer, AuthenticatedClient,
+    check_tool_gate, extract_client_ip, is_mutating_or_exec_tool, verify_mcp_bearer,
+    AuthenticatedClient,
 };
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, Request, State};
@@ -53,10 +54,37 @@ impl ServerHandler for McpBoxHandler {
         info.protocol_version = ProtocolVersion::V_2025_03_26;
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.server_info = Implementation::new("mcp-server-box", env!("CARGO_PKG_VERSION"));
-        info.instructions = Some(
-            "mcp-server-box remote development & ops MCP server with token-bound security policies."
-                .to_string(),
+        let mut instructions = String::from(
+            "mcp-server-box remote development & ops MCP server with token-bound security policies.\n\
+             When the user mentions a project or workspace name/alias (e.g. 'XXX项目', 'XXX空间'), \
+             call `workspace_list` or match against the configured workspaces below and pass the exact `workspace` name to file/shell tools.",
         );
+        if let Ok(cfg) = self.state.config.try_read() {
+            if !cfg.workspaces.is_empty() {
+                instructions.push_str("\n\nConfigured workspaces:");
+                for ws in &cfg.workspaces {
+                    let perm = match ws.permission {
+                        WorkspacePermission::Ro => "RO",
+                        WorkspacePermission::Rw => "RW",
+                    };
+                    let alias_part = if ws.aliases.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (aliases: {})", ws.aliases.join(", "))
+                    };
+                    let desc_part = if ws.description.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", ws.description.trim())
+                    };
+                    instructions.push_str(&format!(
+                        "\n- `{}` [{}]{}{}",
+                        ws.name, perm, alias_part, desc_part
+                    ));
+                }
+            }
+        }
+        info.instructions = Some(instructions);
         info
     }
 
@@ -71,6 +99,34 @@ impl ServerHandler for McpBoxHandler {
             return Ok(ListToolsResult::with_all_items(vec![]));
         }
         let mode = cfg.security.mode;
+        let visible_ws: Vec<String> = cfg
+            .workspaces
+            .iter()
+            .filter(|ws| {
+                client.allowed_workspaces.is_empty()
+                    || client.allowed_workspaces.iter().any(|w| w == &ws.name)
+            })
+            .map(|ws| {
+                let perm = match ws.permission {
+                    WorkspacePermission::Ro => "RO",
+                    WorkspacePermission::Rw => "RW",
+                };
+                let mut parts = vec![format!("{}[{}]", ws.name, perm)];
+                if !ws.aliases.is_empty() {
+                    parts.push(format!("aliases:{}", ws.aliases.join("/")));
+                }
+                if !ws.description.trim().is_empty() {
+                    parts.push(ws.description.trim().to_string());
+                }
+                parts.join(" - ")
+            })
+            .collect();
+        let ws_summary = if visible_ws.is_empty() {
+            String::new()
+        } else {
+            format!(" Available workspaces: {}", visible_ws.join("; "))
+        };
+
         let filtered = tools::all_tool_definitions()
             .into_iter()
             .filter(|t| {
@@ -82,6 +138,13 @@ impl ServerHandler for McpBoxHandler {
                     return false;
                 }
                 true
+            })
+            .map(|mut t| {
+                if t.name.as_ref() == "workspace_list" && !ws_summary.is_empty() {
+                    let base = t.description.as_deref().unwrap_or("");
+                    t.description = Some(format!("{}{}", base, ws_summary).into());
+                }
+                t
             })
             .collect();
         Ok(ListToolsResult::with_all_items(filtered))
@@ -206,11 +269,12 @@ pub async fn mcp_auth_middleware(
     mut req: Request,
     next: Next,
 ) -> Response {
-    let client_ip = req
+    let peer_ip = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ci| ci.0.ip().to_string())
         .unwrap_or_else(|| "127.0.0.1".to_string());
+    let client_ip = extract_client_ip(req.headers(), &peer_ip);
 
     let bearer = req
         .headers()
@@ -247,6 +311,7 @@ pub async fn mcp_auth_middleware(
                 status = %resp.status().as_u16(),
                 content_type = %ct,
                 mcp_protocol_version = %proto_ver,
+                client_ip = %client_ip,
                 token = %token_name,
                 "MCP HTTP request"
             );

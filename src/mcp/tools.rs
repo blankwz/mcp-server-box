@@ -31,6 +31,15 @@ fn make_tool(name: &str, description: &str, schema: Value) -> Tool {
 
 pub fn all_tool_definitions() -> Vec<Tool> {
     vec![
+        // --- Workspace Discovery (Read-Only) ---
+        make_tool(
+            "workspace_list",
+            "List all workspaces accessible to the current token, including their canonical name, aliases/nicknames, project description (what the workspace is for), permission (RO/RW), and path. Call this when unsure which workspace corresponds to a project name mentioned by the user.",
+            json!({
+                "type": "object",
+                "properties": {}
+            }),
+        ),
         // --- Workspace (Read-Only) ---
         make_tool(
             "fs_tree",
@@ -280,10 +289,18 @@ pub async fn dispatch_tool(
             | "shell_exec"
             | "proc_start"
     ) {
-        check_workspace_access(&client.allowed_workspaces, workspace_arg(args))?;
+        let raw_ws = workspace_arg(args);
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(raw_ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| raw_ws.to_string())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
     }
     let max_bytes = state.config.read().await.security.max_output_bytes;
     let raw = match tool_name {
+        "workspace_list" => tool_workspace_list(state, client).await?,
         "fs_tree" => tool_fs_tree(state, args).await?,
         "fs_read" => tool_fs_read(state, args).await?,
         "fs_search" => tool_fs_search(state, args).await?,
@@ -304,6 +321,35 @@ pub async fn dispatch_tool(
         other => bail!("UNKNOWN_TOOL: '{}'", other),
     };
     Ok(truncate_output(raw, max_bytes))
+}
+
+async fn tool_workspace_list(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+) -> Result<String> {
+    let cfg = state.config.read().await;
+    let items: Vec<Value> = cfg
+        .workspaces
+        .iter()
+        .filter(|ws| {
+            client.allowed_workspaces.is_empty()
+                || client.allowed_workspaces.iter().any(|w| w == &ws.name)
+        })
+        .map(|ws| {
+            json!({
+                "name": ws.name,
+                "aliases": ws.aliases,
+                "description": ws.description,
+                "permission": ws.permission,
+                "path": ws.path,
+            })
+        })
+        .collect();
+    Ok(serde_json::to_string_pretty(&json!({
+        "global_mode": cfg.security.mode,
+        "workspaces": items,
+        "usage_hint": "Pass the workspace `name` (or any of its `aliases`) as the `workspace` parameter in fs_*, sys_log_tail, shell_exec, and proc_start tools."
+    }))?)
 }
 
 async fn tool_fs_tree(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {

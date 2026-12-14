@@ -82,6 +82,34 @@ pub struct WorkspaceConfig {
     pub name: String,
     pub path: String,
     pub permission: WorkspacePermission,
+    /// Human & AI readable description of what this workspace/project is for.
+    #[serde(default)]
+    pub description: String,
+    /// Optional aliases/nicknames (e.g. ["gTool", "工具箱项目"]) that AI/users can use to refer to this workspace.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+/// Normalize a filesystem path for display/storage, stripping Windows extended-length `\\?\` prefixes.
+pub fn normalize_display_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        trimmed.to_string()
+    };
+    let p = PathBuf::from(&stripped);
+    if p.exists() {
+        if let Ok(canon) = dunce::canonicalize(&p) {
+            return canon.to_string_lossy().to_string();
+        }
+    }
+    stripped
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,7 +180,8 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 10] = [
+const READONLY_TOOLS: [&str; 11] = [
+    "workspace_list",
     "fs_tree",
     "fs_read",
     "fs_search",
@@ -266,8 +295,10 @@ impl AppConfig {
             policies: default_policies(),
             workspaces: vec![WorkspaceConfig {
                 name: "default".to_string(),
-                path: workspace_path.to_string_lossy().to_string(),
+                path: normalize_display_path(&workspace_path.to_string_lossy()),
                 permission: WorkspacePermission::Ro,
+                description: String::new(),
+                aliases: vec![],
             }],
             tokens: vec![TokenConfig {
                 id: format!("tok_{}", uuid::Uuid::new_v4().simple()),
@@ -293,8 +324,41 @@ impl AppConfig {
             .with_context(|| format!("failed to parse TOML config {}", path.display()))?;
         if cfg.policies.is_empty() {
             cfg.policies = default_policies();
+        } else {
+            for p in &mut cfg.policies {
+                p.enabled_tools
+                    .entry("workspace_list".to_string())
+                    .or_insert(true);
+            }
+        }
+        for ws in &mut cfg.workspaces {
+            ws.path = normalize_display_path(&ws.path);
         }
         Ok(cfg)
+    }
+
+    /// Find a workspace by exact name, case-insensitive name, or any configured alias.
+    pub fn find_workspace(&self, query: &str) -> Option<&WorkspaceConfig> {
+        let q = query.trim();
+        if q.is_empty() {
+            return None;
+        }
+        if let Some(ws) = self.workspaces.iter().find(|w| w.name == q) {
+            return Some(ws);
+        }
+        let q_lower = q.to_lowercase();
+        if let Some(ws) = self
+            .workspaces
+            .iter()
+            .find(|w| w.name.to_lowercase() == q_lower)
+        {
+            return Some(ws);
+        }
+        self.workspaces.iter().find(|w| {
+            w.aliases
+                .iter()
+                .any(|a| a.trim().eq_ignore_ascii_case(q) || a.trim().to_lowercase() == q_lower)
+        })
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {

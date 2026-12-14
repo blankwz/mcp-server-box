@@ -1,6 +1,6 @@
 use crate::config::{
-    generate_secret, sha256_hex, OAuthClientConfig, PolicyProfile, SecurityMode, TokenConfig,
-    WorkspaceConfig, WorkspacePermission,
+    generate_secret, normalize_display_path, sha256_hex, OAuthClientConfig, PolicyProfile,
+    SecurityMode, TokenConfig, WorkspaceConfig, WorkspacePermission,
 };
 use crate::state::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -260,9 +260,18 @@ async fn list_workspaces(State(state): State<Arc<AppState>>) -> impl IntoRespons
 
 async fn add_workspace(
     State(state): State<Arc<AppState>>,
-    Json(ws): Json<WorkspaceConfig>,
+    Json(mut ws): Json<WorkspaceConfig>,
 ) -> impl IntoResponse {
-    if ws.name.trim().is_empty() || ws.path.trim().is_empty() {
+    ws.name = ws.name.trim().to_string();
+    ws.path = normalize_display_path(&ws.path);
+    ws.description = ws.description.trim().to_string();
+    ws.aliases = ws
+        .aliases
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ws.name.is_empty() || ws.path.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "name and path are required" })),
@@ -290,6 +299,8 @@ async fn add_workspace(
 struct UpdateWorkspaceReq {
     path: Option<String>,
     permission: Option<WorkspacePermission>,
+    description: Option<String>,
+    aliases: Option<Vec<String>>,
 }
 
 async fn update_workspace(
@@ -303,10 +314,20 @@ async fn update_workspace(
             return (StatusCode::NOT_FOUND, Json(json!({ "error": "workspace not found" }))).into_response();
         };
         if let Some(p) = req.path {
-            ws.path = p;
+            ws.path = normalize_display_path(&p);
         }
         if let Some(perm) = req.permission {
             ws.permission = perm;
+        }
+        if let Some(desc) = req.description {
+            ws.description = desc.trim().to_string();
+        }
+        if let Some(aliases) = req.aliases {
+            ws.aliases = aliases
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
         }
         ws.clone()
     };
@@ -707,7 +728,8 @@ async fn browse_fs(Query(q): Query<BrowseFsQuery>) -> impl IntoResponse {
         std::path::PathBuf::from(&raw)
     };
 
-    let canonical = std::fs::canonicalize(&target).unwrap_or(target.clone());
+    let canonical = dunce::canonicalize(&target)
+        .unwrap_or_else(|_| std::path::PathBuf::from(normalize_display_path(&target.to_string_lossy())));
     if !canonical.exists() || !canonical.is_dir() {
         return (
             StatusCode::BAD_REQUEST,
@@ -726,7 +748,7 @@ async fn browse_fs(Query(q): Query<BrowseFsQuery>) -> impl IntoResponse {
                     let has_git = path.join(".git").exists();
                     entries.push(BrowseFsEntry {
                         name,
-                        path: path.to_string_lossy().to_string(),
+                        path: normalize_display_path(&path.to_string_lossy()),
                         has_git,
                     });
                 }
@@ -742,12 +764,14 @@ async fn browse_fs(Query(q): Query<BrowseFsQuery>) -> impl IntoResponse {
     }
 
     entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    let parent_path = canonical.parent().map(|p| p.to_string_lossy().to_string());
+    let parent_path = canonical
+        .parent()
+        .map(|p| normalize_display_path(&p.to_string_lossy()));
     #[cfg(windows)]
     let parent_path = parent_path.or_else(|| Some("__drives__".to_string()));
 
     Json(json!({
-        "current_path": canonical.to_string_lossy().to_string(),
+        "current_path": normalize_display_path(&canonical.to_string_lossy()),
         "parent_path": parent_path,
         "entries": entries,
     }))

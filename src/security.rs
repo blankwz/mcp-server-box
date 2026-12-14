@@ -28,6 +28,35 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
     )
 }
 
+/// Extract the real client IP, honoring reverse-proxy forwarding headers
+/// (`CF-Connecting-IP`, `True-Client-IP`, `X-Forwarded-For`, `X-Real-IP`) before falling back to peer IP.
+pub fn extract_client_ip(headers: &http::HeaderMap, peer_ip: &str) -> String {
+    let raw = headers
+        .get("cf-connecting-ip")
+        .or_else(|| headers.get("true-client-ip"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get("x-forwarded-for")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split(',').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(peer_ip);
+
+    raw.strip_prefix("::ffff:").unwrap_or(raw).to_string()
+}
+
 /// Gate 1: Global Kill Switch
 pub fn check_kill_switch(cfg: &AppConfig) -> Result<()> {
     if cfg.security.kill_switch {
@@ -149,9 +178,7 @@ pub fn resolve_workspace_path(
     require_write: bool,
 ) -> Result<ResolvedPath> {
     let ws = cfg
-        .workspaces
-        .iter()
-        .find(|w| w.name == workspace_name)
+        .find_workspace(workspace_name)
         .ok_or_else(|| anyhow!("WORKSPACE_NOT_FOUND: workspace '{}' not configured", workspace_name))?;
 
     if require_write && ws.permission != WorkspacePermission::Rw {
