@@ -1,10 +1,9 @@
 use crate::config::SecurityMode;
 use crate::desktop;
-use crate::proc_pool::{build_shell_command, kill_process_tree};
 use crate::security::{
-    check_dangerous_command, check_workspace_access, is_mcpignored, mask_env_value,
-    resolve_workspace_path, truncate_output, validate_command_with_denylist,
-    validate_local_probe_url, AuthenticatedClient,
+    check_dangerous_command, check_workspace_access, format_bounded_output, is_mcpignored,
+    mask_env_value, resolve_workspace_path, strip_ansi_codes, truncate_output,
+    validate_command_with_denylist, validate_local_probe_url, AuthenticatedClient,
 };
 use crate::state::AppState;
 use crate::term_pool::is_term_builtin_command;
@@ -58,6 +57,65 @@ fn make_tool(name: &str, description: &str, schema: Value, annotations: ToolAnno
         Arc::new(input_schema),
     )
     .with_annotations(annotations)
+}
+
+/// Recursively sanitize a JSON Schema `Value` for strict Gemini Web Custom Connector compatibility:
+/// - Strips `$schema`, `additionalProperties`, `$defs`, `const`
+/// - Clamps `minimum`/`maximum` into signed 32-bit integer range `[i32::MIN, i32::MAX]`
+/// - Flattens `anyOf`/`oneOf` and fills empty `{}` property schemas with `{"type": "string"}`
+pub fn sanitize_schema_for_gemini(val: &mut Value) {
+    let Some(obj) = val.as_object_mut() else {
+        return;
+    };
+    for key in ["$schema", "additionalProperties", "$defs", "const"] {
+        obj.remove(key);
+    }
+    for bound_key in ["minimum", "maximum"] {
+        if let Some(n) = obj.get(bound_key).and_then(|v| v.as_i64()) {
+            let clamped = n.clamp(i32::MIN as i64, i32::MAX as i64);
+            obj.insert(bound_key.to_string(), json!(clamped));
+        }
+    }
+    for union_key in ["anyOf", "oneOf"] {
+        if let Some(arr) = obj.remove(union_key).and_then(|v| v.as_array().cloned()) {
+            let picked = arr
+                .into_iter()
+                .find(|item| item.get("type").and_then(|t| t.as_str()) != Some("null"));
+            if let Some(Value::Object(map)) = picked {
+                for (k, v) in map {
+                    obj.entry(k).or_insert(v);
+                }
+            } else {
+                obj.entry("type".to_string()).or_insert(json!("string"));
+            }
+        }
+    }
+    if let Some(Value::Object(props)) = obj.get_mut("properties") {
+        for (_k, prop_val) in props.iter_mut() {
+            if let Some(po) = prop_val.as_object_mut() {
+                if po.is_empty() {
+                    po.insert("type".to_string(), json!("string"));
+                }
+            }
+            sanitize_schema_for_gemini(prop_val);
+        }
+    }
+    if let Some(items) = obj.get_mut("items") {
+        if let Some(io) = items.as_object_mut() {
+            if io.is_empty() {
+                io.insert("type".to_string(), json!("string"));
+            }
+        }
+        sanitize_schema_for_gemini(items);
+    }
+}
+
+pub fn sanitize_tool_schema_for_gemini(tool: &mut Tool) {
+    let mut val = Value::Object(tool.input_schema.as_ref().clone());
+    sanitize_schema_for_gemini(&mut val);
+    if let Value::Object(map) = val {
+        tool.input_schema = Arc::new(map);
+    }
 }
 
 /// Strictly validate that a tool's input_schema conforms to Gemini-compatible flat JSON Schema:
@@ -202,6 +260,48 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_readonly(false),
         ),
+        make_tool(
+            "fs_batch_search",
+            "Run up to 20 literal/regex/glob queries concurrently in a single call to minimize remote round-trips (auto-spools outputs > 10 KiB to log file).",
+            json!({
+                "type": "object",
+                "required": ["queries"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "queries": {
+                        "type": "array",
+                        "description": "Up to 20 search queries",
+                        "items": {
+                            "type": "object",
+                            "required": ["kind", "pattern"],
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["literal", "regex", "glob"], "description": "Query type: literal, regex, or glob" },
+                                "pattern": { "type": "string", "description": "Search pattern or filename glob" },
+                                "path": { "type": "string", "description": "Optional relative subdirectory (default: '.')" }
+                            }
+                        }
+                    }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "fs_quick_outline",
+            "Extract symbol outlines (functions, structs, classes, interfaces, Markdown headings) with exact 1-based line numbers for up to 40 files in one call.",
+            json!({
+                "type": "object",
+                "required": ["paths"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "List of relative file paths (max 40)"
+                    }
+                }
+            }),
+            ann_readonly(false),
+        ),
         // --- Workspace (Write, auto-snapshot to SQLite) ---
         make_tool(
             "fs_patch",
@@ -259,6 +359,34 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "from": { "type": "string", "description": "Source relative path" },
                     "to": { "type": "string", "description": "Destination relative path" },
                     "overwrite": { "type": "boolean", "description": "Allow overwriting an existing destination file (default: false)" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "fs_apply_edits",
+            "Atomically apply multiple EOL-normalized patch edits across files under per-file write locks sharing one rollback batch_id, with optional dry_run and verify_command.",
+            json!({
+                "type": "object",
+                "required": ["edits"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "dry_run": { "type": "boolean", "description": "Preview diff without writing to disk (default: false)" },
+                    "verify_command": { "type": "string", "description": "Optional whitelisted verification command executed after commit (up to 45s)" },
+                    "edits": {
+                        "type": "array",
+                        "description": "Ordered list of patch hunks to apply",
+                        "items": {
+                            "type": "object",
+                            "required": ["path", "old_str", "new_str"],
+                            "properties": {
+                                "path": { "type": "string", "description": "Relative file path" },
+                                "old_str": { "type": "string", "description": "Exact existing text to replace (EOL normalized)" },
+                                "new_str": { "type": "string", "description": "Replacement text" },
+                                "expected_replacements": { "type": "integer", "description": "Expected match count (default: 1)" }
+                            }
+                        }
+                    }
                 }
             }),
             ann_write(false),
@@ -379,13 +507,14 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "proc_logs",
-            "Read recent stdout/stderr logs and status of a managed background process.",
+            "Read recent stdout/stderr logs and status of a managed background process, with optional server-side long-poll wait_secs (0-45).",
             json!({
                 "type": "object",
                 "required": ["proc_id"],
                 "properties": {
-                    "proc_id": { "type": "string", "description": "Process ID returned by proc_start" },
-                    "tail": { "type": "integer", "description": "Tail line count (default: 100)" }
+                    "proc_id": { "type": "string", "description": "Process ID returned by proc_start or shell_exec Smart Hold" },
+                    "tail": { "type": "integer", "description": "Tail line count (default: 100)" },
+                    "wait_secs": { "type": "integer", "description": "Optional server-side long-poll wait seconds (0-45, default: 0)" }
                 }
             }),
             ann_readonly(false),
@@ -523,10 +652,13 @@ pub async fn dispatch_tool(
             | "fs_read_batch"
             | "fs_read_image"
             | "fs_search"
+            | "fs_batch_search"
+            | "fs_quick_outline"
             | "fs_patch"
             | "fs_write"
             | "fs_delete"
             | "fs_move"
+            | "fs_apply_edits"
             | "sys_log_tail"
             | "shell_exec"
             | "proc_start"
@@ -542,7 +674,10 @@ pub async fn dispatch_tool(
         check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
     }
 
-    // Multimodal image tools return Vec<Content> directly
+    // Multimodal tools return Vec<Content> directly
+    if tool_name == "fs_read" {
+        return tool_fs_read(state, &client.token_name, args).await;
+    }
     if tool_name == "fs_read_image" {
         return tool_fs_read_image(state, args).await;
     }
@@ -554,13 +689,17 @@ pub async fn dispatch_tool(
     let raw = match tool_name {
         "workspace_list" => tool_workspace_list(state, client).await?,
         "fs_tree" => tool_fs_tree(state, args).await?,
-        "fs_read" => tool_fs_read(state, &client.token_name, args).await?,
         "fs_read_batch" => tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
         "fs_search" => tool_fs_search(state, args).await?,
+        "fs_batch_search" => tool_fs_batch_search(state, args).await?,
+        "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
         "fs_write" => tool_fs_write(state, &client.token_name, args).await?,
         "fs_delete" => tool_fs_delete(state, &client.token_name, args).await?,
         "fs_move" => tool_fs_move(state, &client.token_name, args).await?,
+        "fs_apply_edits" => {
+            tool_fs_apply_edits(state, &client.token_name, &client.policy_id, args).await?
+        }
         "env_runtime" => tool_env_runtime().await?,
         "env_vars" => tool_env_vars(args)?,
         "env_ports" => tool_env_ports().await?,
@@ -670,7 +809,8 @@ async fn tool_fs_read(
     state: &Arc<AppState>,
     token_name: &str,
     args: &JsonObject,
-) -> Result<String> {
+) -> Result<Vec<Content>> {
+    const MAX_INLINE_IMAGE_BYTES: usize = 5 * 1024 * 1024;
     let ws = workspace_arg(args);
     let rel = arg_str(args, "path").ok_or_else(|| anyhow!("missing required parameter 'path'"))?;
     let tail_lines = arg_u64(args, "tail_lines").map(|v| v.clamp(1, 2000) as usize);
@@ -679,9 +819,69 @@ async fn tool_fs_read(
         let cfg = state.config.read().await;
         resolve_workspace_path(&cfg, ws, rel, false)?
     };
-    let content = tokio::fs::read_to_string(&resolved.abs_path).await?;
+    let bytes = tokio::fs::read(&resolved.abs_path).await?;
     state.mark_file_read(token_name, &resolved.abs_path).await;
 
+    // 1. Magic-byte multimodal image detection (PNG / JPEG / GIF / WebP)
+    if let Some(mime) = detect_image_mime_strict(&bytes) {
+        if bytes.len() <= MAX_INLINE_IMAGE_BYTES {
+            let b64 = STANDARD.encode(&bytes);
+            return Ok(vec![
+                Content::image(b64, mime),
+                Content::text(format!(
+                    "Image '{}' ({}, {} bytes; auto-detected by magic bytes)",
+                    resolved.rel_path,
+                    mime,
+                    bytes.len()
+                )),
+            ]);
+        } else {
+            return Ok(vec![Content::text(format!(
+                "Binary image '{}' ({}, {} bytes) exceeds 5MB inline limit.",
+                resolved.rel_path,
+                mime,
+                bytes.len()
+            ))]);
+        }
+    }
+
+    // 2. Non-UTF8 or NUL-containing binary file guard (avoid dumping garbage to Gemini)
+    let sample_len = bytes.len().min(8192);
+    let has_nul = bytes[..sample_len].contains(&0);
+    let content = match String::from_utf8(bytes) {
+        Ok(text) if !has_nul => text,
+        Ok(text) => {
+            let size = text.len();
+            let mime = mime_guess::from_path(&resolved.abs_path)
+                .first_or_octet_stream()
+                .to_string();
+            return Ok(vec![Content::text(format!(
+                "Binary file '{}' ({}, {} bytes) is not readable as UTF-8 text.",
+                resolved.rel_path, mime, size
+            ))]);
+        }
+        Err(e) => {
+            let raw = e.into_bytes();
+            let mime = mime_guess::from_path(&resolved.abs_path)
+                .first_or_octet_stream()
+                .to_string();
+            let magic_hex: String = raw
+                .iter()
+                .take(12)
+                .map(|b| format!("{:02x}", b))
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Ok(vec![Content::text(format!(
+                "Binary file '{}' ({}, {} bytes, magic=[{}]) is not readable as UTF-8 text.",
+                resolved.rel_path,
+                mime,
+                raw.len(),
+                magic_hex
+            ))]);
+        }
+    };
+
+    let max_bytes = state.config.read().await.security.max_output_bytes;
     let all_lines: Vec<&str> = content.lines().collect();
     let total = all_lines.len();
     let (start_idx, end_idx) = if let Some(tail) = tail_lines {
@@ -704,7 +904,7 @@ async fn tool_fs_read(
     for (i, line) in all_lines[start_idx..end_idx].iter().enumerate() {
         out.push_str(&format!("{:>5} | {}\n", start_idx + i + 1, line));
     }
-    Ok(out)
+    Ok(vec![Content::text(truncate_output(out, max_bytes))])
 }
 
 async fn tool_fs_read_batch(
@@ -803,15 +1003,25 @@ async fn tool_fs_read_image(state: &Arc<AppState>, args: &JsonObject) -> Result<
     ])
 }
 
-fn detect_image_mime(path: &Path, bytes: &[u8]) -> Option<&'static str> {
+fn detect_image_mime_strict(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
         return Some("image/png");
     }
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Some("image/jpeg");
     }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some("image/webp");
+    }
+    None
+}
+
+fn detect_image_mime(path: &Path, bytes: &[u8]) -> Option<&'static str> {
+    if let Some(m) = detect_image_mime_strict(bytes) {
+        return Some(m);
     }
     match path
         .extension()
@@ -821,9 +1031,91 @@ fn detect_image_mime(path: &Path, bytes: &[u8]) -> Option<&'static str> {
     {
         Some("png") => Some("image/png"),
         Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
         Some("webp") => Some("image/webp"),
         _ => None,
     }
+}
+
+/// Detect dominant line ending style in a text file (`"\r\n"` vs `"\n"`).
+pub fn detect_eol(text: &str) -> &'static str {
+    let crlf = text.matches("\r\n").count();
+    let lf_total = text.matches('\n').count();
+    if crlf > 0 && crlf * 2 >= lf_total {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+pub fn normalize_lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+pub fn restore_eol(text_lf: &str, eol: &str) -> String {
+    if eol == "\r\n" {
+        text_lf.replace('\n', "\r\n")
+    } else {
+        text_lf.to_string()
+    }
+}
+
+/// Apply one EOL-normalized replacement hunk and return `(updated_with_original_eol, occurrences, diff)`.
+pub fn apply_eol_normalized_patch(
+    original: &str,
+    rel_path: &str,
+    old_str: &str,
+    new_str: &str,
+    replace_all: bool,
+    expected: Option<usize>,
+) -> Result<(String, usize, String)> {
+    let eol = detect_eol(original);
+    let orig_lf = normalize_lf(original);
+    let old_lf = normalize_lf(old_str);
+    let new_lf = normalize_lf(new_str);
+
+    let occurrences = orig_lf.matches(&old_lf).count();
+    if occurrences == 0 {
+        if let Some(hint) = find_closest_context(&orig_lf, &old_lf) {
+            bail!(
+                "PATCH_FAILED: 'old_str' not found in '{}'.\n\n{}",
+                rel_path,
+                hint
+            );
+        }
+        bail!("PATCH_FAILED: 'old_str' not found in '{}'", rel_path);
+    }
+
+    let expected_count = match (expected, replace_all) {
+        (Some(n), _) => Some(n),
+        (None, false) => Some(1),
+        (None, true) => None,
+    };
+    if let Some(exp) = expected_count {
+        if occurrences != exp {
+            bail!(
+                "PATCH_FAILED: expected {} replacement(s) in '{}', but found {} occurrence(s). Narrow 'old_str' with more surrounding context or pass expected_replacements={} / replace_all=true.",
+                exp,
+                rel_path,
+                occurrences,
+                occurrences
+            );
+        }
+    }
+
+    let updated_lf = if replace_all || expected_count.unwrap_or(1) > 1 {
+        orig_lf.replace(&old_lf, &new_lf)
+    } else {
+        orig_lf.replacen(&old_lf, &new_lf, 1)
+    };
+    let updated = restore_eol(&updated_lf, eol);
+
+    let diff = TextDiff::from_lines(&orig_lf, &updated_lf)
+        .unified_diff()
+        .header(&format!("a/{}", rel_path), &format!("b/{}", rel_path))
+        .to_string();
+
+    Ok((updated, occurrences, diff))
 }
 
 async fn tool_fs_search(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
@@ -955,41 +1247,16 @@ async fn tool_fs_patch(
         let cfg = state.config.read().await;
         resolve_workspace_path(&cfg, ws, rel, true)?
     };
+    let _file_guard = state.file_lock(&resolved.abs_path).lock_owned().await;
     let original = tokio::fs::read_to_string(&resolved.abs_path).await?;
-    let occurrences = original.matches(old_str).count();
-    if occurrences == 0 {
-        if let Some(hint) = find_closest_context(&original, old_str) {
-            bail!(
-                "PATCH_FAILED: 'old_str' not found in '{}'.\n\n{}",
-                resolved.rel_path,
-                hint
-            );
-        }
-        bail!("PATCH_FAILED: 'old_str' not found in '{}'", resolved.rel_path);
-    }
-
-    let expected_count = match (expected, replace_all) {
-        (Some(n), _) => Some(n),
-        (None, false) => Some(1),
-        (None, true) => None,
-    };
-    if let Some(exp) = expected_count {
-        if occurrences != exp {
-            bail!(
-                "PATCH_FAILED: expected {} replacement(s) in '{}', but found {} occurrence(s). Narrow 'old_str' with more surrounding context or pass expected_replacements={} / replace_all=true.",
-                exp,
-                resolved.rel_path,
-                occurrences,
-                occurrences
-            );
-        }
-    }
-
-    let updated = if replace_all || expected_count.unwrap_or(1) > 1 {
-        original.replace(old_str, new_str)
-    } else {
-        original.replacen(old_str, new_str, 1)
-    };
+    let (updated, occurrences, diff) = apply_eol_normalized_patch(
+        &original,
+        &resolved.rel_path,
+        old_str,
+        new_str,
+        replace_all,
+        expected,
+    )?;
 
     // Snapshot original before modifying
     let batch_id = uuid::Uuid::new_v4().to_string();
@@ -1006,11 +1273,6 @@ async fn tool_fs_patch(
 
     tokio::fs::write(&resolved.abs_path, &updated).await?;
     state.mark_file_read(token_name, &resolved.abs_path).await;
-
-    let diff = TextDiff::from_lines(&original, &updated)
-        .unified_diff()
-        .header(&format!("a/{}", resolved.rel_path), &format!("b/{}", resolved.rel_path))
-        .to_string();
 
     Ok(format!(
         "Patched '{}' (replacements={}, snapshot_id={})\n\n{}",
@@ -1033,6 +1295,7 @@ async fn tool_fs_write(
         let cfg = state.config.read().await;
         resolve_workspace_path(&cfg, ws, rel, true)?
     };
+    let _file_guard = state.file_lock(&resolved.abs_path).lock_owned().await;
 
     let existed = resolved.abs_path.exists();
     if existed && !force && !state.has_read_file(token_name, &resolved.abs_path).await {
@@ -1091,6 +1354,20 @@ async fn tool_fs_move(
             resolve_workspace_path(&cfg, ws, from_rel, true)?,
             resolve_workspace_path(&cfg, ws, to_rel, true)?,
         )
+    };
+    // Acquire per-file locks in deterministic path order to avoid deadlocks
+    let (_g1, _g2) = if src.abs_path <= dst.abs_path {
+        let g1 = state.file_lock(&src.abs_path).lock_owned().await;
+        let g2 = if src.abs_path != dst.abs_path {
+            Some(state.file_lock(&dst.abs_path).lock_owned().await)
+        } else {
+            None
+        };
+        (g1, g2)
+    } else {
+        let g1 = state.file_lock(&dst.abs_path).lock_owned().await;
+        let g2 = Some(state.file_lock(&src.abs_path).lock_owned().await);
+        (g1, g2)
     };
     if !src.abs_path.exists() {
         bail!("MOVE_FAILED: source '{}' does not exist", src.rel_path);
@@ -1159,6 +1436,7 @@ async fn tool_fs_delete(
         let cfg = state.config.read().await;
         resolve_workspace_path(&cfg, ws, rel, true)?
     };
+    let _file_guard = state.file_lock(&resolved.abs_path).lock_owned().await;
     if !resolved.abs_path.is_file() {
         bail!("DELETE_FAILED: '{}' is not an existing file", resolved.rel_path);
     }
@@ -1455,11 +1733,12 @@ async fn tool_local_http_probe(args: &JsonObject) -> Result<String> {
 }
 
 async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObject) -> Result<String> {
+    const SMART_OUTPUT_BYTES: usize = 10 * 1024;
     let ws = workspace_arg(args);
     let command =
         arg_str(args, "command").ok_or_else(|| anyhow!("missing required parameter 'command'"))?;
 
-    let (cwd, timeout_secs) = {
+    let (resolved, hold_secs) = {
         let cfg = state.config.read().await;
         let policy = cfg
             .get_policy(policy_id)
@@ -1470,79 +1749,37 @@ async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
             &cfg.security.blocked_command_patterns,
         )?;
         let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
-        let req_timeout = arg_u64(args, "timeout_secs").unwrap_or(cfg.security.shell_timeout_secs);
-        (
-            resolved.abs_path,
-            req_timeout.clamp(1, cfg.security.shell_timeout_secs),
-        )
+        let default_hold = cfg.security.smart_hold_secs.clamp(1, 55);
+        let req_hold = arg_u64(args, "timeout_secs").unwrap_or(default_hold);
+        (resolved, req_hold.clamp(1, default_hold))
     };
 
-    let (killer_id, kill_rx) = state.proc_pool.register_shell_killer().await;
-    let mut cmd = build_shell_command(command);
-    cmd.current_dir(Path::new(&cwd))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    // Start via ProcessPool so if it exceeds Smart Hold (45s), it seamlessly remains alive in background
+    let info = state
+        .proc_pool
+        .start_process(resolved.workspace_name, &resolved.abs_path, command)
+        .await?;
 
-    let mut child = cmd.spawn()?;
-    let child_pid = child.id();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    let (latest, raw_logs) = state
+        .proc_pool
+        .wait_for_logs(&info.id, 2000, hold_secs)
+        .await?;
+    let bounded = format_bounded_output(&raw_logs, SMART_OUTPUT_BYTES, &state.logs_dir(), "shell_exec");
 
-    let read_out = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
-        if let Some(mut s) = stdout_pipe {
-            let _ = s.read_to_end(&mut buf).await;
-        }
-        buf
-    });
-    let read_err = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
-        if let Some(mut s) = stderr_pipe {
-            let _ = s.read_to_end(&mut buf).await;
-        }
-        buf
-    });
-
-    let result = tokio::select! {
-        _ = kill_rx => {
-            kill_process_tree(child_pid);
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            Err(anyhow!("KILLED_BY_KILL_SWITCH: command process tree terminated immediately"))
-        }
-        res = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()) => {
-            match res {
-                Ok(Ok(status)) => {
-                    let out_bytes = read_out.await.unwrap_or_default();
-                    let err_bytes = read_err.await.unwrap_or_default();
-                    let stdout = String::from_utf8_lossy(&out_bytes);
-                    let stderr = String::from_utf8_lossy(&err_bytes);
-                    Ok(format!(
-                        "exit_code: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-                        status.code().unwrap_or(-1),
-                        stdout,
-                        stderr
-                    ))
-                }
-                Ok(Err(e)) => {
-                    kill_process_tree(child_pid);
-                    Err(anyhow!("shell execution failed: {}", e))
-                }
-                Err(_) => {
-                    kill_process_tree(child_pid);
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    Err(anyhow!("TIMEOUT: command exceeded {}s limit and process tree was killed", timeout_secs))
-                }
-            }
-        }
-    };
-
-    state.proc_pool.unregister_shell_killer(&killer_id).await;
-    result
+    if latest.status == "running" {
+        Ok(format!(
+            "status: running (exceeded {}s Smart Hold; auto-promoted to background managed process)\nprocess_id: {}\npid: {:?}\nhint: Call proc_logs(proc_id=\"{}\", wait_secs=45) to keep waiting for completion.\n---\n{}",
+            hold_secs, latest.id, latest.pid, latest.id, bounded
+        ))
+    } else {
+        Ok(format!(
+            "status: {}\nexit_code: {}\nprocess_id: {}\n---\n{}",
+            latest.status,
+            latest.exit_code.unwrap_or(-1),
+            latest.id,
+            bounded
+        ))
+    }
 }
 
 async fn tool_proc_start(state: &Arc<AppState>, policy_id: &str, args: &JsonObject) -> Result<String> {
@@ -1571,13 +1808,19 @@ async fn tool_proc_start(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
 }
 
 async fn tool_proc_logs(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    const SMART_OUTPUT_BYTES: usize = 10 * 1024;
     let proc_id =
         arg_str(args, "proc_id").ok_or_else(|| anyhow!("missing required parameter 'proc_id'"))?;
-    let tail = arg_u64(args, "tail").unwrap_or(100) as usize;
-    let (info, logs) = state.proc_pool.get_logs(proc_id, tail).await?;
+    let tail = arg_u64(args, "tail").unwrap_or(200) as usize;
+    let wait_secs = arg_u64(args, "wait_secs").unwrap_or(0).min(45);
+    let (info, logs) = state
+        .proc_pool
+        .wait_for_logs(proc_id, tail, wait_secs)
+        .await?;
+    let bounded = format_bounded_output(&logs, SMART_OUTPUT_BYTES, &state.logs_dir(), "proc_logs");
     Ok(format!(
         "proc_id={} status={} pid={:?} exit_code={:?}\n---\n{}",
-        info.id, info.status, info.pid, info.exit_code, logs
+        info.id, info.status, info.pid, info.exit_code, bounded
     ))
 }
 
@@ -1640,11 +1883,12 @@ async fn tool_term_send(
         .term_pool
         .send_input(session_id, input, wait_ms)
         .await?;
+    let cleaned = strip_ansi_codes(&output);
     Ok(serde_json::to_string_pretty(&json!({
         "session_id": session_id,
         "cwd": cwd,
         "completed": completed,
-        "output": output
+        "output": cleaned
     }))?)
 }
 
@@ -1722,4 +1966,503 @@ async fn tool_desktop_open(
     let abs_str = crate::config::normalize_display_path(&resolved.abs_path.to_string_lossy());
     desktop::open_with_default_app(&abs_str).await?;
     Ok(format!("Opened '{}' in workspace '{}'", resolved.rel_path, resolved.workspace_name))
+}
+
+// =========================================================================
+// High-Throughput Batch Tools (Module 5)
+// =========================================================================
+
+fn glob_to_regex(glob: &str) -> Result<Regex> {
+    let mut re = String::from("^");
+    let chars: Vec<char> = glob.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => {
+                if i + 1 < chars.len() && chars[i + 1] == '*' {
+                    re.push_str(".*");
+                    i += 2;
+                    continue;
+                } else {
+                    re.push_str("[^/]*");
+                }
+            }
+            '?' => re.push_str("[^/]"),
+            '.' | '+' | '(' | ')' | '|' | '^' | '$' | '{' | '}' | '[' | ']' | '\\' => {
+                re.push('\\');
+                re.push(chars[i]);
+            }
+            c => re.push(c),
+        }
+        i += 1;
+    }
+    re.push('$');
+    Regex::new(&re).map_err(|e| anyhow!("invalid glob '{}': {}", glob, e))
+}
+
+async fn tool_fs_batch_search(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    const SMART_OUTPUT_BYTES: usize = 10 * 1024;
+    let ws = workspace_arg(args).to_string();
+    let queries_val = args
+        .get("queries")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("missing required array parameter 'queries'"))?;
+    if queries_val.is_empty() {
+        bail!("'queries' must contain at least 1 query");
+    }
+    if queries_val.len() > 20 {
+        bail!("BATCH_LIMIT_EXCEEDED: 'queries' supports at most 20 queries per call");
+    }
+
+    struct SearchSpec {
+        idx: usize,
+        kind: String,
+        pattern: String,
+        root: std::path::PathBuf,
+        abs_path: std::path::PathBuf,
+    }
+
+    let mut specs = Vec::with_capacity(queries_val.len());
+    {
+        let cfg = state.config.read().await;
+        for (idx, qv) in queries_val.iter().enumerate() {
+            let Some(obj) = qv.as_object() else {
+                bail!("query[{}] must be an object", idx);
+            };
+            let kind = obj
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("literal")
+                .to_ascii_lowercase();
+            let pattern = obj
+                .get("pattern")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("query[{}] missing 'pattern'", idx))?
+                .to_string();
+            let rel = obj.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let resolved = resolve_workspace_path(&cfg, &ws, rel, false)?;
+            specs.push(SearchSpec {
+                idx,
+                kind,
+                pattern,
+                root: resolved.root,
+                abs_path: resolved.abs_path,
+            });
+        }
+    }
+
+    let mut handles = Vec::with_capacity(specs.len());
+    for spec in specs {
+        handles.push(tokio::task::spawn_blocking(move || -> (usize, String) {
+            let header = format!("### Query #{} [{}] `{}`\n", spec.idx + 1, spec.kind, spec.pattern);
+            let mut builder = WalkBuilder::new(&spec.abs_path);
+            builder
+                .hidden(false)
+                .git_ignore(true)
+                .add_custom_ignore_filename(".mcpignore");
+
+            let mut hits = Vec::new();
+            match spec.kind.as_str() {
+                "glob" => {
+                    let re = match glob_to_regex(&spec.pattern) {
+                        Ok(r) => r,
+                        Err(e) => return (spec.idx, format!("{}ERROR: {}\n", header, e)),
+                    };
+                    for entry in builder.build().flatten() {
+                        let p = entry.path();
+                        if p == spec.abs_path {
+                            continue;
+                        }
+                        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                        if is_mcpignored(&spec.root, p, is_dir) {
+                            continue;
+                        }
+                        let rel = p
+                            .strip_prefix(&spec.root)
+                            .unwrap_or(p)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        if re.is_match(&rel) || re.is_match(fname) {
+                            hits.push(if is_dir { format!("{}/", rel) } else { rel });
+                            if hits.len() >= 60 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                "regex" | "literal" => {
+                    let re_opt = if spec.kind == "regex" {
+                        match Regex::new(&spec.pattern) {
+                            Ok(r) => Some(r),
+                            Err(e) => return (spec.idx, format!("{}ERROR: {}\n", header, e)),
+                        }
+                    } else {
+                        None
+                    };
+                    for entry in builder.build().flatten() {
+                        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                            continue;
+                        }
+                        let p = entry.path();
+                        if is_mcpignored(&spec.root, p, false) {
+                            continue;
+                        }
+                        if entry.metadata().map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false) {
+                            continue;
+                        }
+                        let Ok(content) = std::fs::read_to_string(p) else {
+                            continue;
+                        };
+                        let rel = p
+                            .strip_prefix(&spec.root)
+                            .unwrap_or(p)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        for (i, line) in content.lines().enumerate() {
+                            let matched = match &re_opt {
+                                Some(r) => r.is_match(line),
+                                None => line.contains(&spec.pattern),
+                            };
+                            if matched {
+                                hits.push(format!("{}:{}: {}", rel, i + 1, line.trim()));
+                                if hits.len() >= 40 {
+                                    break;
+                                }
+                            }
+                        }
+                        if hits.len() >= 40 {
+                            break;
+                        }
+                    }
+                }
+                other => {
+                    return (
+                        spec.idx,
+                        format!("{}ERROR: unsupported kind '{}' (use literal|regex|glob)\n", header, other),
+                    );
+                }
+            }
+
+            if hits.is_empty() {
+                (spec.idx, format!("{}(no matches)\n", header))
+            } else {
+                (spec.idx, format!("{}{}\n", header, hits.join("\n")))
+            }
+        }));
+    }
+
+    let mut sections = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(item) = h.await {
+            sections.push(item);
+        }
+    }
+    sections.sort_by_key(|(i, _)| *i);
+    let combined = sections
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    Ok(format_bounded_output(
+        &combined,
+        SMART_OUTPUT_BYTES,
+        &state.logs_dir(),
+        "batch_search",
+    ))
+}
+
+async fn tool_fs_quick_outline(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let ws = workspace_arg(args);
+    let paths_val = args
+        .get("paths")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("missing required array parameter 'paths'"))?;
+    if paths_val.is_empty() {
+        bail!("'paths' must contain at least 1 path");
+    }
+    if paths_val.len() > 40 {
+        bail!("BATCH_LIMIT_EXCEEDED: 'paths' supports at most 40 files per call");
+    }
+
+    let mut resolved_list = Vec::with_capacity(paths_val.len());
+    {
+        let cfg = state.config.read().await;
+        for item in paths_val {
+            if let Some(rel) = item.as_str() {
+                resolved_list.push((rel.to_string(), resolve_workspace_path(&cfg, ws, rel, false)));
+            }
+        }
+    }
+
+    let out = tokio::task::spawn_blocking(move || -> String {
+        let rust_re = Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod|const|type)\s+[A-Za-z_][A-Za-z0-9_<>:]*").unwrap();
+        let ts_re = Regex::new(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:async\s*)?\()").unwrap();
+        let py_re = Regex::new(r"^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_][A-Za-z0-9_]*").unwrap();
+        let go_re = Regex::new(r"^\s*(?:func\s+(?:\([^)]+\)\s*)?[A-Za-z_][A-Za-z0-9_]*|type\s+[A-Za-z_][A-Za-z0-9_]*\s+(?:struct|interface))").unwrap();
+        let java_re = Regex::new(r"^\s*(?:public|private|protected)?\s*(?:static\s+)?(?:final\s+)?(?:abstract\s+)?(?:class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*").unwrap();
+        let md_re = Regex::new(r"^#{1,6}\s+.+").unwrap();
+
+        let mut buf = String::new();
+        for (rel_raw, res) in resolved_list {
+            match res {
+                Ok(r) => {
+                    let ext = r
+                        .abs_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let Ok(content) = std::fs::read_to_string(&r.abs_path) else {
+                        buf.push_str(&format!("## {} [unreadable]\n\n", r.rel_path));
+                        continue;
+                    };
+                    let total_lines = content.lines().count();
+                    let mut syms = Vec::new();
+                    for (idx, line) in content.lines().enumerate() {
+                        let matched = match ext.as_str() {
+                            "rs" => rust_re.is_match(line),
+                            "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => ts_re.is_match(line),
+                            "py" => py_re.is_match(line),
+                            "go" => go_re.is_match(line),
+                            "java" | "kt" => java_re.is_match(line),
+                            "md" | "markdown" => md_re.is_match(line),
+                            _ => rust_re.is_match(line) || ts_re.is_match(line) || py_re.is_match(line) || md_re.is_match(line),
+                        };
+                        if matched {
+                            let snippet = line.trim();
+                            let short = if snippet.len() > 100 {
+                                let mut c = 100;
+                                while c > 0 && !snippet.is_char_boundary(c) {
+                                    c -= 1;
+                                }
+                                format!("{}...", &snippet[..c])
+                            } else {
+                                snippet.to_string()
+                            };
+                            syms.push(format!("  L{}: {}", idx + 1, short));
+                            if syms.len() >= 120 {
+                                syms.push("  ... (outline truncated at 120 items)".to_string());
+                                break;
+                            }
+                        }
+                    }
+                    buf.push_str(&format!("## {} ({} lines)\n", r.rel_path, total_lines));
+                    if syms.is_empty() {
+                        buf.push_str("  (no top-level symbols matched)\n\n");
+                    } else {
+                        buf.push_str(&syms.join("\n"));
+                        buf.push_str("\n\n");
+                    }
+                }
+                Err(e) => {
+                    buf.push_str(&format!("## {} [ERROR: {}]\n\n", rel_raw, e));
+                }
+            }
+        }
+        buf
+    })
+    .await?;
+
+    Ok(out)
+}
+
+async fn tool_fs_apply_edits(
+    state: &Arc<AppState>,
+    token_name: &str,
+    policy_id: &str,
+    args: &JsonObject,
+) -> Result<String> {
+    let ws = workspace_arg(args).to_string();
+    let dry_run = arg_bool(args, "dry_run").unwrap_or(false);
+    let verify_cmd = arg_str(args, "verify_command")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let edits_val = args
+        .get("edits")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("missing required array parameter 'edits'"))?;
+    if edits_val.is_empty() {
+        bail!("'edits' must contain at least 1 edit hunk");
+    }
+
+    struct EditItem {
+        resolved: crate::security::ResolvedPath,
+        old_str: String,
+        new_str: String,
+        expected: Option<usize>,
+    }
+
+    let mut items = Vec::with_capacity(edits_val.len());
+    {
+        let cfg = state.config.read().await;
+        for (i, ev) in edits_val.iter().enumerate() {
+            let Some(obj) = ev.as_object() else {
+                bail!("edits[{}] must be an object", i);
+            };
+            let rel = obj
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("edits[{}] missing 'path'", i))?;
+            let old_str = obj
+                .get("old_str")
+                .or_else(|| obj.get("old_text"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("edits[{}] missing 'old_str'", i))?
+                .to_string();
+            let new_str = obj
+                .get("new_str")
+                .or_else(|| obj.get("new_text"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("edits[{}] missing 'new_str'", i))?
+                .to_string();
+            let expected = obj
+                .get("expected_replacements")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            let resolved = resolve_workspace_path(&cfg, &ws, rel, !dry_run)?;
+            items.push(EditItem {
+                resolved,
+                old_str,
+                new_str,
+                expected,
+            });
+        }
+    }
+
+    // Acquire per-file exclusive locks in sorted unique path order (prevents deadlocks)
+    let mut unique_paths: Vec<std::path::PathBuf> = items
+        .iter()
+        .map(|it| it.resolved.abs_path.clone())
+        .collect();
+    unique_paths.sort();
+    unique_paths.dedup();
+    let mut _guards = Vec::with_capacity(unique_paths.len());
+    for p in &unique_paths {
+        _guards.push(state.file_lock(p).lock_owned().await);
+    }
+
+    // Load original content per unique file and stage all hunks in memory first
+    let mut originals: HashMap<std::path::PathBuf, String> = HashMap::new();
+    let mut staged: HashMap<std::path::PathBuf, String> = HashMap::new();
+    let mut meta_by_path: HashMap<std::path::PathBuf, (String, String)> = HashMap::new();
+    for it in &items {
+        if !originals.contains_key(&it.resolved.abs_path) {
+            let content = tokio::fs::read_to_string(&it.resolved.abs_path).await?;
+            originals.insert(it.resolved.abs_path.clone(), content.clone());
+            staged.insert(it.resolved.abs_path.clone(), content);
+            meta_by_path.insert(
+                it.resolved.abs_path.clone(),
+                (
+                    it.resolved.workspace_name.clone(),
+                    it.resolved.rel_path.clone(),
+                ),
+            );
+        }
+    }
+
+    let mut all_diffs = Vec::new();
+    for (idx, it) in items.iter().enumerate() {
+        let cur = staged.get(&it.resolved.abs_path).unwrap().clone();
+        match apply_eol_normalized_patch(
+            &cur,
+            &it.resolved.rel_path,
+            &it.old_str,
+            &it.new_str,
+            false,
+            it.expected,
+        ) {
+            Ok((updated, _occ, diff)) => {
+                staged.insert(it.resolved.abs_path.clone(), updated);
+                all_diffs.push(diff);
+            }
+            Err(e) => {
+                bail!(
+                    "BATCH_EDIT_FAILED at edits[{}] ('{}') — no files were modified:\n{}",
+                    idx,
+                    it.resolved.rel_path,
+                    e
+                );
+            }
+        }
+    }
+
+    if dry_run {
+        return Ok(format!(
+            "DRY RUN succeeded ({} edit(s) across {} file(s); no files modified)\n\n{}",
+            items.len(),
+            unique_paths.len(),
+            all_diffs.join("\n")
+        ));
+    }
+
+    // Commit atomically with shared batch_id; rollback written files if any write fails
+    let batch_id = uuid::Uuid::new_v4().to_string();
+    let mut written: Vec<std::path::PathBuf> = Vec::new();
+    let mut snap_ids = Vec::new();
+
+    for p in &unique_paths {
+        let orig = originals.get(p).unwrap();
+        let next = staged.get(p).unwrap();
+        if orig == next {
+            continue;
+        }
+        let (ws_name, rel_path) = meta_by_path.get(p).unwrap();
+        let snap_id = state.db.insert_snapshot(
+            &batch_id,
+            token_name,
+            ws_name,
+            rel_path,
+            &p.to_string_lossy(),
+            "patch",
+            true,
+            Some(orig.as_bytes()),
+        )?;
+        snap_ids.push(snap_id);
+        if let Err(e) = tokio::fs::write(p, next.as_bytes()).await {
+            // Rollback previously written files in this batch
+            for wp in &written {
+                if let Some(prev) = originals.get(wp) {
+                    let _ = tokio::fs::write(wp, prev.as_bytes()).await;
+                }
+            }
+            bail!(
+                "BATCH_COMMIT_FAILED writing '{}': {} (rolled back {} file(s))",
+                rel_path,
+                e,
+                written.len()
+            );
+        }
+        written.push(p.clone());
+        state.mark_file_read(token_name, p).await;
+    }
+
+    let mut report = format!(
+        "Applied {} edit(s) across {} file(s) (batch_id={}, snapshots={:?})\n\n{}",
+        items.len(),
+        written.len(),
+        batch_id,
+        snap_ids,
+        all_diffs.join("\n")
+    );
+
+    // Optional post-commit verification command (subject to whitelist + global readwrite mode)
+    if let Some(cmd_str) = verify_cmd {
+        let mut v_args = serde_json::Map::new();
+        v_args.insert("workspace".to_string(), json!(ws));
+        v_args.insert("command".to_string(), json!(cmd_str));
+        let v_res = tool_shell_exec(state, policy_id, &v_args).await;
+        match v_res {
+            Ok(v_out) => {
+                report.push_str(&format!("\n\n=== verify_command result ===\n{}", v_out));
+            }
+            Err(e) => {
+                report.push_str(&format!("\n\n=== verify_command error ===\n{}", e));
+            }
+        }
+    }
+
+    Ok(report)
 }

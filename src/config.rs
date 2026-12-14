@@ -19,6 +19,38 @@ pub struct AppConfig {
     pub tokens: Vec<TokenConfig>,
     #[serde(default)]
     pub oauth_clients: Vec<OAuthClientConfig>,
+    /// Local SKILL.md discovery configuration (injected into MCP ServerInfo.instructions)
+    #[serde(default)]
+    pub skills: SkillsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillsConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_skills_paths")]
+    pub paths: Vec<String>,
+}
+
+impl Default for SkillsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            paths: default_skills_paths(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_skills_paths() -> Vec<String> {
+    vec![
+        "~/.mcp-server-box/skills".to_string(),
+        "~/.agents/skills".to_string(),
+        "~/.claude/skills".to_string(),
+    ]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +89,12 @@ pub struct SecurityConfig {
     pub max_output_bytes: usize,
     #[serde(default = "default_shell_timeout_secs")]
     pub shell_timeout_secs: u64,
+    /// Max seconds to hold a shell command synchronously before auto-promoting it to a background process (default: 45s to stay under Gemini's 60s timeout)
+    #[serde(default = "default_smart_hold_secs")]
+    pub smart_hold_secs: u64,
+    /// Grace period (seconds) during which a rotated OAuth refresh_token remains valid for concurrent subagents (default: 300s)
+    #[serde(default = "default_refresh_grace_secs")]
+    pub refresh_token_grace_secs: i64,
     /// User-defined extra dangerous command patterns (case-insensitive substring match) always blocked across shell_exec / proc_start / term_send
     #[serde(default)]
     pub blocked_command_patterns: Vec<String>,
@@ -185,17 +223,27 @@ fn default_shell_timeout_secs() -> u64 {
     30
 }
 
+fn default_smart_hold_secs() -> u64 {
+    45
+}
+
+fn default_refresh_grace_secs() -> i64 {
+    300
+}
+
 fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 14] = [
+const READONLY_TOOLS: [&str; 16] = [
     "workspace_list",
     "fs_tree",
     "fs_read",
     "fs_read_batch",
     "fs_read_image",
     "fs_search",
+    "fs_batch_search",
+    "fs_quick_outline",
     "env_runtime",
     "env_vars",
     "env_ports",
@@ -206,11 +254,12 @@ const READONLY_TOOLS: [&str; 14] = [
     "desktop_windows",
 ];
 
-const MEDIUM_TOOLS: [&str; 6] = [
+const MEDIUM_TOOLS: [&str; 7] = [
     "fs_patch",
     "fs_write",
     "fs_delete",
     "fs_move",
+    "fs_apply_edits",
     "desktop_screenshot",
     "desktop_clipboard",
 ];
@@ -267,7 +316,7 @@ pub fn default_policies() -> Vec<PolicyProfile> {
             id: "full".to_string(),
             name: "全权限 · 完整运维".to_string(),
             level: "full".to_string(),
-            description: "开放全部 28 个工具，包含持久终端、受控 Shell、后台进程池与桌面操控（仍受全局模式与熔断保护）。".to_string(),
+            description: "开放全部 31 个工具，包含批处理检索/编辑、持久终端、受控 Shell、后台进程池与桌面操控（仍受全局模式与熔断保护）。".to_string(),
             enabled_tools: build_tool_map(true, true),
             shell_whitelist: [
                 "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls",
@@ -321,6 +370,8 @@ impl AppConfig {
                 ip_whitelist: vec![],
                 max_output_bytes: default_max_output_bytes(),
                 shell_timeout_secs: default_shell_timeout_secs(),
+                smart_hold_secs: default_smart_hold_secs(),
+                refresh_token_grace_secs: default_refresh_grace_secs(),
                 blocked_command_patterns: vec![],
             },
             policies: default_policies(),
@@ -345,6 +396,7 @@ impl AppConfig {
                 revoked: false,
             }],
             oauth_clients: vec![],
+            skills: SkillsConfig::default(),
         }
     }
 

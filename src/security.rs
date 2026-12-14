@@ -28,6 +28,7 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "fs_write"
             | "fs_delete"
             | "fs_move"
+            | "fs_apply_edits"
             | "shell_exec"
             | "proc_start"
             | "proc_stop"
@@ -468,6 +469,109 @@ pub fn validate_command_with_denylist(
 /// Validate command against policy whitelist and built-in dangerous command guard.
 pub fn validate_command_whitelist(command: &str, whitelist: &[String]) -> Result<()> {
     validate_command_with_denylist(command, whitelist, &[])
+}
+
+/// Strip ANSI CSI/OSC color & cursor escape sequences from terminal/command output.
+pub fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    // CSI sequence ends with byte in 0x40..=0x7E ('@'..='~')
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    // OSC sequence ends with BEL (\x07) or ST (\x1b\\)
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x07' {
+                            break;
+                        }
+                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Strip ANSI codes; if output exceeds `max_bytes` (e.g. 10 KiB), preserve head 40% + tail 60%
+/// and spool the complete cleaned output to `logs_dir/<label>_<id>.log` so Gemini never misses tail errors.
+pub fn format_bounded_output(
+    raw: &str,
+    max_bytes: usize,
+    logs_dir: &Path,
+    label: &str,
+) -> String {
+    let cleaned = strip_ansi_codes(raw);
+    let total = cleaned.len();
+    if total <= max_bytes {
+        return cleaned;
+    }
+
+    let head_budget = ((max_bytes * 4) / 10).max(512);
+    let tail_budget = max_bytes.saturating_sub(head_budget).max(512);
+
+    let mut head_end = head_budget.min(total);
+    while head_end > 0 && !cleaned.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = total.saturating_sub(tail_budget).max(head_end);
+    while tail_start < total && !cleaned.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+
+    let omitted = tail_start.saturating_sub(head_end);
+    let log_note = {
+        let safe_label: String = label
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        let fname = format!(
+            "{}_{}.log",
+            safe_label,
+            &uuid::Uuid::new_v4().simple().to_string()[..10]
+        );
+        let full_path = logs_dir.join(fname);
+        if std::fs::create_dir_all(logs_dir).is_ok()
+            && std::fs::write(&full_path, cleaned.as_bytes()).is_ok()
+        {
+            format!(
+                "full_log_path={}",
+                crate::config::normalize_display_path(&full_path.to_string_lossy())
+            )
+        } else {
+            "full_log_path=unavailable".to_string()
+        }
+    };
+
+    format!(
+        "{}\n\n... [output truncated: total {} bytes, omitted {} middle bytes (kept head {}B + tail {}B); {}] ...\n\n{}",
+        &cleaned[..head_end],
+        total,
+        omitted,
+        head_end,
+        total - tail_start,
+        log_note,
+        &cleaned[tail_start..]
+    )
 }
 
 /// UTF-8 safe truncation to max_bytes (default 32KB)

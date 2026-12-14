@@ -42,6 +42,16 @@ CREATE TABLE IF NOT EXISTS file_snapshots (
 
 CREATE INDEX IF NOT EXISTS idx_file_snapshots_timestamp ON file_snapshots(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_file_snapshots_batch_id  ON file_snapshots(batch_id);
+
+CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
+    token_hash         TEXT PRIMARY KEY,
+    client_id          TEXT NOT NULL,
+    policy_id          TEXT NOT NULL,
+    allowed_workspaces TEXT NOT NULL,
+    expires_at         TEXT NOT NULL,
+    replaced_at        TEXT,
+    replaced_by_hash   TEXT
+);
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +88,17 @@ pub struct SnapshotSummary {
 pub struct SnapshotFull {
     pub summary: SnapshotSummary,
     pub original_blob: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OAuthRefreshRow {
+    pub token_hash: String,
+    pub client_id: String,
+    pub policy_id: String,
+    pub allowed_workspaces: Vec<String>,
+    pub expires_at: String,
+    pub replaced_at: Option<String>,
+    pub replaced_by_hash: Option<String>,
 }
 
 pub struct Database {
@@ -290,6 +311,74 @@ impl Database {
     pub fn vacuum(&self) {
         let conn = self.conn.lock().unwrap();
         let _ = conn.execute_batch("VACUUM;");
+    }
+
+    pub fn insert_oauth_refresh(
+        &self,
+        token_hash: &str,
+        client_id: &str,
+        policy_id: &str,
+        allowed_workspaces: &[String],
+        expires_at: &str,
+    ) -> Result<()> {
+        let ws_json = serde_json::to_string(allowed_workspaces)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO oauth_refresh_tokens (token_hash, client_id, policy_id, allowed_workspaces, expires_at, replaced_at, replaced_by_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL)",
+            params![token_hash, client_id, policy_id, ws_json, expires_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_oauth_refresh(&self, token_hash: &str) -> Result<Option<OAuthRefreshRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT token_hash, client_id, policy_id, allowed_workspaces, expires_at, replaced_at, replaced_by_hash
+             FROM oauth_refresh_tokens WHERE token_hash = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![token_hash], |row| {
+            let ws_json: String = row.get(3)?;
+            let allowed_workspaces: Vec<String> =
+                serde_json::from_str(&ws_json).unwrap_or_default();
+            Ok(OAuthRefreshRow {
+                token_hash: row.get(0)?,
+                client_id: row.get(1)?,
+                policy_id: row.get(2)?,
+                allowed_workspaces,
+                expires_at: row.get(4)?,
+                replaced_at: row.get(5)?,
+                replaced_by_hash: row.get(6)?,
+            })
+        })?;
+        if let Some(r) = rows.next() {
+            Ok(Some(r?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn mark_oauth_refresh_replaced(
+        &self,
+        old_hash: &str,
+        new_hash: &str,
+        replaced_at: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE oauth_refresh_tokens SET replaced_at = COALESCE(replaced_at, ?1), replaced_by_hash = ?2 WHERE token_hash = ?3",
+            params![replaced_at, new_hash, old_hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_oauth_refresh(&self, token_hash: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM oauth_refresh_tokens WHERE token_hash = ?1",
+            params![token_hash],
+        )?;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

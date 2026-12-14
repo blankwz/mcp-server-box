@@ -1,5 +1,5 @@
 use crate::config::{generate_secret, sha256_hex, OAuthClientConfig, TokenConfig};
-use crate::state::{AppState, OAuthAuthCode, OAuthRefreshRecord};
+use crate::state::{AppState, OAuthAuthCode};
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -582,6 +582,7 @@ async fn token_endpoint(
         }
     }
 
+    let mut old_refresh_hash: Option<String> = None;
     let (policy_id, allowed_workspaces) = match grant_type {
         "authorization_code" => {
             let code = params.get("code").cloned().unwrap_or_default();
@@ -641,7 +642,8 @@ async fn token_endpoint(
         }
         "refresh_token" => {
             let rt = params.get("refresh_token").cloned().unwrap_or_default();
-            let rec_opt = state.oauth_refresh_tokens.read().await.get(&rt).cloned();
+            let rt_hash = sha256_hex(&rt);
+            let rec_opt = state.db.get_oauth_refresh(&rt_hash).ok().flatten();
             let Some(rec) = rec_opt else {
                 return oauth_token_error(
                     StatusCode::BAD_REQUEST,
@@ -651,7 +653,10 @@ async fn token_endpoint(
                     Some("invalid refresh_token"),
                 );
             };
-            if rec.expires_at < Utc::now() || rec.client_id != client.client_id {
+            let exp = chrono::DateTime::parse_from_rfc3339(&rec.expires_at)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now() - Duration::seconds(1));
+            if exp < Utc::now() || rec.client_id != client.client_id {
                 return oauth_token_error(
                     StatusCode::BAD_REQUEST,
                     &client.client_id,
@@ -660,6 +665,23 @@ async fn token_endpoint(
                     Some("refresh_token expired or client mismatch"),
                 );
             }
+            // Enforce 300s rotation grace period for concurrent Gemini Task subagents
+            if let Some(replaced_at_str) = &rec.replaced_at {
+                let grace_secs = state.config.read().await.security.refresh_token_grace_secs.max(0);
+                let within_grace = chrono::DateTime::parse_from_rfc3339(replaced_at_str)
+                    .map(|dt| (Utc::now() - dt.with_timezone(&Utc)).num_seconds() <= grace_secs)
+                    .unwrap_or(false);
+                if !within_grace {
+                    return oauth_token_error(
+                        StatusCode::BAD_REQUEST,
+                        &client.client_id,
+                        grant_type,
+                        "invalid_grant",
+                        Some("refresh_token already rotated beyond grace period"),
+                    );
+                }
+            }
+            old_refresh_hash = Some(rt_hash);
             (rec.policy_id, rec.allowed_workspaces)
         }
         _ => {
@@ -698,22 +720,24 @@ async fn token_endpoint(
     }
     let _ = state.persist_config().await;
 
-    let issued_client_id = client.client_id.clone();
-    let issued_client_name = client.name.clone();
-    state.oauth_refresh_tokens.write().await.insert(
-        refresh_token.clone(),
-        OAuthRefreshRecord {
-            client_id: client.client_id,
-            client_name: client.name,
-            policy_id: policy_id.clone(),
-            allowed_workspaces,
-            expires_at: now + Duration::days(30),
-        },
+    let new_refresh_hash = sha256_hex(&refresh_token);
+    let refresh_exp = (now + Duration::days(30)).to_rfc3339();
+    let _ = state.db.insert_oauth_refresh(
+        &new_refresh_hash,
+        &client.client_id,
+        &policy_id,
+        &allowed_workspaces,
+        &refresh_exp,
     );
+    if let Some(old_hash) = old_refresh_hash {
+        let _ = state
+            .db
+            .mark_oauth_refresh_replaced(&old_hash, &new_refresh_hash, &now.to_rfc3339());
+    }
 
     tracing::info!(
-        client_id = %issued_client_id,
-        client_name = %issued_client_name,
+        client_id = %client.client_id,
+        client_name = %client.name,
         grant_type = %grant_type,
         policy_id = %policy_id,
         expires_in = expires_in_secs,
@@ -747,7 +771,7 @@ async fn revoke_endpoint(
                 }
             }
         }
-        state.oauth_refresh_tokens.write().await.remove(tok);
+        let _ = state.db.delete_oauth_refresh(&digest);
         let _ = state.persist_config().await;
     }
     StatusCode::OK

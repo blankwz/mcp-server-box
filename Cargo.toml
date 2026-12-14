@@ -6,7 +6,7 @@ description = "Cross-platform single-file HTTP MCP server with embedded Web UI"
 
 [dependencies]
 # MCP official Rust SDK (Streamable HTTP)
-rmcp = { version = "1.4", features = ["server", "transport-streamable-http-server", "transport-worker"] }
+rmcp = { version = "1.4", features = ["server", "transport-streamable-http-server", "transport-worker", "transport-io"] }
 schemars = "1.0"
 
 # HTTP server, WebSocket & middleware

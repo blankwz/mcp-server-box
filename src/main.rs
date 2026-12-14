@@ -8,6 +8,7 @@ mod oauth;
 mod proc_pool;
 mod security;
 mod service;
+mod skills;
 mod state;
 mod term_pool;
 mod web;
@@ -62,6 +63,13 @@ enum Commands {
         #[arg(long)]
         public_url: Option<String>,
     },
+    /// Run as a local MCP server over stdio (stdin/stdout JSON-RPC, logs strictly on stderr)
+    Stdio {
+        #[arg(short, long, default_value = "config.toml")]
+        config: PathBuf,
+        #[arg(long, default_value = "full")]
+        policy: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -75,13 +83,26 @@ enum ServiceAction {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
     let cli = Cli::parse();
+    let is_stdio = matches!(cli.command, Commands::Stdio { .. });
+
+    // In stdio mode, redirect all tracing logs strictly to stderr so stdout carries only JSON-RPC frames
+    if is_stdio {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .with_env_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            )
+            .init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            )
+            .init();
+    }
+
     match cli.command {
         Commands::Init {
             config,
@@ -101,7 +122,37 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Commands::Stdio { config, policy } => cmd_stdio(config, policy).await,
     }
+}
+
+async fn cmd_stdio(config_path: PathBuf, policy: String) -> Result<()> {
+    use rmcp::ServiceExt;
+    let cfg = config::AppConfig::load(&config_path)?;
+    if cfg.get_policy(&policy).is_none() {
+        anyhow::bail!("policy '{}' not found in {}", policy, config_path.display());
+    }
+    let db_path = cfg.resolve_db_path(&config_path);
+    let database = Arc::new(db::Database::open(&db_path)?);
+    let default_client = security::AuthenticatedClient {
+        token_name: format!("stdio:{}", policy),
+        client_ip: "stdio-local".to_string(),
+        policy_id: policy,
+        allowed_workspaces: vec![],
+    };
+    let state = state::AppState::new_with_default_client(
+        config_path,
+        cfg,
+        database,
+        Some(default_client),
+    );
+    let handler = mcp::McpBoxHandler::new(Arc::clone(&state));
+    tracing::info!("mcp-server-box running in stdio mode");
+    let running = handler.serve(rmcp::transport::io::stdio()).await?;
+    let _ = running.waiting().await;
+    let _ = state.proc_pool.kill_all().await;
+    let _ = state.term_pool.kill_all().await;
+    Ok(())
 }
 
 fn cmd_init(config_path: PathBuf, workspace: Option<PathBuf>, force: bool) -> Result<()> {
@@ -415,13 +466,14 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 28);
-        for t in &tools {
+        assert_eq!(tools.len(), 31);
+        for mut t in tools {
             assert!(
                 t.annotations.is_some(),
                 "tool '{}' is missing ToolAnnotations",
                 t.name
             );
+            crate::mcp::tools::sanitize_tool_schema_for_gemini(&mut t);
             crate::mcp::tools::validate_gemini_schema(t.name.as_ref(), t.input_schema.as_ref())
                 .unwrap_or_else(|e| panic!("schema validation failed: {}", e));
         }
@@ -634,5 +686,146 @@ mod tests {
         let deleted_rest = db.purge_audits(None, None).unwrap();
         assert_eq!(deleted_rest, 1);
         assert_eq!(db.query_audits(None, None, None, None, 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_oauth_refresh_sqlite_persistence_and_grace_period() {
+        use crate::config::sha256_hex;
+        use crate::db::Database;
+        use chrono::{Duration, Utc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("oauth.db");
+        let h1 = sha256_hex("mcp_rt_old");
+        let h2 = sha256_hex("mcp_rt_new");
+        let exp = (Utc::now() + Duration::days(30)).to_rfc3339();
+
+        // Write and reopen DB to verify persistence across restarts
+        {
+            let db = Database::open(&db_path).unwrap();
+            db.insert_oauth_refresh(&h1, "cid_1", "full", &["default".into()], &exp)
+                .unwrap();
+        }
+        let db = Database::open(&db_path).unwrap();
+        let row = db.get_oauth_refresh(&h1).unwrap().unwrap();
+        assert_eq!(row.client_id, "cid_1");
+        assert!(row.replaced_at.is_none());
+
+        // Mark rotated now -> within 300s grace period
+        let now_str = Utc::now().to_rfc3339();
+        db.mark_oauth_refresh_replaced(&h1, &h2, &now_str).unwrap();
+        let rotated = db.get_oauth_refresh(&h1).unwrap().unwrap();
+        let rep_ts = chrono::DateTime::parse_from_rfc3339(rotated.replaced_at.as_deref().unwrap())
+            .unwrap()
+            .with_timezone(&Utc);
+        assert!((Utc::now() - rep_ts).num_seconds() <= 300);
+        assert_eq!(rotated.replaced_by_hash.as_deref(), Some(h2.as_str()));
+    }
+
+    #[test]
+    fn test_sanitize_schema_for_gemini() {
+        use serde_json::json;
+        let mut raw = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$defs": { "Foo": { "type": "string" } },
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "big_num": { "type": "integer", "minimum": -999999999999i64, "maximum": 999999999999i64, "const": 1 },
+                "empty_prop": {},
+                "nullable_str": { "anyOf": [{ "type": "null" }, { "type": "string" }] }
+            }
+        });
+        crate::mcp::tools::sanitize_schema_for_gemini(&mut raw);
+        assert!(raw.get("$schema").is_none());
+        assert!(raw.get("additionalProperties").is_none());
+        assert!(raw.get("$defs").is_none());
+        assert_eq!(raw["properties"]["big_num"]["maximum"], i32::MAX);
+        assert_eq!(raw["properties"]["big_num"]["minimum"], i32::MIN);
+        assert!(raw["properties"]["big_num"].get("const").is_none());
+        assert_eq!(raw["properties"]["empty_prop"]["type"], "string");
+        assert_eq!(raw["properties"]["nullable_str"]["type"], "string");
+        assert!(raw["properties"]["nullable_str"].get("anyOf").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_eol_normalization_and_fs_apply_edits_atomic_rollback() {
+        use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
+        use crate::db::Database;
+        use crate::mcp::tools::dispatch_tool;
+        use crate::security::AuthenticatedClient;
+        use crate::state::AppState;
+        use serde_json::{json, Map};
+
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("win.txt");
+        let f2 = dir.path().join("unix.txt");
+        std::fs::write(&f1, "line1\r\nline2\r\nline3\r\n").unwrap();
+        std::fs::write(&f2, "hello\nworld\n").unwrap();
+
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+        cfg.security.mode = SecurityMode::Readwrite;
+        cfg.workspaces[0].permission = WorkspacePermission::Rw;
+        cfg.save(&cfg_path).unwrap();
+
+        let db = Arc::new(Database::open(&dir.path().join("edits.db")).unwrap());
+        let state = AppState::new(cfg_path, cfg, db);
+        let client = AuthenticatedClient {
+            token_name: "tester".to_string(),
+            client_ip: "127.0.0.1".to_string(),
+            policy_id: "full".to_string(),
+            allowed_workspaces: vec![],
+        };
+
+        // 1. Failing second hunk must leave BOTH files untouched (atomic rollback)
+        let mut fail_args = Map::new();
+        fail_args.insert(
+            "edits".into(),
+            json!([
+                { "path": "win.txt", "old_str": "line1\nline2", "new_str": "L1\nL2" },
+                { "path": "unix.txt", "old_str": "nonexistent", "new_str": "oops" }
+            ]),
+        );
+        let err = dispatch_tool(&state, &client, "fs_apply_edits", &fail_args)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("BATCH_EDIT_FAILED"));
+        assert_eq!(std::fs::read_to_string(&f1).unwrap(), "line1\r\nline2\r\nline3\r\n");
+
+        // 2. Valid batch edit matches LF needle against CRLF file and preserves CRLF on disk!
+        let mut ok_args = Map::new();
+        ok_args.insert(
+            "edits".into(),
+            json!([
+                { "path": "win.txt", "old_str": "line1\nline2", "new_str": "LINE1\nLINE2" },
+                { "path": "unix.txt", "old_str": "world", "new_str": "rust" }
+            ]),
+        );
+        dispatch_tool(&state, &client, "fs_apply_edits", &ok_args)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&f1).unwrap(), "LINE1\r\nLINE2\r\nline3\r\n");
+        assert_eq!(std::fs::read_to_string(&f2).unwrap(), "hello\nrust\n");
+    }
+
+    #[test]
+    fn test_ansi_strip_and_head_tail_truncation_with_spool_log() {
+        use crate::security::{format_bounded_output, strip_ansi_codes};
+        let colored = "\x1b[31mERROR:\x1b[0m build failed";
+        assert_eq!(strip_ansi_codes(colored), "ERROR: build failed");
+
+        let dir = tempfile::tempdir().unwrap();
+        let logs_dir = dir.path().join("logs");
+        let head_marker = "HEAD_START_MARKER\n";
+        let tail_marker = "\nTAIL_FINAL_ERROR_MARKER";
+        let middle = "x".repeat(20_000);
+        let big = format!("{}{}{}", head_marker, middle, tail_marker);
+
+        let formatted = format_bounded_output(&big, 10 * 1024, &logs_dir, "test_cmd");
+        assert!(formatted.contains("HEAD_START_MARKER"));
+        assert!(formatted.contains("TAIL_FINAL_ERROR_MARKER"));
+        assert!(formatted.contains("full_log_path="));
+        assert!(std::fs::read_dir(&logs_dir).unwrap().count() == 1);
     }
 }

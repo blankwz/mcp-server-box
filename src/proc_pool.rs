@@ -163,6 +163,33 @@ impl ProcessPool {
         Ok((info, joined))
     }
 
+    /// Long-poll wait up to `wait_secs` (0..=45) until the process exits or timeout elapses, then return logs.
+    pub async fn wait_for_logs(
+        &self,
+        id: &str,
+        tail: usize,
+        wait_secs: u64,
+    ) -> Result<(ManagedProcessInfo, String)> {
+        let cap = wait_secs.min(45);
+        if cap > 0 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(cap);
+            loop {
+                let running = {
+                    let map = self.processes.read().await;
+                    let entry = map
+                        .get(id)
+                        .ok_or_else(|| anyhow!("process '{}' not found", id))?;
+                    entry.info.status == "running"
+                };
+                if !running || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        }
+        self.get_logs(id, tail).await
+    }
+
     pub async fn stop_process(&self, id: &str) -> Result<ManagedProcessInfo> {
         let mut map = self.processes.write().await;
         let entry = map

@@ -39,6 +39,16 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '使用 ripgrep 引擎在工作空间内进行高速正则表达式全文检索',
     risk: 'readonly',
   },
+  fs_batch_search: {
+    label: '批量并发搜索',
+    desc: '单次并发执行最多 20 条 literal/regex/glob 查询并自动落盘超长结果，大幅减少远程往返',
+    risk: 'readonly',
+  },
+  fs_quick_outline: {
+    label: '多文件代码大纲',
+    desc: '单次扫描最多 40 个文件，提取函数/结构体/类/接口/Markdown 标题精确行号',
+    risk: 'readonly',
+  },
 
   // 工作空间写入
   fs_patch: {
@@ -59,6 +69,11 @@ export const TOOL_META: Record<string, ToolMeta> = {
   fs_move: {
     label: '移动/重命名',
     desc: '在允许的工作空间内移动或重命名文件/目录；操作前自动写入快照表',
+    risk: 'write',
+  },
+  fs_apply_edits: {
+    label: '原子批量编辑',
+    desc: '在单文件写锁保护下批量提交多处 EOL 归一化修改，共享同一回滚批次，支持 dry_run 与验证命令',
     risk: 'write',
   },
 

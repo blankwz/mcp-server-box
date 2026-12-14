@@ -28,16 +28,19 @@ const TOOL_GROUPS: { title: string; risk?: string; tools: { name: string; desc: 
       { name: 'fs_read_batch', desc: '单次批量读取最多 10 个文件' },
       { name: 'fs_read_image', desc: '读取工作空间图片供 AI 直接查看' },
       { name: 'fs_search', desc: '正则全文搜索' },
+      { name: 'fs_batch_search', desc: '单次并发执行最多 20 条搜索查询' },
+      { name: 'fs_quick_outline', desc: '一次提取最多 40 个文件的行号大纲' },
     ],
   },
   {
     title: '工作空间（写入，自动快照）',
     risk: '写入',
     tools: [
-      { name: 'fs_patch', desc: 'Diff 增量修改（支持次数校验与模糊纠错）' },
+      { name: 'fs_patch', desc: 'Diff 增量修改（EOL 归一化 + 次数校验 + 模糊纠错）' },
       { name: 'fs_write', desc: '新建或覆写文件（含先读后改防护）' },
       { name: 'fs_delete', desc: '删除文件（可回滚）' },
       { name: 'fs_move', desc: '移动或重命名文件/目录（可回滚）' },
+      { name: 'fs_apply_edits', desc: '原子批量提交多处修改（共享批次一键回滚 + 验证命令）' },
     ],
   },
   {

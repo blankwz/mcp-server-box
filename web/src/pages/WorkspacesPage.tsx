@@ -256,67 +256,49 @@ export const WorkspacesPage: React.FC = () => {
         loading={loading}
         dataSource={list}
         pagination={false}
-        scroll={{ x: 'max-content' }}
         columns={[
           {
-            title: '标识与 AI 代称',
+            title: '工作空间 · 路径 · AI 说明',
             dataIndex: 'name',
-            width: 220,
             render: (v: string, rec: WorkspaceItem) => (
-              <Space direction="vertical" size={2}>
-                <Typography.Text strong copyable>
-                  {v}
-                </Typography.Text>
-                {rec.aliases && rec.aliases.length > 0 && (
-                  <Space size={4} wrap>
-                    {rec.aliases.map((a) => (
-                      <Tag key={a} color="geekblue" style={{ marginInlineEnd: 0 }}>
+              <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                <Space size={6} wrap>
+                  <Typography.Text strong copyable>
+                    {v}
+                  </Typography.Text>
+                  <Tag color={rec.permission === 'RW' ? 'orange' : 'blue'} style={{ margin: 0 }}>
+                    {rec.permission === 'RW' ? 'RW 读写' : 'RO 只读'}
+                  </Tag>
+                  {rec.aliases &&
+                    rec.aliases.map((a) => (
+                      <Tag key={a} color="geekblue" style={{ margin: 0 }}>
                         {a}
                       </Tag>
                     ))}
-                  </Space>
+                </Space>
+                <Typography.Text code copyable style={{ fontSize: 12, wordBreak: 'break-all' }}>
+                  {rec.path}
+                </Typography.Text>
+                {rec.description ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {rec.description}
+                  </Typography.Text>
+                ) : (
+                  <Typography.Text type="secondary" style={{ fontSize: 12, opacity: 0.7 }}>
+                    未填写 AI 项目说明（点击编辑补充，方便 AI 精准识别用途）
+                  </Typography.Text>
                 )}
               </Space>
             ),
           },
           {
-            title: 'AI 项目说明 / 职责指引',
-            dataIndex: 'description',
-            width: 260,
-            render: (v?: string) =>
-              v ? (
-                <Typography.Text style={{ fontSize: 13 }}>{v}</Typography.Text>
-              ) : (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  未填写（建议补充项目用途，便于 AI 精准识别）
-                </Typography.Text>
-              ),
-          },
-          {
-            title: '服务器目录路径',
-            dataIndex: 'path',
-            render: (v: string) => (
-              <Typography.Text code copyable>
-                {v}
-              </Typography.Text>
-            ),
-          },
-          {
-            title: '权限',
-            dataIndex: 'permission',
-            width: 95,
-            render: (p: string) => (
-              <Tag color={p === 'RW' ? 'orange' : 'blue'}>{p === 'RW' ? 'RW 读写' : 'RO 只读'}</Tag>
-            ),
-          },
-          {
             title: '快照与日志',
-            width: 175,
+            width: 130,
             render: (_, rec) => {
               const sc = snapCounts[rec.name] || { pending: 0, total: 0 };
               const ac = auditCounts[rec.name] || 0;
               return (
-                <Space size={6} wrap>
+                <Space direction="vertical" size={6}>
                   <Tooltip title="点击查看本工作空间的文件快照与一键回滚">
                     <Tag
                       color={sc.pending > 0 ? 'blue' : 'default'}
@@ -343,10 +325,19 @@ export const WorkspacesPage: React.FC = () => {
           },
           {
             title: '操作',
-            width: 390,
+            width: 240,
             align: 'right',
             render: (_, rec) => (
-              <Space size={4} wrap>
+              <Space size={[6, 6]} wrap style={{ justifyContent: 'flex-end' }}>
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  icon={<HistoryOutlined />}
+                  onClick={() => setActivityDrawer({ ws: rec, tab: 'snapshots' })}
+                >
+                  日志/回滚
+                </Button>
                 <Tooltip title="复制包含工作空间名与别名的提示语，直接粘贴给 AI">
                   <Button
                     size="small"
@@ -365,15 +356,6 @@ export const WorkspacesPage: React.FC = () => {
                     AI 指令
                   </Button>
                 </Tooltip>
-                <Button
-                  size="small"
-                  type="primary"
-                  ghost
-                  icon={<HistoryOutlined />}
-                  onClick={() => setActivityDrawer({ ws: rec, tab: 'snapshots' })}
-                >
-                  日志/回滚
-                </Button>
                 <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(rec)}>
                   编辑
                 </Button>

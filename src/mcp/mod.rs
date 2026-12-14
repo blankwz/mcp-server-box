@@ -34,12 +34,13 @@ impl McpBoxHandler {
     }
 }
 
-fn extract_client(context: &RequestContext<RoleServer>) -> AuthenticatedClient {
+fn extract_client(state: &AppState, context: &RequestContext<RoleServer>) -> AuthenticatedClient {
     context
         .extensions
         .get::<http::request::Parts>()
         .and_then(|p| p.extensions.get::<AuthenticatedClient>())
         .cloned()
+        .or_else(|| state.default_client.clone())
         .unwrap_or(AuthenticatedClient {
             token_name: "unknown".to_string(),
             client_ip: "unknown".to_string(),
@@ -83,6 +84,9 @@ impl ServerHandler for McpBoxHandler {
                     ));
                 }
             }
+            if let Some(skills_md) = crate::skills::format_skills_instructions(&cfg.skills) {
+                instructions.push_str(&skills_md);
+            }
         }
         info.instructions = Some(instructions);
         info
@@ -93,7 +97,7 @@ impl ServerHandler for McpBoxHandler {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let client = extract_client(&context);
+        let client = extract_client(&self.state, &context);
         let cfg = self.state.config.read().await;
         if cfg.security.kill_switch {
             return Ok(ListToolsResult::with_all_items(vec![]));
@@ -144,6 +148,7 @@ impl ServerHandler for McpBoxHandler {
                     let base = t.description.as_deref().unwrap_or("");
                     t.description = Some(format!("{}{}", base, ws_summary).into());
                 }
+                tools::sanitize_tool_schema_for_gemini(&mut t);
                 t
             })
             .collect();
@@ -158,7 +163,7 @@ impl ServerHandler for McpBoxHandler {
         let started = Instant::now();
         let tool_name = request.name.to_string();
         let args = request.arguments.unwrap_or_default();
-        let client = extract_client(&context);
+        let client = extract_client(&self.state, &context);
         let args_summary = summarize_args(&args);
 
         // Resolve canonical workspace name (if this tool targets a workspace) for workspace-scoped audit logs
@@ -175,10 +180,13 @@ impl ServerHandler for McpBoxHandler {
                     | "fs_read_batch"
                     | "fs_read_image"
                     | "fs_search"
+                    | "fs_batch_search"
+                    | "fs_quick_outline"
                     | "fs_patch"
                     | "fs_write"
                     | "fs_delete"
                     | "fs_move"
+                    | "fs_apply_edits"
                     | "sys_log_tail"
                     | "shell_exec"
                     | "proc_start"
