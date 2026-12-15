@@ -105,6 +105,12 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus }) => {
     const oneHourAgo = Date.now() - 3600 * 1000;
     const recentBlocked = recentAudits.filter((a) => {
       if (a.status !== 'blocked') return false;
+      if (
+        a.tool_name === 'mcp_http_auth' &&
+        (a.error_message || '').includes('missing Bearer token')
+      ) {
+        return false;
+      }
       const ms = new Date(a.timestamp).getTime();
       return !Number.isNaN(ms) && ms >= oneHourAgo;
     }).length;
@@ -342,8 +348,14 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus }) => {
                 category: 'system',
               };
               const target = extractTargetFromArgs(rec.args_summary);
-              const isBlocked = rec.status === 'blocked';
-              const icon = isBlocked ? (
+              const isOAuthProbe =
+                rec.status === 'challenge' ||
+                (rec.tool_name === 'mcp_http_auth' &&
+                  (rec.error_message || '').includes('missing Bearer token'));
+              const isBlocked = !isOAuthProbe && rec.status === 'blocked';
+              const icon = isOAuthProbe ? (
+                <EyeOutlined className="text-secondary" />
+              ) : isBlocked ? (
                 <StopOutlined className="text-error" />
               ) : meta.category === 'write' ? (
                 <EditOutlined className="text-accent" />
@@ -362,44 +374,50 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus }) => {
                 >
                   <Space size={10} wrap>
                     {icon}
-                    <span className="text-13 text-primary">
-                      <Button
-                        type="link"
-                        size="small"
-                        style={{ padding: 0, height: 'auto' }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          navigate('connections', { conn: rec.token_name });
-                        }}
-                      >
-                        {rec.token_name}
-                      </Button>{' '}
-                      {isBlocked ? '尝试' : ''}
-                      {meta.verb}
-                      {rec.workspace && (
-                        <>
-                          {' '}
-                          <Button
-                            type="link"
-                            size="small"
-                            style={{ padding: 0, height: 'auto' }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              navigate('folders', { folder: rec.workspace });
-                            }}
-                          >
-                            {rec.workspace}
-                          </Button>
-                        </>
-                      )}
-                      {target && (
-                        <>
-                          {rec.workspace ? ' / ' : ' '}
-                          <code className="font-mono text-12 text-secondary">{target}</code>
-                        </>
-                      )}
-                      {isBlocked && <span className="text-error">，被拦下</span>}
-                    </span>
+                    {isOAuthProbe ? (
+                      <span className="text-13 text-secondary">
+                        客户端发起了 OAuth 授权探测 <code className="font-mono text-12">/mcp</code>（已引导授权）
+                      </span>
+                    ) : (
+                      <span className="text-13 text-primary">
+                        <Button
+                          type="link"
+                          size="small"
+                          style={{ padding: 0, height: 'auto' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate('connections', { conn: rec.token_name });
+                          }}
+                        >
+                          {rec.token_name}
+                        </Button>{' '}
+                        {isBlocked ? '尝试' : ''}
+                        {meta.verb}
+                        {rec.workspace && (
+                          <>
+                            {' '}
+                            <Button
+                              type="link"
+                              size="small"
+                              style={{ padding: 0, height: 'auto' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate('folders', { folder: rec.workspace });
+                              }}
+                            >
+                              {rec.workspace}
+                            </Button>
+                          </>
+                        )}
+                        {target && (
+                          <>
+                            {rec.workspace ? ' / ' : ' '}
+                            <code className="font-mono text-12 text-secondary">{target}</code>
+                          </>
+                        )}
+                        {isBlocked && <span className="text-error">，被拦下</span>}
+                      </span>
+                    )}
                   </Space>
                   <RelativeTime value={rec.timestamp} />
                 </div>

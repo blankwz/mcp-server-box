@@ -153,6 +153,12 @@ export default function App() {
       const oneHourAgo = Date.now() - 3600 * 1000;
       const blocked = audits.filter((a) => {
         if (a.status !== 'blocked') return false;
+        if (
+          a.tool_name === 'mcp_http_auth' &&
+          (a.error_message || '').includes('missing Bearer token')
+        ) {
+          return false;
+        }
         const ts = new Date(a.timestamp).getTime();
         return !Number.isNaN(ts) && ts >= oneHourAgo;
       }).length;

@@ -335,12 +335,18 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
               const rec = entry.record;
               const meta = TOOL_VERB_MAP[rec.tool_name] || { verb: `调用了 ${rec.tool_name}`, category: 'system' };
               const target = extractTargetFromArgs(rec.args_summary);
-              const isBlocked = rec.status === 'blocked';
+              const isOAuthProbe =
+                rec.status === 'challenge' ||
+                (rec.tool_name === 'mcp_http_auth' &&
+                  (rec.error_message || '').includes('missing Bearer token'));
+              const isBlocked = !isOAuthProbe && rec.status === 'blocked';
               const isError = rec.status === 'error';
               const showWhy = !!expandedBlocked[rec.id];
               const diag = isBlocked ? parseBlockedReason(rec) : null;
 
-              const icon = isBlocked ? (
+              const icon = isOAuthProbe ? (
+                <InfoCircleOutlined className="text-secondary" />
+              ) : isBlocked ? (
                 <StopOutlined className="text-error" />
               ) : meta.category === 'write' ? (
                 <EditOutlined className="text-accent" />
@@ -370,45 +376,51 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
                     <Space size={10} wrap>
                       <span className="font-mono text-12 text-tertiary">{getTimeHHMM(rec.timestamp)}</span>
                       {icon}
-                      <span className="text-13 text-primary">
-                        <Button
-                          type="link"
-                          size="small"
-                          style={{ padding: 0, height: 'auto' }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            navigate('connections', { conn: rec.token_name });
-                          }}
-                        >
-                          {rec.token_name}
-                        </Button>{' '}
-                        {isBlocked ? '尝试' : ''}
-                        {meta.verb}
-                        {rec.workspace && (
-                          <>
-                            {' '}
-                            <Button
-                              type="link"
-                              size="small"
-                              style={{ padding: 0, height: 'auto' }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                navigate('folders', { folder: rec.workspace });
-                              }}
-                            >
-                              {rec.workspace}
-                            </Button>
-                          </>
-                        )}
-                        {target && (
-                          <>
-                            {rec.workspace ? ' / ' : ' '}
-                            <code className="font-mono text-12 text-secondary">{target}</code>
-                          </>
-                        )}
-                        {isBlocked && <span className="text-error">，被拦下</span>}
-                        {isError && <span className="text-warning">，执行出错</span>}
-                      </span>
+                      {isOAuthProbe ? (
+                        <span className="text-13 text-secondary">
+                          客户端发起了 OAuth 授权探测 <code className="font-mono text-12">/mcp</code>（已引导授权）
+                        </span>
+                      ) : (
+                        <span className="text-13 text-primary">
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0, height: 'auto' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate('connections', { conn: rec.token_name });
+                            }}
+                          >
+                            {rec.token_name}
+                          </Button>{' '}
+                          {isBlocked ? '尝试' : ''}
+                          {meta.verb}
+                          {rec.workspace && (
+                            <>
+                              {' '}
+                              <Button
+                                type="link"
+                                size="small"
+                                style={{ padding: 0, height: 'auto' }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  navigate('folders', { folder: rec.workspace });
+                                }}
+                              >
+                                {rec.workspace}
+                              </Button>
+                            </>
+                          )}
+                          {target && (
+                            <>
+                              {rec.workspace ? ' / ' : ' '}
+                              <code className="font-mono text-12 text-secondary">{target}</code>
+                            </>
+                          )}
+                          {isBlocked && <span className="text-error">，被拦下</span>}
+                          {isError && <span className="text-warning">，执行出错</span>}
+                        </span>
+                      )}
                     </Space>
 
                     <Space size={8} onClick={(e) => e.stopPropagation()}>

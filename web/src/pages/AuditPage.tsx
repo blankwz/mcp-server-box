@@ -209,7 +209,13 @@ export const AuditPage: React.FC = () => {
         if (folderFilter && (a.workspace || '') !== folderFilter) return false;
         if (!inTimeRange(a.timestamp)) return false;
         const cat = TOOL_VERB_MAP[a.tool_name]?.category || 'system';
-        if (chip === 'blocked') return a.status === 'blocked';
+        if (chip === 'blocked') {
+          const isProbe =
+            a.status === 'challenge' ||
+            (a.tool_name === 'mcp_http_auth' &&
+              (a.error_message || '').includes('missing Bearer token'));
+          return a.status === 'blocked' && !isProbe;
+        }
         if (chip === 'write') return cat === 'write';
         if (chip === 'exec') return cat === 'exec';
         return true;

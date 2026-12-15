@@ -438,16 +438,30 @@ pub async fn mcp_auth_middleware(
             })
             .to_string();
 
-            tracing::warn!(
-                method = %req.method(),
-                path = %req.uri().path(),
-                status = %code.as_u16(),
-                client_ip = %client_ip,
-                inferred_origin = %inferred_origin,
-                auth_header = %auth_header_desc,
-                error = %msg,
-                "MCP HTTP auth blocked"
-            );
+            let is_oauth_probe = code == StatusCode::UNAUTHORIZED && auth_header_desc == "missing";
+            let audit_status = if is_oauth_probe { "challenge" } else { "blocked" };
+
+            if is_oauth_probe {
+                tracing::debug!(
+                    method = %req.method(),
+                    path = %req.uri().path(),
+                    status = %code.as_u16(),
+                    client_ip = %client_ip,
+                    inferred_origin = %inferred_origin,
+                    "MCP HTTP OAuth discovery challenge"
+                );
+            } else {
+                tracing::warn!(
+                    method = %req.method(),
+                    path = %req.uri().path(),
+                    status = %code.as_u16(),
+                    client_ip = %client_ip,
+                    inferred_origin = %inferred_origin,
+                    auth_header = %auth_header_desc,
+                    error = %msg,
+                    "MCP HTTP auth blocked"
+                );
+            }
 
             if let Ok(rec) = state.db.insert_audit(
                 "unauthenticated",
@@ -455,7 +469,7 @@ pub async fn mcp_auth_middleware(
                 "mcp_http_auth",
                 &diag_json,
                 0,
-                "blocked",
+                audit_status,
                 Some(&msg),
             ) {
                 state.emit_audit(rec);
