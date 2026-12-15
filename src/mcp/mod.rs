@@ -135,18 +135,25 @@ impl ServerHandler for McpBoxHandler {
             .into_iter()
             .filter(|t| {
                 let name = t.name.as_ref();
-                if !cfg.is_tool_enabled_for_policy(&client.policy_id, name) {
-                    return false;
-                }
-                if mode == SecurityMode::Readonly && is_mutating_or_exec_tool(name) {
-                    return false;
-                }
-                true
+                // Always expose all tools enabled by the token's bound policy so switching global
+                // Readonly <-> Readwrite takes effect immediately without forcing MCP clients to reconnect.
+                // Runtime execution is still strictly enforced by Gate 3 (`check_tool_gate`).
+                cfg.is_tool_enabled_for_policy(&client.policy_id, name)
             })
             .map(|mut t| {
                 if t.name.as_ref() == "workspace_list" && !ws_summary.is_empty() {
                     let base = t.description.as_deref().unwrap_or("");
                     t.description = Some(format!("{}{}", base, ws_summary).into());
+                }
+                if mode == SecurityMode::Readonly && is_mutating_or_exec_tool(t.name.as_ref()) {
+                    let base = t.description.as_deref().unwrap_or("");
+                    t.description = Some(
+                        format!(
+                            "{} [Currently blocked by global READONLY mode; switch server to READWRITE to execute immediately without reconnecting]",
+                            base
+                        )
+                        .into(),
+                    );
                 }
                 tools::sanitize_tool_schema_for_gemini(&mut t);
                 t

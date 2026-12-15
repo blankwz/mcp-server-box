@@ -7,8 +7,10 @@ import {
   Layout,
   Menu,
   Popconfirm,
+  Segmented,
   Space,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
@@ -75,6 +77,23 @@ export default function App() {
       message.error(e.message);
     } finally {
       setLoginLoading(false);
+    }
+  };
+
+  const handleModeChange = async (mode: 'readonly' | 'readwrite') => {
+    try {
+      await apiFetch('/api/admin/mode', {
+        method: 'PUT',
+        body: JSON.stringify({ mode }),
+      });
+      message.success(
+        mode === 'readonly'
+          ? '已切换至【只读排查模式】（拦截写入与命令）'
+          : '已切换至【开发写入模式】（无需重连，AI 可立即使用写入与命令工具）'
+      );
+      loadStatus();
+    } catch (e: any) {
+      message.error(e.message);
     }
   };
 
@@ -178,11 +197,34 @@ export default function App() {
         </Space>
 
         <Space size="middle">
+          {status && (
+            <Tooltip
+              title={
+                status.mode === 'readwrite'
+                  ? '当前为开发写入模式：允许 RW 工作空间写入与白名单命令；切换模式实时生效，AI 无需重连'
+                  : '当前为只读排查模式：拦截一切写入与命令执行；切换为开发写入后 AI 可立即执行无需重连'
+              }
+            >
+              <Segmented
+                size="small"
+                value={status.mode}
+                onChange={(val) => handleModeChange(val as 'readonly' | 'readwrite')}
+                options={[
+                  { label: '只读排查', value: 'readonly' },
+                  { label: '开发写入', value: 'readwrite' },
+                ]}
+                style={{
+                  background: 'rgba(255,255,255,0.14)',
+                  padding: 2,
+                }}
+              />
+            </Tooltip>
+          )}
           <Popconfirm
             title={
               status?.kill_switch
                 ? '确认解除紧急熔断？解除后将重新接受 MCP 请求。'
-                : '确认立即开启紧急熔断？将拒绝所有 MCP 请求并强杀全部运行中进程！'
+                : '确认立即开启紧急熔断？将拒绝所有 MCP 请求并强杀全部运行中进程与持久终端！'
             }
             onConfirm={handleKillSwitch}
           >

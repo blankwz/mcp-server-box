@@ -13,7 +13,7 @@ interface Props {
 }
 
 export const OverviewGuideCard: React.FC<Props> = ({ onNavigate }) => {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
 
   return (
     <Card
