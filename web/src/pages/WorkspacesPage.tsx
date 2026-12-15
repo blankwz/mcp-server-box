@@ -1,142 +1,122 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Button,
   Card,
+  Collapse,
+  Dropdown,
   Form,
   Input,
-  List,
   Modal,
   Popconfirm,
-  Select,
+  Skeleton,
   Space,
+  Switch,
   Table,
   Tag,
   Tooltip,
-  Typography,
   message,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import {
-  ArrowUpOutlined,
-  AuditOutlined,
-  BranchesOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
   FolderOutlined,
-  HistoryOutlined,
-  HomeOutlined,
+  MoreOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
 import {
   AuditRecord,
-  BrowseFsEntry,
-  BrowseFsResponse,
+  PoliciesOverview,
+  PolicyProfile,
   SnapshotItem,
+  TokenItem,
   WorkspaceItem,
   apiFetch,
 } from '../api';
-import { WorkspaceActivityDrawer } from '../components/WorkspaceActivityDrawer';
+import { EmptyState, PageHeader, RelativeTime } from '../components/ui';
+import { useNavigation } from '../utils/navigation';
+import { DirBrowserModal } from './workspaces/DirBrowserModal';
+import { FolderDetailDrawer } from './workspaces/FolderDetailDrawer';
+
+const IGNORE_TEMPLATES = ['.env', '*.pem', 'node_modules/', 'secrets/', '.git/'];
 
 export const WorkspacesPage: React.FC = () => {
+  const { params, navigate } = useNavigation();
+
   const [list, setList] = useState<WorkspaceItem[]>([]);
-  const [snapCounts, setSnapCounts] = useState<Record<string, { pending: number; total: number }>>({});
-  const [auditCounts, setAuditCounts] = useState<Record<string, number>>({});
-  const [activityDrawer, setActivityDrawer] = useState<{
-    ws: WorkspaceItem;
-    tab: 'snapshots' | 'audits';
-  } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [tokens, setTokens] = useState<TokenItem[]>([]);
+  const [policies, setPolicies] = useState<PolicyProfile[]>([]);
+  const [snapMeta, setSnapMeta] = useState<Record<string, { count: number; latest?: string }>>({});
+  const [auditLatest, setAuditLatest] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+
+  const [detailFolder, setDetailFolder] = useState<WorkspaceItem | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [editingWs, setEditingWs] = useState<WorkspaceItem | null>(null);
   const [ignoreModal, setIgnoreModal] = useState<{ name: string; content: string } | null>(null);
+  const [browseOpen, setBrowseOpen] = useState(false);
   const [form] = Form.useForm();
 
-  // Server directory browser modal state
-  const [browseOpen, setBrowseOpen] = useState(false);
-  const [browseLoading, setBrowseLoading] = useState(false);
-  const [browseData, setBrowseData] = useState<BrowseFsResponse | null>(null);
-  const [browseInput, setBrowseInput] = useState('');
-  const [selectedDir, setSelectedDir] = useState<string>('');
-
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [wsList, snaps, audits] = await Promise.all([
+      const [wsList, tokList, polOverview, snaps, audits] = await Promise.all([
         apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
-        apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=300').catch(() => [] as SnapshotItem[]),
-        apiFetch<AuditRecord[]>('/api/admin/audits?limit=300').catch(() => [] as AuditRecord[]),
+        apiFetch<TokenItem[]>('/api/admin/tokens').catch(() => [] as TokenItem[]),
+        apiFetch<PoliciesOverview>('/api/admin/policies').catch(() => ({
+          policies: [] as PolicyProfile[],
+          max_output_bytes: 32768,
+          shell_timeout_secs: 30,
+        })),
+        apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=200').catch(() => [] as SnapshotItem[]),
+        apiFetch<AuditRecord[]>('/api/admin/audits?limit=200').catch(() => [] as AuditRecord[]),
       ]);
       setList(wsList);
-      const sc: Record<string, { pending: number; total: number }> = {};
+      setTokens(tokList);
+      setPolicies(polOverview.policies);
+
+      const sm: Record<string, { count: number; latest?: string }> = {};
       for (const s of snaps) {
-        if (!sc[s.workspace]) sc[s.workspace] = { pending: 0, total: 0 };
-        sc[s.workspace].total += 1;
-        if (!s.rolled_back) sc[s.workspace].pending += 1;
+        if (!sm[s.workspace]) sm[s.workspace] = { count: 0, latest: s.timestamp };
+        sm[s.workspace].count += 1;
       }
-      setSnapCounts(sc);
-      const ac: Record<string, number> = {};
+      setSnapMeta(sm);
+
+      const al: Record<string, string> = {};
       for (const a of audits) {
-        if (a.workspace) {
-          ac[a.workspace] = (ac[a.workspace] || 0) + 1;
-        }
+        if (a.workspace && !al[a.workspace]) al[a.workspace] = a.timestamp;
       }
-      setAuditCounts(ac);
+      setAuditLatest(al);
     } catch (e: any) {
       message.error(e.message);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
-  const loadDir = async (targetPath?: string) => {
-    setBrowseLoading(true);
-    try {
-      const qs = targetPath ? `?path=${encodeURIComponent(targetPath)}` : '';
-      const data = await apiFetch<BrowseFsResponse>(`/api/admin/fs/browse${qs}`);
-      setBrowseData(data);
-      setBrowseInput(data.current_path === '__drives__' ? '' : data.current_path);
-      setSelectedDir(data.current_path === '__drives__' ? '' : data.current_path);
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setBrowseLoading(false);
-    }
-  };
+  useEffect(() => {
+    if (!params.folder || list.length === 0) return;
+    const found = list.find((w) => w.name === params.folder);
+    if (found) setDetailFolder(found);
+  }, [params.folder, list]);
 
-  const openDirBrowser = () => {
-    const curVal = form.getFieldValue('path');
-    setBrowseOpen(true);
-    loadDir(curVal || undefined);
-  };
-
-  const confirmSelectDir = () => {
-    if (!selectedDir || selectedDir === '__drives__') {
-      message.warning('请先选择一个有效目录');
-      return;
-    }
-    form.setFieldValue('path', selectedDir);
-    // Auto-fill workspace name from folder basename if empty
-    const curName = form.getFieldValue('name');
-    if (!curName) {
-      const cleaned = selectedDir.replace(/[\\/]+$/, '');
-      const parts = cleaned.split(/[\\/]/).filter(Boolean);
-      if (parts.length > 0) {
-        form.setFieldValue('name', parts[parts.length - 1]);
-      }
-    }
-    setBrowseOpen(false);
-  };
+  useEffect(() => {
+    if (!detailFolder) return;
+    const updated = list.find((w) => w.name === detailFolder.name);
+    if (updated) setDetailFolder(updated);
+  }, [list]);
 
   const openAddModal = () => {
     setEditingWs(null);
     form.resetFields();
-    form.setFieldsValue({ permission: 'RO', aliasesText: '', description: '' });
+    form.setFieldsValue({ allowWrite: false, name: '', aliasesText: '', description: '' });
     setAddOpen(true);
   };
 
@@ -145,7 +125,7 @@ export const WorkspacesPage: React.FC = () => {
     form.setFieldsValue({
       name: ws.name,
       path: ws.path,
-      permission: ws.permission,
+      allowWrite: ws.permission === 'RW',
       aliasesText: (ws.aliases || []).join(', '),
       description: ws.description || '',
     });
@@ -154,35 +134,40 @@ export const WorkspacesPage: React.FC = () => {
 
   const handleSave = async () => {
     const vals = await form.validateFields();
+    const cleanedPath = String(vals.path || '').replace(/[\\/]+$/, '');
+    const autoName =
+      vals.name?.trim() ||
+      cleanedPath.split(/[\\/]/).filter(Boolean).pop() ||
+      'project';
     const aliases = String(vals.aliasesText || '')
       .split(/[,，\n]/)
       .map((s: string) => s.trim())
       .filter(Boolean);
-    const payload = {
-      name: vals.name,
-      path: vals.path,
-      permission: vals.permission,
-      description: vals.description || '',
-      aliases,
-    };
+    const permission: 'RO' | 'RW' = vals.allowWrite ? 'RW' : 'RO';
     try {
       if (editingWs) {
         await apiFetch(`/api/admin/workspaces/${encodeURIComponent(editingWs.name)}`, {
           method: 'PUT',
           body: JSON.stringify({
-            path: payload.path,
-            permission: payload.permission,
-            description: payload.description,
-            aliases: payload.aliases,
+            path: vals.path,
+            permission,
+            description: vals.description || '',
+            aliases,
           }),
         });
-        message.success('工作空间已更新');
+        message.success('文件夹设置已更新');
       } else {
         await apiFetch('/api/admin/workspaces', {
           method: 'POST',
-          body: JSON.stringify(payload),
+          body: JSON.stringify({
+            name: autoName,
+            path: vals.path,
+            permission,
+            description: vals.description || '',
+            aliases,
+          }),
         });
-        message.success('工作空间已添加');
+        message.success(`已添加文件夹「${autoName}」`);
       }
       setAddOpen(false);
       setEditingWs(null);
@@ -193,15 +178,41 @@ export const WorkspacesPage: React.FC = () => {
     }
   };
 
-  const handleTogglePerm = async (ws: WorkspaceItem) => {
-    const next = ws.permission === 'RO' ? 'RW' : 'RO';
+  const handleTogglePerm = async (ws: WorkspaceItem, checked: boolean, isUndo = false) => {
+    const next: 'RO' | 'RW' = checked ? 'RW' : 'RO';
     try {
       await apiFetch(`/api/admin/workspaces/${encodeURIComponent(ws.name)}`, {
         method: 'PUT',
         body: JSON.stringify({ permission: next }),
       });
-      message.success(`${ws.name} 权限已更新为 ${next}`);
-      load();
+      await load();
+      const key = `ws_perm_${ws.name}`;
+      if (isUndo) {
+        message.info({ key, content: `已恢复 ${ws.name} 为${next === 'RW' ? '可修改' : '只读'}` });
+      } else {
+        message.success({
+          key,
+          duration: 5,
+          content: (
+            <Space size={8}>
+              <span>
+                {ws.name} 已设为「{next === 'RW' ? '可修改' : '只读'}」
+              </span>
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto' }}
+                onClick={() => {
+                  message.destroy(key);
+                  handleTogglePerm(ws, !checked, true);
+                }}
+              >
+                撤销
+              </Button>
+            </Space>
+          ),
+        });
+      }
     } catch (e: any) {
       message.error(e.message);
     }
@@ -210,7 +221,8 @@ export const WorkspacesPage: React.FC = () => {
   const handleDelete = async (name: string) => {
     try {
       await apiFetch(`/api/admin/workspaces/${encodeURIComponent(name)}`, { method: 'DELETE' });
-      message.success('已删除工作空间');
+      message.success(`已移除文件夹「${name}」`);
+      if (detailFolder?.name === name) setDetailFolder(null);
       load();
     } catch (e: any) {
       message.error(e.message);
@@ -235,346 +247,327 @@ export const WorkspacesPage: React.FC = () => {
         method: 'PUT',
         body: JSON.stringify({ content: ignoreModal.content }),
       });
-      message.success('.mcpignore 已保存');
+      message.success('隐藏文件规则已保存');
       setIgnoreModal(null);
     } catch (e: any) {
       message.error(e.message);
     }
   };
 
+  const appendIgnoreRule = (rule: string) => {
+    if (!ignoreModal) return;
+    const lines = ignoreModal.content.split(/\r?\n/).map((l) => l.trim());
+    if (lines.includes(rule)) return;
+    const next = ignoreModal.content.trim() ? `${ignoreModal.content.trim()}\n${rule}\n` : `${rule}\n`;
+    setIgnoreModal({ ...ignoreModal, content: next });
+  };
+
+  const handleSelectDir = (dirPath: string) => {
+    form.setFieldValue('path', dirPath);
+    if (!form.getFieldValue('name')) {
+      const cleaned = dirPath.replace(/[\\/]+$/, '');
+      const base = cleaned.split(/[\\/]/).filter(Boolean).pop();
+      if (base) form.setFieldValue('name', base);
+    }
+    setBrowseOpen(false);
+  };
+
+  const getConnsForFolder = (folderName: string) =>
+    tokens.filter(
+      (t) =>
+        !t.revoked &&
+        (!t.allowed_workspaces ||
+          t.allowed_workspaces.length === 0 ||
+          t.allowed_workspaces.includes(folderName))
+    );
+
   return (
-    <Card
-      title="工作空间白名单管理"
-      extra={
-        <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
-          新增工作空间
-        </Button>
-      }
-    >
-      <Table
-        rowKey="name"
-        loading={loading}
-        dataSource={list}
-        pagination={false}
-        columns={[
-          {
-            title: '工作空间 · 路径 · AI 说明',
-            dataIndex: 'name',
-            render: (v: string, rec: WorkspaceItem) => (
-              <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                <Space size={6} wrap>
-                  <Typography.Text strong copyable>
-                    {v}
-                  </Typography.Text>
-                  <Tag color={rec.permission === 'RW' ? 'orange' : 'blue'} style={{ margin: 0 }}>
-                    {rec.permission === 'RW' ? 'RW 读写' : 'RO 只读'}
-                  </Tag>
-                  {rec.aliases &&
-                    rec.aliases.map((a) => (
-                      <Tag key={a} color="geekblue" style={{ margin: 0 }}>
-                        {a}
-                      </Tag>
-                    ))}
-                </Space>
-                <Typography.Text code copyable style={{ fontSize: 12, wordBreak: 'break-all' }}>
-                  {rec.path}
-                </Typography.Text>
-                {rec.description ? (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {rec.description}
-                  </Typography.Text>
-                ) : (
-                  <Typography.Text type="secondary" style={{ fontSize: 12, opacity: 0.7 }}>
-                    未填写 AI 项目说明（点击编辑补充，方便 AI 精准识别用途）
-                  </Typography.Text>
-                )}
-              </Space>
-            ),
-          },
-          {
-            title: '快照与日志',
-            width: 130,
-            render: (_, rec) => {
-              const sc = snapCounts[rec.name] || { pending: 0, total: 0 };
-              const ac = auditCounts[rec.name] || 0;
-              return (
-                <Space direction="vertical" size={6}>
-                  <Tooltip title="点击查看本工作空间的文件快照与一键回滚">
-                    <Tag
-                      color={sc.pending > 0 ? 'blue' : 'default'}
-                      icon={<HistoryOutlined />}
-                      style={{ cursor: 'pointer', margin: 0 }}
-                      onClick={() => setActivityDrawer({ ws: rec, tab: 'snapshots' })}
-                    >
-                      快照 {sc.pending}/{sc.total}
-                    </Tag>
-                  </Tooltip>
-                  <Tooltip title="点击查看本工作空间的审计调用日志">
-                    <Tag
-                      color={ac > 0 ? 'green' : 'default'}
-                      icon={<AuditOutlined />}
-                      style={{ cursor: 'pointer', margin: 0 }}
-                      onClick={() => setActivityDrawer({ ws: rec, tab: 'audits' })}
-                    >
-                      日志 {ac}
-                    </Tag>
-                  </Tooltip>
-                </Space>
-              );
-            },
-          },
-          {
-            title: '操作',
-            width: 240,
-            align: 'right',
-            render: (_, rec) => (
-              <Space size={[6, 6]} wrap style={{ justifyContent: 'flex-end' }}>
-                <Button
-                  size="small"
-                  type="primary"
-                  ghost
-                  icon={<HistoryOutlined />}
-                  onClick={() => setActivityDrawer({ ws: rec, tab: 'snapshots' })}
-                >
-                  日志/回滚
-                </Button>
-                <Tooltip title="复制包含工作空间名与别名的提示语，直接粘贴给 AI">
-                  <Button
-                    size="small"
-                    icon={<CopyOutlined />}
-                    onClick={() => {
-                      const aliasText =
-                        rec.aliases && rec.aliases.length > 0
-                          ? `（别名：${rec.aliases.join(' / ')}）`
-                          : '';
-                      navigator.clipboard?.writeText(
-                        `请在工作空间「${rec.name}」${aliasText}中帮我处理以下任务：`
-                      );
-                      message.success('已复制 AI 指代指令');
-                    }}
-                  >
-                    AI 指令
-                  </Button>
-                </Tooltip>
-                <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(rec)}>
-                  编辑
-                </Button>
-                <Button size="small" onClick={() => handleTogglePerm(rec)}>
-                  {rec.permission === 'RO' ? '切RW' : '切RO'}
-                </Button>
-                <Tooltip title="编辑 .mcpignore 敏感文件屏蔽规则">
-                  <Button
-                    size="small"
-                    icon={<FileTextOutlined />}
-                    onClick={() => openIgnoreEditor(rec.name)}
-                  />
-                </Tooltip>
-                <Popconfirm title={`确认删除 ${rec.name}？`} onConfirm={() => handleDelete(rec.name)}>
-                  <Button size="small" danger icon={<DeleteOutlined />} />
-                </Popconfirm>
-              </Space>
-            ),
-          },
-        ]}
+    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      <PageHeader
+        title="项目文件夹"
+        description="选择允许 AI 访问的本机目录，单独控制每个文件夹是否可修改。"
+        extra={
+          <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
+            添加文件夹
+          </Button>
+        }
       />
 
+      <Card>
+        {loading && list.length === 0 ? (
+          <Skeleton active paragraph={{ rows: 5 }} />
+        ) : list.length === 0 ? (
+          <EmptyState
+            icon={<FolderOutlined />}
+            title="还没有添加项目文件夹"
+            description="添加本机代码目录后，已连接的 AI 就能在目录边界内读取或协助修改代码。"
+            action={
+              <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
+                添加文件夹
+              </Button>
+            }
+          />
+        ) : (
+          <Table
+            rowKey="name"
+            size="small"
+            dataSource={list}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+            onRow={(rec) => ({
+              className: 'clickable-row',
+              onClick: () => setDetailFolder(rec),
+            })}
+            columns={[
+              {
+                title: '名称 / 路径',
+                dataIndex: 'name',
+                render: (name: string, rec) => (
+                  <div>
+                    <div className="text-14 fw-600 text-primary">{name}</div>
+                    <div className="font-mono text-12 text-secondary">{rec.path}</div>
+                  </div>
+                ),
+              },
+              {
+                title: '权限',
+                dataIndex: 'permission',
+                width: 150,
+                render: (perm: 'RO' | 'RW', rec) => (
+                  <Space size={8} onClick={(e) => e.stopPropagation()}>
+                    <Switch
+                      size="small"
+                      checked={perm === 'RW'}
+                      onChange={(checked) => handleTogglePerm(rec, checked)}
+                    />
+                    <span className="text-12 text-secondary">
+                      {perm === 'RW' ? '可修改' : '只读'}
+                    </span>
+                  </Space>
+                ),
+              },
+              {
+                title: '谁能访问',
+                width: 130,
+                render: (_, rec) => {
+                  const conns = getConnsForFolder(rec.name);
+                  if (conns.length === 0) {
+                    return <span className="text-12 text-tertiary">暂无连接</span>;
+                  }
+                  return (
+                    <Tooltip title={conns.map((c) => c.name).join('、')}>
+                      <Tag
+                        color="geekblue"
+                        style={{ cursor: 'pointer' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate('connections', { conn: conns[0].name });
+                        }}
+                      >
+                        {conns.length} 个连接
+                      </Tag>
+                    </Tooltip>
+                  );
+                },
+              },
+              {
+                title: '最近活动',
+                width: 210,
+                render: (_, rec) => {
+                  const sm = snapMeta[rec.name];
+                  const latest = sm?.latest || auditLatest[rec.name];
+                  if (!latest) return <span className="text-12 text-tertiary">暂无活动</span>;
+                  return (
+                    <Space size={4} className="text-12 text-secondary">
+                      <RelativeTime value={latest} />
+                      {sm?.count ? <span>修改 {sm.count} 个文件</span> : <span>有查看记录</span>}
+                    </Space>
+                  );
+                },
+              },
+              {
+                title: '',
+                width: 56,
+                align: 'right',
+                render: (_, rec) => {
+                  const items: MenuProps['items'] = [
+                    {
+                      key: 'edit',
+                      icon: <EditOutlined />,
+                      label: '编辑信息',
+                      onClick: () => openEditModal(rec),
+                    },
+                    {
+                      key: 'ignore',
+                      icon: <FileTextOutlined />,
+                      label: '对 AI 隐藏的文件',
+                      onClick: () => openIgnoreEditor(rec.name),
+                    },
+                    {
+                      key: 'prompt',
+                      icon: <CopyOutlined />,
+                      label: '复制给 AI 的提示语',
+                      onClick: () => {
+                        const aliasText = rec.aliases?.length
+                          ? `（别名：${rec.aliases.join(' / ')}）`
+                          : '';
+                        navigator.clipboard?.writeText(
+                          `请在项目文件夹「${rec.name}」${aliasText}中帮我处理以下任务：`
+                        );
+                        message.success('已复制提示语');
+                      },
+                    },
+                    { type: 'divider' },
+                    {
+                      key: 'delete',
+                      label: (
+                        <Popconfirm
+                          title={`删除「${rec.name}」？删除后 AI 将无法访问此目录（不会删除本机文件）。`}
+                          okText="删除，AI 将无法访问"
+                          okButtonProps={{ danger: true }}
+                          cancelText="取消"
+                          onConfirm={() => handleDelete(rec.name)}
+                        >
+                          <span className="text-error">
+                            <DeleteOutlined /> 移除文件夹
+                          </span>
+                        </Popconfirm>
+                      ),
+                    },
+                  ];
+                  return (
+                    <div onClick={(e) => e.stopPropagation()}>
+                      <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
+                        <Tooltip title="更多操作">
+                          <Button size="small" type="text" icon={<MoreOutlined />} />
+                        </Tooltip>
+                      </Dropdown>
+                    </div>
+                  );
+                },
+              },
+            ]}
+          />
+        )}
+      </Card>
+
       <Modal
-        title={editingWs ? `编辑工作空间：${editingWs.name}` : '新增工作空间'}
+        title={editingWs ? `编辑文件夹：${editingWs.name}` : '添加项目文件夹'}
         open={addOpen}
+        okText={editingWs ? '保存修改' : '添加文件夹'}
+        cancelText="取消"
         onOk={handleSave}
         onCancel={() => {
           setAddOpen(false);
           setEditingWs(null);
         }}
       >
-        <Form form={form} layout="vertical" initialValues={{ permission: 'RO' }}>
+        <Form form={form} layout="vertical" initialValues={{ allowWrite: false }}>
           <Form.Item
             name="path"
-            label="服务器绝对路径"
-            rules={[{ required: true, message: '请选择或输入服务器目录路径' }]}
+            label="选择文件夹"
+            rules={[{ required: true, message: '请选择或输入本机目录路径' }]}
           >
             <Input
-              placeholder="点击右侧按钮浏览选择，或手动输入路径"
+              placeholder="点击右侧浏览选择本机目录"
               addonAfter={
                 <span
                   style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                  onClick={openDirBrowser}
+                  onClick={() => setBrowseOpen(true)}
                 >
                   <FolderOpenOutlined />
-                  浏览选择
+                  浏览
                 </span>
               }
             />
           </Form.Item>
+
           <Form.Item
-            name="name"
-            label="工作空间标识"
-            tooltip="选择目录后会自动按文件夹名填充，也可手动修改；AI 调用工具时传入此标识"
-            rules={[{ required: true, message: '请输入工作空间标识' }]}
+            name="allowWrite"
+            label="允许 AI 修改此文件夹"
+            valuePropName="checked"
+            extra={<span className="text-12 text-secondary">开启后，配合左侧「允许 AI 修改」总开关即可编辑代码，每次改动均可撤销</span>}
           >
-            <Input placeholder="例如 gTool" disabled={!!editingWs} />
+            <Switch checkedChildren="可修改" unCheckedChildren="只读" />
           </Form.Item>
-          <Form.Item
-            name="aliasesText"
-            label="AI 代称 / 别名（可选，逗号分隔）"
-            tooltip="你在对话中提到这些别名（如“工具箱项目”“gTool”）时，AI 会自动匹配并路由到此工作空间"
-          >
-            <Input placeholder="例如：工具箱项目, gTool空间, 日常工具" />
-          </Form.Item>
-          <Form.Item
-            name="description"
-            label="项目说明 / AI 职责指引（可选）"
-            tooltip="会注入到 MCP Server Instructions 与 workspace_list 中，让 AI 清楚这个空间是什么项目、应该怎么操作"
-          >
-            <Input.TextArea
-              rows={3}
-              placeholder="例如：Windows 效率工具箱（Rust + React），负责代码排查、构建与日志分析；修改前先运行 cargo test"
-            />
-          </Form.Item>
-          <Form.Item name="permission" label="读写权限" rules={[{ required: true }]}>
-            <Select
-              options={[
-                { value: 'RO', label: 'RO（只读，推荐用于排查）' },
-                { value: 'RW', label: 'RW（读写，写入前自动快照可回滚）' },
-              ]}
-            />
-          </Form.Item>
+
+          <Collapse
+            size="small"
+            items={[
+              {
+                key: 'meta',
+                label: '让 AI 更好地找到它（可选）',
+                children: (
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    <div className="text-12 text-secondary">
+                      AI 可以用这些名字和说明来识别并定位这个文件夹。
+                    </div>
+                    <Form.Item name="name" label="显示名称">
+                      <Input placeholder="留空自动使用文件夹名" disabled={!!editingWs} />
+                    </Form.Item>
+                    <Form.Item name="aliasesText" label="常用别名（逗号分隔）">
+                      <Input placeholder="例如：工具箱项目, 前端仓库" />
+                    </Form.Item>
+                    <Form.Item name="description" label="项目简介">
+                      <Input.TextArea rows={2} placeholder="简要说明这个项目的用途与技术栈" />
+                    </Form.Item>
+                  </Space>
+                ),
+              },
+            ]}
+          />
         </Form>
       </Modal>
 
-      {/* 服务端目录选择器弹窗 */}
-      <Modal
-        title={
-          <Space>
-            <FolderOpenOutlined />
-            <span>选择服务器目录</span>
-          </Space>
-        }
+      <DirBrowserModal
         open={browseOpen}
+        initialPath={form.getFieldValue('path')}
         onCancel={() => setBrowseOpen(false)}
-        width={620}
-        footer={
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-            <Typography.Text
-              type="secondary"
-              ellipsis={{ tooltip: selectedDir }}
-              style={{ maxWidth: 380, textAlign: 'left', fontSize: 12 }}
-            >
-              已选：{selectedDir || '未选择'}
-            </Typography.Text>
-            <Space>
-              <Button onClick={() => setBrowseOpen(false)}>取消</Button>
-              <Button type="primary" disabled={!selectedDir} onClick={confirmSelectDir}>
-                选择此目录
-              </Button>
-            </Space>
-          </div>
-        }
-      >
-        <Space direction="vertical" size="small" style={{ width: '100%' }}>
-          <Space.Compact style={{ width: '100%' }}>
-            <Tooltip title="返回上级目录">
-              <Button
-                icon={<ArrowUpOutlined />}
-                disabled={!browseData?.parent_path}
-                onClick={() => browseData?.parent_path && loadDir(browseData.parent_path)}
-              />
-            </Tooltip>
-            <Tooltip title="回到默认目录">
-              <Button icon={<HomeOutlined />} onClick={() => loadDir(undefined)} />
-            </Tooltip>
-            <Input
-              value={browseInput}
-              onChange={(e) => setBrowseInput(e.target.value)}
-              onPressEnter={() => loadDir(browseInput)}
-              placeholder="输入绝对路径后按回车跳转"
-            />
-            <Button onClick={() => loadDir(browseInput)}>跳转</Button>
-          </Space.Compact>
+        onConfirm={handleSelectDir}
+      />
 
-          <div
-            style={{
-              border: '1px solid #f0f0f0',
-              borderRadius: 6,
-              height: 320,
-              overflowY: 'auto',
-              padding: '4px 0',
-            }}
-          >
-            <List
-              size="small"
-              loading={browseLoading}
-              dataSource={browseData?.entries || []}
-              locale={{ emptyText: '此目录下没有子文件夹（可直接点击右下角选择当前目录）' }}
-              renderItem={(ent: BrowseFsEntry) => {
-                const isSelected = selectedDir === ent.path;
-                return (
-                  <List.Item
-                    onClick={() => setSelectedDir(ent.path)}
-                    onDoubleClick={() => loadDir(ent.path)}
-                    style={{
-                      cursor: 'pointer',
-                      padding: '8px 14px',
-                      background: isSelected ? '#e6f4ff' : undefined,
-                      transition: 'background 0.15s',
-                    }}
-                    actions={[
-                      <Button
-                        key="enter"
-                        size="small"
-                        type="link"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          loadDir(ent.path);
-                        }}
-                      >
-                        进入
-                      </Button>,
-                    ]}
-                  >
-                    <Space size={8}>
-                      <FolderOutlined style={{ color: '#faad14', fontSize: 16 }} />
-                      <Typography.Text strong={isSelected}>{ent.name}</Typography.Text>
-                      {ent.has_git && (
-                        <Tag color="purple" icon={<BranchesOutlined />} style={{ margin: 0, fontSize: 11 }}>
-                          Git 仓库
-                        </Tag>
-                      )}
-                    </Space>
-                  </List.Item>
-                );
-              }}
-            />
+      <Modal
+        title={`对 AI 隐藏的文件 — ${ignoreModal?.name}`}
+        open={!!ignoreModal}
+        okText="保存规则"
+        cancelText="取消"
+        onOk={saveIgnore}
+        onCancel={() => setIgnoreModal(null)}
+        width={620}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <div className="text-12 text-secondary">
+            写法与 <code className="font-mono">.gitignore</code> 相同（对应目录内的 <code className="font-mono">.mcpignore</code>）。点击下方常用模板快速添加：
           </div>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            提示：单击文件夹选中，双击或点击右侧「进入」浏览子目录；也可直接选择当前打开的目录。
-          </Typography.Text>
+          <Space size={6} wrap>
+            {IGNORE_TEMPLATES.map((tpl) => (
+              <Button key={tpl} size="small" onClick={() => appendIgnoreRule(tpl)}>
+                + {tpl}
+              </Button>
+            ))}
+          </Space>
+          <Input.TextArea
+            rows={10}
+            className="font-mono"
+            value={ignoreModal?.content || ''}
+            onChange={(e) =>
+              ignoreModal && setIgnoreModal({ ...ignoreModal, content: e.target.value })
+            }
+            placeholder={'# 每行一条忽略规则\n.env\n*.pem\nnode_modules/\n'}
+          />
         </Space>
       </Modal>
 
-      <Modal
-        title={`编辑 .mcpignore — ${ignoreModal?.name}`}
-        open={!!ignoreModal}
-        onOk={saveIgnore}
-        onCancel={() => setIgnoreModal(null)}
-        width={640}
-      >
-        <Input.TextArea
-          rows={12}
-          value={ignoreModal?.content || ''}
-          onChange={(e) =>
-            ignoreModal && setIgnoreModal({ ...ignoreModal, content: e.target.value })
-          }
-          placeholder={'# 每行一条忽略规则，语法同 .gitignore\n.env\n*.pem\nsecrets/\n'}
-          style={{ fontFamily: 'monospace' }}
-        />
-      </Modal>
-      <WorkspaceActivityDrawer
-        workspace={activityDrawer?.ws || null}
-        initialTab={activityDrawer?.tab || 'snapshots'}
-        onClose={() => setActivityDrawer(null)}
-        onChanged={load}
+      <FolderDetailDrawer
+        folder={detailFolder}
+        connections={tokens}
+        policies={policies}
+        onClose={() => {
+          setDetailFolder(null);
+          if (params.folder) navigate('folders');
+        }}
+        onUpdated={load}
       />
-    </Card>
+    </Space>
   );
 };

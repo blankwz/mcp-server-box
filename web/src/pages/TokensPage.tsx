@@ -1,41 +1,32 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
-  Badge,
   Button,
   Card,
-  Descriptions,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
+  Col,
+  Collapse,
+  Dropdown,
   Popconfirm,
-  Select,
+  Row,
+  Skeleton,
   Space,
-  Steps,
-  Table,
-  Tabs,
   Tag,
   Tooltip,
-  Typography,
   message,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import {
-  ApiOutlined,
-  BookOutlined,
-  CodeOutlined,
+  CompassOutlined,
   CopyOutlined,
   DeleteOutlined,
-  DownloadOutlined,
-  EyeInvisibleOutlined,
-  EyeOutlined,
-  InfoCircleOutlined,
-  KeyOutlined,
+  GlobalOutlined,
+  MoreOutlined,
   PlusOutlined,
-  SafetyOutlined,
+  RedoOutlined,
   StopOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import {
+  AuditRecord,
   OAuthClientItem,
   PoliciesOverview,
   PolicyProfile,
@@ -43,44 +34,30 @@ import {
   WorkspaceItem,
   apiFetch,
 } from '../api';
-import { AgentExporterPanel } from '../components/AgentExporterPanel';
-
-const LEVEL_META: Record<string, { color: string; short: string; label: string }> = {
-  low: { color: 'green', short: '低', label: '低权限 · 只读' },
-  medium: { color: 'orange', short: '中', label: '中权限 · 开发' },
-  full: { color: 'red', short: '全', label: '全权限 · 运维' },
-};
-
-function formatDate(iso: string | null): string {
-  if (!iso) return '永不过期';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
+import { ConfirmDanger, EmptyState, PageHeader, RelativeTime, StatusDot } from '../components/ui';
+import { useNavigation } from '../utils/navigation';
+import { getPolicyDisplayName } from '../utils/terminology';
+import {
+  ConnectionDetailDrawer,
+  UnifiedConnection,
+} from './tokens/ConnectionDetailDrawer';
+import { ConnectAIModal } from './tokens/ConnectAIModal';
+import { buildMcpConfigJson } from './tokens/exportHelpers';
 
 export const TokensPage: React.FC = () => {
-  const [list, setList] = useState<TokenItem[]>([]);
+  const { params, navigate } = useNavigation();
+
+  const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [oauthClients, setOAuthClients] = useState<OAuthClientItem[]>([]);
   const [policies, setPolicies] = useState<PolicyProfile[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<string>('tokens');
+  const [audits, setAudits] = useState<AuditRecord[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
-  const [selectedSnippetTokenId, setSelectedSnippetTokenId] = useState<string | undefined>(undefined);
-
-  const [createOpen, setCreateOpen] = useState(false);
-  const [newTokenPlain, setNewTokenPlain] = useState<string | null>(null);
-  const [form] = Form.useForm();
-
-  const [oauthCreateOpen, setOAuthCreateOpen] = useState(false);
-  const [newOAuthCred, setNewOAuthCred] = useState<{
-    name: string;
-    client_id: string;
-    client_secret: string;
-  } | null>(null);
-  const [oauthForm] = Form.useForm();
+  const [selectedConn, setSelectedConn] = useState<UnifiedConnection | null>(null);
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<UnifiedConnection | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const origin =
     window.location.origin && window.location.origin !== 'null'
@@ -88,151 +65,108 @@ export const TokensPage: React.FC = () => {
       : 'http://127.0.0.1:8787';
   const mcpUrl = `${origin}/mcp`;
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [toks, polOverview, wsList, oClients] = await Promise.all([
+      const [toks, polOverview, wsList, oClients, auditList] = await Promise.all([
         apiFetch<TokenItem[]>('/api/admin/tokens'),
         apiFetch<PoliciesOverview>('/api/admin/policies'),
         apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
         apiFetch<OAuthClientItem[]>('/api/admin/oauth-clients'),
+        apiFetch<AuditRecord[]>('/api/admin/audits?limit=200').catch(() => [] as AuditRecord[]),
       ]);
-      setList(toks);
+      setTokens(toks);
       setPolicies(polOverview.policies);
       setWorkspaces(wsList);
       setOAuthClients(oClients);
+      setAudits(auditList);
     } catch (e: any) {
       message.error(e.message);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
-  const toggleReveal = (id: string) => {
-    setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const copyText = (text: string, label: string) => {
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).catch(() => {});
+  useEffect(() => {
+    if (params.action === 'new') {
+      setConnectModalOpen(true);
     }
-    message.success(`已复制 ${label}`);
-  };
+  }, [params.action]);
 
-  const renderSecretCell = (
-    id: string,
-    fullValue: string | null | undefined,
-    prefix: string | null | undefined,
-    label: string
-  ) => {
-    const isRevealed = !!revealedIds[id];
-    if (!fullValue) {
-      return prefix ? (
-        <Tooltip title="历史版本仅保存了哈希，新创建的凭证均支持随时复制">
-          <Typography.Text type="secondary" code style={{ fontSize: 12 }}>
-            {prefix}... (仅哈希)
-          </Typography.Text>
-        </Tooltip>
-      ) : (
-        <Tag>Public (PKCE)</Tag>
-      );
+  const allConnections = useMemo<UnifiedConnection[]>(() => {
+    const list: UnifiedConnection[] = [
+      ...tokens.map((item) => ({ kind: 'token' as const, item })),
+      ...oauthClients.map((item) => ({ kind: 'oauth' as const, item })),
+    ];
+    if (params.policy) {
+      return list.filter((c) => {
+        const pid = c.kind === 'token' ? c.item.policy_id : c.item.default_policy_id;
+        return pid === params.policy;
+      });
     }
+    return list;
+  }, [tokens, oauthClients, params.policy]);
 
-    const masked = prefix ? `${prefix}••••` : `${fullValue.slice(0, 12)}••••`;
-    return (
-      <Space size={4}>
-        <Typography.Text
-          code
-          style={{
-            fontSize: 12,
-            maxWidth: 190,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            display: 'inline-block',
-            verticalAlign: 'middle',
-          }}
-        >
-          {isRevealed ? fullValue : masked}
-        </Typography.Text>
-        <Tooltip title={isRevealed ? '隐藏' : '显示完整内容'}>
-          <Button
-            size="small"
-            type="text"
-            icon={isRevealed ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-            onClick={() => toggleReveal(id)}
-          />
-        </Tooltip>
-        <Tooltip title={`复制完整 ${label}`}>
-          <Button
-            size="small"
-            type="text"
-            icon={<CopyOutlined />}
-            onClick={() => copyText(fullValue, label)}
-          />
-        </Tooltip>
-      </Space>
+  // Open detail drawer automatically if ?conn=name is in URL
+  useEffect(() => {
+    if (!params.conn || allConnections.length === 0) return;
+    const match = allConnections.find((c) => c.item.name === params.conn);
+    if (match) setSelectedConn(match);
+  }, [params.conn, allConnections]);
+
+  // Keep selectedConn in sync with fresh data after reload
+  useEffect(() => {
+    if (!selectedConn) return;
+    const updated = allConnections.find((c) =>
+      c.kind === 'token' && selectedConn.kind === 'token'
+        ? c.item.id === selectedConn.item.id
+        : c.kind === 'oauth' && selectedConn.kind === 'oauth'
+          ? c.item.client_id === selectedConn.item.client_id
+          : false
     );
-  };
+    if (updated) setSelectedConn(updated);
+  }, [allConnections]);
 
-  const handleCreate = async () => {
-    const vals = await form.validateFields();
-    try {
-      const res = await apiFetch<{ id: string; token: string }>('/api/admin/tokens', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: vals.name,
-          policy_id: vals.policy_id || 'low',
-          allowed_workspaces: vals.allowed_workspaces || [],
-          expires_in_days: vals.expires_in_days || null,
-          ip_whitelist: vals.ip_whitelist || [],
-        }),
-      });
-      setNewTokenPlain(res.token);
-      setSelectedSnippetTokenId(res.id);
-      setCreateOpen(false);
-      form.resetFields();
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+  const usageByConn = useMemo(() => {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayMs = startOfToday.getTime();
+    const map: Record<string, { todayCount: number; lastUsed?: string }> = {};
+    for (const a of audits) {
+      const name = a.token_name;
+      if (!name) continue;
+      if (!map[name]) map[name] = { todayCount: 0, lastUsed: a.timestamp };
+      const ts = new Date(a.timestamp).getTime();
+      if (!Number.isNaN(ts) && ts >= todayMs) {
+        map[name].todayCount += 1;
+      }
     }
+    return map;
+  }, [audits]);
+
+  const isExpired = (c: UnifiedConnection) => {
+    if (c.kind !== 'token' || !c.item.expires_at) return false;
+    return new Date(c.item.expires_at).getTime() < Date.now();
   };
 
-  const handleCreateOAuthClient = async () => {
-    const vals = await oauthForm.validateFields();
-    try {
-      const res = await apiFetch<{
-        name: string;
-        client_id: string;
-        client_secret: string;
-      }>('/api/admin/oauth-clients', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: vals.name,
-          default_policy_id: vals.default_policy_id || 'low',
-          allowed_workspaces: vals.allowed_workspaces || [],
-          redirect_uris: vals.redirect_uris || [],
-        }),
-      });
-      setNewOAuthCred(res);
-      setOAuthCreateOpen(false);
-      oauthForm.resetFields();
-      load();
-    } catch (e: any) {
-      message.error(e.message);
-    }
-  };
+  const activeConns = allConnections.filter(
+    (c) => !(c.kind === 'token' && c.item.revoked) && !isExpired(c)
+  );
+  const inactiveConns = allConnections.filter(
+    (c) => (c.kind === 'token' && c.item.revoked) || isExpired(c)
+  );
 
-  const handleDeleteOAuthClient = async (clientId: string) => {
+  const handleChangePolicy = async (tokenId: string, policyId: string) => {
     try {
-      await apiFetch(`/api/admin/oauth-clients/${encodeURIComponent(clientId)}`, {
-        method: 'DELETE',
+      await apiFetch(`/api/admin/tokens/${tokenId}/policy`, {
+        method: 'PUT',
+        body: JSON.stringify({ policy_id: policyId }),
       });
-      message.success('OAuth 客户端已删除');
+      message.success('已更新权限方案');
       load();
     } catch (e: any) {
       message.error(e.message);
@@ -245,20 +179,17 @@ export const TokensPage: React.FC = () => {
         method: 'PUT',
         body: JSON.stringify({ allowed_workspaces: allowedWorkspaces }),
       });
-      message.success('已更新工作空间权限');
+      message.success('已更新可访问的项目文件夹');
       load();
     } catch (e: any) {
       message.error(e.message);
     }
   };
 
-  const handleChangePolicy = async (tokenId: string, policyId: string) => {
+  const handleRestore = async (id: string) => {
     try {
-      await apiFetch(`/api/admin/tokens/${tokenId}/policy`, {
-        method: 'PUT',
-        body: JSON.stringify({ policy_id: policyId }),
-      });
-      message.success('已切换安全策略档位');
+      await apiFetch(`/api/admin/tokens/${id}/restore`, { method: 'POST' });
+      message.success('已重新启用该连接');
       load();
     } catch (e: any) {
       message.error(e.message);
@@ -268,729 +199,304 @@ export const TokensPage: React.FC = () => {
   const handleRevoke = async (id: string) => {
     try {
       await apiFetch(`/api/admin/tokens/${id}/revoke`, { method: 'POST' });
-      message.success('Token 已吊销');
       load();
+      const key = `revoke_${id}`;
+      message.success({
+        key,
+        duration: 5,
+        content: (
+          <Space size={8}>
+            <span>已停用该连接</span>
+            <Button
+              type="link"
+              size="small"
+              style={{ padding: 0, height: 'auto' }}
+              onClick={() => {
+                message.destroy(key);
+                handleRestore(id);
+              }}
+            >
+              撤销
+            </Button>
+          </Space>
+        ),
+      });
     } catch (e: any) {
       message.error(e.message);
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (conn: UnifiedConnection) => {
+    setDeleting(true);
     try {
-      await apiFetch(`/api/admin/tokens/${id}`, { method: 'DELETE' });
-      message.success('Token 已删除');
+      if (conn.kind === 'token') {
+        await apiFetch(`/api/admin/tokens/${conn.item.id}`, { method: 'DELETE' });
+      } else {
+        await apiFetch(`/api/admin/oauth-clients/${encodeURIComponent(conn.item.client_id)}`, {
+          method: 'DELETE',
+        });
+      }
+      message.success(`已删除连接「${conn.item.name}」`);
+      if (selectedConn?.item.name === conn.item.name) {
+        setSelectedConn(null);
+      }
+      setDeleteTarget(null);
       load();
     } catch (e: any) {
       message.error(e.message);
+    } finally {
+      setDeleting(false);
     }
   };
 
-  const copyableTokens = list.filter((t) => !t.revoked && t.token);
-  const pickedToken = copyableTokens.find((t) => t.id === selectedSnippetTokenId) || copyableTokens[0];
-  const tokenPlaceholder = pickedToken?.token || newTokenPlain || '<YOUR_MCP_BEARER_TOKEN>';
+  const renderCard = (conn: UnifiedConnection, inactive = false) => {
+    const isOAuth = conn.kind === 'oauth';
+    const name = conn.item.name;
+    const pid = isOAuth ? conn.item.default_policy_id : conn.item.policy_id;
+    const wsList = conn.item.allowed_workspaces || [];
+    const usage = usageByConn[name] || { todayCount: 0 };
+    const cardKey = isOAuth ? `oauth:${conn.item.client_id}` : `tok:${conn.item.id}`;
 
-  const cursorSnippet = JSON.stringify(
-    {
-      mcpServers: {
-        'mcp-server-box': {
-          url: mcpUrl,
-          headers: {
-            Authorization: `Bearer ${tokenPlaceholder}`,
-          },
+    const menuItems: MenuProps['items'] = [
+      {
+        key: 'copy',
+        icon: <CopyOutlined />,
+        label: '复制配置',
+        onClick: () => {
+          const secret =
+            conn.kind === 'token' ? conn.item.token || '<YOUR_KEY>' : conn.item.client_secret || '';
+          navigator.clipboard?.writeText(buildMcpConfigJson('cursor', mcpUrl, secret));
+          message.success('已复制接入配置');
         },
       },
-    },
-    null,
-    2
-  );
-
-  const claudeCodeSnippet = JSON.stringify(
-    {
-      mcpServers: {
-        'mcp-server-box': {
-          type: 'http',
-          url: mcpUrl,
-          headers: {
-            Authorization: `Bearer ${tokenPlaceholder}`,
-          },
+      ...(!isOAuth && !conn.item.revoked
+        ? [
+            {
+              key: 'revoke',
+              icon: <StopOutlined />,
+              label: '停用连接',
+              onClick: () => handleRevoke(conn.item.id),
+            },
+          ]
+        : []),
+      { type: 'divider' as const },
+      {
+        key: 'delete',
+        icon: <DeleteOutlined />,
+        label: '删除连接',
+        danger: true,
+        onClick: () => {
+          if (inactive) {
+            handleDelete(conn);
+          } else {
+            setDeleteTarget(conn);
+          }
         },
       },
-    },
-    null,
-    2
-  );
+    ];
 
-  const downloadTextFile = (filename: string, content: string, label: string) => {
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    message.success(`已下载 ${label} (${filename})`);
+    return (
+      <Col xs={24} md={12} xl={8} key={cardKey}>
+        <Card
+          className="clickable-card"
+          style={{ height: '100%', opacity: inactive ? 0.65 : 1 }}
+          onClick={() => setSelectedConn(conn)}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <Space size={8}>
+                {isOAuth ? (
+                  <GlobalOutlined className="text-accent text-16" />
+                ) : (
+                  <ThunderboltOutlined className="text-accent text-16" />
+                )}
+                <span className="text-16 fw-600 text-primary">{name}</span>
+              </Space>
+              {isOAuth && <Tag color="geekblue">网页版</Tag>}
+            </div>
+
+            <div className="text-13 text-secondary">
+              权限：<span className="text-primary fw-500">{getPolicyDisplayName(pid)}</span>
+              {' · '}
+              文件夹：
+              <span className="text-primary">
+                {wsList.length === 0 ? '全部文件夹' : wsList.slice(0, 2).join(', ') + (wsList.length > 2 ? ` +${wsList.length - 2}` : '')}
+              </span>
+            </div>
+
+            <div className="text-12 text-secondary">
+              最近使用：{usage.lastUsed ? <RelativeTime value={usage.lastUsed} /> : '尚未使用'}
+              {' · '}
+              今日 {usage.todayCount} 次
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                paddingTop: 10,
+                borderTop: '1px solid var(--border-secondary)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <StatusDot
+                status={inactive ? 'idle' : 'ok'}
+                label={
+                  conn.kind === 'token' && conn.item.revoked
+                    ? '已停用'
+                    : isExpired(conn)
+                      ? '已过期'
+                      : '正常'
+                }
+                muted
+              />
+              {inactive ? (
+                <Space size={4}>
+                  {conn.kind === 'token' && conn.item.revoked && (
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<RedoOutlined />}
+                      onClick={() => handleRestore(conn.item.id)}
+                    >
+                      启用
+                    </Button>
+                  )}
+                  <Popconfirm
+                    title="删除后无法恢复，确认删除这条已停用的连接？"
+                    okText="删除"
+                    onConfirm={() => handleDelete(conn)}
+                  >
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                  </Popconfirm>
+                </Space>
+              ) : (
+                <Dropdown menu={{ items: menuItems }} trigger={['click']} placement="bottomRight">
+                  <Tooltip title="更多操作">
+                    <Button size="small" type="text" icon={<MoreOutlined />} />
+                  </Tooltip>
+                </Dropdown>
+              )}
+            </div>
+          </div>
+        </Card>
+      </Col>
+    );
   };
-
-  const activeTokenCount = list.filter((t) => !t.revoked).length;
-
-  const tabExtraAction =
-    activeTab === 'tokens' ? (
-      <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-        生成 Token
-      </Button>
-    ) : activeTab === 'oauth' ? (
-      <Button type="primary" icon={<PlusOutlined />} onClick={() => setOAuthCreateOpen(true)}>
-        创建 OAuth 客户端
-      </Button>
-    ) : null;
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      {/* 顶部紧凑接入信息条 */}
-      <Card size="small" bodyStyle={{ padding: '12px 16px' }}>
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-          }}
-        >
-          <Space size={8} wrap>
-            <ApiOutlined style={{ color: '#1677ff' }} />
-            <Typography.Text strong>MCP 接入端点</Typography.Text>
-            <Typography.Text code copyable={{ text: mcpUrl }}>
-              {mcpUrl}
-            </Typography.Text>
-            <Tooltip
-              title={
-                <div style={{ fontSize: 12 }}>
-                  <div>已内置标准 MCP OAuth 2.1 自动发现：</div>
-                  <div>• /.well-known/oauth-protected-resource</div>
-                  <div>• /.well-known/oauth-authorization-server</div>
-                  <div>• /oauth/authorize (PKCE S256) · /oauth/token</div>
-                </div>
-              }
-            >
-              <Tag color="blue" icon={<InfoCircleOutlined />} style={{ cursor: 'pointer', margin: 0 }}>
-                OAuth 2.1 已就绪
-              </Tag>
-            </Tooltip>
+    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      <PageHeader
+        title="连接 AI"
+        description={
+          params.policy ? (
+            <Space size={8}>
+              <span>当前筛选权限方案：{getPolicyDisplayName(params.policy)}</span>
+              <Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate('connections')}>
+                查看全部
+              </Button>
+            </Space>
+          ) : (
+            '每个 AI 应用对应一个连接，点击卡片查看权限矩阵与接入配置。'
+          )
+        }
+        extra={
+          <Space size={8}>
+            <Button icon={<CompassOutlined />} onClick={() => navigate('home', { wizard: '1' })}>
+              使用向导
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setConnectModalOpen(true)}>
+              连接新的 AI
+            </Button>
           </Space>
+        }
+      />
 
-          <Space size={16}>
-            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-              有效 Token：<Typography.Text strong>{activeTokenCount}</Typography.Text>
-            </Typography.Text>
-            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-              OAuth 客户端：<Typography.Text strong>{oauthClients.length}</Typography.Text>
-            </Typography.Text>
-          </Space>
-        </div>
-      </Card>
+      {loading && allConnections.length === 0 ? (
+        <Row gutter={[16, 16]}>
+          {[1, 2, 3].map((k) => (
+            <Col xs={24} md={12} xl={8} key={k}>
+              <Card>
+                <Skeleton active paragraph={{ rows: 3 }} />
+              </Card>
+            </Col>
+          ))}
+        </Row>
+      ) : activeConns.length === 0 && inactiveConns.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={<ThunderboltOutlined />}
+            title="还没有 AI 连接进来"
+            description="连接后，Claude Code、Cursor、Gemini 网页版等就能安全读取或修改你的项目。"
+            action={
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setConnectModalOpen(true)}>
+                连接新的 AI
+              </Button>
+            }
+          />
+        </Card>
+      ) : (
+        <>
+          <Row gutter={[16, 16]}>{activeConns.map((c) => renderCard(c, false))}</Row>
 
-      {/* 新创建凭证快捷复制提示（同时列表中也可随时复制） */}
-      {newOAuthCred && (
-        <Alert
-          type="success"
-          showIcon
-          closable
-          onClose={() => setNewOAuthCred(null)}
-          message={`OAuth 客户端「${newOAuthCred.name}」已创建（后续也可随时在列表中复制）`}
-          description={
-            <Descriptions size="small" column={1} style={{ marginTop: 6 }}>
-              <Descriptions.Item label="Client ID">
-                <Typography.Text code copyable>
-                  {newOAuthCred.client_id}
-                </Typography.Text>
-              </Descriptions.Item>
-              <Descriptions.Item label="Client Secret">
-                <Typography.Text code copyable>
-                  {newOAuthCred.client_secret}
-                </Typography.Text>
-              </Descriptions.Item>
-              <Descriptions.Item label="MCP URL">
-                <Typography.Text code copyable>
-                  {mcpUrl}
-                </Typography.Text>
-              </Descriptions.Item>
-            </Descriptions>
-          }
-        />
+          {inactiveConns.length > 0 && (
+            <Collapse
+              size="small"
+              items={[
+                {
+                  key: 'inactive',
+                  label: `已停用 / 已过期 (${inactiveConns.length})`,
+                  children: (
+                    <Row gutter={[16, 16]}>{inactiveConns.map((c) => renderCard(c, true))}</Row>
+                  ),
+                },
+              ]}
+            />
+          )}
+        </>
       )}
 
-      {newTokenPlain && (
-        <Alert
-          type="success"
-          showIcon
-          closable
-          onClose={() => setNewTokenPlain(null)}
-          message="新 Bearer Token 已生成（后续也可随时在列表中复制）"
-          description={
-            <Typography.Text code copyable>
-              {newTokenPlain}
-            </Typography.Text>
-          }
-        />
-      )}
+      <ConnectionDetailDrawer
+        connection={selectedConn}
+        policies={policies}
+        workspaces={workspaces}
+        audits={audits}
+        mcpUrl={mcpUrl}
+        onClose={() => {
+          setSelectedConn(null);
+          if (params.conn) navigate('connections');
+        }}
+        onChangePolicy={handleChangePolicy}
+        onChangeWorkspaces={handleChangeWorkspaces}
+        onRestoreToken={handleRestore}
+        onReload={load}
+      />
 
-      {/* 主管理区：单卡片三标签页 */}
-      <Card bodyStyle={{ paddingTop: 8 }}>
-        <Tabs
-          activeKey={activeTab}
-          onChange={setActiveTab}
-          tabBarExtraContent={tabExtraAction}
-          items={[
-            {
-              key: 'tokens',
-              label: (
-                <Space size={6}>
-                  <KeyOutlined />
-                  <span>Bearer Token</span>
-                  <Badge count={activeTokenCount} color="#1677ff" size="small" />
-                </Space>
-              ),
-              children: (
-                <Table
-                  rowKey="id"
-                  loading={loading}
-                  dataSource={list}
-                  pagination={false}
-                  size="middle"
-                  scroll={{ x: 'max-content' }}
-                  columns={[
-                    {
-                      title: '名称',
-                      dataIndex: 'name',
-                      width: 160,
-                      render: (name: string, rec) => (
-                        <Typography.Text strong delete={rec.revoked}>
-                          {name}
-                        </Typography.Text>
-                      ),
-                    },
-                    {
-                      title: 'Bearer Token',
-                      dataIndex: 'token',
-                      width: 265,
-                      render: (_: unknown, rec) =>
-                        renderSecretCell(`tok:${rec.id}`, rec.token, rec.token_prefix, 'Bearer Token'),
-                    },
-                    {
-                      title: '策略档位',
-                      dataIndex: 'policy_id',
-                      width: 205,
-                      render: (pid: string, rec) => (
-                        <Select
-                          size="small"
-                          style={{ width: 185 }}
-                          value={pid}
-                          disabled={rec.revoked}
-                          onChange={(next) => handleChangePolicy(rec.id, next)}
-                          options={policies.map((p) => {
-                            const meta = LEVEL_META[p.level] || {
-                              color: 'blue',
-                              short: p.level,
-                              label: p.name,
-                            };
-                            return {
-                              value: p.id,
-                              label: (
-                                <Space size={6}>
-                                  <Tag color={meta.color} style={{ margin: 0 }}>
-                                    {meta.short}
-                                  </Tag>
-                                  <span>{p.name}</span>
-                                </Space>
-                              ),
-                            };
-                          })}
-                        />
-                      ),
-                    },
-                    {
-                      title: '工作空间范围',
-                      dataIndex: 'allowed_workspaces',
-                      width: 200,
-                      render: (aws: string[], rec) => (
-                        <Select
-                          mode="multiple"
-                          size="small"
-                          maxTagCount="responsive"
-                          style={{ width: 180 }}
-                          placeholder="全部工作空间"
-                          value={aws || []}
-                          disabled={rec.revoked}
-                          onChange={(vals) => handleChangeWorkspaces(rec.id, vals)}
-                          options={workspaces.map((w) => ({
-                            value: w.name,
-                            label: `${w.name} (${w.permission})`,
-                          }))}
-                        />
-                      ),
-                    },
-                    {
-                      title: '有效期',
-                      dataIndex: 'expires_at',
-                      width: 110,
-                      render: (v: string | null) => (
-                        <Typography.Text type={v ? undefined : 'secondary'}>
-                          {formatDate(v)}
-                        </Typography.Text>
-                      ),
-                    },
-                    {
-                      title: '状态',
-                      dataIndex: 'revoked',
-                      width: 80,
-                      render: (r: boolean) => (
-                        <Badge status={r ? 'error' : 'success'} text={r ? '已吊销' : '有效'} />
-                      ),
-                    },
-                    {
-                      title: '操作',
-                      width: 110,
-                      align: 'right',
-                      render: (_, rec) => (
-                        <Space size={4}>
-                          {!rec.revoked && (
-                            <Popconfirm title="确认吊销该 Token？" onConfirm={() => handleRevoke(rec.id)}>
-                              <Button size="small" type="text" icon={<StopOutlined />}>
-                                吊销
-                              </Button>
-                            </Popconfirm>
-                          )}
-                          <Popconfirm title="确认永久删除？" onConfirm={() => handleDelete(rec.id)}>
-                            <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-                          </Popconfirm>
-                        </Space>
-                      ),
-                    },
-                  ]}
-                />
-              ),
-            },
-            {
-              key: 'oauth',
-              label: (
-                <Space size={6}>
-                  <SafetyOutlined />
-                  <span>OAuth 2.1 客户端</span>
-                  <Badge count={oauthClients.length} color="#52c41a" size="small" />
-                </Space>
-              ),
-              children: (
-                <Table
-                  rowKey="client_id"
-                  loading={loading}
-                  dataSource={oauthClients}
-                  pagination={false}
-                  size="middle"
-                  scroll={{ x: 'max-content' }}
-                  locale={{ emptyText: '暂无 OAuth 客户端，点击右上角「创建 OAuth 客户端」以接入 Gemini' }}
-                  columns={[
-                    {
-                      title: '客户端名称',
-                      dataIndex: 'name',
-                      width: 150,
-                      render: (name: string) => <Typography.Text strong>{name}</Typography.Text>,
-                    },
-                    {
-                      title: 'Client ID',
-                      dataIndex: 'client_id',
-                      width: 220,
-                      render: (v: string) => (
-                        <Typography.Text code copyable style={{ fontSize: 12 }}>
-                          {v}
-                        </Typography.Text>
-                      ),
-                    },
-                    {
-                      title: 'Client Secret',
-                      dataIndex: 'client_secret',
-                      width: 265,
-                      render: (_: unknown, rec) =>
-                        renderSecretCell(
-                          `sec:${rec.client_id}`,
-                          rec.client_secret,
-                          rec.client_secret_prefix,
-                          'Client Secret'
-                        ),
-                    },
-                    {
-                      title: '默认策略档位',
-                      dataIndex: 'default_policy_id',
-                      width: 135,
-                      render: (pid: string) => {
-                        const meta = LEVEL_META[pid] || { color: 'blue', label: pid };
-                        return <Tag color={meta.color}>{meta.label}</Tag>;
-                      },
-                    },
-                    {
-                      title: '工作空间范围',
-                      dataIndex: 'allowed_workspaces',
-                      render: (ws: string[]) =>
-                        ws?.length ? (
-                          <Space size={4} wrap>
-                            {ws.map((w) => (
-                              <Tag key={w}>{w}</Tag>
-                            ))}
-                          </Space>
-                        ) : (
-                          <Typography.Text type="secondary">全部工作空间</Typography.Text>
-                        ),
-                    },
-                    {
-                      title: '创建时间',
-                      dataIndex: 'created_at',
-                      width: 110,
-                      render: (v: string) => (
-                        <Typography.Text type="secondary">{formatDate(v)}</Typography.Text>
-                      ),
-                    },
-                    {
-                      title: '操作',
-                      width: 75,
-                      align: 'right',
-                      render: (_, rec) => (
-                        <Popconfirm
-                          title="确认删除该 OAuth 客户端？"
-                          onConfirm={() => handleDeleteOAuthClient(rec.client_id)}
-                        >
-                          <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-                        </Popconfirm>
-                      ),
-                    },
-                  ]}
-                />
-              ),
-            },
-            {
-              key: 'setup',
-              label: (
-                <Space size={6}>
-                  <CodeOutlined />
-                  <span>客户端接入配置</span>
-                </Space>
-              ),
-              children: (
-                <Tabs
-                  type="card"
-                  size="small"
-                  items={[
-                    {
-                      key: 'gemini',
-                      label: 'Gemini (OAuth 2.1)',
-                      children: (
-                        <Space direction="vertical" size="middle" style={{ width: '100%', paddingTop: 4 }}>
-                          <Steps
-                            direction="vertical"
-                            size="small"
-                            current={-1}
-                            items={[
-                              {
-                                title: '通过公网 HTTPS 暴露服务',
-                                description: (
-                                  <span>
-                                    推荐使用可视化隧道工具{' '}
-                                    <Typography.Link
-                                      href="https://github.com/blankwz/zt-tunnel-gui"
-                                      target="_blank"
-                                      rel="noreferrer"
-                                    >
-                                      zt-tunnel-gui
-                                    </Typography.Link>
-                                    （或 Cloudflare Tunnel / Tailscale Serve）将本机 <code>127.0.0.1:8787</code> 映射为公网 HTTPS 域名（如 <code>https://mcp.example.com</code>）。
-                                  </span>
-                                ),
-                              },
-                              {
-                                title: '创建 OAuth 客户端并复制 ID 与 Secret',
-                                description:
-                                  '切换到「OAuth 2.1 客户端」标签页创建一个客户端，随时在列表中点击复制 Client ID 与 Client Secret。',
-                              },
-                              {
-                                title: '在 Gemini 中填写连接信息并授权',
-                                description:
-                                  'MCP URL 填 https://<公网域名>/mcp，填入 ID 与 Secret 后保存，在弹出的授权页输入管理员密码并选择档位即可。',
-                              },
-                            ]}
-                          />
-                        </Space>
-                      ),
-                    },
-                    {
-                      key: 'cursor',
-                      label: 'Cursor (~/.cursor/mcp.json)',
-                      children: (
-                        <div>
-                          <div
-                            style={{
-                              marginBottom: 8,
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              gap: 8,
-                            }}
-                          >
-                            <Space size={8}>
-                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                填入 Token：
-                              </Typography.Text>
-                              <Select
-                                size="small"
-                                style={{ width: 200 }}
-                                placeholder="选择有效 Token"
-                                value={pickedToken?.id}
-                                onChange={(v) => setSelectedSnippetTokenId(v)}
-                                options={copyableTokens.map((t) => ({
-                                  value: t.id,
-                                  label: `${t.name} (${t.policy_id})`,
-                                }))}
-                              />
-                            </Space>
-                            <Space size={6}>
-                              <Button
-                                size="small"
-                                icon={<CopyOutlined />}
-                                onClick={() => copyText(cursorSnippet, 'Cursor 配置')}
-                              >
-                                复制 JSON
-                              </Button>
-                              <Tooltip
-                                title={
-                                  <div>
-                                    <div>
-                                      <strong>全局放置位置：</strong>
-                                    </div>
-                                    <div>Windows: <code>%USERPROFILE%\.cursor\mcp.json</code></div>
-                                    <div>macOS / Linux: <code>~/.cursor/mcp.json</code></div>
-                                    <div style={{ marginTop: 4 }}>
-                                      也可放项目根目录 <code>.cursor/mcp.json</code>（仅当前项目生效）
-                                    </div>
-                                  </div>
-                                }
-                              >
-                                <Button
-                                  size="small"
-                                  type="primary"
-                                  ghost
-                                  icon={<DownloadOutlined />}
-                                  onClick={() => downloadTextFile('mcp.json', cursorSnippet, 'Cursor 配置')}
-                                >
-                                  下载 mcp.json
-                                </Button>
-                              </Tooltip>
-                            </Space>
-                          </div>
-                          <pre
-                            style={{
-                              background: '#1e1e1e',
-                              color: '#d4d4d4',
-                              padding: 12,
-                              borderRadius: 6,
-                              overflow: 'auto',
-                              margin: 0,
-                              fontSize: 12,
-                            }}
-                          >
-                            {cursorSnippet}
-                          </pre>
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'claude',
-                      label: 'Claude Code (.mcp.json)',
-                      children: (
-                        <div>
-                          <div
-                            style={{
-                              marginBottom: 8,
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              gap: 8,
-                            }}
-                          >
-                            <Space size={8}>
-                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                填入 Token：
-                              </Typography.Text>
-                              <Select
-                                size="small"
-                                style={{ width: 200 }}
-                                placeholder="选择有效 Token"
-                                value={pickedToken?.id}
-                                onChange={(v) => setSelectedSnippetTokenId(v)}
-                                options={copyableTokens.map((t) => ({
-                                  value: t.id,
-                                  label: `${t.name} (${t.policy_id})`,
-                                }))}
-                              />
-                            </Space>
-                            <Space size={6}>
-                              <Button
-                                size="small"
-                                icon={<CopyOutlined />}
-                                onClick={() => copyText(claudeCodeSnippet, 'Claude Code 配置')}
-                              >
-                                复制 JSON
-                              </Button>
-                              <Tooltip
-                                title={
-                                  <div>
-                                    <div>
-                                      <strong>项目级放置位置（推荐）：</strong>
-                                    </div>
-                                    <div>放在项目根目录：<code>.mcp.json</code></div>
-                                    <div style={{ marginTop: 4 }}>
-                                      <strong>全局配置位置：</strong>
-                                    </div>
-                                    <div>合并到 <code>~/.claude.json</code> 的 <code>mcpServers</code> 字段中</div>
-                                  </div>
-                                }
-                              >
-                                <Button
-                                  size="small"
-                                  type="primary"
-                                  ghost
-                                  icon={<DownloadOutlined />}
-                                  onClick={() =>
-                                    downloadTextFile('.mcp.json', claudeCodeSnippet, 'Claude Code 配置')
-                                  }
-                                >
-                                  下载 .mcp.json
-                                </Button>
-                              </Tooltip>
-                            </Space>
-                          </div>
-                          <pre
-                            style={{
-                              background: '#1e1e1e',
-                              color: '#d4d4d4',
-                              padding: 12,
-                              borderRadius: 6,
-                              overflow: 'auto',
-                              margin: 0,
-                              fontSize: 12,
-                            }}
-                          >
-                            {claudeCodeSnippet}
-                          </pre>
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'ai-guide',
-                      label: (
-                        <Space size={4}>
-                          <BookOutlined />
-                          <span>一键导出到 Agent（MCP / Skill / 斜杠命令 / ZIP）</span>
-                        </Space>
-                      ),
-                      children: (
-                        <AgentExporterPanel mcpUrl={mcpUrl} tokens={list} workspaces={workspaces} />
-                      ),
-                    },
-                  ]}
-                />
-              ),
-            },
-          ]}
-        />
-      </Card>
+      <ConnectAIModal
+        open={connectModalOpen}
+        policies={policies}
+        workspaces={workspaces}
+        onCancel={() => {
+          setConnectModalOpen(false);
+          if (params.action) navigate('connections');
+        }}
+        onCreated={async (createdName) => {
+          await load();
+          navigate('connections', { conn: createdName, focus: 'connection-setup-section' });
+        }}
+      />
 
-      {/* 创建 OAuth 客户端弹窗 */}
-      <Modal
-        title="创建 OAuth 2.1 客户端"
-        open={oauthCreateOpen}
-        onOk={handleCreateOAuthClient}
-        onCancel={() => setOAuthCreateOpen(false)}
-      >
-        <Form form={oauthForm} layout="vertical" initialValues={{ default_policy_id: 'low' }}>
-          <Form.Item name="name" label="客户端名称" rules={[{ required: true, message: '请输入名称' }]}>
-            <Input placeholder="例如 gemini-web" />
-          </Form.Item>
-          <Form.Item
-            name="default_policy_id"
-            label="默认策略档位"
-            tooltip="授权弹窗时仍可按需调整"
-            rules={[{ required: true }]}
-          >
-            <Select
-              options={policies.map((p) => ({
-                value: p.id,
-                label: p.name,
-              }))}
-            />
-          </Form.Item>
-          <Form.Item name="allowed_workspaces" label="允许访问的工作空间" tooltip="留空表示不限">
-            <Select
-              mode="multiple"
-              placeholder="默认全部工作空间"
-              options={workspaces.map((w) => ({
-                value: w.name,
-                label: `${w.name} (${w.permission})`,
-              }))}
-            />
-          </Form.Item>
-          <Form.Item
-            name="redirect_uris"
-            label="回调地址白名单（可选）"
-            tooltip="留空则自动允许所有标准 HTTPS 回调地址"
-          >
-            <Select mode="tags" placeholder="留空不限，或输入回调 URL 后回车" />
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      {/* 生成静态 Bearer Token 弹窗 */}
-      <Modal
-        title="生成静态 Bearer Token"
-        open={createOpen}
-        onOk={handleCreate}
-        onCancel={() => setCreateOpen(false)}
-      >
-        <Form form={form} layout="vertical" initialValues={{ policy_id: 'low' }}>
-          <Form.Item name="name" label="凭证名称" rules={[{ required: true, message: '请输入名称' }]}>
-            <Input placeholder="例如 cursor-laptop / ops-readonly" />
-          </Form.Item>
-          <Form.Item
-            name="policy_id"
-            label="绑定策略档位"
-            rules={[{ required: true, message: '请选择策略档位' }]}
-          >
-            <Select
-              options={policies.map((p) => ({
-                value: p.id,
-                label: `${p.name} — ${p.description.slice(0, 22)}...`,
-              }))}
-            />
-          </Form.Item>
-          <Form.Item name="allowed_workspaces" label="允许访问的工作空间" tooltip="留空表示不限">
-            <Select
-              mode="multiple"
-              placeholder="默认全部工作空间"
-              options={workspaces.map((w) => ({
-                value: w.name,
-                label: `${w.name} (${w.permission})`,
-              }))}
-            />
-          </Form.Item>
-          <Form.Item name="expires_in_days" label="有效天数（留空永不过期）">
-            <InputNumber min={1} max={3650} style={{ width: '100%' }} placeholder="例如 30" />
-          </Form.Item>
-          <Form.Item name="ip_whitelist" label="IP 白名单（可选）">
-            <Select mode="tags" placeholder="例如 127.0.0.1，输入后回车" />
-          </Form.Item>
-        </Form>
-      </Modal>
+      <ConfirmDanger
+        open={!!deleteTarget}
+        title={`删除连接「${deleteTarget?.item.name || ''}」`}
+        description="删除后，使用该连接的 AI 将立即无法访问你的项目文件夹。"
+        confirmWord={deleteTarget?.item.name || ''}
+        okText="确认删除"
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => deleteTarget && handleDelete(deleteTarget)}
+      />
     </Space>
   );
 };

@@ -1,139 +1,210 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
-  Badge,
   Button,
   Card,
   Col,
+  Collapse,
   InputNumber,
+  Modal,
   Row,
   Select,
+  Skeleton,
   Space,
   Switch,
   Tag,
-  Typography,
+  Tooltip,
   message,
 } from 'antd';
-import { SafetyCertificateOutlined, SaveOutlined } from '@ant-design/icons';
+import {
+  DownOutlined,
+  RightOutlined,
+  SaveOutlined,
+  WarningOutlined,
+} from '@ant-design/icons';
 import { PoliciesOverview, PolicyProfile, TokenItem, apiFetch } from '../api';
-import { ToolNameBadge } from '../components/ToolNameBadge';
+import { getToolMeta } from '../components/ToolNameBadge';
+import { PageHeader } from '../components/ui';
+import { useNavigation } from '../utils/navigation';
+import {
+  POLICY_FRIENDLY_DESC,
+  getPolicyBadgeColor,
+  getPolicyDisplayName,
+} from '../utils/terminology';
 
-const TOOL_GROUPS: { title: string; risk?: string; tools: { name: string; desc: string }[] }[] = [
+interface ToolGroupDef {
+  id: string;
+  focusId: string;
+  icon: string;
+  title: string;
+  danger?: boolean;
+  tools: { name: string; riskNote?: string }[];
+}
+
+const TOOL_GROUPS: ToolGroupDef[] = [
   {
-    title: '工作空间（只读与发现）',
+    id: 'read',
+    focusId: 'policy-group-read',
+    icon: '📖',
+    title: '查看代码',
     tools: [
-      { name: 'workspace_list', desc: '列出工作空间名称、别名与项目说明' },
-      { name: 'fs_tree', desc: '查看目录树' },
-      { name: 'fs_read', desc: '按行号或 tail_lines 读取文件' },
-      { name: 'fs_read_batch', desc: '单次批量读取最多 10 个文件' },
-      { name: 'fs_read_image', desc: '读取工作空间图片供 AI 直接查看' },
-      { name: 'fs_search', desc: '正则全文搜索' },
-      { name: 'fs_batch_search', desc: '单次并发执行最多 20 条搜索查询' },
-      { name: 'fs_quick_outline', desc: '一次提取最多 40 个文件的行号大纲' },
+      { name: 'workspace_list' },
+      { name: 'fs_tree' },
+      { name: 'fs_read' },
+      { name: 'fs_read_batch' },
+      { name: 'fs_read_image' },
+      { name: 'fs_search' },
+      { name: 'fs_batch_search' },
+      { name: 'fs_quick_outline' },
     ],
   },
   {
-    title: '工作空间（写入，自动快照）',
-    risk: '写入',
+    id: 'write',
+    focusId: 'policy-group-write',
+    icon: '✏️',
+    title: '修改代码',
+    danger: true,
     tools: [
-      { name: 'fs_patch', desc: 'Diff 增量修改（EOL 归一化 + 次数校验 + 模糊纠错）' },
-      { name: 'fs_write', desc: '新建或覆写文件（含先读后改防护）' },
-      { name: 'fs_delete', desc: '删除文件（可回滚）' },
-      { name: 'fs_move', desc: '移动或重命名文件/目录（可回滚）' },
-      { name: 'fs_apply_edits', desc: '原子批量提交多处修改（共享批次一键回滚 + 验证命令）' },
+      { name: 'fs_patch', riskNote: '会修改文件内容，修改前自动留档可撤销' },
+      { name: 'fs_write', riskNote: '可新建或覆盖文件，修改前自动留档可撤销' },
+      { name: 'fs_delete', riskNote: '会删除文件，删除前自动留档可撤销' },
+      { name: 'fs_move', riskNote: '会移动或重命名文件/目录' },
+      { name: 'fs_apply_edits', riskNote: '一次提交多处文件修改，支持整批撤销' },
     ],
   },
   {
-    title: '开发环境与系统排查（只读）',
+    id: 'sys',
+    focusId: 'policy-group-sys',
+    icon: '🔍',
+    title: '排查系统',
     tools: [
-      { name: 'env_runtime', desc: '检测运行时版本' },
-      { name: 'env_vars', desc: '读取脱敏环境变量' },
-      { name: 'env_ports', desc: '查询本机监听端口' },
-      { name: 'sys_overview', desc: 'CPU/内存/磁盘概况' },
-      { name: 'sys_processes', desc: '进程列表排序过滤' },
-      { name: 'sys_log_tail', desc: '日志文件尾部检索' },
-      { name: 'local_http_probe', desc: '本机 127.0.0.1 接口自测' },
-      { name: 'net_probe', desc: '原生只读 DNS 与多端口 TCP 连通探测（无需 Shell）' },
+      { name: 'env_runtime' },
+      { name: 'env_vars' },
+      { name: 'env_ports' },
+      { name: 'sys_overview' },
+      { name: 'sys_processes' },
+      { name: 'sys_log_tail' },
+      { name: 'local_http_probe' },
+      { name: 'net_probe' },
     ],
   },
   {
-    title: '持久交互式终端（高危）',
-    risk: '高危',
+    id: 'exec',
+    focusId: 'policy-group-exec',
+    icon: '▶',
+    title: '运行命令与程序',
+    danger: true,
     tools: [
-      { name: 'term_open', desc: '启动持久 Shell/REPL 会话（保留 cwd/venv）' },
-      { name: 'term_send', desc: '向会话发送命令并智能等待增量输出' },
-      { name: 'term_close', desc: '关闭会话并强杀整个进程树' },
+      { name: 'shell_exec', riskNote: '在项目目录内运行允许列表中的命令' },
+      { name: 'proc_start', riskNote: '启动常驻后台程序（如开发服务器）' },
+      { name: 'proc_logs' },
+      { name: 'proc_stop', riskNote: '停止正在运行的后台程序' },
+      { name: 'term_open', riskNote: '打开交互式终端会话' },
+      { name: 'term_send', riskNote: '向终端发送命令' },
+      { name: 'term_close' },
     ],
   },
   {
-    title: '桌面轻量控制（AI 控电脑）',
-    risk: '桌面',
+    id: 'desktop',
+    focusId: 'policy-group-desktop',
+    icon: '🖥',
+    title: '桌面',
+    danger: true,
     tools: [
-      { name: 'desktop_windows', desc: '列出当前桌面可见窗口与进程（只读）' },
-      { name: 'desktop_screenshot', desc: '截取主屏幕画面供 AI 查看（只读）' },
-      { name: 'desktop_clipboard', desc: '读写系统剪贴板文本' },
-      { name: 'desktop_open', desc: '用系统默认程序打开 URL 或授权目录文件' },
-    ],
-  },
-  {
-    title: '受控命令与后台进程池（高危）',
-    risk: '高危',
-    tools: [
-      { name: 'shell_exec', desc: '白名单短命令执行' },
-      { name: 'proc_start', desc: '启动后台长时服务' },
-      { name: 'proc_logs', desc: '读取后台进程日志' },
-      { name: 'proc_stop', desc: '停止后台进程' },
+      { name: 'desktop_windows' },
+      { name: 'desktop_screenshot', riskNote: 'AI 将能看到你当前屏幕的画面' },
+      { name: 'desktop_clipboard', riskNote: '读取或修改系统剪贴板文本' },
+      { name: 'desktop_open', riskNote: '使用本机默认程序打开网址或文件' },
     ],
   },
 ];
 
+const QUICK_COMMANDS = ['npm', 'cargo', 'git status', 'pnpm', 'python'];
 const TOTAL_TOOLS = TOOL_GROUPS.reduce((sum, g) => sum + g.tools.length, 0);
 
-const LEVEL_META: Record<string, { color: string; badge: string }> = {
-  low: { color: 'green', badge: '低档 · 只读' },
-  medium: { color: 'orange', badge: '中档 · 开发' },
-  full: { color: 'red', badge: '全档 · 运维' },
-};
-
 export const ToolsPage: React.FC = () => {
+  const { params, navigate } = useNavigation();
+
   const [overview, setOverview] = useState<PoliciesOverview | null>(null);
+  const [originalSnapshot, setOriginalSnapshot] = useState<string>('');
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [activeId, setActiveId] = useState<string>('low');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    setLoading(true);
     try {
       const [polData, tokData] = await Promise.all([
         apiFetch<PoliciesOverview>('/api/admin/policies'),
         apiFetch<TokenItem[]>('/api/admin/tokens'),
       ]);
       setOverview(polData);
+      setOriginalSnapshot(JSON.stringify(polData));
       setTokens(tokData);
       if (polData.policies.length > 0 && !polData.policies.some((p) => p.id === activeId)) {
         setActiveId(polData.policies[0].id);
       }
     } catch (e: any) {
       message.error(e.message);
+    } finally {
+      setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
-  if (!overview) return null;
+  useEffect(() => {
+    if (params.policy) {
+      setActiveId(params.policy);
+    }
+    if (params.focus) {
+      const match = TOOL_GROUPS.find((g) => g.focusId === params.focus);
+      if (match) {
+        setExpandedGroups((prev) => ({ ...prev, [match.id]: true }));
+      }
+    }
+  }, [params.policy, params.focus]);
 
-  const activePolicy = overview.policies.find((p) => p.id === activeId) || overview.policies[0];
-  if (!activePolicy) return null;
+  const isDirty = useMemo(() => {
+    if (!overview || !originalSnapshot) return false;
+    return JSON.stringify(overview) !== originalSnapshot;
+  }, [overview, originalSnapshot]);
+
+  const activePolicy = overview?.policies.find((p) => p.id === activeId) || overview?.policies[0];
+
+  const handleSelectPolicy = (nextId: string) => {
+    if (nextId === activeId) return;
+    if (isDirty) {
+      Modal.confirm({
+        title: '有尚未保存的更改',
+        content: '切换权限方案前，是否先放弃当前未保存的更改？',
+        okText: '放弃并切换',
+        cancelText: '留下继续编辑',
+        onOk: () => {
+          if (originalSnapshot) {
+            setOverview(JSON.parse(originalSnapshot));
+          }
+          setActiveId(nextId);
+        },
+      });
+      return;
+    }
+    setActiveId(nextId);
+  };
 
   const updateActivePolicy = (updater: (p: PolicyProfile) => PolicyProfile) => {
+    if (!overview || !activePolicy) return;
     setOverview({
       ...overview,
       policies: overview.policies.map((p) => (p.id === activePolicy.id ? updater(p) : p)),
     });
   };
 
-  const handleSavePolicy = async () => {
+  const handleSave = async () => {
+    if (!overview || !activePolicy) return;
     setSaving(true);
     try {
       await apiFetch(`/api/admin/policies/${encodeURIComponent(activePolicy.id)}`, {
@@ -154,7 +225,8 @@ export const ToolsPage: React.FC = () => {
           blocked_command_patterns: overview.blocked_command_patterns || [],
         }),
       });
-      message.success(`策略「${activePolicy.name}」与全局限制已保存并实时生效`);
+      setOriginalSnapshot(JSON.stringify(overview));
+      message.success(`权限方案「${getPolicyDisplayName(activePolicy.id, activePolicy.name)}」已保存`);
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -162,201 +234,295 @@ export const ToolsPage: React.FC = () => {
     }
   };
 
-  const boundTokens = tokens.filter((t) => !t.revoked && t.policy_id === activePolicy.id);
+  const handleDiscard = () => {
+    if (originalSnapshot) {
+      setOverview(JSON.parse(originalSnapshot));
+    }
+  };
+
+  const addQuickCommand = (cmd: string) => {
+    if (!activePolicy) return;
+    if (activePolicy.shell_whitelist.includes(cmd)) return;
+    updateActivePolicy((p) => ({
+      ...p,
+      shell_whitelist: [...p.shell_whitelist, cmd],
+    }));
+  };
+
+  if (loading && !overview) {
+    return (
+      <Space direction="vertical" size={16} style={{ width: '100%' }}>
+        <PageHeader
+          title="权限方案"
+          description="预设三档权限方案，点击卡片调整每档包含的能力。"
+        />
+        <Card>
+          <Skeleton active paragraph={{ rows: 6 }} />
+        </Card>
+      </Space>
+    );
+  }
+
+  if (!overview || !activePolicy) return null;
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Alert
-        type="info"
-        showIcon
-        icon={<SafetyCertificateOutlined />}
-        message="三层权限清晰分工：最终生效 = 右上角全局总闸 ∩ 凭证策略档位 ∩ 工作空间 RO/RW 锁"
-        description="① 右上角全局总闸（只读/写入/熔断）是你此刻的物理总电闸，切换实时生效无需 AI 重连；② 凭证策略档位（低/中/全）决定该 AI 账号可用哪些工具；③ 工作空间 RO/RW 锁决定某个具体目录本身允不允许被修改。注意：白名单中包含 python/node 等脚本解释器时等同于具备通用脚本执行能力，请配合高危黑名单与全局只读总闸使用。"
+    <Space direction="vertical" size={20} style={{ width: '100%' }}>
+      <PageHeader
+        title="权限方案"
+        description="规定 AI 可以使用哪些能力。实际生效时，修改与命令还受左侧「允许 AI 修改」总开关和文件夹权限约束。"
       />
 
-      <Row gutter={16}>
+      <Row gutter={[16, 16]}>
         {overview.policies.map((p) => {
-          const meta = LEVEL_META[p.level] || { color: 'blue', badge: p.level };
-          const count = tokens.filter((t) => !t.revoked && t.policy_id === p.id).length;
+          const friendly = getPolicyDisplayName(p.id, p.name);
+          const desc = POLICY_FRIENDLY_DESC[p.id] || p.description;
+          const usedBy = tokens.filter((t) => !t.revoked && t.policy_id === p.id).length;
           const enabledCount = Object.values(p.enabled_tools).filter(Boolean).length;
           const isSelected = p.id === activePolicy.id;
           return (
-            <Col span={8} key={p.id}>
+            <Col xs={24} md={8} key={p.id}>
               <Card
-                hoverable
-                onClick={() => setActiveId(p.id)}
+                className="clickable-card"
+                onClick={() => handleSelectPolicy(p.id)}
                 style={{
-                  borderColor: isSelected ? '#1677ff' : undefined,
-                  borderWidth: isSelected ? 2 : 1,
-                  background: isSelected ? '#f0f7ff' : '#fff',
+                  height: '100%',
+                  borderColor: isSelected ? 'var(--color-primary)' : undefined,
+                  background: isSelected ? 'var(--color-primary-bg)' : undefined,
                 }}
               >
-                <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Typography.Text strong style={{ fontSize: 15 }}>
-                      {p.name}
-                    </Typography.Text>
-                    <Tag color={meta.color}>{meta.badge}</Tag>
+                    <span className="text-16 fw-600 text-primary">{friendly}</span>
+                    <Tag color={getPolicyBadgeColor(p.level)} style={{ margin: 0 }}>
+                      已开 {enabledCount}/{TOTAL_TOOLS}
+                    </Tag>
                   </div>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {p.description}
-                  </Typography.Text>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      已启用工具：<strong>{enabledCount}</strong> / {TOTAL_TOOLS}
-                    </Typography.Text>
-                    <Badge
-                      count={`已绑定 ${count} 个 Token`}
-                      style={{ backgroundColor: count > 0 ? '#1677ff' : '#bfbfbf' }}
-                    />
+                  <div className="text-12 text-secondary">{desc}</div>
+                  <div style={{ marginTop: 4 }}>
+                    <Button
+                      type="link"
+                      size="small"
+                      style={{ padding: 0, height: 'auto' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate('connections', { policy: p.id });
+                      }}
+                    >
+                      已有 {usedBy} 个连接在用 →
+                    </Button>
                   </div>
-                </Space>
+                </div>
               </Card>
             </Col>
           );
         })}
       </Row>
 
-      <Card
-        title={
-          <Space>
-            <span>当前编辑策略：{activePolicy.name}</span>
-            <Tag color={(LEVEL_META[activePolicy.level] || { color: 'blue' }).color}>
-              {activePolicy.id}
-            </Tag>
-            {boundTokens.length > 0 && (
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                （关联凭证：{boundTokens.map((t) => t.name).join('、')}）
-              </Typography.Text>
-            )}
-          </Space>
-        }
-        extra={
-          <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleSavePolicy}>
-            保存当前档位策略
-          </Button>
-        }
-      >
-        <Row gutter={[16, 16]}>
-          {TOOL_GROUPS.map((g) => (
-            <Col span={12} key={g.title}>
-              <Card
-                size="small"
-                title={
-                  <Space>
-                    <span>{g.title}</span>
-                    {g.risk && (
-                      <Tag color={g.risk === '高危' ? 'red' : g.risk === '桌面' ? 'purple' : 'orange'}>
-                        {g.risk}
-                      </Tag>
-                    )}
-                  </Space>
+      <Space direction="vertical" size={12} style={{ width: '100%' }}>
+        {TOOL_GROUPS.map((group) => {
+          const enabledInGroup = group.tools.filter((t) => !!activePolicy.enabled_tools[t.name]).length;
+          const allOn = enabledInGroup === group.tools.length;
+          const isOpen = !!expandedGroups[group.id];
+
+          return (
+            <div key={group.id} className="policy-group-card" data-focus-id={group.focusId}>
+              <div
+                className="policy-group-header"
+                onClick={() =>
+                  setExpandedGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))
                 }
               >
-                <Space direction="vertical" style={{ width: '100%' }}>
-                  {g.tools.map((t) => (
-                    <div
-                      key={t.name}
+                <Space size={10}>
+                  {isOpen ? (
+                    <DownOutlined className="text-12 text-tertiary" />
+                  ) : (
+                    <RightOutlined className="text-12 text-tertiary" />
+                  )}
+                  <span>{group.icon}</span>
+                  <span className="text-14 fw-600 text-primary">{group.title}</span>
+                  {group.danger && <WarningOutlined className="text-warning text-13" />}
+                  <span className="text-12 text-secondary">
+                    已开 {enabledInGroup}/{group.tools.length}
+                  </span>
+                </Space>
+
+                <div onClick={(e) => e.stopPropagation()}>
+                  <Switch
+                    size="small"
+                    checked={allOn}
+                    onChange={(checked) => {
+                      updateActivePolicy((p) => {
+                        const nextTools = { ...p.enabled_tools };
+                        for (const t of group.tools) {
+                          nextTools[t.name] = checked;
+                        }
+                        return { ...p, enabled_tools: nextTools };
+                      });
+                    }}
+                  />
+                </div>
+              </div>
+
+              {isOpen && (
+                <div className="policy-group-body">
+                  {group.tools.map((t) => {
+                    const meta = getToolMeta(t.name);
+                    return (
+                      <div className="tool-row" key={t.name}>
+                        <div style={{ minWidth: 0 }}>
+                          <Space size={6}>
+                            <span className="text-13 fw-500 text-primary">{meta.label}</span>
+                            {t.riskNote && (
+                              <Tooltip title={t.riskNote}>
+                                <WarningOutlined className="text-warning text-12" />
+                              </Tooltip>
+                            )}
+                            <span className="font-mono text-12 text-tertiary">{t.name}</span>
+                          </Space>
+                          <div className="text-12 text-secondary">
+                            {t.riskNote || meta.desc}
+                          </div>
+                        </div>
+                        <Switch
+                          size="small"
+                          checked={!!activePolicy.enabled_tools[t.name]}
+                          onChange={(checked) =>
+                            updateActivePolicy((p) => ({
+                              ...p,
+                              enabled_tools: { ...p.enabled_tools, [t.name]: checked },
+                            }))
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+
+                  {group.id === 'exec' && (
+                    <Space
+                      direction="vertical"
+                      size={14}
                       style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
+                        width: '100%',
+                        marginTop: 12,
+                        paddingTop: 12,
+                        borderTop: '1px solid var(--border-secondary)',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <ToolNameBadge name={t.name} />
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          {t.desc}
-                        </Typography.Text>
+                      <div>
+                        <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                          允许运行的命令
+                        </div>
+                        <Space size={6} wrap style={{ marginBottom: 8 }}>
+                          <span className="text-12 text-secondary">常用快捷添加：</span>
+                          {QUICK_COMMANDS.map((cmd) => (
+                            <Button key={cmd} size="small" onClick={() => addQuickCommand(cmd)}>
+                              + {cmd}
+                            </Button>
+                          ))}
+                        </Space>
+                        <Select
+                          mode="tags"
+                          style={{ width: '100%' }}
+                          value={activePolicy.shell_whitelist}
+                          placeholder="输入命令后回车添加，留空表示不允许运行任何命令"
+                          onChange={(vals) =>
+                            updateActivePolicy((p) => ({ ...p, shell_whitelist: vals }))
+                          }
+                        />
                       </div>
-                      <Switch
-                        checked={!!activePolicy.enabled_tools[t.name]}
-                        onChange={(checked) =>
-                          updateActivePolicy((p) => ({
-                            ...p,
-                            enabled_tools: { ...p.enabled_tools, [t.name]: checked },
-                          }))
-                        }
-                      />
-                    </div>
-                  ))}
-                </Space>
-              </Card>
-            </Col>
-          ))}
-        </Row>
-      </Card>
 
-      <Card title={`命令白名单（${activePolicy.name}）与全局执行限制`}>
-        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <div>
-            <Typography.Text strong>shell_exec 命令白名单（仅当前策略档位生效）：</Typography.Text>
-            <Select
-              mode="tags"
-              style={{ width: '100%', marginTop: 8 }}
-              value={activePolicy.shell_whitelist}
-              placeholder="留空表示不允许执行任何命令"
-              onChange={(vals) =>
-                updateActivePolicy((p) => ({ ...p, shell_whitelist: vals }))
-              }
-            />
-          </div>
-          <div>
-            <Typography.Text strong>proc_start 后台进程命令白名单（仅当前策略档位生效）：</Typography.Text>
-            <Select
-              mode="tags"
-              style={{ width: '100%', marginTop: 8 }}
-              value={activePolicy.proc_whitelist}
-              placeholder="留空表示不允许启动任何后台进程"
-              onChange={(vals) =>
-                updateActivePolicy((p) => ({ ...p, proc_whitelist: vals }))
-              }
-            />
-          </div>
-          <div>
-            <Typography.Text strong>
-              高危命令全局黑名单（最高优先级，覆盖 shell_exec / proc_start / 持久终端）：
-            </Typography.Text>
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginTop: 8, marginBottom: 8 }}
-              message="已内置不可绕过的硬拦截规则（参考 Claude Code / Cursor 实践）"
-              description="自动拦截 Shell 注入/管道重定向（; && || | > < $(））、毁灭性删除/格式化/关机（rm -rf / Remove-Item / diskpart / shutdown）、提权与编码绕过（sudo / iex / -enc）、高危 Git（push -f / reset --hard / clean -f / branch -D）、危险解释器内联（python -c rmtree / node -e child_process）以及读取 config.toml / SSH 私钥。"
-            />
-            <Select
-              mode="tags"
-              style={{ width: '100%' }}
-              value={overview.blocked_command_patterns || []}
-              placeholder="可追加自定义拦截关键词（忽略大小写），例如：docker rm、kubectl delete、npm publish、DROP TABLE"
-              onChange={(vals) => setOverview({ ...overview, blocked_command_patterns: vals })}
-            />
-          </div>
-          <Space size="large">
-            <div>
-              <Typography.Text strong>全局单次输出截断上限 (Bytes)：</Typography.Text>
-              <InputNumber
-                min={1024}
-                max={524288}
-                step={4096}
-                value={overview.max_output_bytes}
-                onChange={(v) => setOverview({ ...overview, max_output_bytes: v || 32768 })}
-                style={{ marginLeft: 8 }}
-              />
+                      <div>
+                        <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                          允许启动的后台程序
+                        </div>
+                        <Select
+                          mode="tags"
+                          style={{ width: '100%' }}
+                          value={activePolicy.proc_whitelist}
+                          placeholder="输入程序命令后回车添加，例如 npm run dev"
+                          onChange={(vals) =>
+                            updateActivePolicy((p) => ({ ...p, proc_whitelist: vals }))
+                          }
+                        />
+                      </div>
+
+                      <div>
+                        <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                          额外禁止的关键词（全局生效）
+                        </div>
+                        <Select
+                          mode="tags"
+                          style={{ width: '100%' }}
+                          value={overview.blocked_command_patterns || []}
+                          placeholder="例如 docker rm、npm publish（系统已内置高危删除与提权拦截）"
+                          onChange={(vals) =>
+                            setOverview({ ...overview, blocked_command_patterns: vals })
+                          }
+                        />
+                      </div>
+                    </Space>
+                  )}
+                </div>
+              )}
             </div>
-            <div>
-              <Typography.Text strong>全局 shell_exec 超时强杀 (秒)：</Typography.Text>
-              <InputNumber
-                min={1}
-                max={300}
-                value={overview.shell_timeout_secs}
-                onChange={(v) => setOverview({ ...overview, shell_timeout_secs: v || 30 })}
-                style={{ marginLeft: 8 }}
-              />
-            </div>
+          );
+        })}
+      </Space>
+
+      <Collapse
+        size="small"
+        items={[
+          {
+            key: 'advanced',
+            label: '高级限制（最大输出与命令超时）',
+            children: (
+              <Row gutter={[16, 16]}>
+                <Col xs={24} sm={12}>
+                  <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                    单次最大输出 (Bytes)
+                  </div>
+                  <InputNumber
+                    min={1024}
+                    max={524288}
+                    step={4096}
+                    style={{ width: '100%' }}
+                    value={overview.max_output_bytes}
+                    onChange={(v) => setOverview({ ...overview, max_output_bytes: v || 32768 })}
+                  />
+                </Col>
+                <Col xs={24} sm={12}>
+                  <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                    命令超时自动结束 (秒)
+                  </div>
+                  <InputNumber
+                    min={1}
+                    max={300}
+                    style={{ width: '100%' }}
+                    value={overview.shell_timeout_secs}
+                    onChange={(v) => setOverview({ ...overview, shell_timeout_secs: v || 30 })}
+                  />
+                </Col>
+              </Row>
+            ),
+          },
+        ]}
+      />
+
+      {isDirty && (
+        <div className="sticky-save-bar">
+          <span className="text-13 fw-500 text-primary">
+            当前权限方案有未保存的更改
+          </span>
+          <Space size={8}>
+            <Button onClick={handleDiscard} disabled={saving}>
+              放弃
+            </Button>
+            <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>
+              保存方案
+            </Button>
           </Space>
-        </Space>
-      </Card>
+        </div>
+      )}
     </Space>
   );
 };

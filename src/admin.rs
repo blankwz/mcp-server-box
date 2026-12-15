@@ -45,7 +45,9 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/tokens", get(list_tokens).post(create_token))
         .route("/api/admin/tokens/{id}/policy", put(update_token_policy))
         .route("/api/admin/tokens/{id}/workspaces", put(update_token_workspaces))
+        .route("/api/admin/tokens/{id}/expires", put(update_token_expires))
         .route("/api/admin/tokens/{id}/revoke", post(revoke_token))
+        .route("/api/admin/tokens/{id}/restore", post(restore_token))
         .route("/api/admin/tokens/{id}", delete(delete_token))
         .route("/api/admin/oauth-clients", get(list_oauth_clients).post(create_oauth_client))
         .route("/api/admin/oauth-clients/{client_id}", delete(delete_oauth_client))
@@ -743,6 +745,33 @@ async fn update_token_workspaces(
     Json(json!({ "id": id, "allowed_workspaces": req.allowed_workspaces })).into_response()
 }
 
+#[derive(Deserialize)]
+struct UpdateTokenExpiresReq {
+    expires_in_days: Option<i64>,
+}
+
+async fn update_token_expires(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateTokenExpiresReq>,
+) -> impl IntoResponse {
+    let next_expires = req
+        .expires_in_days
+        .filter(|d| *d > 0)
+        .map(|d| Utc::now() + Duration::days(d));
+    {
+        let mut cfg = state.config.write().await;
+        let Some(tok) = cfg.tokens.iter_mut().find(|t| t.id == id) else {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "token not found" }))).into_response();
+        };
+        tok.expires_at = next_expires;
+    }
+    if let Err(e) = state.persist_config().await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    Json(json!({ "id": id, "expires_at": next_expires.map(|e| e.to_rfc3339()) })).into_response()
+}
+
 async fn revoke_token(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -758,6 +787,23 @@ async fn revoke_token(
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
     }
     Json(json!({ "revoked": id })).into_response()
+}
+
+async fn restore_token(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    {
+        let mut cfg = state.config.write().await;
+        let Some(tok) = cfg.tokens.iter_mut().find(|t| t.id == id) else {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "token not found" }))).into_response();
+        };
+        tok.revoked = false;
+    }
+    if let Err(e) = state.persist_config().await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    Json(json!({ "restored": id })).into_response()
 }
 
 async fn delete_token(

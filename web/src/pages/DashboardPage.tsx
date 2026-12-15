@@ -1,37 +1,30 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, Card, Skeleton, Space, Tooltip, message } from 'antd';
 import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  Col,
-  List,
-  Popconfirm,
-  Radio,
-  Row,
-  Space,
-  Statistic,
-  Table,
-  Tag,
-  Typography,
-  message,
-} from 'antd';
-import {
-  ApiOutlined,
-  AuditOutlined,
-  CheckCircleOutlined,
-  FolderOutlined,
-  HistoryOutlined,
-  KeyOutlined,
-  ReloadOutlined,
-  SafetyCertificateOutlined,
+  ArrowRightOutlined,
+  CheckOutlined,
+  CompassOutlined,
+  CopyOutlined,
+  EditOutlined,
+  EyeOutlined,
+  PlayCircleOutlined,
   StopOutlined,
-  ToolOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import { AuditRecord, ManagedProcess, ServerStatus, SnapshotItem, apiFetch } from '../api';
-import { OverviewGuideCard } from '../components/OverviewGuideCard';
-import { ToolNameBadge } from '../components/ToolNameBadge';
+import {
+  AuditRecord,
+  ManagedProcess,
+  OAuthClientItem,
+  ServerStatus,
+  SnapshotItem,
+  TokenItem,
+  WorkspaceItem,
+  apiFetch,
+} from '../api';
+import { EmptyState, RelativeTime, StatusDot } from '../components/ui';
+import { useNavigation } from '../utils/navigation';
+import { TOOL_VERB_MAP, extractTargetFromArgs } from '../utils/terminology';
+import { FirstTimeWizard } from './home/FirstTimeWizard';
 
 interface Props {
   status: ServerStatus | null;
@@ -44,24 +37,24 @@ function formatUptime(secs: number): string {
   const d = Math.floor(secs / 86400);
   const h = Math.floor((secs % 86400) / 3600);
   const m = Math.floor((secs % 3600) / 60);
-  if (d > 0) return `${d}天 ${h}小时`;
-  if (h > 0) return `${h}小时 ${m}分`;
-  if (m > 0) return `${m}分 ${secs % 60}秒`;
-  return `${secs}秒`;
+  if (d > 0) return `${d} 天 ${h} 小时`;
+  if (h > 0) return `${h} 小时 ${m} 分钟`;
+  if (m > 0) return `${m} 分钟`;
+  return `${secs} 秒`;
 }
 
-function formatTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
+export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus }) => {
+  const { params, navigate, resumeAllAI } = useNavigation();
 
-export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus, onNavigate }) => {
+  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
+  const [tokens, setTokens] = useState<TokenItem[]>([]);
+  const [oauthClients, setOAuthClients] = useState<OAuthClientItem[]>([]);
   const [procs, setProcs] = useState<ManagedProcess[]>([]);
   const [recentAudits, setRecentAudits] = useState<AuditRecord[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [wizardDismissed, setWizardDismissed] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const origin =
     window.location.origin && window.location.origin !== 'null'
@@ -69,14 +62,20 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus, onNavi
       : 'http://127.0.0.1:8787';
   const mcpUrl = `${origin}/mcp`;
 
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [pData, aData, sData] = await Promise.all([
+      const [wsData, tokData, oaData, pData, aData, sData] = await Promise.all([
+        apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
+        apiFetch<TokenItem[]>('/api/admin/tokens'),
+        apiFetch<OAuthClientItem[]>('/api/admin/oauth-clients'),
         apiFetch<ManagedProcess[]>('/api/admin/processes'),
-        apiFetch<AuditRecord[]>('/api/admin/audits?limit=50'),
-        apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=50'),
+        apiFetch<AuditRecord[]>('/api/admin/audits?limit=60'),
+        apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=60'),
       ]);
+      setWorkspaces(wsData);
+      setTokens(tokData);
+      setOAuthClients(oaData);
       setProcs(pData);
       setRecentAudits(aData);
       setSnapshots(sData);
@@ -85,369 +84,329 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus, onNavi
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadAll();
-  }, []);
+  }, [loadAll]);
 
-  const handleModeChange = async (mode: 'readonly' | 'readwrite') => {
-    try {
-      await apiFetch('/api/admin/mode', {
-        method: 'PUT',
-        body: JSON.stringify({ mode }),
+  const activeConnCount =
+    tokens.filter((t) => !t.revoked).length + oauthClients.length;
+  const pendingUndoCount = snapshots.filter((s) => !s.rolled_back).length;
+
+  const needsWizard =
+    !loading &&
+    !wizardDismissed &&
+    (params.wizard === '1' || workspaces.length === 0 || activeConnCount === 0);
+
+  const attentionItems = useMemo(() => {
+    const items: { key: string; text: string; actionLabel: string; onClick: () => void }[] = [];
+
+    const oneHourAgo = Date.now() - 3600 * 1000;
+    const recentBlocked = recentAudits.filter((a) => {
+      if (a.status !== 'blocked') return false;
+      const ms = new Date(a.timestamp).getTime();
+      return !Number.isNaN(ms) && ms >= oneHourAgo;
+    }).length;
+    if (recentBlocked > 0) {
+      items.push({
+        key: 'blocked',
+        text: `近 1 小时有 ${recentBlocked} 次操作被拦下`,
+        actionLabel: '查看原因',
+        onClick: () => navigate('activity', { filter: 'blocked', time: '1h' }),
       });
-      message.success(`已切换至 ${mode === 'readonly' ? '只读排查模式' : '开发写入模式'}`);
-      onRefreshStatus();
-    } catch (e: any) {
-      message.error(e.message);
     }
-  };
 
-  const handleStopProc = async (id: string) => {
+    const soonDays = 7 * 86400 * 1000;
+    for (const t of tokens) {
+      if (t.revoked || !t.expires_at) continue;
+      const diff = new Date(t.expires_at).getTime() - Date.now();
+      if (diff > 0 && diff <= soonDays) {
+        const days = Math.max(1, Math.ceil(diff / 86400000));
+        items.push({
+          key: `exp:${t.id}`,
+          text: `连接「${t.name}」将在 ${days} 天后过期`,
+          actionLabel: '查看连接',
+          onClick: () => navigate('connections', { conn: t.name }),
+        });
+        break;
+      }
+    }
+
+    const runningCount = procs.filter((p) => p.status === 'running').length;
+    if (runningCount > 0) {
+      items.push({
+        key: 'procs',
+        text: `有 ${runningCount} 个后台程序仍在运行`,
+        actionLabel: '查看程序',
+        onClick: () => navigate('activity'),
+      });
+    }
+
+    return items.slice(0, 3);
+  }, [recentAudits, tokens, procs, navigate]);
+
+  const handleCopyUrl = async () => {
     try {
-      await apiFetch(`/api/admin/processes/${id}/stop`, { method: 'POST' });
-      message.success(`已终止进程 ${id}`);
-      loadAll();
-      onRefreshStatus();
-    } catch (e: any) {
-      message.error(e.message);
+      await navigator.clipboard.writeText(mcpUrl);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1500);
+    } catch {
+      message.error('复制失败');
     }
   };
 
-  const totalCalls = recentAudits.length;
-  const blockedCalls = recentAudits.filter((a) => a.status === 'blocked').length;
-  const okCalls = recentAudits.filter((a) => a.status === 'ok').length;
-  const successRate = totalCalls > 0 ? Math.round((okCalls / totalCalls) * 100) : 100;
-  const avgMs =
-    totalCalls > 0
-      ? Math.round(recentAudits.reduce((acc, cur) => acc + (cur.duration_ms || 0), 0) / totalCalls)
-      : 0;
-  const pendingSnapshots = snapshots.filter((s) => !s.rolled_back).length;
+  if (needsWizard) {
+    return (
+      <FirstTimeWizard
+        existingFolders={workspaces}
+        mcpUrl={mcpUrl}
+        onDismiss={() => {
+          setWizardDismissed(true);
+          if (params.wizard) navigate('home');
+        }}
+        onCompleted={() => {
+          setWizardDismissed(true);
+          if (params.wizard) navigate('home');
+          loadAll();
+          onRefreshStatus();
+        }}
+      />
+    );
+  }
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      {status?.kill_switch && (
-        <Alert
-          type="error"
-          showIcon
-          message="全局紧急熔断已开启"
-          description="所有 MCP 请求当前均被拒绝，后台进程与受控 Shell 已被强制终止。如需恢复请点击右上角解除熔断。"
-        />
-      )}
-
-      {/* 顶部运行概览条 */}
-      <Card size="small" bodyStyle={{ padding: '12px 16px' }}>
+    <Space direction="vertical" size={20} style={{ width: '100%' }}>
+      {/* 1. 状态横条 */}
+      {status?.kill_switch ? (
         <div
+          className="surface-error"
           style={{
             display: 'flex',
-            flexWrap: 'wrap',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
+            flexWrap: 'wrap',
           }}
         >
-          <Space size={12} wrap>
-            <Badge
-              status={status?.kill_switch ? 'error' : 'processing'}
-              text={
-                <Typography.Text strong>
-                  {status?.kill_switch ? '已熔断拦截' : '服务运行中'}
-                </Typography.Text>
-              }
-            />
-            <Typography.Text type="secondary">
-              监听 <code>{status?.bind || '-'}</code> · 已运行 {formatUptime(status?.uptime_secs ?? 0)}
-            </Typography.Text>
-            <Space size={4}>
-              <ApiOutlined style={{ color: '#1677ff' }} />
-              <Typography.Text code copyable={{ text: mcpUrl }}>
-                {mcpUrl}
-              </Typography.Text>
-            </Space>
+          <Space size={8}>
+            <WarningOutlined className="text-error text-16" />
+            <span className="text-14 fw-500 text-error">所有 AI 已暂停</span>
           </Space>
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={loading}
-            onClick={() => {
-              loadAll();
-              onRefreshStatus();
-            }}
-          >
-            刷新态势
+          <Button type="primary" danger size="small" onClick={resumeAllAI}>
+            恢复
           </Button>
         </div>
-      </Card>
-
-      {/* 核心指标卡 */}
-      <Row gutter={[16, 16]}>
-        <Col xs={24} sm={12} lg={6}>
-          <Card size="small" hoverable onClick={() => onNavigate?.('audit')}>
-            <Statistic
-              title="近期 MCP 调用"
-              value={totalCalls}
-              suffix={
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  次 · 平均 {avgMs}ms
-                </Typography.Text>
-              }
-            />
-            <div style={{ marginTop: 6, fontSize: 12 }}>
-              <Space size={8}>
-                <Tag color="green" style={{ margin: 0 }}>
-                  成功率 {successRate}%
-                </Tag>
-                {blockedCalls > 0 && (
-                  <Tag color="red" style={{ margin: 0 }}>
-                    拦截 {blockedCalls}
-                  </Tag>
-                )}
-              </Space>
-            </div>
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <Card size="small" hoverable onClick={() => onNavigate?.('audit')}>
-            <Statistic
-              title="可回滚文件快照"
-              value={pendingSnapshots}
-              prefix={<HistoryOutlined style={{ color: '#1677ff' }} />}
-              suffix={
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  / 共 {snapshots.length} 条
-                </Typography.Text>
-              }
-            />
-            <div style={{ marginTop: 6, fontSize: 12, color: '#8c8c8c' }}>
-              每次写入/补丁/删除均自动留档
-            </div>
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <Card size="small" hoverable onClick={() => onNavigate?.('workspaces')}>
-            <Statistic
-              title="工作空间 / 有效凭证"
-              value={`${status?.workspace_count ?? 0} / ${status?.active_token_count ?? 0}`}
-            />
-            <div style={{ marginTop: 6, fontSize: 12, color: '#8c8c8c' }}>
-              点击管理目录白名单与 Token
-            </div>
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <Card size="small">
-            <Statistic
-              title="托管运行中进程"
-              value={status?.running_processes ?? 0}
-              valueStyle={{ color: (status?.running_processes ?? 0) > 0 ? '#1677ff' : undefined }}
-            />
-            <div style={{ marginTop: 6, fontSize: 12, color: '#8c8c8c' }}>
-              支持进程树级一键强杀回收
-            </div>
-          </Card>
-        </Col>
-      </Row>
-
-      {/* 一图看懂：泳道流程图 + 优缺点速览 */}
-      <OverviewGuideCard onNavigate={onNavigate} />
-
-      {/* 双栏：左侧安全态势与快捷入口 + 右侧最近活动流 */}
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={11}>
-          <Card
-            title={
-              <Space>
-                <SafetyCertificateOutlined />
-                <span>全局安全模式与快捷操作</span>
-              </Space>
-            }
-            size="small"
-            style={{ height: '100%' }}
+      ) : (
+        <Card styles={{ body: { padding: '12px 20px' } }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
           >
-            <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-              <div>
-                <div style={{ marginBottom: 8, fontSize: 13, color: '#595959' }}>
-                  全局运行护栏（优先级高于所有 Token 策略）：
-                </div>
-                <Radio.Group
-                  optionType="button"
-                  buttonStyle="solid"
-                  value={status?.mode || 'readonly'}
-                  onChange={(e) => handleModeChange(e.target.value)}
-                >
-                  <Radio.Button value="readonly">只读排查模式</Radio.Button>
-                  <Radio.Button value="readwrite">开发写入模式</Radio.Button>
-                </Radio.Group>
-                <div style={{ marginTop: 8, fontSize: 12, color: '#8c8c8c' }}>
-                  {status?.mode === 'readwrite' ? (
-                    <Space size={4}>
-                      <WarningOutlined style={{ color: '#fa8c16' }} />
-                      <span>当前允许已授权的 RW 工作空间写入与白名单命令执行（写入自动快照）。</span>
-                    </Space>
-                  ) : (
-                    <Space size={4}>
-                      <CheckCircleOutlined style={{ color: '#52c41a' }} />
-                      <span>当前拦截一切文件修改与 Shell 执行，仅允许只读排查工具。</span>
-                    </Space>
-                  )}
-                </div>
-              </div>
-
-              <div style={{ borderTop: '1px solid #f0f0f0', paddingTop: 12 }}>
-                <div style={{ marginBottom: 8, fontSize: 13, color: '#595959' }}>快捷操作入口：</div>
-                <Space wrap>
-                  <Button
-                    size="small"
-                    icon={<FolderOutlined />}
-                    onClick={() => onNavigate?.('workspaces')}
-                  >
-                    选择工作空间目录
-                  </Button>
-                  <Button
-                    size="small"
-                    icon={<KeyOutlined />}
-                    onClick={() => onNavigate?.('tokens')}
-                  >
-                    复制凭证 / 接入 Gemini
-                  </Button>
-                  <Button
-                    size="small"
-                    icon={<ToolOutlined />}
-                    onClick={() => onNavigate?.('tools')}
-                  >
-                    调整策略档位
-                  </Button>
-                  <Button
-                    size="small"
-                    icon={<AuditOutlined />}
-                    onClick={() => onNavigate?.('audit')}
-                  >
-                    查看 Diff 与回滚
-                  </Button>
-                </Space>
-              </div>
+            <Space size={12} wrap>
+              <StatusDot status="ok" label="运行中" />
+              <span className="text-13 text-secondary">
+                已运行 {formatUptime(status?.uptime_secs ?? 0)}
+              </span>
+              <span className="text-tertiary">·</span>
+              <code className="font-mono text-12 text-primary">{mcpUrl}</code>
+              <Tooltip title={copiedUrl ? '已复制' : '复制服务地址'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={copiedUrl ? <CheckOutlined className="text-success" /> : <CopyOutlined />}
+                  onClick={handleCopyUrl}
+                />
+              </Tooltip>
             </Space>
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={13}>
-          <Card
-            title="最近 MCP 活动流"
-            size="small"
-            style={{ height: '100%' }}
-            extra={
-              <Button type="link" size="small" onClick={() => onNavigate?.('audit')}>
-                查看全部审计 →
+            <Space size={8}>
+              <Button size="small" icon={<CompassOutlined />} onClick={() => navigate('home', { wizard: '1' })}>
+                使用向导
               </Button>
-            }
-          >
-            <List
-              size="small"
-              loading={loading}
-              dataSource={recentAudits.slice(0, 5)}
-              locale={{ emptyText: '暂无 MCP 调用记录' }}
-              renderItem={(item) => (
-                <List.Item
-                  style={{ padding: '6px 0' }}
-                  extra={
-                    <Space size={6}>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {item.duration_ms}ms
-                      </Typography.Text>
-                      <Tag
-                        color={item.status === 'ok' ? 'green' : item.status === 'blocked' ? 'red' : 'orange'}
-                        style={{ margin: 0 }}
-                      >
-                        {item.status}
-                      </Tag>
-                    </Space>
-                  }
-                >
-                  <Space size={8} wrap>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {formatTime(item.timestamp)}
-                    </Typography.Text>
-                    <Tag style={{ margin: 0 }}>{item.token_name}</Tag>
-                    {item.workspace && (
-                      <Tag color="geekblue" style={{ margin: 0 }}>
-                        {item.workspace}
-                      </Tag>
-                    )}
-                    <ToolNameBadge name={item.tool_name} compact />
-                  </Space>
-                </List.Item>
-              )}
-            />
-          </Card>
-        </Col>
-      </Row>
+              <Button type="primary" size="small" onClick={() => navigate('connections', { action: 'new' })}>
+                连接新的 AI
+              </Button>
+            </Space>
+          </div>
+        </Card>
+      )}
 
-      {/* 托管后台进程池 */}
+      {/* 2. 统一心智模型关系图 */}
       <Card
-        title="托管后台进程池"
-        size="small"
+        title="工作原理与当前概览"
         extra={
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            共 {procs.length} 条记录
-          </Typography.Text>
+          <span className="text-12 text-secondary">点击任意节点直达管理页面</span>
         }
       >
-        <Table
-          rowKey="id"
-          size="small"
-          loading={loading}
-          dataSource={procs}
-          pagination={false}
-          scroll={{ x: 'max-content' }}
-          locale={{ emptyText: '当前没有由 MCP 启动的后台进程' }}
-          columns={[
-            {
-              title: '进程 ID',
-              dataIndex: 'id',
-              width: 130,
-              render: (v: string) => <Typography.Text code>{v}</Typography.Text>,
-            },
-            { title: '工作空间', dataIndex: 'workspace', width: 120 },
-            {
-              title: '启动命令',
-              dataIndex: 'command',
-              render: (v: string) => <Typography.Text code style={{ fontSize: 12 }}>{v}</Typography.Text>,
-            },
-            { title: 'PID', dataIndex: 'pid', width: 85 },
-            {
-              title: '状态',
-              dataIndex: 'status',
-              width: 95,
-              render: (s: string) => (
-                <Tag color={s === 'running' ? 'processing' : s === 'killed' ? 'error' : 'default'}>
-                  {s}
-                </Tag>
-              ),
-            },
-            {
-              title: '启动时间',
-              dataIndex: 'started_at',
-              width: 150,
-              render: (v: string) => formatTime(v),
-            },
-            {
-              title: '操作',
-              width: 95,
-              align: 'right',
-              render: (_, rec) =>
-                rec.status === 'running' ? (
-                  <Popconfirm title="确认强制终止该进程树？" onConfirm={() => handleStopProc(rec.id)}>
-                    <Button danger size="small" icon={<StopOutlined />}>
-                      终止
-                    </Button>
-                  </Popconfirm>
-                ) : (
-                  '-'
-                ),
-            },
-          ]}
-        />
+        {loading ? (
+          <Skeleton active paragraph={{ rows: 2 }} />
+        ) : (
+          <div className="mental-model-flow">
+            <div className="mental-model-node" onClick={() => navigate('connections')}>
+              <div className="text-12 text-secondary">AI 应用连接</div>
+              <div className="text-16 fw-600 text-primary" style={{ marginTop: 4 }}>
+                {activeConnCount} 个连接
+              </div>
+            </div>
+            <ArrowRightOutlined className="mental-model-arrow" />
+            <div className="mental-model-node" onClick={() => navigate('policies')}>
+              <div className="text-12 text-secondary">遵守权限方案</div>
+              <div className="text-16 fw-600 text-primary" style={{ marginTop: 4 }}>
+                只看 / 可修改 / 完全
+              </div>
+            </div>
+            <ArrowRightOutlined className="mental-model-arrow" />
+            <div className="mental-model-node" onClick={() => navigate('folders')}>
+              <div className="text-12 text-secondary">访问项目文件夹</div>
+              <div className="text-16 fw-600 text-primary" style={{ marginTop: 4 }}>
+                {workspaces.length} 个文件夹
+              </div>
+            </div>
+            <ArrowRightOutlined className="mental-model-arrow" />
+            <div className="mental-model-node" onClick={() => navigate('activity')}>
+              <div className="text-12 text-secondary">留下活动记录</div>
+              <div className="text-16 fw-600 text-primary" style={{ marginTop: 4 }}>
+                近期 {recentAudits.length} 条
+              </div>
+            </div>
+            <ArrowRightOutlined className="mental-model-arrow" />
+            <div
+              className="mental-model-node"
+              onClick={() => navigate('activity', { filter: 'undoable' })}
+            >
+              <div className="text-12 text-secondary">文件改动可撤销</div>
+              <div className="text-16 fw-600 text-primary" style={{ marginTop: 4 }}>
+                {pendingUndoCount} 处可撤销
+              </div>
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {/* 3. 需要你处理（有事项才显示，最多 3 条） */}
+      {attentionItems.length > 0 && (
+        <Card title="需要你处理">
+          <Space direction="vertical" size={10} style={{ width: '100%' }}>
+            {attentionItems.map((item) => (
+              <div
+                key={item.key}
+                className="surface-warn"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                }}
+              >
+                <span className="text-13 text-primary">{item.text}</span>
+                <Button size="small" type="link" onClick={item.onClick}>
+                  {item.actionLabel} →
+                </Button>
+              </div>
+            ))}
+          </Space>
+        </Card>
+      )}
+
+      {/* 4. 最近活动（最近 8 条自然语言） */}
+      <Card
+        title="最近活动"
+        extra={
+          <Button type="link" size="small" onClick={() => navigate('activity')}>
+            查看全部 →
+          </Button>
+        }
+      >
+        {loading ? (
+          <Skeleton active paragraph={{ rows: 5 }} />
+        ) : recentAudits.length === 0 ? (
+          <EmptyState
+            title="AI 还没有做过任何事"
+            description="连接成功后，它的每一次查看、修改和命令运行都会显示在这里。"
+            action={
+              <Button type="primary" onClick={() => navigate('connections', { action: 'new' })}>
+                连接新的 AI
+              </Button>
+            }
+          />
+        ) : (
+          <div>
+            {recentAudits.slice(0, 8).map((rec) => {
+              const meta = TOOL_VERB_MAP[rec.tool_name] || {
+                verb: `调用了 ${rec.tool_name}`,
+                category: 'system',
+              };
+              const target = extractTargetFromArgs(rec.args_summary);
+              const isBlocked = rec.status === 'blocked';
+              const icon = isBlocked ? (
+                <StopOutlined className="text-error" />
+              ) : meta.category === 'write' ? (
+                <EditOutlined className="text-accent" />
+              ) : meta.category === 'exec' ? (
+                <PlayCircleOutlined className="text-warning" />
+              ) : (
+                <EyeOutlined className="text-secondary" />
+              );
+
+              return (
+                <div
+                  key={rec.id}
+                  className="timeline-row"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => navigate('activity')}
+                >
+                  <Space size={10} wrap>
+                    {icon}
+                    <span className="text-13 text-primary">
+                      <Button
+                        type="link"
+                        size="small"
+                        style={{ padding: 0, height: 'auto' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate('connections', { conn: rec.token_name });
+                        }}
+                      >
+                        {rec.token_name}
+                      </Button>{' '}
+                      {isBlocked ? '尝试' : ''}
+                      {meta.verb}
+                      {rec.workspace && (
+                        <>
+                          {' '}
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0, height: 'auto' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate('folders', { folder: rec.workspace });
+                            }}
+                          >
+                            {rec.workspace}
+                          </Button>
+                        </>
+                      )}
+                      {target && (
+                        <>
+                          {rec.workspace ? ' / ' : ' '}
+                          <code className="font-mono text-12 text-secondary">{target}</code>
+                        </>
+                      )}
+                      {isBlocked && <span className="text-error">，被拦下</span>}
+                    </span>
+                  </Space>
+                  <RelativeTime value={rec.timestamp} />
+                </div>
+              );
+            })}
+          </div>
+        )}
       </Card>
     </Space>
   );

@@ -199,7 +199,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
 };
 
 const RISK_COLOR: Record<ToolMeta['risk'], string> = {
-  readonly: 'blue',
+  readonly: 'geekblue',
   write: 'orange',
   exec: 'red',
   desktop: 'purple',
@@ -237,22 +237,22 @@ export const ToolNameBadge: React.FC<BadgeProps> = ({ name, compact = false }) =
     <Tooltip
       title={
         <div style={{ maxWidth: 280 }}>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>
-            {meta.label} <span style={{ opacity: 0.75, fontWeight: 400 }}>({name})</span>
+          <div className="fw-600" style={{ marginBottom: 4 }}>
+            {meta.label} <span className="font-mono" style={{ opacity: 0.75, fontWeight: 400 }}>({name})</span>
           </div>
-          <div style={{ fontSize: 12, lineHeight: 1.5 }}>{meta.desc}</div>
-          <div style={{ marginTop: 6, fontSize: 11, opacity: 0.85 }}>
+          <div className="text-12">{meta.desc}</div>
+          <div className="text-12" style={{ marginTop: 6, opacity: 0.85 }}>
             分类：{RISK_LABEL[meta.risk]}
           </div>
         </div>
       }
     >
-      <Space size={4} style={{ cursor: 'help' }}>
-        <Tag color={color} style={{ margin: 0, fontWeight: 500 }}>
+      <Space size={6} style={{ cursor: 'help' }}>
+        <Tag color={color} style={{ margin: 0 }}>
           {meta.label}
         </Tag>
         {!compact && (
-          <Typography.Text type="secondary" code style={{ fontSize: 11 }}>
+          <Typography.Text type="secondary" className="font-mono text-12">
             {name}
           </Typography.Text>
         )}

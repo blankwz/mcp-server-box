@@ -1,54 +1,132 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Avatar,
+  Badge,
   Button,
-  Card,
-  Form,
-  Input,
+  Dropdown,
   Layout,
   Menu,
-  Popconfirm,
-  Segmented,
   Space,
-  Tag,
+  Switch,
   Tooltip,
-  Typography,
   message,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import {
-  AuditOutlined,
-  DashboardOutlined,
+  DesktopOutlined,
   FolderOutlined,
-  KeyOutlined,
+  HomeOutlined,
   LogoutOutlined,
-  PoweroffOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  MoonOutlined,
+  PauseCircleOutlined,
+  SafetyOutlined,
   SettingOutlined,
-  ToolOutlined,
+  SunOutlined,
+  ThunderboltOutlined,
+  UnorderedListOutlined,
   UserOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
-import { ServerStatus, apiFetch, getAdminToken, setAdminToken } from './api';
+import { AuditRecord, ServerStatus, apiFetch, getAdminToken, setAdminToken } from './api';
+import { useThemeMode } from './theme/ThemeContext';
+import { AuthScreen } from './components/AuthScreen';
+import { ConfirmDanger, PageHelp, StatusDot } from './components/ui';
 import { DashboardPage } from './pages/DashboardPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { TokensPage } from './pages/TokensPage';
 import { AuditPage } from './pages/AuditPage';
 import { SettingsPage } from './pages/SettingsPage';
+import {
+  NavParams,
+  NavigationContext,
+  PageKey,
+  buildHash,
+  focusElementById,
+  normalizePageKey,
+  parseHash,
+} from './utils/navigation';
 
 const { Header, Sider, Content } = Layout;
+
+const PAGE_META: Record<PageKey, { title: string }> = {
+  home: { title: '首页' },
+  connections: { title: '连接 AI' },
+  folders: { title: '项目文件夹' },
+  policies: { title: '权限方案' },
+  activity: { title: '活动记录' },
+  settings: { title: '系统设置' },
+};
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean>(!!getAdminToken());
   const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [needsSetup, setNeedsSetup] = useState<boolean>(false);
   const [defaultUsername, setDefaultUsername] = useState<string>('admin');
-  const [page, setPage] = useState<string>('dashboard');
+
+  const initialRoute = useMemo(
+    () => parseHash(typeof window !== 'undefined' ? window.location.hash : ''),
+    []
+  );
+  const [page, setPage] = useState<PageKey>(initialRoute.page);
+  const [params, setParams] = useState<NavParams>(initialRoute.params);
+
   const [status, setStatus] = useState<ServerStatus | null>(null);
+  const [recentBlockedCount, setRecentBlockedCount] = useState<number>(0);
   const [loginLoading, setLoginLoading] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  );
+  const [pauseModalOpen, setPauseModalOpen] = useState(false);
+  const [pauseSubmitting, setPauseSubmitting] = useState(false);
+  const [modeSwitching, setModeSwitching] = useState(false);
+
+  const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = useThemeMode();
+
+  const navigate = useCallback((target: string, nextParams?: NavParams) => {
+    const normalized = normalizePageKey(target);
+    const nextHash = buildHash(normalized, nextParams);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+    setPage(normalized);
+    setParams(nextParams || {});
+    if (nextParams?.focus) {
+      focusElementById(nextParams.focus);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHash(window.location.hash);
+      setPage(parsed.page);
+      setParams(parsed.params);
+      if (parsed.params.focus) {
+        focusElementById(parsed.params.focus);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth < 1024) {
+        setCollapsed(true);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const checkAuthStatus = async () => {
     try {
       const res = await fetch('/api/admin/auth-status');
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
+        if (!data) return;
         setNeedsSetup(!data.initialized);
         if (data.username) {
           setDefaultUsername(data.username);
@@ -65,27 +143,51 @@ export default function App() {
     }
   };
 
-  const loadStatus = async () => {
+  const loadStatus = useCallback(async () => {
     try {
-      const s = await apiFetch<ServerStatus>('/api/admin/status');
+      const [s, audits] = await Promise.all([
+        apiFetch<ServerStatus>('/api/admin/status'),
+        apiFetch<AuditRecord[]>('/api/admin/audits?limit=60').catch(() => [] as AuditRecord[]),
+      ]);
       setStatus(s);
+      const oneHourAgo = Date.now() - 3600 * 1000;
+      const blocked = audits.filter((a) => {
+        if (a.status !== 'blocked') return false;
+        const ts = new Date(a.timestamp).getTime();
+        return !Number.isNaN(ts) && ts >= oneHourAgo;
+      }).length;
+      setRecentBlockedCount(blocked);
     } catch (e: any) {
       if (e.message === 'UNAUTHORIZED') {
         setAuthed(false);
         checkAuthStatus();
       }
     }
-  };
+  }, []);
 
   useEffect(() => {
     checkAuthStatus();
   }, []);
 
   useEffect(() => {
-    if (authed) {
-      loadStatus();
-    }
-  }, [authed]);
+    if (!authed) return;
+    loadStatus();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadStatus();
+      }
+    }, 10000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [authed, loadStatus]);
 
   const handleInitialSetup = async (vals: {
     username: string;
@@ -103,15 +205,16 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: vals.username, password: vals.password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || '初始化失败');
+        throw new Error(data.error || `无法连接后端服务（HTTP ${res.status}），请确认后端已启动`);
       }
       setAdminToken(data.token);
       setNeedsSetup(false);
       setDefaultUsername(data.username || vals.username);
       setAuthed(true);
-      message.success('管理员账号已创建并登录！');
+      navigate('home', { wizard: '1' });
+      message.success('管理员账号已创建');
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -127,13 +230,16 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: vals.username, password: vals.password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || '登录失败');
+        throw new Error(data.error || `无法连接后端服务（HTTP ${res.status}），请确认后端已启动`);
       }
       setAdminToken(data.token);
+      if (vals.username) {
+        setDefaultUsername(vals.username);
+      }
       setAuthed(true);
-      message.success('管理员登录成功');
+      message.success('登录成功');
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -141,301 +247,351 @@ export default function App() {
     }
   };
 
-  const handleModeChange = async (mode: 'readonly' | 'readwrite') => {
+  const handleModeChange = async (mode: 'readonly' | 'readwrite', isUndo = false) => {
+    const prevMode: 'readonly' | 'readwrite' = mode === 'readwrite' ? 'readonly' : 'readwrite';
+    setModeSwitching(true);
     try {
       await apiFetch('/api/admin/mode', {
         method: 'PUT',
         body: JSON.stringify({ mode }),
       });
-      message.success(
-        mode === 'readonly'
-          ? '已切换至【只读排查模式】（拦截写入与命令）'
-          : '已切换至【开发写入模式】（无需重连，AI 可立即使用写入与命令工具）'
-      );
-      loadStatus();
+      await loadStatus();
+      const key = 'global_mode_toast';
+      if (isUndo) {
+        message.info({ key, content: mode === 'readwrite' ? '已恢复开启修改权限' : '已恢复只读状态' });
+      } else {
+        message.success({
+          key,
+          duration: 5,
+          content: (
+            <Space size={8}>
+              <span>
+                {mode === 'readwrite'
+                  ? '已开启「允许 AI 修改」，AI 无需重新连接'
+                  : '已关闭「允许 AI 修改」，当前所有文件夹均为只读'}
+              </span>
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto' }}
+                onClick={() => {
+                  message.destroy(key);
+                  handleModeChange(prevMode, true);
+                }}
+              >
+                撤销
+              </Button>
+            </Space>
+          ),
+        });
+      }
     } catch (e: any) {
       message.error(e.message);
+    } finally {
+      setModeSwitching(false);
     }
   };
 
-  const handleKillSwitch = async () => {
-    const next = !status?.kill_switch;
+  const executePauseAll = async (enabled: boolean) => {
+    setPauseSubmitting(true);
     try {
       const res = await apiFetch<{ kill_switch: boolean; killed_processes: number }>(
         '/api/admin/kill-switch',
         {
           method: 'POST',
-          body: JSON.stringify({ enabled: next }),
+          body: JSON.stringify({ enabled }),
         }
       );
       if (res.kill_switch) {
-        message.error(`紧急熔断已开启！已强制终止 ${res.killed_processes} 个运行中进程`);
+        message.warning(`已暂停所有 AI，并结束了 ${res.killed_processes} 个运行中的后台程序`);
       } else {
-        message.success('紧急熔断已解除，服务恢复接收请求');
+        message.success('已恢复服务，AI 可以重新调用');
       }
+      setPauseModalOpen(false);
       loadStatus();
     } catch (e: any) {
       message.error(e.message);
+    } finally {
+      setPauseSubmitting(false);
     }
   };
+
+  const handleLogout = () => {
+    setAdminToken(null);
+    setAuthed(false);
+  };
+
+  const navCtxValue = useMemo(
+    () => ({
+      page,
+      params,
+      navigate,
+      status,
+      refreshStatus: loadStatus,
+      setGlobalWriteMode: (mode: 'readonly' | 'readwrite') => handleModeChange(mode, false),
+      resumeAllAI: () => executePauseAll(false),
+    }),
+    [page, params, navigate, status, loadStatus]
+  );
 
   if (!authChecked) {
     return null;
   }
 
-  if (needsSetup) {
+  if (needsSetup || !authed) {
     return (
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-          minHeight: '100vh',
-          background: 'linear-gradient(135deg, #f0f5ff 0%, #f5f7fa 50%, #f6ffed 100%)',
-          padding: 16,
-        }}
-      >
-        <Card
-          style={{
-            width: 420,
-            borderRadius: 12,
-            boxShadow: '0 8px 28px rgba(15, 23, 42, 0.08)',
-          }}
-        >
-          <div style={{ textAlign: 'center', marginBottom: 20 }}>
-            <Tag color="blue" style={{ marginBottom: 8 }}>
-              首次启动初始化
-            </Tag>
-            <Typography.Title level={4} style={{ margin: '0 0 4px' }}>
-              设置管理员账号与密码
-            </Typography.Title>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              无默认随机密码，请自定义你专属的控制台登录账号与密码
-            </Typography.Text>
-          </div>
-          <Form
-            layout="vertical"
-            initialValues={{ username: defaultUsername || 'admin' }}
-            onFinish={handleInitialSetup}
-          >
-            <Form.Item
-              name="username"
-              label="管理员账号名称（可自由修改）"
-              rules={[{ required: true, message: '请输入管理员账号' }]}
-            >
-              <Input prefix={<UserOutlined />} placeholder="例如 admin 或你的用户名" size="large" />
-            </Form.Item>
-            <Form.Item
-              name="password"
-              label="设置管理员密码（至少 6 位）"
-              rules={[
-                { required: true, message: '请设置管理员密码' },
-                { min: 6, message: '密码长度至少 6 位' },
-              ]}
-            >
-              <Input.Password placeholder="输入新密码（至少 6 位）" size="large" autoFocus />
-            </Form.Item>
-            <Form.Item
-              name="confirm_password"
-              label="确认管理员密码"
-              rules={[{ required: true, message: '请再次输入密码确认' }]}
-            >
-              <Input.Password placeholder="再次输入新密码" size="large" />
-            </Form.Item>
-            <Button type="primary" htmlType="submit" size="large" block loading={loginLoading}>
-              完成设置并进入控制台
-            </Button>
-          </Form>
-        </Card>
-      </div>
+      <AuthScreen
+        mode={needsSetup ? 'setup' : 'login'}
+        defaultUsername={defaultUsername}
+        loading={loginLoading}
+        onSetup={handleInitialSetup}
+        onLogin={handleLogin}
+      />
     );
   }
 
-  if (!authed) {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-          minHeight: '100vh',
-          background: 'linear-gradient(135deg, #f0f5ff 0%, #f5f7fa 50%, #f6ffed 100%)',
-          padding: 16,
-        }}
-      >
-        <Card
-          style={{
-            width: 400,
-            borderRadius: 12,
-            boxShadow: '0 8px 28px rgba(15, 23, 42, 0.08)',
-          }}
-        >
-          <div style={{ textAlign: 'center', marginBottom: 20 }}>
-            <Typography.Title level={4} style={{ margin: '0 0 4px' }}>
-              mcp-server-box 管理控制台
-            </Typography.Title>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              跨平台安全受控 HTTP MCP 服务端
-            </Typography.Text>
-          </div>
-          <Form
-            layout="vertical"
-            initialValues={{ username: defaultUsername || 'admin' }}
-            onFinish={handleLogin}
-          >
-            <Form.Item
-              name="username"
-              label="管理员账号"
-              rules={[{ required: true, message: '请输入管理员账号' }]}
-            >
-              <Input prefix={<UserOutlined />} placeholder="输入管理员账号" size="large" />
-            </Form.Item>
-            <Form.Item
-              name="password"
-              label="管理员密码（与 MCP Bearer Token 隔离）"
-              rules={[{ required: true, message: '请输入管理员密码' }]}
-            >
-              <Input.Password placeholder="输入管理员密码" size="large" autoFocus />
-            </Form.Item>
-            <Button type="primary" htmlType="submit" size="large" block loading={loginLoading}>
-              登录控制台
-            </Button>
-            <div style={{ marginTop: 12, textAlign: 'center' }}>
-              <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                忘记密码可运行 <code>mcp-server-box reset-password</code> 重置
-              </Typography.Text>
-            </div>
-          </Form>
-        </Card>
-      </div>
-    );
-  }
+  const themeMenuItems: MenuProps['items'] = [
+    { key: 'light', icon: <SunOutlined />, label: '亮色模式', onClick: () => setThemeMode('light') },
+    { key: 'dark', icon: <MoonOutlined />, label: '暗色模式', onClick: () => setThemeMode('dark') },
+    { key: 'system', icon: <DesktopOutlined />, label: '跟随系统', onClick: () => setThemeMode('system') },
+  ];
+
+  const userMenuItems: MenuProps['items'] = [
+    {
+      key: 'user-info',
+      label: <span className="text-12 text-secondary">当前账号：{defaultUsername}</span>,
+      disabled: true,
+    },
+    { type: 'divider' },
+    {
+      key: 'settings',
+      icon: <SettingOutlined />,
+      label: '系统设置',
+      onClick: () => navigate('settings'),
+    },
+    {
+      key: 'logout',
+      icon: <LogoutOutlined />,
+      label: '退出登录',
+      danger: true,
+      onClick: handleLogout,
+    },
+  ];
+
+  const currentMeta = PAGE_META[page] || PAGE_META.home;
+  const allowWrite = status?.mode === 'readwrite';
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Header
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          background: 'linear-gradient(90deg, #0b192c 0%, #102a4c 100%)',
-          padding: '0 24px',
-          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.15)',
-          zIndex: 10,
-        }}
-      >
-        <Space size="middle">
-          <Typography.Title level={4} style={{ color: '#fff', margin: 0, letterSpacing: 0.3 }}>
-            mcp-server-box
-          </Typography.Title>
-          {status && (
-            <Tag
-              color={status.mode === 'readwrite' ? 'orange' : 'green'}
-              style={{ borderRadius: 12, paddingInline: 10, fontWeight: 600 }}
-            >
-              {status.mode === 'readwrite' ? '开发写入模式' : '只读排查模式'}
-            </Tag>
-          )}
-        </Space>
+    <NavigationContext.Provider value={navCtxValue}>
+      <Layout className="console-shell">
+        <Sider
+          width={240}
+          collapsedWidth={64}
+          collapsed={collapsed}
+          className="console-sider"
+          trigger={null}
+        >
+          <div className="console-sider-inner">
+            <div className="console-sider-brand">
+              <div className="console-sider-logo">◆</div>
+              {!collapsed && <span className="console-sider-title">MCP Box</span>}
+            </div>
 
-        <Space size="middle">
-          {status && (
-            <Tooltip
-              title={
-                status.mode === 'readwrite'
-                  ? '当前为开发写入模式：允许 RW 工作空间写入与白名单命令；切换模式实时生效，AI 无需重连'
-                  : '当前为只读排查模式：拦截一切写入与命令执行；切换为开发写入后 AI 可立即执行无需重连'
-              }
-            >
-              <Segmented
-                size="small"
-                value={status.mode}
-                onChange={(val) => handleModeChange(val as 'readonly' | 'readwrite')}
-                options={[
-                  { label: '只读排查', value: 'readonly' },
-                  { label: '开发写入', value: 'readwrite' },
+            <div className="console-sider-menu">
+              <Menu
+                mode="inline"
+                selectedKeys={[page === 'settings' ? '' : page]}
+                onClick={(e) => navigate(e.key)}
+                items={[
+                  { key: 'home', icon: <HomeOutlined />, label: '首页' },
+                  { key: 'connections', icon: <ThunderboltOutlined />, label: '连接 AI' },
+                  { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
+                  { key: 'policies', icon: <SafetyOutlined />, label: '权限方案' },
+                  {
+                    key: 'activity',
+                    icon: <UnorderedListOutlined />,
+                    label: (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          width: '100%',
+                        }}
+                      >
+                        <span>活动记录</span>
+                        {recentBlockedCount > 0 && !collapsed && (
+                          <Badge count={recentBlockedCount} size="small" />
+                        )}
+                      </div>
+                    ),
+                  },
                 ]}
-                style={{
-                  background: 'rgba(255,255,255,0.14)',
-                  padding: 2,
-                }}
               />
-            </Tooltip>
-          )}
-          <Popconfirm
-            title={
-              status?.kill_switch
-                ? '确认解除紧急熔断？解除后将重新接受 MCP 请求。'
-                : '确认立即开启紧急熔断？将拒绝所有 MCP 请求并强杀全部运行中进程与持久终端！'
-            }
-            onConfirm={handleKillSwitch}
-          >
-            <Button
-              type="primary"
-              danger={!status?.kill_switch}
-              icon={<PoweroffOutlined />}
-              style={
-                status?.kill_switch
-                  ? { background: '#faad14', borderColor: '#faad14', color: '#000', fontWeight: 600 }
-                  : { fontWeight: 600 }
-              }
-            >
-              {status?.kill_switch ? '解除紧急熔断' : '紧急熔断 (KILL SWITCH)'}
-            </Button>
-          </Popconfirm>
-          <Button
-            ghost
-            icon={<LogoutOutlined />}
-            onClick={() => {
-              setAdminToken(null);
-              setAuthed(false);
-            }}
-          >
-            退出
-          </Button>
-        </Space>
-      </Header>
+            </div>
 
-      <Layout>
-        <Sider width={210} theme="light">
-          <Menu
-            mode="inline"
-            selectedKeys={[page]}
-            onClick={(e) => setPage(e.key)}
-            style={{ height: '100%', borderRight: 0 }}
-            items={[
-              { key: 'dashboard', icon: <DashboardOutlined />, label: '控制台' },
-              { key: 'workspaces', icon: <FolderOutlined />, label: '工作空间管理' },
-              { key: 'tools', icon: <ToolOutlined />, label: '工具与安全策略' },
-              { key: 'tokens', icon: <KeyOutlined />, label: '凭证与接入' },
-              { key: 'audit', icon: <AuditOutlined />, label: '审计与快照回滚' },
-              { key: 'settings', icon: <SettingOutlined />, label: '系统设置' },
-            ]}
-          />
+            <div className="console-sider-status" data-focus-id="global-write-switch">
+              <div className="console-sider-switch-row">
+                {status ? (
+                  <StatusDot
+                    status={status.kill_switch ? 'error' : 'ok'}
+                    label={!collapsed ? (status.kill_switch ? '已暂停' : '运行中') : undefined}
+                    muted
+                  />
+                ) : (
+                  <span />
+                )}
+                <Tooltip title={collapsed ? '展开侧栏' : '收起侧栏'}>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                    onClick={() => setCollapsed((c) => !c)}
+                  />
+                </Tooltip>
+              </div>
+
+              {status && (
+                <Tooltip
+                  placement="right"
+                  title={
+                    allowWrite
+                      ? '标记为「可修改」的文件夹可被改动，每次改动都可撤销'
+                      : '当前所有文件夹都只读，AI 只能查看和排查'
+                  }
+                >
+                  <div className="console-sider-switch-row">
+                    {!collapsed && (
+                      <div>
+                        <div className="text-13 fw-500 text-primary">允许 AI 修改</div>
+                        <div className="text-12 text-secondary">
+                          {allowWrite ? '改动均可撤销' : '当前全局只读'}
+                        </div>
+                      </div>
+                    )}
+                    <Switch
+                      size="small"
+                      checked={allowWrite}
+                      loading={modeSwitching}
+                      onChange={(checked) => handleModeChange(checked ? 'readwrite' : 'readonly')}
+                    />
+                  </div>
+                </Tooltip>
+              )}
+            </div>
+          </div>
         </Sider>
-        <Content style={{ padding: 24 }}>
-          {page === 'dashboard' && (
-            <DashboardPage
-              status={status}
-              onRefreshStatus={loadStatus}
-              onNavigate={(target) => setPage(target)}
-            />
+
+        <Layout className="console-content">
+          <Header className="console-header">
+            <Space size={6} align="center">
+              <span className="text-16 fw-600 text-primary">{currentMeta.title}</span>
+              <PageHelp page={page} />
+            </Space>
+
+            <Space size={10} align="center">
+              <Tooltip
+                title={
+                  status?.kill_switch
+                    ? '当前所有 AI 已暂停，点击恢复服务'
+                    : '立即断开所有 AI，并结束它启动的后台程序'
+                }
+              >
+                <Button
+                  danger
+                  size="small"
+                  icon={<PauseCircleOutlined />}
+                  loading={pauseSubmitting}
+                  onClick={() => {
+                    if (status?.kill_switch) {
+                      executePauseAll(false);
+                    } else {
+                      setPauseModalOpen(true);
+                    }
+                  }}
+                >
+                  {status?.kill_switch ? '恢复所有 AI' : '暂停所有 AI'}
+                </Button>
+              </Tooltip>
+
+              <Dropdown
+                menu={{ items: themeMenuItems, selectedKeys: [themeMode] }}
+                trigger={['click']}
+                placement="bottomRight"
+              >
+                <Tooltip title="切换外观主题">
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={resolvedTheme === 'dark' ? <MoonOutlined /> : <SunOutlined />}
+                  />
+                </Tooltip>
+              </Dropdown>
+
+              <Dropdown menu={{ items: userMenuItems }} trigger={['click']} placement="bottomRight">
+                <Tooltip title={`账号：${defaultUsername}`}>
+                  <Button type="text" size="small" style={{ paddingInline: 4 }}>
+                    <Avatar size={24} icon={<UserOutlined />} />
+                  </Button>
+                </Tooltip>
+              </Dropdown>
+            </Space>
+          </Header>
+
+          {status?.kill_switch && (
+            <div className="kill-switch-banner">
+              <Space size={10}>
+                <WarningOutlined className="text-error text-16" />
+                <span className="text-13 fw-500 text-error">
+                  所有 AI 已暂停：所有调用均被拦截，AI 启动的后台程序已停止。
+                </span>
+              </Space>
+              <Button
+                size="small"
+                danger
+                type="primary"
+                loading={pauseSubmitting}
+                onClick={() => executePauseAll(false)}
+              >
+                恢复
+              </Button>
+            </div>
           )}
-          {page === 'workspaces' && <WorkspacesPage />}
-          {page === 'tools' && <ToolsPage />}
-          {page === 'tokens' && <TokensPage />}
-          {page === 'audit' && <AuditPage />}
-          {page === 'settings' && (
-            <SettingsPage
-              onRefreshStatus={loadStatus}
-              onRequireRelogin={() => {
-                setAdminToken(null);
-                setAuthed(false);
-              }}
-            />
-          )}
-        </Content>
+
+          <Content>
+            <div className="console-content-inner">
+              {page === 'home' && (
+                <DashboardPage
+                  status={status}
+                  onRefreshStatus={loadStatus}
+                  onNavigate={(target) => navigate(target)}
+                />
+              )}
+              {page === 'folders' && <WorkspacesPage />}
+              {page === 'policies' && <ToolsPage />}
+              {page === 'connections' && <TokensPage />}
+              {page === 'activity' && <AuditPage />}
+              {page === 'settings' && (
+                <SettingsPage
+                  onRefreshStatus={loadStatus}
+                  onRequireRelogin={handleLogout}
+                />
+              )}
+            </div>
+          </Content>
+        </Layout>
+
+        <ConfirmDanger
+          open={pauseModalOpen}
+          title="暂停所有 AI"
+          description="确认后将立即断开所有 AI 的调用权限，并结束 AI 启动的全部后台程序与持久终端。"
+          confirmWord="暂停"
+          okText="确认暂停"
+          loading={pauseSubmitting}
+          onCancel={() => setPauseModalOpen(false)}
+          onConfirm={() => executePauseAll(true)}
+        />
       </Layout>
-    </Layout>
+    </NavigationContext.Provider>
   );
 }
