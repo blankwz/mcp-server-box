@@ -380,11 +380,80 @@ pub async fn mcp_auth_middleware(
             } else {
                 StatusCode::UNAUTHORIZED
             };
+            let bind = state.config.read().await.server.bind.clone();
+            let inferred_origin = crate::oauth::infer_origin(req.headers(), &bind);
+            let www_auth = if code == StatusCode::UNAUTHORIZED {
+                Some(format!(
+                    "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\", scope=\"mcp:low\"",
+                    inferred_origin
+                ))
+            } else {
+                None
+            };
+
+            let hdr = |name: &str| -> Option<String> {
+                req.headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string())
+            };
+            let auth_header_desc = match req.headers().get(http::header::AUTHORIZATION) {
+                None => "missing".to_string(),
+                Some(v) => match v.to_str() {
+                    Ok(s) => {
+                        let scheme = s.split_whitespace().next().unwrap_or("unknown");
+                        format!("{} (len={})", scheme, s.len())
+                    }
+                    Err(_) => "non-utf8".to_string(),
+                },
+            };
+            let hint = if inferred_origin.starts_with("http://127.0.0.1")
+                || inferred_origin.starts_with("http://localhost")
+            {
+                Some("推断出的公网地址仍是本机 http://127.0.0.1/localhost；若通过反代/隧道接入云端 AI（如 Gemini 网页版），请确认隧道透传了原始 Host 或 X-Forwarded-Host 与 X-Forwarded-Proto=https")
+            } else if auth_header_desc == "missing" {
+                Some("客户端首次探测未携带 Authorization（OAuth 2.1 握手第一步属正常现象）；若客户端随后仍提示不支持，请检查隧道是否正确转发 /.well-known/oauth-protected-resource 与 /.well-known/oauth-authorization-server")
+            } else {
+                None
+            };
+
+            let diag_json = serde_json::json!({
+                "method": req.method().as_str(),
+                "path": req.uri().path(),
+                "query": req.uri().query().unwrap_or(""),
+                "http_status": code.as_u16(),
+                "host": hdr("host"),
+                "x_forwarded_host": hdr("x-forwarded-host"),
+                "x_forwarded_proto": hdr("x-forwarded-proto"),
+                "forwarded": hdr("forwarded"),
+                "origin": hdr("origin"),
+                "user_agent": hdr("user-agent"),
+                "accept": hdr("accept"),
+                "content_type": hdr("content-type"),
+                "mcp_protocol_version": hdr("mcp-protocol-version"),
+                "auth_header": auth_header_desc,
+                "inferred_origin": inferred_origin,
+                "www_authenticate": www_auth,
+                "hint": hint,
+            })
+            .to_string();
+
+            tracing::warn!(
+                method = %req.method(),
+                path = %req.uri().path(),
+                status = %code.as_u16(),
+                client_ip = %client_ip,
+                inferred_origin = %inferred_origin,
+                auth_header = %auth_header_desc,
+                error = %msg,
+                "MCP HTTP auth blocked"
+            );
+
             if let Ok(rec) = state.db.insert_audit(
                 "unauthenticated",
                 &client_ip,
                 "mcp_http_auth",
-                req.uri().path(),
+                &diag_json,
                 0,
                 "blocked",
                 Some(&msg),
@@ -392,13 +461,7 @@ pub async fn mcp_auth_middleware(
                 state.emit_audit(rec);
             }
             let mut resp = (code, axum::Json(serde_json::json!({ "error": msg }))).into_response();
-            if code == StatusCode::UNAUTHORIZED {
-                let bind = state.config.read().await.server.bind.clone();
-                let origin = crate::oauth::infer_origin(req.headers(), &bind);
-                let www = format!(
-                    "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\", scope=\"mcp:low\"",
-                    origin
-                );
+            if let Some(www) = www_auth {
                 if let Ok(val) = http::HeaderValue::from_str(&www) {
                     resp.headers_mut().insert(http::header::WWW_AUTHENTICATE, val);
                 }

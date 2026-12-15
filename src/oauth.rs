@@ -60,15 +60,42 @@ fn is_local_host(host: &str) -> bool {
     )
 }
 
+fn parse_forwarded_param(headers: &HeaderMap, key: &str) -> Option<String> {
+    let raw = headers.get("forwarded")?.to_str().ok()?;
+    let first = raw.split(',').next()?;
+    for part in first.split(';') {
+        let mut kv = part.trim().splitn(2, '=');
+        let k = kv.next()?.trim();
+        let v = kv.next()?.trim().trim_matches('"');
+        if k.eq_ignore_ascii_case(key) && !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
 /// Infer the public origin (scheme + host) from reverse-proxy headers (Cloudflare Tunnel / Nginx) or Host header.
 pub fn infer_origin(headers: &HeaderMap, fallback_bind: &str) -> String {
-    let host = headers
+    let forwarded_host = parse_forwarded_param(headers, "host");
+    let host_owned = headers
         .get("x-forwarded-host")
-        .or_else(|| headers.get(http::header::HOST))
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or(fallback_bind).trim())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(fallback_bind);
+        .map(str::to_string)
+        .or(forwarded_host)
+        .or_else(|| {
+            headers
+                .get(http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split(',').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| fallback_bind.to_string());
+    let host = host_owned.as_str();
 
     let proto = headers
         .get("x-forwarded-proto")
@@ -77,6 +104,7 @@ pub fn infer_origin(headers: &HeaderMap, fallback_bind: &str) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+        .or_else(|| parse_forwarded_param(headers, "proto"))
         .or_else(|| {
             headers
                 .get("cf-visitor")
