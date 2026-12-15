@@ -113,6 +113,11 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '仅限向 127.0.0.1 / localhost 发送 HTTP 请求，用于自测本地服务健康状态',
     risk: 'readonly',
   },
+  net_probe: {
+    label: '网络连通探测',
+    desc: '纯原生只读 DNS 解析与多端口 TCP 并发探测（返回 open/refused/timeout 与延时，无需 Shell）',
+    risk: 'readonly',
+  },
 
   // 持久交互式终端
   term_open: {

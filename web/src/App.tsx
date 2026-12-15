@@ -37,9 +37,33 @@ const { Header, Sider, Content } = Layout;
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean>(!!getAdminToken());
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [needsSetup, setNeedsSetup] = useState<boolean>(false);
+  const [defaultUsername, setDefaultUsername] = useState<string>('admin');
   const [page, setPage] = useState<string>('dashboard');
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [loginLoading, setLoginLoading] = useState(false);
+
+  const checkAuthStatus = async () => {
+    try {
+      const res = await fetch('/api/admin/auth-status');
+      if (res.ok) {
+        const data = await res.json();
+        setNeedsSetup(!data.initialized);
+        if (data.username) {
+          setDefaultUsername(data.username);
+        }
+        if (!data.initialized) {
+          setAdminToken(null);
+          setAuthed(false);
+        }
+      }
+    } catch {
+      // ignore
+    } finally {
+      setAuthChecked(true);
+    }
+  };
 
   const loadStatus = async () => {
     try {
@@ -48,15 +72,52 @@ export default function App() {
     } catch (e: any) {
       if (e.message === 'UNAUTHORIZED') {
         setAuthed(false);
+        checkAuthStatus();
       }
     }
   };
+
+  useEffect(() => {
+    checkAuthStatus();
+  }, []);
 
   useEffect(() => {
     if (authed) {
       loadStatus();
     }
   }, [authed]);
+
+  const handleInitialSetup = async (vals: {
+    username: string;
+    password: string;
+    confirm_password: string;
+  }) => {
+    if (vals.password !== vals.confirm_password) {
+      message.error('两次输入的密码不一致');
+      return;
+    }
+    setLoginLoading(true);
+    try {
+      const res = await fetch('/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: vals.username, password: vals.password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || '初始化失败');
+      }
+      setAdminToken(data.token);
+      setNeedsSetup(false);
+      setDefaultUsername(data.username || vals.username);
+      setAuthed(true);
+      message.success('管理员账号已创建并登录！');
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setLoginLoading(false);
+    }
+  };
 
   const handleLogin = async (vals: { username?: string; password: string }) => {
     setLoginLoading(true);
@@ -118,6 +179,78 @@ export default function App() {
     }
   };
 
+  if (!authChecked) {
+    return null;
+  }
+
+  if (needsSetup) {
+    return (
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          minHeight: '100vh',
+          background: 'linear-gradient(135deg, #f0f5ff 0%, #f5f7fa 50%, #f6ffed 100%)',
+          padding: 16,
+        }}
+      >
+        <Card
+          style={{
+            width: 420,
+            borderRadius: 12,
+            boxShadow: '0 8px 28px rgba(15, 23, 42, 0.08)',
+          }}
+        >
+          <div style={{ textAlign: 'center', marginBottom: 20 }}>
+            <Tag color="blue" style={{ marginBottom: 8 }}>
+              首次启动初始化
+            </Tag>
+            <Typography.Title level={4} style={{ margin: '0 0 4px' }}>
+              设置管理员账号与密码
+            </Typography.Title>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              无默认随机密码，请自定义你专属的控制台登录账号与密码
+            </Typography.Text>
+          </div>
+          <Form
+            layout="vertical"
+            initialValues={{ username: defaultUsername || 'admin' }}
+            onFinish={handleInitialSetup}
+          >
+            <Form.Item
+              name="username"
+              label="管理员账号名称（可自由修改）"
+              rules={[{ required: true, message: '请输入管理员账号' }]}
+            >
+              <Input prefix={<UserOutlined />} placeholder="例如 admin 或你的用户名" size="large" />
+            </Form.Item>
+            <Form.Item
+              name="password"
+              label="设置管理员密码（至少 6 位）"
+              rules={[
+                { required: true, message: '请设置管理员密码' },
+                { min: 6, message: '密码长度至少 6 位' },
+              ]}
+            >
+              <Input.Password placeholder="输入新密码（至少 6 位）" size="large" autoFocus />
+            </Form.Item>
+            <Form.Item
+              name="confirm_password"
+              label="确认管理员密码"
+              rules={[{ required: true, message: '请再次输入密码确认' }]}
+            >
+              <Input.Password placeholder="再次输入新密码" size="large" />
+            </Form.Item>
+            <Button type="primary" htmlType="submit" size="large" block loading={loginLoading}>
+              完成设置并进入控制台
+            </Button>
+          </Form>
+        </Card>
+      </div>
+    );
+  }
+
   if (!authed) {
     return (
       <div
@@ -145,13 +278,17 @@ export default function App() {
               跨平台安全受控 HTTP MCP 服务端
             </Typography.Text>
           </div>
-          <Form layout="vertical" initialValues={{ username: 'admin' }} onFinish={handleLogin}>
+          <Form
+            layout="vertical"
+            initialValues={{ username: defaultUsername || 'admin' }}
+            onFinish={handleLogin}
+          >
             <Form.Item
               name="username"
               label="管理员账号"
               rules={[{ required: true, message: '请输入管理员账号' }]}
             >
-              <Input prefix={<UserOutlined />} placeholder="默认 admin" size="large" />
+              <Input prefix={<UserOutlined />} placeholder="输入管理员账号" size="large" />
             </Form.Item>
             <Form.Item
               name="password"
@@ -163,6 +300,11 @@ export default function App() {
             <Button type="primary" htmlType="submit" size="large" block loading={loginLoading}>
               登录控制台
             </Button>
+            <div style={{ marginTop: 12, textAlign: 'center' }}>
+              <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                忘记密码可运行 <code>mcp-server-box reset-password</code> 重置
+              </Typography.Text>
+            </div>
           </Form>
         </Card>
       </div>

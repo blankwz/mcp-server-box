@@ -43,6 +43,7 @@ import {
   WorkspaceItem,
   apiFetch,
 } from '../api';
+import { AgentExporterPanel } from '../components/AgentExporterPanel';
 
 const LEVEL_META: Record<string, { color: string; short: string; label: string }> = {
   low: { color: 'green', short: '低', label: '低权限 · 只读' },
@@ -331,55 +332,6 @@ export const TokensPage: React.FC = () => {
     URL.revokeObjectURL(url);
     message.success(`已下载 ${label} (${filename})`);
   };
-
-  const wsGuideLines =
-    workspaces.length > 0
-      ? workspaces
-          .map((w) => {
-            const aliases = w.aliases && w.aliases.length > 0 ? `（别名：${w.aliases.join(' / ')}）` : '';
-            const desc = w.description ? ` — ${w.description}` : '';
-            return `- \`${w.name}\` [${w.permission}]${aliases}${desc}`;
-          })
-          .join('\n')
-      : '- `default` [RO] — 默认工作空间';
-
-  const skillMdContent = `---
-name: mcp-server-box
-description: "Remote/local machine operations via mcp-server-box MCP server (workspaces, batch file search/outline/edits, persistent terminal, desktop screenshot/clipboard)."
----
-
-# mcp-server-box 使用规范
-
-当用户要求操作本机/远端电脑、查看或修改以下任意项目时，优先调用 \`mcp-server-box\` 的 MCP 工具：
-
-## 已配置的工作空间清单
-${wsGuideLines}
-
-## 高效调用准则
-1. **精准定位空间**：用户提到项目名或别名时，先对照上表或调用 \`workspace_list\` 确认精确的 \`workspace\` 标识。
-2. **先结构后读取**：跨多文件调研优先用 \`fs_quick_outline\`（最多 40 文件大纲）和 \`fs_batch_search\`（最多 20 查询并发），读多个文件用 \`fs_read_batch\`（最多 10 文件），减少远程往返。
-3. **安全修改**：修改文件优先用 \`fs_patch\` 或 \`fs_apply_edits\`（支持批量原子提交与回滚），覆写已有文件前先读取。
-4. **长命令不超时**：\`shell_exec\` 超过 45 秒会自动转入后台返回 \`process_id\`，随后用 \`proc_logs(proc_id, wait_secs=45)\` 继续等待。
-5. **只读提示**：若工具返回 \`READONLY_MODE\`，请提醒用户在管理控制台右上角一键切换至「开发写入」后重试（无需重连）。
-`;
-
-  const slashCmdContent = `请使用 \`mcp-server-box\` MCP 工具处理以下远程/本机任务：$ARGUMENTS
-
-操作规范：
-1. 若任务中提到了项目名或工作空间别名，请对照以下清单传入精确的 \`workspace\` 参数（不确定时先调 \`workspace_list\`）：
-${wsGuideLines}
-2. 优先使用 \`fs_quick_outline\`、\`fs_batch_search\`、\`fs_read_batch\` 降低往返延迟；多处修改使用 \`fs_apply_edits\`。
-3. 若遇到 \`READONLY_MODE\` 拦截，请提示我在控制台右上角切换为「开发写入」后继续（无需重连）。
-`;
-
-  const geminiPromptContent = `你已接入我的个人电脑 MCP 工具箱（mcp-server-box）。当我提到以下项目或别名时，请将对应的 workspace 标识传入文件/命令工具：
-${wsGuideLines}
-
-高效协作约定：
-- 调研代码优先用 workspace_list / fs_quick_outline / fs_batch_search / fs_read_batch；
-- 需要看图片或电脑画面时，直接用 fs_read_image 或 desktop_screenshot；
-- 修改代码优先用 fs_patch / fs_apply_edits（所有修改均自动留档可回滚）；
-- 如果收到 READONLY_MODE 提示，告诉我一声，我在控制台右上角切到「开发写入」即可立即继续，无需重连。`;
 
   const activeTokenCount = list.filter((t) => !t.revoked).length;
 
@@ -939,117 +891,11 @@ ${wsGuideLines}
                       label: (
                         <Space size={4}>
                           <BookOutlined />
-                          <span>如何告知 AI 使用（Skill / 斜杠命令 / 提示词）</span>
+                          <span>一键导出到 Agent（MCP / Skill / 斜杠命令 / ZIP）</span>
                         </Space>
                       ),
                       children: (
-                        <Space direction="vertical" size="middle" style={{ width: '100%', paddingTop: 4 }}>
-                          <Alert
-                            type="info"
-                            showIcon
-                            message="3 种让 AI 瞬间精准使用 mcp-server-box 与指定工作空间的方法"
-                            description="以下模板已自动带入你当前配置的所有工作空间名称、别名与说明。支持 Skill（Antigravity / Claude Code / Codex 自动感知）、斜杠命令（输入 /box 触发）、以及 Gemini Web 开场自定义指令。"
-                          />
-
-                          <Card
-                            size="small"
-                            title="方式 1：安装为 Agent Skill（推荐：Claude Code / Antigravity / Codex 自动识别）"
-                            extra={
-                              <Space size={6}>
-                                <Button
-                                  size="small"
-                                  icon={<CopyOutlined />}
-                                  onClick={() => copyText(skillMdContent, 'SKILL.md')}
-                                >
-                                  复制
-                                </Button>
-                                <Tooltip
-                                  title={
-                                    <div>
-                                      <div><strong>放置位置：</strong></div>
-                                      <div>通用 Agents：<code>~/.agents/skills/mcp-server-box/SKILL.md</code></div>
-                                      <div>Claude Code：<code>~/.claude/skills/mcp-server-box/SKILL.md</code></div>
-                                    </div>
-                                  }
-                                >
-                                  <Button
-                                    size="small"
-                                    type="primary"
-                                    ghost
-                                    icon={<DownloadOutlined />}
-                                    onClick={() => downloadTextFile('SKILL.md', skillMdContent, 'SKILL.md')}
-                                  >
-                                    下载 SKILL.md
-                                  </Button>
-                                </Tooltip>
-                              </Space>
-                            }
-                          >
-                            <pre style={{ background: '#f6f8fa', padding: 10, borderRadius: 6, margin: 0, fontSize: 12, maxHeight: 200, overflow: 'auto' }}>
-                              {skillMdContent}
-                            </pre>
-                          </Card>
-
-                          <Card
-                            size="small"
-                            title="方式 2：斜杠命令 /box（Claude Code / Cursor 输入 /box gTool 帮我排查端口）"
-                            extra={
-                              <Space size={6}>
-                                <Button
-                                  size="small"
-                                  icon={<CopyOutlined />}
-                                  onClick={() => copyText(slashCmdContent, '斜杠命令 box.md')}
-                                >
-                                  复制
-                                </Button>
-                                <Tooltip
-                                  title={
-                                    <div>
-                                      <div><strong>放置位置：</strong></div>
-                                      <div>Claude Code 全局：<code>~/.claude/commands/box.md</code></div>
-                                      <div>项目级：<code>.claude/commands/box.md</code></div>
-                                      <div style={{ marginTop: 4 }}>放好后在对话中直接输入 <code>/box &lt;工作空间&gt; &lt;任务&gt;</code></div>
-                                    </div>
-                                  }
-                                >
-                                  <Button
-                                    size="small"
-                                    type="primary"
-                                    ghost
-                                    icon={<DownloadOutlined />}
-                                    onClick={() => downloadTextFile('box.md', slashCmdContent, '斜杠命令 box.md')}
-                                  >
-                                    下载 box.md
-                                  </Button>
-                                </Tooltip>
-                              </Space>
-                            }
-                          >
-                            <pre style={{ background: '#f6f8fa', padding: 10, borderRadius: 6, margin: 0, fontSize: 12, maxHeight: 160, overflow: 'auto' }}>
-                              {slashCmdContent}
-                            </pre>
-                          </Card>
-
-                          <Card
-                            size="small"
-                            title="方式 3：Gemini Web / 网页端 AI 开场指令或 Gem 自定义说明"
-                            extra={
-                              <Button
-                                size="small"
-                                type="primary"
-                                ghost
-                                icon={<CopyOutlined />}
-                                onClick={() => copyText(geminiPromptContent, 'Gemini 提示词')}
-                              >
-                                一键复制提示词
-                              </Button>
-                            }
-                          >
-                            <pre style={{ background: '#f6f8fa', padding: 10, borderRadius: 6, margin: 0, fontSize: 12, maxHeight: 160, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
-                              {geminiPromptContent}
-                            </pre>
-                          </Card>
-                        </Space>
+                        <AgentExporterPanel mcpUrl={mcpUrl} tokens={list} workspaces={workspaces} />
                       ),
                     },
                   ]}

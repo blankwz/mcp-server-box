@@ -235,7 +235,7 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 16] = [
+const READONLY_TOOLS: [&str; 17] = [
     "workspace_list",
     "fs_tree",
     "fs_read",
@@ -251,6 +251,7 @@ const READONLY_TOOLS: [&str; 16] = [
     "sys_processes",
     "sys_log_tail",
     "local_http_probe",
+    "net_probe",
     "desktop_windows",
 ];
 
@@ -316,11 +317,11 @@ pub fn default_policies() -> Vec<PolicyProfile> {
             id: "full".to_string(),
             name: "全权限 · 完整运维".to_string(),
             level: "full".to_string(),
-            description: "开放全部 31 个工具，包含批处理检索/编辑、持久终端、受控 Shell、后台进程池与桌面操控（仍受全局模式与熔断保护）。".to_string(),
+            description: "开放全部 32 个工具，包含网络诊断、批处理检索/编辑、持久终端、受控 Shell、后台进程池与桌面操控（仍受全局模式与熔断保护）。".to_string(),
             enabled_tools: build_tool_map(true, true),
             shell_whitelist: [
                 "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls",
-                "cat", "pwd",
+                "cat", "pwd", "ping", "nslookup",
             ]
             .into_iter()
             .map(String::from)

@@ -459,7 +459,7 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_readonly(false),
         ),
-        // --- Local HTTP Probe ---
+        // --- Local HTTP Probe & Network Diagnostics ---
         make_tool(
             "local_http_probe",
             "Send an HTTP request strictly to 127.0.0.1 or localhost to self-test local services.",
@@ -476,17 +476,41 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_readonly(true),
         ),
+        make_tool(
+            "net_probe",
+            "Read-only native DNS lookup and concurrent TCP port connectivity probe for any host/IP (returns open/refused/timeout/unreachable with latency in ms, no shell needed).",
+            json!({
+                "type": "object",
+                "required": ["host"],
+                "properties": {
+                    "host": { "type": "string", "description": "Target hostname or IP address (e.g. '223.5.5.5' or 'github.com')" },
+                    "ports": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "description": "Optional TCP ports to probe concurrently (max 20, e.g. [80, 443, 53, 22])"
+                    },
+                    "dns_lookup": { "type": "boolean", "description": "Resolve DNS addresses first (default: true)" },
+                    "timeout_ms": { "type": "integer", "description": "Per-port connect timeout in ms (200-10000, default: 3000)" }
+                }
+            }),
+            ann_readonly(true),
+        ),
         // --- Controlled Shell Exec (High-risk, disabled by default) ---
         make_tool(
             "shell_exec",
-            "Execute a short whitelisted command inside a workspace with strict timeout & Kill Switch support.",
+            "Execute a whitelisted command inside a workspace with 45s Smart Hold & Kill Switch. Prefer passing `args` array to bypass shell quoting/PowerShell comma splitting.",
             json!({
                 "type": "object",
                 "required": ["command"],
                 "properties": {
                     "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
-                    "command": { "type": "string", "description": "Command line to run (executable must be whitelisted)" },
-                    "timeout_secs": { "type": "integer", "description": "Optional timeout override (capped at server limit)" }
+                    "command": { "type": "string", "description": "Executable name (when `args` is provided) or full command line (must be whitelisted)" },
+                    "args": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional explicit argv array (bypasses shell/PowerShell parsing, e.g. ['script.py', '80,443'])"
+                    },
+                    "timeout_secs": { "type": "integer", "description": "Optional Smart Hold seconds (1-45; if still running after hold, auto-promotes to background process)" }
                 }
             }),
             ann_exec(true),
@@ -710,6 +734,7 @@ pub async fn dispatch_tool(
         }
         "sys_log_tail" => tool_sys_log_tail(state, args).await?,
         "local_http_probe" => tool_local_http_probe(args).await?,
+        "net_probe" => tool_net_probe(args).await?,
         "shell_exec" => tool_shell_exec(state, &client.policy_id, args).await?,
         "proc_start" => tool_proc_start(state, &client.policy_id, args).await?,
         "proc_logs" => tool_proc_logs(state, args).await?,
@@ -1506,22 +1531,22 @@ async fn tool_env_runtime() -> Result<String> {
 
 fn tool_env_vars(args: &JsonObject) -> Result<String> {
     let prefix = arg_str(args, "prefix").map(|s| s.to_ascii_uppercase());
-    let mut vars: Vec<(String, String)> = std::env::vars()
-        .filter(|(k, _)| {
-            prefix
-                .as_ref()
-                .map(|p| k.to_ascii_uppercase().starts_with(p))
-                .unwrap_or(true)
-        })
-        .map(|(k, v)| {
+    let mut vars_map = std::collections::BTreeMap::new();
+    for (k, v) in std::env::vars() {
+        let matched = prefix
+            .as_ref()
+            .map(|p| k.to_ascii_uppercase().starts_with(p))
+            .unwrap_or(true);
+        if matched {
             let masked = mask_env_value(&k, &v);
-            (k, masked)
-        })
-        .collect();
-    vars.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let lines: Vec<String> = vars.into_iter().map(|(k, v)| format!("{}={}", k, v)).collect();
-    Ok(lines.join("\n"))
+            vars_map.insert(k, masked);
+        }
+    }
+    Ok(serde_json::to_string_pretty(&json!({
+        "prefix": prefix.unwrap_or_default(),
+        "count": vars_map.len(),
+        "vars": vars_map
+    }))?)
 }
 
 async fn tool_env_ports() -> Result<String> {
@@ -1732,11 +1757,123 @@ async fn tool_local_http_probe(args: &JsonObject) -> Result<String> {
     Ok(serde_json::to_string_pretty(&summary)?)
 }
 
+async fn tool_net_probe(args: &JsonObject) -> Result<String> {
+    let host = arg_str(args, "host")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required parameter 'host'"))?
+        .to_string();
+    let dns_lookup = arg_bool(args, "dns_lookup").unwrap_or(true);
+    let timeout_ms = arg_u64(args, "timeout_ms").unwrap_or(3000).clamp(200, 10_000);
+    let ports: Vec<u16> = args
+        .get("ports")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| p.as_u64().and_then(|n| u16::try_from(n).ok()))
+                .filter(|&p| p > 0)
+                .take(20)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let dns_start = std::time::Instant::now();
+    let mut resolved_ips: Vec<String> = Vec::new();
+    let mut dns_error: Option<String> = None;
+    if dns_lookup {
+        let probe_port = ports.first().copied().unwrap_or(80);
+        match tokio::time::timeout(
+            Duration::from_millis(timeout_ms),
+            tokio::net::lookup_host((host.as_str(), probe_port)),
+        )
+        .await
+        {
+            Ok(Ok(addrs)) => {
+                for sa in addrs {
+                    let ip = sa.ip().to_string();
+                    if !resolved_ips.contains(&ip) {
+                        resolved_ips.push(ip);
+                    }
+                }
+            }
+            Ok(Err(e)) => dns_error = Some(e.to_string()),
+            Err(_) => dns_error = Some(format!("DNS lookup timed out after {}ms", timeout_ms)),
+        }
+    }
+    let dns_ms = dns_start.elapsed().as_millis() as u64;
+
+    let mut handles = Vec::with_capacity(ports.len());
+    for port in ports {
+        let h = host.clone();
+        handles.push(tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let res = tokio::time::timeout(
+                Duration::from_millis(timeout_ms),
+                tokio::net::TcpStream::connect((h.as_str(), port)),
+            )
+            .await;
+            let latency_ms = started.elapsed().as_millis() as u64;
+            match res {
+                Ok(Ok(_stream)) => json!({
+                    "port": port,
+                    "status": "open",
+                    "latency_ms": latency_ms
+                }),
+                Ok(Err(e)) => {
+                    let kind = match e.kind() {
+                        std::io::ErrorKind::ConnectionRefused => "refused",
+                        std::io::ErrorKind::TimedOut => "timeout",
+                        _ => "unreachable",
+                    };
+                    json!({
+                        "port": port,
+                        "status": kind,
+                        "latency_ms": latency_ms,
+                        "error": e.to_string()
+                    })
+                }
+                Err(_) => json!({
+                    "port": port,
+                    "status": "timeout",
+                    "latency_ms": latency_ms
+                }),
+            }
+        }));
+    }
+
+    let mut port_results = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(item) = h.await {
+            port_results.push(item);
+        }
+    }
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "host": host,
+        "dns": {
+            "resolved_ips": resolved_ips,
+            "latency_ms": dns_ms,
+            "error": dns_error
+        },
+        "ports": port_results
+    }))?)
+}
+
 async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObject) -> Result<String> {
     const SMART_OUTPUT_BYTES: usize = 10 * 1024;
     let ws = workspace_arg(args);
     let command =
         arg_str(args, "command").ok_or_else(|| anyhow!("missing required parameter 'command'"))?;
+    let explicit_args: Option<Vec<String>> = args.get("args").and_then(|v| v.as_array()).map(|arr| {
+        arr.iter()
+            .filter_map(|item| item.as_str().map(String::from))
+            .collect()
+    });
+
+    let check_line = match &explicit_args {
+        Some(a) if !a.is_empty() => format!("{} {}", command, a.join(" ")),
+        _ => command.to_string(),
+    };
 
     let (resolved, hold_secs) = {
         let cfg = state.config.read().await;
@@ -1744,7 +1881,7 @@ async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
             .get_policy(policy_id)
             .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", policy_id))?;
         validate_command_with_denylist(
-            command,
+            &check_line,
             &policy.shell_whitelist,
             &cfg.security.blocked_command_patterns,
         )?;
@@ -1754,11 +1891,18 @@ async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
         (resolved, req_hold.clamp(1, default_hold))
     };
 
-    // Start via ProcessPool so if it exceeds Smart Hold (45s), it seamlessly remains alive in background
-    let info = state
-        .proc_pool
-        .start_process(resolved.workspace_name, &resolved.abs_path, command)
-        .await?;
+    // Start via ProcessPool; when `args` array is provided, spawn executable directly (no PowerShell comma splitting!)
+    let info = if let Some(argv) = &explicit_args {
+        state
+            .proc_pool
+            .start_process_direct(resolved.workspace_name, &resolved.abs_path, command.trim(), argv)
+            .await?
+    } else {
+        state
+            .proc_pool
+            .start_process(resolved.workspace_name, &resolved.abs_path, command)
+            .await?
+    };
 
     let (latest, raw_logs) = state
         .proc_pool

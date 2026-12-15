@@ -58,10 +58,44 @@ impl ProcessPool {
         cwd: &Path,
         command_line: &str,
     ) -> Result<ManagedProcessInfo> {
-        let mut cmd = build_shell_command(command_line);
+        let cmd = build_shell_command(command_line);
+        self.spawn_command(workspace, cwd, command_line.to_string(), cmd)
+            .await
+    }
+
+    /// Spawn an executable directly with explicit argv (bypasses shell quoting/PowerShell comma splitting).
+    pub async fn start_process_direct(
+        self: &Arc<Self>,
+        workspace: String,
+        cwd: &Path,
+        program: &str,
+        args: &[String],
+    ) -> Result<ManagedProcessInfo> {
+        let mut cmd = Command::new(program);
+        cmd.args(args);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let display = if args.is_empty() {
+            program.to_string()
+        } else {
+            format!("{} {}", program, args.join(" "))
+        };
+        self.spawn_command(workspace, cwd, display, cmd).await
+    }
+
+    async fn spawn_command(
+        self: &Arc<Self>,
+        workspace: String,
+        cwd: &Path,
+        command_display: String,
+        mut cmd: Command,
+    ) -> Result<ManagedProcessInfo> {
         cmd.current_dir(cwd)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .env("PYTHONUNBUFFERED", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .kill_on_drop(true);
 
         let mut child = cmd.spawn()?;
@@ -73,7 +107,7 @@ impl ProcessPool {
         let info = ManagedProcessInfo {
             id: id.clone(),
             workspace,
-            command: command_line.to_string(),
+            command: command_display,
             pid,
             status: "running".to_string(),
             exit_code: None,
@@ -239,7 +273,11 @@ pub fn build_shell_command(command_line: &str) -> Command {
     #[cfg(target_os = "windows")]
     {
         let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-Command", command_line]);
+        let wrapped = format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {}",
+            command_line
+        );
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
         cmd
     }
     #[cfg(not(target_os = "windows"))]

@@ -53,6 +53,7 @@ const TOOL_GROUPS: { title: string; risk?: string; tools: { name: string; desc: 
       { name: 'sys_processes', desc: '进程列表排序过滤' },
       { name: 'sys_log_tail', desc: '日志文件尾部检索' },
       { name: 'local_http_probe', desc: '本机 127.0.0.1 接口自测' },
+      { name: 'net_probe', desc: '原生只读 DNS 与多端口 TCP 连通探测（无需 Shell）' },
     ],
   },
   {
@@ -169,8 +170,8 @@ export const ToolsPage: React.FC = () => {
         type="info"
         showIcon
         icon={<SafetyCertificateOutlined />}
-        message="安全策略与 Token 绑定机制"
-        description="系统内置低、中、全三档安全策略，每个 MCP Bearer Token 绑定其中一个档位。修改档位配置后，所有绑定该档位的客户端将实时生效（同时受顶部全局只读模式与紧急熔断总闸兜底）。"
+        message="三层权限清晰分工：最终生效 = 右上角全局总闸 ∩ 凭证策略档位 ∩ 工作空间 RO/RW 锁"
+        description="① 右上角全局总闸（只读/写入/熔断）是你此刻的物理总电闸，切换实时生效无需 AI 重连；② 凭证策略档位（低/中/全）决定该 AI 账号可用哪些工具；③ 工作空间 RO/RW 锁决定某个具体目录本身允不允许被修改。注意：白名单中包含 python/node 等脚本解释器时等同于具备通用脚本执行能力，请配合高危黑名单与全局只读总闸使用。"
       />
 
       <Row gutter={16}>

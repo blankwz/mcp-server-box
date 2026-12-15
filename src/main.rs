@@ -77,6 +77,11 @@ enum Commands {
         #[arg(long, default_value = "full")]
         policy: String,
     },
+    /// Reset admin password so the Web UI prompts first-run account/password setup again
+    ResetPassword {
+        #[arg(short, long, default_value = "config.toml")]
+        config: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -140,11 +145,21 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(Commands::Stdio { config, policy }) => cmd_stdio(config, policy).await,
+        Some(Commands::ResetPassword { config }) => {
+            let mut cfg = config::AppConfig::load(&config)?;
+            cfg.admin.password_hash.clear();
+            cfg.save(&config)?;
+            println!(
+                "Admin password cleared in '{}'. Open the Web UI to set a new admin username & password.",
+                config.display()
+            );
+            Ok(())
+        }
     }
 }
 
 /// Zero-config desktop launch when user double-clicks the executable with no CLI arguments:
-/// 1. Uses `config.toml` next to the executable (auto-initializes on first run + saves & displays credentials).
+/// 1. Uses `config.toml` next to the executable (auto-creates with empty admin password so Web UI guides user to set their own username & password).
 /// 2. If already running on the configured port, opens the Web UI in browser instead of failing.
 /// 3. Starts the HTTP MCP server, mounts the Windows system tray icon, and opens the Web UI automatically.
 async fn cmd_desktop_launch() -> Result<()> {
@@ -156,43 +171,14 @@ async fn cmd_desktop_launch() -> Result<()> {
 
     if !config_path.exists() {
         let ws_abs = dunce::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
-        let admin_password = config::generate_secret("adm_", 10);
         let mcp_token = config::generate_secret("mcp_live_", 20);
-        let cfg = config::AppConfig::new_default(&admin_password, &mcp_token, &ws_abs);
+        let mut cfg = config::AppConfig::new_default("", &mcp_token, &ws_abs);
+        // Leave password_hash empty so the Web UI shows the first-run setup screen (no random password!)
+        cfg.admin.password_hash.clear();
         cfg.save(&config_path)?;
-
-        let ui_url = format!("http://{}/", cfg.server.bind);
-        let cred_file = base_dir.join("初始登录信息.txt");
-        let cred_text = format!(
-            "mcp-server-box 首次启动自动初始化成功\n\
-             ============================================================\n\
-             管理控制台地址 : {ui_url}\n\
-             管理员账号     : admin\n\
-             管理员密码     : {admin_password}\n\
-             MCP 接入端点   : http://{bind}/mcp\n\
-             首个 MCP Token : {mcp_token}\n\
-             配置文件路径   : {cfg_path}\n\
-             ============================================================\n\
-             提示：登录后可在「系统设置」中修改管理员账号密码与端口。\n",
-            ui_url = ui_url,
-            admin_password = admin_password,
-            bind = cfg.server.bind,
-            mcp_token = mcp_token,
-            cfg_path = config_path.display()
-        );
-        let _ = std::fs::write(&cred_file, &cred_text);
-        println!("{}", cred_text);
-
-        tray::show_first_run_dialog(
-            "mcp-server-box 首次启动初始化成功",
-            &format!(
-                "已自动创建配置文件 config.toml，登录信息也已保存到同目录「初始登录信息.txt」：\n\n\
-                 管理控制台：{}\n\
-                 管理员账号：admin\n\
-                 管理员密码：{}\n\n\
-                 点击确定后将自动打开浏览器，程序将在右下角系统托盘常驻运行。",
-                ui_url, admin_password
-            ),
+        tracing::info!(
+            "First run detected: created '{}' awaiting Web UI admin account setup",
+            config_path.display()
         );
     }
 
@@ -575,7 +561,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 31);
+        assert_eq!(tools.len(), 32);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),

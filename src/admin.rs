@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 pub fn admin_router(state: Arc<AppState>) -> Router {
     let public = Router::new()
+        .route("/api/admin/auth-status", get(admin_auth_status))
+        .route("/api/admin/setup", post(admin_initial_setup))
         .route("/api/admin/login", post(admin_login))
         .route("/api/admin/ws", get(admin_ws_handler))
         .with_state(Arc::clone(&state));
@@ -53,6 +55,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/settings", get(get_settings))
         .route("/api/admin/account", put(update_account))
         .route("/api/admin/network", put(update_network))
+        .route("/api/admin/export-agent-bundle", post(export_agent_bundle))
         .route("/api/admin/snapshots", get(list_snapshots))
         .route("/api/admin/snapshots/{id}/diff", get(snapshot_diff))
         .route("/api/admin/snapshots/{id}/rollback", post(rollback_snapshot))
@@ -98,6 +101,81 @@ async fn admin_auth_middleware(
     }
 }
 
+async fn admin_auth_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    Json(json!({
+        "initialized": !cfg.admin.password_hash.trim().is_empty(),
+        "username": cfg.admin.username
+    }))
+}
+
+#[derive(Deserialize)]
+struct InitialSetupReq {
+    username: String,
+    password: String,
+}
+
+async fn admin_initial_setup(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<InitialSetupReq>,
+) -> impl IntoResponse {
+    let username = req.username.trim().to_string();
+    if username.is_empty() || username.len() > 64 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "管理员账号长度需为 1-64 个字符" })),
+        )
+            .into_response();
+    }
+    if req.password.len() < 6 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "密码长度至少需要 6 位" })),
+        )
+            .into_response();
+    }
+
+    let ttl_hours = {
+        let mut cfg = state.config.write().await;
+        if !cfg.admin.password_hash.trim().is_empty() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "管理员账号已初始化，请使用登录接口" })),
+            )
+                .into_response();
+        }
+        cfg.admin.username = username.clone();
+        cfg.admin.password_hash = sha256_hex(&req.password);
+        cfg.admin.session_ttl_hours
+    };
+
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    let session_token = generate_secret("adm_", 24);
+    let expires_at = Utc::now() + Duration::hours(ttl_hours as i64);
+    state
+        .admin_sessions
+        .write()
+        .await
+        .insert(session_token.clone(), expires_at);
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "token": session_token,
+            "username": username,
+            "expires_at": expires_at.to_rfc3339()
+        })),
+    )
+        .into_response()
+}
+
 #[derive(Deserialize)]
 struct LoginReq {
     #[serde(default)]
@@ -117,6 +195,13 @@ async fn admin_login(
             cfg.admin.session_ttl_hours,
         )
     };
+    if expected_hash.trim().is_empty() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "首次启动尚未设置管理员密码，请先完成初始化向导" })),
+        )
+            .into_response();
+    }
     if let Some(u) = req.username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if u != expected_user {
             return (
@@ -1458,4 +1543,192 @@ async fn purge_audits(
         "deleted_snapshots": deleted_snapshots
     }))
     .into_response()
+}
+
+// =========================================================================
+// Agent Bundle Exporter (Direct folder write + Smart MCP JSON Merge)
+// =========================================================================
+
+#[derive(Deserialize)]
+struct ExportAgentBundleReq {
+    agent: String, // "claude_code" | "cursor" | "agents"
+    target_dir: String,
+    #[serde(default)]
+    mcp_json_content: Option<String>,
+    #[serde(default)]
+    skill_content: Option<String>,
+    #[serde(default)]
+    command_content: Option<String>,
+    #[serde(default)]
+    include_mcp: bool,
+    #[serde(default)]
+    include_skills: bool,
+    #[serde(default)]
+    include_command: bool,
+    #[serde(default = "default_conflict_mode")]
+    mcp_conflict_mode: String, // "merge" | "overwrite" | "skip"
+    #[serde(default)]
+    dry_run: bool,
+}
+
+fn default_conflict_mode() -> String {
+    "merge".to_string()
+}
+
+fn expand_user_dir(raw: &str) -> std::path::PathBuf {
+    let t = raw.trim();
+    if t == "~" {
+        if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return std::path::PathBuf::from(h);
+        }
+    }
+    if let Some(rest) = t.strip_prefix("~/").or_else(|| t.strip_prefix("~\\")) {
+        if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return std::path::PathBuf::from(h).join(rest);
+        }
+    }
+    std::path::PathBuf::from(t)
+}
+
+async fn export_agent_bundle(Json(req): Json<ExportAgentBundleReq>) -> impl IntoResponse {
+    let base = expand_user_dir(&req.target_dir);
+    if req.target_dir.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "target_dir is required" })),
+        )
+            .into_response();
+    }
+
+    let (mcp_rel, skill_rel, cmd_rel) = match req.agent.as_str() {
+        "claude_code" => (
+            ".mcp.json",
+            ".claude/skills/mcp-server-box/SKILL.md",
+            ".claude/commands/box.md",
+        ),
+        "cursor" => (
+            ".cursor/mcp.json",
+            ".cursor/rules/mcp-server-box.mdc",
+            ".cursor/commands/box.md",
+        ),
+        _ => (
+            ".mcp.json",
+            ".agents/skills/mcp-server-box/SKILL.md",
+            ".agents/workflows/box.md",
+        ),
+    };
+
+    let mut plan: Vec<(&str, std::path::PathBuf, Option<String>)> = Vec::new();
+    if req.include_mcp {
+        plan.push(("mcp", base.join(mcp_rel), req.mcp_json_content.clone()));
+    }
+    if req.include_skills {
+        plan.push(("skills", base.join(skill_rel), req.skill_content.clone()));
+    }
+    if req.include_command {
+        plan.push(("command", base.join(cmd_rel), req.command_content.clone()));
+    }
+
+    if req.dry_run {
+        let items: Vec<serde_json::Value> = plan
+            .iter()
+            .map(|(kind, p, _)| {
+                json!({
+                    "kind": kind,
+                    "path": normalize_display_path(&p.to_string_lossy()),
+                    "exists": p.exists()
+                })
+            })
+            .collect();
+        return Json(json!({ "dry_run": true, "files": items })).into_response();
+    }
+
+    let mut results = Vec::new();
+    for (kind, path, content_opt) in plan {
+        let Some(content) = content_opt else {
+            continue;
+        };
+        let existed = path.exists();
+        if let Some(parent) = path.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("创建目录失败 {}: {}", parent.display(), e) })),
+                )
+                    .into_response();
+            }
+        }
+
+        let action = if kind == "mcp" && existed {
+            match req.mcp_conflict_mode.as_str() {
+                "skip" => "skipped",
+                "overwrite" => {
+                    if let Err(e) = std::fs::write(&path, content.as_bytes()) {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": format!("写入 {} 失败: {}", path.display(), e) })),
+                        )
+                            .into_response();
+                    }
+                    "overwritten"
+                }
+                _ => {
+                    // Smart merge: preserve existing mcpServers entries and upsert `mcp-server-box`
+                    let merged = (|| -> anyhow::Result<String> {
+                        let existing_str = std::fs::read_to_string(&path)?;
+                        let mut existing_val: serde_json::Value =
+                            serde_json::from_str(&existing_str).unwrap_or_else(|_| json!({}));
+                        let new_val: serde_json::Value = serde_json::from_str(&content)?;
+                        let new_entry = new_val
+                            .get("mcpServers")
+                            .and_then(|s| s.get("mcp-server-box"))
+                            .cloned()
+                            .ok_or_else(|| anyhow::anyhow!("invalid mcpServers payload"))?;
+                        if !existing_val.is_object() {
+                            existing_val = json!({});
+                        }
+                        let root_obj = existing_val.as_object_mut().unwrap();
+                        if !root_obj.get("mcpServers").map(|v| v.is_object()).unwrap_or(false) {
+                            root_obj.insert("mcpServers".to_string(), json!({}));
+                        }
+                        root_obj
+                            .get_mut("mcpServers")
+                            .and_then(|v| v.as_object_mut())
+                            .unwrap()
+                            .insert("mcp-server-box".to_string(), new_entry);
+                        Ok(serde_json::to_string_pretty(&existing_val)?)
+                    })();
+                    let final_text = match merged {
+                        Ok(s) => s,
+                        Err(_) => content.clone(),
+                    };
+                    if let Err(e) = std::fs::write(&path, final_text.as_bytes()) {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": format!("合并写入 {} 失败: {}", path.display(), e) })),
+                        )
+                            .into_response();
+                    }
+                    "merged"
+                }
+            }
+        } else {
+            if let Err(e) = std::fs::write(&path, content.as_bytes()) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("写入 {} 失败: {}", path.display(), e) })),
+                )
+                    .into_response();
+            }
+            if existed { "overwritten" } else { "created" }
+        };
+
+        results.push(json!({
+            "kind": kind,
+            "path": normalize_display_path(&path.to_string_lossy()),
+            "action": action
+        }));
+    }
+
+    Json(json!({ "ok": true, "files": results })).into_response()
 }
