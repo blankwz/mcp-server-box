@@ -316,7 +316,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         }
     });
 
-    let tray_shutdown_rx = if enable_tray {
+    let tray_shutdown_rx = if cfg!(target_os = "windows") && enable_tray {
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         tray::spawn_system_tray(ui_url.clone(), config_dir, tx);
         Some(rx)
@@ -335,13 +335,29 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
     .with_graceful_shutdown(async move {
         let tray_wait = async move {
             if let Some(rx) = tray_shutdown_rx {
-                let _ = rx.await;
+                if rx.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
             } else {
                 std::future::pending::<()>().await;
             }
         };
+        #[cfg(unix)]
+        let sigterm_wait = async {
+            if let Ok(mut sig) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                sig.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        #[cfg(not(unix))]
+        let sigterm_wait = std::future::pending::<()>();
+
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm_wait => {}
             _ = tray_wait => {}
         }
         tracing::info!("Shutting down mcp-server-box, terminating managed processes and terminal sessions...");
