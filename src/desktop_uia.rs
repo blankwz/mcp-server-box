@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -427,45 +426,60 @@ pub async fn resolve_and_validate_input_actions(
 #[cfg(target_os = "windows")]
 async fn run_powershell_sta(script: &str, timeout_secs: u64) -> Result<String> {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let mut child = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-STA",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| anyhow!("failed to spawn powershell for UIA: {}", e))?;
+    let script_path = std::env::temp_dir().join(format!("mcp_uia_{}.ps1", uuid::Uuid::new_v4()));
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let preamble = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n";
-        stdin.write_all(preamble.as_bytes()).await?;
-        stdin.write_all(script.as_bytes()).await?;
-        stdin.flush().await?;
-    }
-
-    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+    // Write UTF-8 with BOM so Windows PowerShell 5.1 parses Unicode & here-strings reliably via -File
+    let mut bytes = Vec::with_capacity(script.len() + 128);
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(
+        b"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\r\n$OutputEncoding = [System.Text.Encoding]::UTF8\r\n",
+    );
+    bytes.extend_from_slice(script.as_bytes());
+    tokio::fs::write(&script_path, &bytes)
         .await
-        .map_err(|_| anyhow!("Windows UIA operation timed out after {}s", timeout_secs))??;
+        .map_err(|e| anyhow!("failed to write temp UIA script: {}", e))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let run_res = async {
+        let child = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-STA",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| anyhow!("failed to spawn powershell for UIA: {}", e))?;
 
-    if !output.status.success() {
-        bail!(
-            "Windows UIA command failed (exit={}): {}",
-            output.status.code().unwrap_or(-1),
-            if !stderr.is_empty() { stderr } else { stdout }
-        );
+        let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+            .await
+            .map_err(|_| anyhow!("Windows UIA operation timed out after {}s", timeout_secs))??;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+        if !output.status.success() {
+            bail!(
+                "Windows UIA command failed (exit={}): {}",
+                output.status.code().unwrap_or(-1),
+                if !stderr.is_empty() { stderr } else { stdout }
+            );
+        }
+        if stdout.is_empty() && !stderr.is_empty() {
+            bail!("Windows UIA command returned empty output: {}", stderr);
+        }
+        Ok(stdout)
     }
-    Ok(stdout)
+    .await;
+
+    let _ = tokio::fs::remove_file(&script_path).await;
+    run_res
 }
 
 #[cfg(target_os = "windows")]
@@ -572,11 +586,16 @@ try {{ $procName = (Get-Process -Id $foundPid -ErrorAction Stop).ProcessName }} 
 
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($foundHwnd)
 $wr = $root.Current.BoundingRectangle
-$winRect = @{{
-    x = [int][Math]::Round($wr.X)
-    y = [int][Math]::Round($wr.Y)
-    w = [int][Math]::Round($wr.Width)
-    h = [int][Math]::Round($wr.Height)
+$wrValid = (-not [double]::IsInfinity($wr.X)) -and (-not [double]::IsNaN($wr.X)) -and (-not [double]::IsInfinity($wr.Width)) -and (-not [double]::IsNaN($wr.Width)) -and ($wr.Width -ge 0) -and ($wr.Height -ge 0)
+$winRect = if ($wrValid) {{
+    @{{
+        x = [int][Math]::Round($wr.X)
+        y = [int][Math]::Round($wr.Y)
+        w = [int][Math]::Round($wr.Width)
+        h = [int][Math]::Round($wr.Height)
+    }}
+}} else {{
+    @{{ x = 0; y = 0; w = 0; h = 0 }}
 }}
 
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
@@ -604,18 +623,23 @@ while ($queue.Count -gt 0 -and $results.Count -lt $maxElements) {{
 
                 $pats = New-Object System.Collections.Generic.List[string]
                 $valText = $null
-                $pObj = $null
-                if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pObj)) {{ $pats.Add("invoke") }}
-                if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pObj)) {{ $pats.Add("toggle") }}
-                if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pObj)) {{ $pats.Add("select") }}
-                if ($el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pObj)) {{ $pats.Add("expand") }}
-                if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pObj)) {{
-                    $pats.Add("value")
+                $hasValue = $false
+                try {{
+                    foreach ($sp in $el.GetSupportedPatterns()) {{
+                        if ($sp.Id -eq [System.Windows.Automation.InvokePattern]::Pattern.Id) {{ $pats.Add("invoke") }}
+                        elseif ($sp.Id -eq [System.Windows.Automation.TogglePattern]::Pattern.Id) {{ $pats.Add("toggle") }}
+                        elseif ($sp.Id -eq [System.Windows.Automation.SelectionItemPattern]::Pattern.Id) {{ $pats.Add("select") }}
+                        elseif ($sp.Id -eq [System.Windows.Automation.ExpandCollapsePattern]::Pattern.Id) {{ $pats.Add("expand") }}
+                        elseif ($sp.Id -eq [System.Windows.Automation.ValuePattern]::Pattern.Id) {{ $pats.Add("value"); $hasValue = $true }}
+                    }}
+                }} catch {{}}
+                if ($hasValue) {{
                     if ($isPw -and $redactPw) {{
                         $valText = "[REDACTED_PASSWORD]"
                     }} else {{
                         try {{
-                            $v = $pObj.Current.Value
+                            $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+                            $v = $vp.Current.Value
                             if ($null -ne $v -and $v.Length -gt 120) {{ $v = $v.Substring(0, 120) + "..." }}
                             $valText = $v
                         }} catch {{}}
@@ -642,7 +666,7 @@ while ($queue.Count -gt 0 -and $results.Count -lt $maxElements) {{
                             enabled = [bool]$cur.IsEnabled
                             is_password = $isPw
                             value = $valText
-                            patterns = @($pats)
+                            patterns = $pats.ToArray()
                             rect = @{{
                                 x = [int][Math]::Round($rect.X)
                                 y = [int][Math]::Round($rect.Y)
@@ -660,7 +684,7 @@ while ($queue.Count -gt 0 -and $results.Count -lt $maxElements) {{
         try {{
             $child = $walker.GetFirstChild($el)
             while ($null -ne $child) {{
-                $queue.Enqueue(@($child, $depth + 1))
+                $queue.Enqueue(@($child, ($depth + 1)))
                 $child = $walker.GetNextSibling($child)
             }}
         }} catch {{}}
@@ -673,7 +697,7 @@ $out = @{{
     process = $procName
     window_title = $foundTitle
     window_rect = $winRect
-    elements = @($results)
+    elements = $results.ToArray()
 }}
 $out | ConvertTo-Json -Depth 6 -Compress
 "##
@@ -803,7 +827,7 @@ if ($null -eq $target) {{
     exit 1
 }}
 
-$pObj = $null
+[object]$pObj = $null
 switch ($act) {{
     "invoke" {{
         if ($target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pObj)) {{
@@ -1292,5 +1316,39 @@ pub fn spawn_double_esc_watcher(state: Arc<AppState>) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = state;
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod win_live_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "Requires active Windows desktop session"]
+    async fn test_read_ui_tree_live_windows() {
+        let mut policy = DesktopPolicy::default();
+        policy.excluded_apps.clear(); // allow inspecting foreground Chrome/IDE in live test
+        let snap = read_ui_tree(&policy, None, None, 6, 30, true)
+            .await
+            .expect("read_ui_tree should succeed on foreground window");
+        println!(
+            "window={} process={} pid={} rect=({},{},{}x{}) elements={}",
+            snap.window_title,
+            snap.process,
+            snap.pid,
+            snap.window_rect.x,
+            snap.window_rect.y,
+            snap.window_rect.w,
+            snap.window_rect.h,
+            snap.elements.len()
+        );
+        for el in snap.elements.iter().take(10) {
+            println!(
+                "  {} [{}] name={:?} patterns={:?} rect=({},{},{}x{})",
+                el.id, el.control_type, el.name, el.patterns, el.rect.x, el.rect.y, el.rect.w, el.rect.h
+            );
+        }
+        assert!(!snap.window_title.is_empty());
+        assert!(!snap.elements.is_empty());
     }
 }
