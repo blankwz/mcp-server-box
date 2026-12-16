@@ -1,8 +1,10 @@
 use crate::config::AppConfig;
 use crate::db::{AuditLogRecord, Database};
+use crate::desktop_uia::UiElementCache;
 use crate::proc_pool::ProcessPool;
 use crate::security::AuthenticatedClient;
 use crate::term_pool::TerminalPool;
+use crate::upstream_mcp::UpstreamMcpPool;
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,6 +28,8 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub proc_pool: Arc<ProcessPool>,
     pub term_pool: Arc<TerminalPool>,
+    pub upstream_pool: Arc<UpstreamMcpPool>,
+    pub ui_cache: Arc<UiElementCache>,
     pub read_files: RwLock<HashSet<String>>,
     pub file_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
     pub audit_tx: broadcast::Sender<AuditLogRecord>,
@@ -56,6 +60,8 @@ impl AppState {
             db,
             proc_pool: Arc::new(ProcessPool::new()),
             term_pool: Arc::new(TerminalPool::new()),
+            upstream_pool: Arc::new(UpstreamMcpPool::new()),
+            ui_cache: Arc::new(UiElementCache::new()),
             read_files: RwLock::new(HashSet::new()),
             file_locks: StdMutex::new(HashMap::new()),
             audit_tx,
@@ -151,7 +157,8 @@ impl AppState {
         let killed = if enable {
             let p = self.proc_pool.kill_all().await;
             let t = self.term_pool.kill_all().await;
-            p + t
+            let u = self.upstream_pool.shutdown_all_stdio().await;
+            p + t + u
         } else {
             0
         };

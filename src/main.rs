@@ -2,6 +2,7 @@ mod admin;
 mod config;
 mod db;
 mod desktop;
+mod desktop_uia;
 mod doctor;
 mod mcp;
 mod oauth;
@@ -12,6 +13,7 @@ mod skills;
 mod state;
 mod term_pool;
 mod tray;
+mod upstream_mcp;
 mod web;
 
 use anyhow::{Context, Result};
@@ -386,6 +388,24 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         }
     });
 
+    // Best-effort startup probe of enabled upstream MCP servers so their tools are immediately available
+    let state_upstream_init = Arc::clone(&state);
+    tokio::spawn(async move {
+        let upstreams = {
+            let cfg = state_upstream_init.config.read().await;
+            cfg.upstreams.clone()
+        };
+        if !upstreams.is_empty() {
+            state_upstream_init
+                .upstream_pool
+                .refresh_all(&upstreams)
+                .await;
+        }
+    });
+
+    // Spawn physical emergency stop monitor (Double-Esc within 800ms activates Kill Switch on Windows)
+    desktop_uia::spawn_double_esc_watcher(Arc::clone(&state));
+
     let tray_shutdown_rx = if cfg!(target_os = "windows") && enable_tray {
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         tray::spawn_system_tray(ui_url.clone(), config_dir, tx);
@@ -663,7 +683,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 33);
+        assert_eq!(tools.len(), 36);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),
@@ -1362,5 +1382,144 @@ mod tests {
             std::fs::read_to_string(dir.path().join("demo.txt")).unwrap(),
             "hi world\n"
         );
+    }
+
+    #[test]
+    fn test_desktop_policy_and_upstream_policy_rules() {
+        use crate::config::{
+            default_policies, DesktopExecutionMode, UpstreamPolicyMode, UpstreamPolicyRule,
+        };
+
+        let mut policies = default_policies();
+        let low = policies.iter().find(|p| p.id == "low").unwrap();
+        let med = policies.iter().find(|p| p.id == "medium").unwrap();
+        let full = policies.iter().find(|p| p.id == "full").unwrap();
+
+        assert_eq!(low.desktop_policy.max_mode, DesktopExecutionMode::DryRun);
+        assert_eq!(med.desktop_policy.max_mode, DesktopExecutionMode::Background);
+        assert_eq!(full.desktop_policy.max_mode, DesktopExecutionMode::Drive);
+        assert!(low.desktop_policy.max_mode < med.desktop_policy.max_mode);
+        assert!(med.desktop_policy.max_mode < full.desktop_policy.max_mode);
+        assert!(low.desktop_policy.redact_passwords);
+        assert!(!full.desktop_policy.allow_raw_coordinates);
+
+        // Default upstream modes
+        assert!(low.check_upstream_tool_allowed("freefall", "observe", true).is_err());
+        assert!(med.check_upstream_tool_allowed("freefall", "observe", true).is_ok());
+        assert!(med.check_upstream_tool_allowed("freefall", "act", false).is_err());
+        assert!(full.check_upstream_tool_allowed("freefall", "act", false).is_ok());
+
+        // Per-upstream allowlist + wildcard + denied_tools precedence
+        let med_mut = policies.iter_mut().find(|p| p.id == "medium").unwrap();
+        med_mut.upstream_rules.insert(
+            "freefall".to_string(),
+            UpstreamPolicyRule {
+                mode: UpstreamPolicyMode::Allowlist,
+                allowed_tools: vec!["freefall_*".to_string()],
+                denied_tools: vec!["freefall_act".to_string()],
+            },
+        );
+        assert!(med_mut
+            .check_upstream_tool_allowed("freefall", "freefall_observe", false)
+            .is_ok());
+        assert!(med_mut
+            .check_upstream_tool_allowed("freefall", "freefall_act", true)
+            .is_err());
+        assert!(med_mut
+            .check_upstream_tool_allowed("freefall", "other_tool", true)
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_desktop_uia_safety_gates_and_dry_run_input() {
+        use crate::config::{DesktopExecutionMode, DesktopPolicy};
+        use crate::desktop_uia::{
+            check_blocked_hotkeys, check_desktop_app_policy, check_desktop_mode_ceiling,
+            check_sensitive_action_keywords, normalize_hotkey, resolve_and_validate_input_actions,
+            DesktopInputAction, UiElementCache, UiElementInfo, UiRect, UiTreeSnapshot,
+        };
+
+        let mut dp = DesktopPolicy::for_level("medium");
+        // Mode ceiling: medium allows DryRun & Background, blocks Drive
+        assert!(check_desktop_mode_ceiling(&dp, DesktopExecutionMode::DryRun).is_ok());
+        assert!(check_desktop_mode_ceiling(&dp, DesktopExecutionMode::Background).is_ok());
+        assert!(check_desktop_mode_ceiling(&dp, DesktopExecutionMode::Drive).is_err());
+
+        // App denylist & allowlist
+        assert!(check_desktop_app_policy(&dp, "1Password.exe", "1Password").is_err());
+        assert!(check_desktop_app_policy(&dp, "notepad.exe", "Untitled - Notepad").is_ok());
+        dp.allowed_apps = vec!["Code.exe".to_string()];
+        assert!(check_desktop_app_policy(&dp, "notepad.exe", "Untitled - Notepad").is_err());
+        assert!(check_desktop_app_policy(&dp, "Code.exe", "main.rs - Visual Studio Code").is_ok());
+
+        // Hotkey normalization & blocking
+        assert_eq!(normalize_hotkey("Alt + F4"), "alt+f4");
+        assert_eq!(normalize_hotkey("Control+Alt+Delete"), "alt+ctrl+del");
+        assert!(check_blocked_hotkeys(&dp, "ALT+F4").is_err());
+        assert!(check_blocked_hotkeys(&dp, "ctrl+c").is_ok());
+
+        // Sensitive action keywords
+        assert!(check_sensitive_action_keywords(&dp, "确认支付", false).is_err());
+        assert!(check_sensitive_action_keywords(&dp, "确认支付", true).is_ok());
+        assert!(check_sensitive_action_keywords(&dp, "Search", false).is_ok());
+
+        // Input action validation: raw coordinates denied by default, element_id allowed
+        let cache = UiElementCache::new();
+        cache
+            .store(
+                "tok",
+                UiTreeSnapshot {
+                    hwnd: 12345,
+                    pid: 999,
+                    process: "Code.exe".to_string(),
+                    window_title: "VS Code".to_string(),
+                    window_rect: UiRect { x: 0, y: 0, w: 1200, h: 800 },
+                    elements: vec![UiElementInfo {
+                        id: "#1".to_string(),
+                        runtime_id: "42,1".to_string(),
+                        control_type: "Button".to_string(),
+                        name: "Run".to_string(),
+                        automation_id: "btnRun".to_string(),
+                        enabled: true,
+                        is_password: false,
+                        value: None,
+                        patterns: vec!["invoke".to_string()],
+                        rect: UiRect { x: 100, y: 200, w: 80, h: 30 },
+                    }],
+                },
+            )
+            .await;
+
+        let raw_click = vec![DesktopInputAction {
+            kind: "click".to_string(),
+            element_id: None,
+            x: Some(10),
+            y: Some(20),
+            text: None,
+            keys: None,
+            delta: None,
+            ms: None,
+        }];
+        assert!(
+            resolve_and_validate_input_actions(&dp, &cache, "tok", &raw_click, false)
+                .await
+                .is_err()
+        );
+
+        let elem_click = vec![DesktopInputAction {
+            kind: "click".to_string(),
+            element_id: Some("#1".to_string()),
+            x: None,
+            y: None,
+            text: None,
+            keys: None,
+            delta: None,
+            ms: None,
+        }];
+        let resolved = resolve_and_validate_input_actions(&dp, &cache, "tok", &elem_click, false)
+            .await
+            .unwrap();
+        assert_eq!(resolved[0].x, Some(140));
+        assert_eq!(resolved[0].y, Some(215));
     }
 }

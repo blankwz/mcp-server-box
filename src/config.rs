@@ -22,6 +22,9 @@ pub struct AppConfig {
     /// Local SKILL.md discovery configuration (injected into MCP ServerInfo.instructions)
     #[serde(default)]
     pub skills: SkillsConfig,
+    /// Upstream MCP servers proxied & governed by mcp-server-box (e.g. Freefall, Playwright MCP)
+    #[serde(default)]
+    pub upstreams: Vec<UpstreamMcpConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +118,216 @@ pub struct SecurityConfig {
     pub blocked_command_patterns: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopExecutionMode {
+    DryRun,
+    Background,
+    Drive,
+}
+
+impl Default for DesktopExecutionMode {
+    fn default() -> Self {
+        Self::DryRun
+    }
+}
+
+fn default_excluded_apps() -> Vec<String> {
+    [
+        "1password",
+        "keepass",
+        "bitwarden",
+        "enpass",
+        "dashlane",
+        "lastpass",
+        "windows security",
+        "mcp-server-box",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+fn default_blocked_hotkeys() -> Vec<String> {
+    ["alt+f4", "win+l", "ctrl+alt+del", "ctrl+shift+esc"]
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+fn default_sensitive_action_keywords() -> Vec<String> {
+    [
+        "delete",
+        "remove",
+        "pay",
+        "purchase",
+        "transfer",
+        "confirm send",
+        "删除",
+        "清空",
+        "支付",
+        "付款",
+        "转账",
+        "确认发送",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopPolicy {
+    /// Highest desktop automation mode allowed by this policy: dry_run < background < drive
+    #[serde(default)]
+    pub max_mode: DesktopExecutionMode,
+    /// Optional app allowlist (process name or window title substring, case-insensitive). Empty = any non-excluded app.
+    #[serde(default)]
+    pub allowed_apps: Vec<String>,
+    /// Privacy denylist (password managers, security prompts, self). Masked in screenshots & blocked in UIA.
+    #[serde(default = "default_excluded_apps")]
+    pub excluded_apps: Vec<String>,
+    /// Hard privacy guard: never read or return values of password fields (UIA IsPassword=true).
+    #[serde(default = "default_true")]
+    pub redact_passwords: bool,
+    /// Allow raw pixel coordinate clicks without an element_id from desktop_ui_tree (default: false).
+    #[serde(default)]
+    pub allow_raw_coordinates: bool,
+    /// Dangerous hotkeys blocked locally in code.
+    #[serde(default = "default_blocked_hotkeys")]
+    pub blocked_hotkeys: Vec<String>,
+    /// Case-insensitive keywords in target button/element names that require explicit confirmation or are blocked.
+    #[serde(default = "default_sensitive_action_keywords")]
+    pub sensitive_action_keywords: Vec<String>,
+}
+
+impl Default for DesktopPolicy {
+    fn default() -> Self {
+        Self::for_level("low")
+    }
+}
+
+impl DesktopPolicy {
+    pub fn for_level(level: &str) -> Self {
+        let max_mode = match level {
+            "full" => DesktopExecutionMode::Drive,
+            "medium" => DesktopExecutionMode::Background,
+            _ => DesktopExecutionMode::DryRun,
+        };
+        Self {
+            max_mode,
+            allowed_apps: vec![],
+            excluded_apps: default_excluded_apps(),
+            redact_passwords: true,
+            allow_raw_coordinates: false,
+            blocked_hotkeys: default_blocked_hotkeys(),
+            sensitive_action_keywords: default_sensitive_action_keywords(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamTransport {
+    Http,
+    Stdio,
+}
+
+impl Default for UpstreamTransport {
+    fn default() -> Self {
+        Self::Http
+    }
+}
+
+fn default_upstream_timeout_secs() -> u64 {
+    30
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpstreamMcpConfig {
+    /// Unique identifier (e.g. "freefall", "playwright")
+    pub id: String,
+    /// Human-readable display name
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub transport: UpstreamTransport,
+    /// Endpoint URL for `http` transport (e.g. "http://127.0.0.1:8766/mcp")
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Optional Bearer token sent in `Authorization: Bearer <token>` for `http` transport
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    /// Executable command for `stdio` transport (e.g. "freefall")
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Command arguments for `stdio` transport (e.g. ["mcp"])
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional environment variables passed to `stdio` child process
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Prefix used when exposing upstream tools: `<tool_prefix>__<remote_tool>`
+    #[serde(default)]
+    pub tool_prefix: String,
+    /// Request timeout in seconds (5..=180, default 30)
+    #[serde(default = "default_upstream_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+impl UpstreamMcpConfig {
+    pub fn effective_prefix(&self) -> &str {
+        let p = self.tool_prefix.trim();
+        if p.is_empty() {
+            self.id.trim()
+        } else {
+            p
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamPolicyMode {
+    DenyAll,
+    ReadonlyOnly,
+    Allowlist,
+    AllowAll,
+}
+
+impl Default for UpstreamPolicyMode {
+    fn default() -> Self {
+        Self::DenyAll
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpstreamPolicyRule {
+    #[serde(default)]
+    pub mode: UpstreamPolicyMode,
+    /// Allowed remote tool names (exact or prefix wildcard `foo*`) when mode == Allowlist
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Denied remote tool names (always takes precedence over mode/allowed_tools)
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
+}
+
+fn matches_tool_pattern(pattern: &str, tool_name: &str) -> bool {
+    let p = pattern.trim();
+    if p.is_empty() {
+        return false;
+    }
+    if p == "*" {
+        return true;
+    }
+    if let Some(prefix) = p.strip_suffix('*') {
+        tool_name.starts_with(prefix)
+    } else {
+        tool_name == p
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyProfile {
     pub id: String,          // "low" | "medium" | "full" | custom
@@ -126,6 +339,74 @@ pub struct PolicyProfile {
     pub shell_whitelist: Vec<String>,
     #[serde(default)]
     pub proc_whitelist: Vec<String>,
+    /// Desktop automation security policy (mode ceiling, app allow/exclude lists, hotkeys, password redaction)
+    #[serde(default)]
+    pub desktop_policy: DesktopPolicy,
+    /// Fallback permission mode for upstream MCP servers without an explicit entry in `upstream_rules`
+    #[serde(default)]
+    pub default_upstream_mode: UpstreamPolicyMode,
+    /// Per-upstream MCP fine-grained tool rules keyed by `UpstreamMcpConfig.id`
+    #[serde(default)]
+    pub upstream_rules: BTreeMap<String, UpstreamPolicyRule>,
+}
+
+impl PolicyProfile {
+    /// Evaluate whether this policy permits calling `remote_tool_name` on `upstream_id`.
+    pub fn check_upstream_tool_allowed(
+        &self,
+        upstream_id: &str,
+        remote_tool_name: &str,
+        is_readonly_hint: bool,
+    ) -> std::result::Result<(), String> {
+        let rule = self.upstream_rules.get(upstream_id);
+        if let Some(r) = rule {
+            if r.denied_tools
+                .iter()
+                .any(|pat| matches_tool_pattern(pat, remote_tool_name))
+            {
+                return Err(format!(
+                    "UPSTREAM_POLICY_DENIED: tool '{}' on upstream '{}' is explicitly denied by policy '{}'",
+                    remote_tool_name, upstream_id, self.id
+                ));
+            }
+        }
+
+        let effective_mode = rule.map(|r| r.mode).unwrap_or(self.default_upstream_mode);
+        match effective_mode {
+            UpstreamPolicyMode::DenyAll => Err(format!(
+                "UPSTREAM_POLICY_DENIED: upstream '{}' is denied by policy '{}'",
+                upstream_id, self.id
+            )),
+            UpstreamPolicyMode::ReadonlyOnly => {
+                if is_readonly_hint {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "UPSTREAM_POLICY_DENIED: tool '{}' on upstream '{}' is not marked readOnlyHint=true (policy '{}' only allows readonly upstream tools)",
+                        remote_tool_name, upstream_id, self.id
+                    ))
+                }
+            }
+            UpstreamPolicyMode::Allowlist => {
+                let allowed = rule
+                    .map(|r| {
+                        r.allowed_tools
+                            .iter()
+                            .any(|pat| matches_tool_pattern(pat, remote_tool_name))
+                    })
+                    .unwrap_or(false);
+                if allowed {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "UPSTREAM_POLICY_DENIED: tool '{}' on upstream '{}' is not in allowlist for policy '{}'",
+                        remote_tool_name, upstream_id, self.id
+                    ))
+                }
+            }
+            UpstreamPolicyMode::AllowAll => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,7 +585,7 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 17] = [
+const READONLY_TOOLS: [&str; 18] = [
     "workspace_list",
     "fs_tree",
     "fs_read",
@@ -322,9 +603,10 @@ const READONLY_TOOLS: [&str; 17] = [
     "local_http_probe",
     "net_probe",
     "desktop_windows",
+    "desktop_ui_tree",
 ];
 
-const MEDIUM_TOOLS: [&str; 7] = [
+const MEDIUM_TOOLS: [&str; 8] = [
     "fs_patch",
     "fs_write",
     "fs_delete",
@@ -332,9 +614,10 @@ const MEDIUM_TOOLS: [&str; 7] = [
     "fs_apply_edits",
     "desktop_screenshot",
     "desktop_clipboard",
+    "desktop_ui_act",
 ];
 
-const EXEC_TOOLS: [&str; 9] = [
+const EXEC_TOOLS: [&str; 10] = [
     "shell_exec",
     "proc_start",
     "proc_logs",
@@ -344,6 +627,7 @@ const EXEC_TOOLS: [&str; 9] = [
     "term_close",
     "desktop_open",
     "desktop_close_window",
+    "desktop_input",
 ];
 
 fn build_tool_map(allow_medium: bool, allow_exec: bool) -> BTreeMap<String, bool> {
@@ -370,6 +654,9 @@ pub fn default_policies() -> Vec<PolicyProfile> {
             enabled_tools: build_tool_map(false, false),
             shell_whitelist: vec![],
             proc_whitelist: vec![],
+            desktop_policy: DesktopPolicy::for_level("low"),
+            default_upstream_mode: UpstreamPolicyMode::DenyAll,
+            upstream_rules: BTreeMap::new(),
         },
         PolicyProfile {
             id: "medium".to_string(),
@@ -382,12 +669,15 @@ pub fn default_policies() -> Vec<PolicyProfile> {
                 .map(String::from)
                 .collect(),
             proc_whitelist: vec![],
+            desktop_policy: DesktopPolicy::for_level("medium"),
+            default_upstream_mode: UpstreamPolicyMode::ReadonlyOnly,
+            upstream_rules: BTreeMap::new(),
         },
         PolicyProfile {
             id: "full".to_string(),
             name: "全权限 · 完整运维".to_string(),
             level: "full".to_string(),
-            description: "开放全部 33 个工具，包含网络诊断、批处理检索/编辑、持久终端、受控 Shell、后台进程池与桌面操控（仍受全局模式与熔断保护）。".to_string(),
+            description: "开放全部 36 个内置工具，包含网络诊断、批处理检索/编辑、持久终端、受控 Shell、后台进程池、原生 UIA 桌面操控与上游 MCP 代理（仍受全局模式、桌面策略与双击 Esc 熔断保护）。".to_string(),
             enabled_tools: build_tool_map(true, true),
             shell_whitelist: [
                 "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls",
@@ -400,6 +690,9 @@ pub fn default_policies() -> Vec<PolicyProfile> {
                 .into_iter()
                 .map(String::from)
                 .collect(),
+            desktop_policy: DesktopPolicy::for_level("full"),
+            default_upstream_mode: UpstreamPolicyMode::AllowAll,
+            upstream_rules: BTreeMap::new(),
         },
     ]
 }
@@ -473,6 +766,7 @@ impl AppConfig {
             }],
             oauth_clients: vec![],
             skills: SkillsConfig::default(),
+            upstreams: vec![],
         }
     }
 

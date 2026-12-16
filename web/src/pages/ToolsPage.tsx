@@ -21,7 +21,14 @@ import {
   SaveOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import { PoliciesOverview, PolicyProfile, TokenItem, apiFetch } from '../api';
+import {
+  DesktopExecutionMode,
+  DesktopPolicy,
+  PoliciesOverview,
+  PolicyProfile,
+  TokenItem,
+  apiFetch,
+} from '../api';
 import { getToolMeta } from '../components/ToolNameBadge';
 import { PageHeader } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
@@ -30,6 +37,7 @@ import {
   getPolicyBadgeColor,
   getPolicyDisplayName,
 } from '../utils/terminology';
+import { UpstreamMcpSection } from './tools/UpstreamMcpSection';
 
 interface ToolGroupDef {
   id: string;
@@ -111,9 +119,13 @@ const TOOL_GROUPS: ToolGroupDef[] = [
     danger: true,
     tools: [
       { name: 'desktop_windows' },
-      { name: 'desktop_screenshot', riskNote: 'AI 将能看到你当前屏幕的画面' },
+      { name: 'desktop_ui_tree' },
+      { name: 'desktop_screenshot', riskNote: 'AI 将能看到你当前屏幕的画面（自动对黑名单应用涂黑遮罩）' },
       { name: 'desktop_clipboard', riskNote: '读取或修改系统剪贴板文本' },
       { name: 'desktop_open', riskNote: '使用本机默认程序打开网址或文件' },
+      { name: 'desktop_close_window', riskNote: '优雅关闭指定的桌面窗口（含系统进程黑名单保护）' },
+      { name: 'desktop_ui_act', riskNote: 'Background 模式通过无障碍接口操作控件，不移动鼠标（受敏感词与密码框保护）' },
+      { name: 'desktop_input', riskNote: 'Drive 模式接管键鼠执行指令流（支持双击 Esc 急停与人工移动鼠标自动暂停）' },
     ],
   },
 ];
@@ -215,6 +227,9 @@ export const ToolsPage: React.FC = () => {
           enabled_tools: activePolicy.enabled_tools,
           shell_whitelist: activePolicy.shell_whitelist,
           proc_whitelist: activePolicy.proc_whitelist,
+          desktop_policy: activePolicy.desktop_policy,
+          default_upstream_mode: activePolicy.default_upstream_mode,
+          upstream_rules: activePolicy.upstream_rules,
         }),
       });
       await apiFetch('/api/admin/limits', {
@@ -462,12 +477,141 @@ export const ToolsPage: React.FC = () => {
                       </div>
                     </Space>
                   )}
+
+                  {group.id === 'desktop' && (
+                    <Space
+                      direction="vertical"
+                      size={14}
+                      style={{
+                        width: '100%',
+                        marginTop: 12,
+                        paddingTop: 12,
+                        borderTop: '1px solid var(--border-secondary)',
+                      }}
+                    >
+                      {(() => {
+                        const dp: DesktopPolicy = activePolicy.desktop_policy || {
+                          max_mode: 'dry_run',
+                          allowed_apps: [],
+                          excluded_apps: [],
+                          redact_passwords: true,
+                          allow_raw_coordinates: false,
+                          blocked_hotkeys: [],
+                          sensitive_action_keywords: [],
+                        };
+                        const patchDp = (patch: Partial<DesktopPolicy>) =>
+                          updateActivePolicy((p) => ({
+                            ...p,
+                            desktop_policy: { ...dp, ...patch },
+                          }));
+                        return (
+                          <>
+                            <Row gutter={[16, 12]}>
+                              <Col xs={24} md={10}>
+                                <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                                  最高桌面操控模式（策略上限）
+                                </div>
+                                <Select
+                                  style={{ width: '100%' }}
+                                  value={dp.max_mode}
+                                  options={[
+                                    { value: 'dry_run', label: 'Dry-run（仅预演标注，不注入输入）' },
+                                    { value: 'background', label: 'Background（走无障碍接口，不抢鼠标）' },
+                                    { value: 'drive', label: 'Drive（允许接管真实键鼠）' },
+                                  ]}
+                                  onChange={(val: DesktopExecutionMode) => patchDp({ max_mode: val })}
+                                />
+                              </Col>
+                              <Col xs={24} md={7}>
+                                <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                                  密码框强制脱敏
+                                </div>
+                                <Switch
+                                  checked={dp.redact_passwords}
+                                  checkedChildren="开启"
+                                  unCheckedChildren="关闭"
+                                  onChange={(v) => patchDp({ redact_passwords: v })}
+                                />
+                              </Col>
+                              <Col xs={24} md={7}>
+                                <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                                  允许裸像素坐标点击
+                                </div>
+                                <Switch
+                                  checked={dp.allow_raw_coordinates}
+                                  checkedChildren="允许"
+                                  unCheckedChildren="仅控件编号"
+                                  onChange={(v) => patchDp({ allow_raw_coordinates: v })}
+                                />
+                              </Col>
+                            </Row>
+
+                            <Row gutter={[16, 12]}>
+                              <Col xs={24} md={12}>
+                                <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                                  允许操作的应用白名单（留空不限）
+                                </div>
+                                <Select
+                                  mode="tags"
+                                  style={{ width: '100%' }}
+                                  value={dp.allowed_apps}
+                                  placeholder="例如 Code.exe、chrome.exe（留空允许非黑名单应用）"
+                                  onChange={(vals) => patchDp({ allowed_apps: vals })}
+                                />
+                              </Col>
+                              <Col xs={24} md={12}>
+                                <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                                  隐私黑名单（截屏遮罩 &amp; 禁止读取控件）
+                                </div>
+                                <Select
+                                  mode="tags"
+                                  style={{ width: '100%' }}
+                                  value={dp.excluded_apps}
+                                  placeholder="例如 1password、keepass、windows security"
+                                  onChange={(vals) => patchDp({ excluded_apps: vals })}
+                                />
+                              </Col>
+                            </Row>
+
+                            <Row gutter={[16, 12]}>
+                              <Col xs={24} md={12}>
+                                <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                                  拦截的高危快捷键
+                                </div>
+                                <Select
+                                  mode="tags"
+                                  style={{ width: '100%' }}
+                                  value={dp.blocked_hotkeys}
+                                  placeholder="例如 alt+f4、win+l、ctrl+alt+del"
+                                  onChange={(vals) => patchDp({ blocked_hotkeys: vals })}
+                                />
+                              </Col>
+                              <Col xs={24} md={12}>
+                                <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
+                                  敏感按钮/操作关键词拦截
+                                </div>
+                                <Select
+                                  mode="tags"
+                                  style={{ width: '100%' }}
+                                  value={dp.sensitive_action_keywords}
+                                  placeholder="例如 删除、支付、转账、delete、pay"
+                                  onChange={(vals) => patchDp({ sensitive_action_keywords: vals })}
+                                />
+                              </Col>
+                            </Row>
+                          </>
+                        );
+                      })()}
+                    </Space>
+                  )}
                 </div>
               )}
             </div>
           );
         })}
       </Space>
+
+      <UpstreamMcpSection activePolicy={activePolicy} onUpdatePolicy={updateActivePolicy} />
 
       <Collapse
         size="small"

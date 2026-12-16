@@ -157,6 +157,26 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '调用系统默认程序打开 HTTP/HTTPS 网址或已授权工作空间内的文件/文件夹',
     risk: 'desktop',
   },
+  desktop_close_window: {
+    label: '优雅关闭窗口',
+    desc: '向目标窗口发送 WM_CLOSE 优雅关闭，受系统/终端进程黑名单保护',
+    risk: 'desktop',
+  },
+  desktop_ui_tree: {
+    label: '读取窗口控件树',
+    desc: '通过 Windows UIA 读取目标窗口可交互控件编号 (#1, #2...)，密码框强制脱敏',
+    risk: 'readonly',
+  },
+  desktop_ui_act: {
+    label: '后台操控控件 (UIA)',
+    desc: 'Background 模式直接通过无障碍接口点击/输入控件，不抢占用户鼠标',
+    risk: 'desktop',
+  },
+  desktop_input: {
+    label: '键鼠指令流 (Drive)',
+    desc: '按序执行点击/输入/快捷键/滚动（默认 dry_run；支持双击 Esc 急停与人工接管暂停）',
+    risk: 'exec',
+  },
 
   // 受控命令与后台进程池
   shell_exec: {

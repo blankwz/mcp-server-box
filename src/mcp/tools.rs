@@ -611,14 +611,15 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         // --- Lightweight Desktop Control ---
         make_tool(
             "desktop_screenshot",
-            "Capture the primary desktop screen or a specific target window (by window_title substring or pid) and return a compressed JPEG/PNG image for visual inspection.",
+            "Capture the primary desktop screen or a specific target window (by window_title substring or pid) and return a compressed JPEG/PNG image for visual inspection. Automatically enforces DesktopPolicy privacy blacklists (masking excluded windows) and supports optional Set-of-Mark (#1, #2...) element overlay.",
             json!({
                 "type": "object",
                 "properties": {
                     "window_title": { "type": "string", "description": "Optional case-insensitive substring of target window title to capture only that window" },
                     "pid": { "type": "integer", "description": "Optional exact process PID to capture that process's main window" },
                     "quality": { "type": "integer", "description": "JPEG quality 30-95 (default: 75)" },
-                    "max_width": { "type": "integer", "description": "Max image width in pixels 320-3840 (default: 1280 for window capture, 1600 for fullscreen)" }
+                    "max_width": { "type": "integer", "description": "Max image width in pixels 320-3840 (default: 1280 for window capture, 1600 for fullscreen)" },
+                    "annotate_elements": { "type": "boolean", "description": "If true, reads the UIA control tree and overlays numbered Set-of-Mark (#1, #2...) boxes on the screenshot for reliable element_id targeting (default: false)" }
                 }
             }),
             ann_readonly(false),
@@ -671,6 +672,68 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                 }
             }),
             ann_write(false),
+        ),
+        make_tool(
+            "desktop_ui_tree",
+            "Inspect a desktop window's Windows UI Automation (UIA) control tree and return numbered interactive elements (#1, #2, ...) with control type, name, supported patterns, and bounding rectangles. Password fields are always redacted and DesktopPolicy app allow/exclude lists are strictly enforced.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window_title": { "type": "string", "description": "Optional case-insensitive substring of target window title (defaults to current foreground window)" },
+                    "pid": { "type": "integer", "description": "Optional exact target process PID" },
+                    "max_depth": { "type": "integer", "description": "Max UIA tree traversal depth 1-10 (default: 5)" },
+                    "max_elements": { "type": "integer", "description": "Max elements to return 1-300 (default: 120)" },
+                    "interactive_only": { "type": "boolean", "description": "Only include interactive controls (default: true)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "desktop_ui_act",
+            "Perform a Background-mode UIA action (invoke, set_value, focus, toggle, select, expand, collapse) on an element_id from desktop_ui_tree WITHOUT moving the user's mouse pointer. Subject to DesktopPolicy mode ceiling, app lists, password guard, and sensitive keyword checks.",
+            json!({
+                "type": "object",
+                "required": ["element_id", "action"],
+                "properties": {
+                    "element_id": { "type": "string", "description": "Element handle from desktop_ui_tree, e.g. '#12'" },
+                    "action": { "type": "string", "enum": ["invoke", "set_value", "focus", "toggle", "select", "expand", "collapse"], "description": "UIA pattern action to execute" },
+                    "value": { "type": "string", "description": "Text value to set (required when action is 'set_value')" },
+                    "dry_run": { "type": "boolean", "description": "If true, validate policy and preview the action without executing it (default: false)" },
+                    "confirm_sensitive": { "type": "boolean", "description": "Set to true ONLY after explicit user confirmation when targeting sensitive buttons (delete/pay/send) or password fields" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "desktop_input",
+            "Execute a validated batch of desktop mouse/keyboard actions in 'dry_run' (default, preview only) or 'drive' mode (requires DesktopPolicy max_mode=drive). Enforces blocked_hotkeys, allow_raw_coordinates, sensitive keyword checks, Double-Esc emergency stop, and immediate pause if the user moves the mouse.",
+            json!({
+                "type": "object",
+                "required": ["actions"],
+                "properties": {
+                    "mode": { "type": "string", "enum": ["dry_run", "drive"], "description": "Execution mode: 'dry_run' (default, safe preview) or 'drive' (inject real input)" },
+                    "actions": {
+                        "type": "array",
+                        "description": "Ordered list of input actions (max 50)",
+                        "items": {
+                            "type": "object",
+                            "required": ["type"],
+                            "properties": {
+                                "type": { "type": "string", "enum": ["click", "double_click", "right_click", "type", "hotkey", "scroll", "sleep"] },
+                                "element_id": { "type": "string", "description": "Element handle from desktop_ui_tree (preferred over raw x/y)" },
+                                "x": { "type": "integer", "description": "Raw screen X coordinate (only allowed when DesktopPolicy allow_raw_coordinates=true)" },
+                                "y": { "type": "integer", "description": "Raw screen Y coordinate (only allowed when DesktopPolicy allow_raw_coordinates=true)" },
+                                "text": { "type": "string", "description": "Unicode text to type" },
+                                "keys": { "type": "string", "description": "Hotkey combo, e.g. 'ctrl+c', 'enter', 'alt+tab'" },
+                                "delta": { "type": "integer", "description": "Mouse wheel scroll delta (negative=down, positive=up)" },
+                                "ms": { "type": "integer", "description": "Sleep duration in milliseconds (10-5000)" }
+                            }
+                        }
+                    },
+                    "confirm_sensitive": { "type": "boolean", "description": "Set to true ONLY after explicit user confirmation when clicking sensitive elements" }
+                }
+            }),
+            ann_exec(false),
         ),
     ]
 }
@@ -736,7 +799,7 @@ pub async fn dispatch_tool(
         return tool_fs_read_image(state, args).await;
     }
     if tool_name == "desktop_screenshot" {
-        return tool_desktop_screenshot(args).await;
+        return tool_desktop_screenshot(state, client, args).await;
     }
 
     let max_bytes = state.config.read().await.security.max_output_bytes;
@@ -776,6 +839,9 @@ pub async fn dispatch_tool(
         "desktop_open" => tool_desktop_open(state, client, args).await?,
         "desktop_windows" => desktop::list_desktop_windows().await?,
         "desktop_close_window" => tool_desktop_close_window(args).await?,
+        "desktop_ui_tree" => tool_desktop_ui_tree(state, client, args).await?,
+        "desktop_ui_act" => tool_desktop_ui_act(state, client, args).await?,
+        "desktop_input" => tool_desktop_input(state, client, args).await?,
         other => bail!("UNKNOWN_TOOL: '{}'", other),
     };
     Ok(vec![Content::text(truncate_output(raw, max_bytes))])
@@ -2179,7 +2245,11 @@ async fn tool_term_close(state: &Arc<AppState>, args: &JsonObject) -> Result<Str
     Ok(serde_json::to_string_pretty(&info)?)
 }
 
-async fn tool_desktop_screenshot(args: &JsonObject) -> Result<Vec<Content>> {
+async fn tool_desktop_screenshot(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<Vec<Content>> {
     let window_title = arg_str(args, "window_title").map(String::from);
     let pid = arg_u64(args, "pid").map(|v| v as u32);
     let targeting_window = window_title.is_some() || pid.is_some();
@@ -2188,14 +2258,83 @@ async fn tool_desktop_screenshot(args: &JsonObject) -> Result<Vec<Content>> {
     let max_width = arg_u64(args, "max_width")
         .unwrap_or(default_max_width)
         .clamp(320, 3840) as u32;
+    let annotate_elements = arg_bool(args, "annotate_elements").unwrap_or(false);
 
-    let res = desktop::capture_screenshot_with_options(desktop::ScreenshotOptions {
+    let desktop_policy = {
+        let cfg = state.config.read().await;
+        cfg.get_policy(&client.policy_id)
+            .map(|p| p.desktop_policy.clone())
+            .unwrap_or_default()
+    };
+
+    // If targeting a specific window or annotating elements, inspect UIA tree / enforce app policy
+    let mut som_snap: Option<crate::desktop_uia::UiTreeSnapshot> = None;
+    if targeting_window {
+        if let Some(ref t) = window_title {
+            crate::desktop_uia::check_desktop_app_policy(&desktop_policy, "", t)?;
+        }
+    }
+    if annotate_elements {
+        if let Ok(snap) = crate::desktop_uia::read_ui_tree(
+            &desktop_policy,
+            window_title.as_deref(),
+            pid,
+            5,
+            80,
+            true,
+        )
+        .await
+        {
+            state.ui_cache.store(&client.token_name, snap.clone()).await;
+            som_snap = Some(snap);
+        }
+    }
+
+    let mut res = desktop::capture_screenshot_with_options(desktop::ScreenshotOptions {
         quality,
         max_width,
-        window_title,
+        window_title: window_title.clone(),
         pid,
     })
     .await?;
+
+    if let Some(ref captured_title) = res.window_title {
+        crate::desktop_uia::check_desktop_app_policy(&desktop_policy, "", captured_title)?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let elements = som_snap
+            .as_ref()
+            .map(|s| s.elements.as_slice())
+            .unwrap_or(&[]);
+        let (ox, oy, sw, sh) = if targeting_window {
+            if let Some(ref s) = som_snap {
+                (s.window_rect.x, s.window_rect.y, s.window_rect.w, s.window_rect.h)
+            } else {
+                (0, 0, res.width.unwrap_or(0) as i32, res.height.unwrap_or(0) as i32)
+            }
+        } else {
+            (0, 0, res.width.unwrap_or(0) as i32, res.height.unwrap_or(0) as i32)
+        };
+        if !elements.is_empty() || (!targeting_window && !desktop_policy.excluded_apps.is_empty()) {
+            if let Ok(processed) = crate::desktop_uia::postprocess_windows_screenshot(
+                &res.base64,
+                quality,
+                ox,
+                oy,
+                sw,
+                sh,
+                elements,
+                &desktop_policy.excluded_apps,
+                !targeting_window,
+            )
+            .await
+            {
+                res.base64 = processed;
+            }
+        }
+    }
 
     // Audit metadata only (never log image pixel bytes)
     tracing::info!(
@@ -2203,6 +2342,7 @@ async fn tool_desktop_screenshot(args: &JsonObject) -> Result<Vec<Content>> {
         width = ?res.width,
         height = ?res.height,
         fallback = ?res.fallback,
+        annotated = som_snap.is_some(),
         "desktop_screenshot captured"
     );
 
@@ -2210,11 +2350,152 @@ async fn tool_desktop_screenshot(args: &JsonObject) -> Result<Vec<Content>> {
     if let Some(fb) = &res.fallback {
         summary.push_str(&format!(" (fallback: \"{}\")", fb));
     }
+    if let Some(snap) = som_snap {
+        let brief: Vec<String> = snap
+            .elements
+            .iter()
+            .take(60)
+            .map(|e| format!("{} [{}] {}", e.id, e.control_type, e.name))
+            .collect();
+        summary.push_str(&format!(
+            "\nSet-of-Mark elements ({} cached for desktop_ui_act/desktop_input):\n{}",
+            snap.elements.len(),
+            brief.join("\n")
+        ));
+    }
 
     Ok(vec![
         Content::image(res.base64, res.mime_type),
         Content::text(summary),
     ])
+}
+
+async fn tool_desktop_ui_tree(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let window_title = arg_str(args, "window_title");
+    let pid = arg_u64(args, "pid").map(|v| v as u32);
+    let max_depth = arg_u64(args, "max_depth").unwrap_or(5).clamp(1, 10) as u32;
+    let max_elements = arg_u64(args, "max_elements").unwrap_or(120).clamp(1, 300) as u32;
+    let interactive_only = arg_bool(args, "interactive_only").unwrap_or(true);
+
+    let desktop_policy = {
+        let cfg = state.config.read().await;
+        cfg.get_policy(&client.policy_id)
+            .map(|p| p.desktop_policy.clone())
+            .unwrap_or_default()
+    };
+
+    let snap = crate::desktop_uia::read_ui_tree(
+        &desktop_policy,
+        window_title,
+        pid,
+        max_depth,
+        max_elements,
+        interactive_only,
+    )
+    .await?;
+
+    state.ui_cache.store(&client.token_name, snap.clone()).await;
+    Ok(serde_json::to_string_pretty(&snap)?)
+}
+
+async fn tool_desktop_ui_act(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let element_id = arg_str(args, "element_id")
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: missing required parameter 'element_id'"))?;
+    let action = arg_str(args, "action")
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: missing required parameter 'action'"))?;
+    let value = arg_str(args, "value");
+    let dry_run = arg_bool(args, "dry_run").unwrap_or(false);
+    let confirm_sensitive = arg_bool(args, "confirm_sensitive").unwrap_or(false);
+
+    let desktop_policy = {
+        let cfg = state.config.read().await;
+        cfg.get_policy(&client.policy_id)
+            .map(|p| p.desktop_policy.clone())
+            .unwrap_or_default()
+    };
+
+    let (snap, el) = state
+        .ui_cache
+        .resolve_element(&client.token_name, element_id)
+        .await
+        .ok_or_else(|| {
+            anyhow!(
+                "ELEMENT_NOT_FOUND: '{}' not found in recent desktop_ui_tree cache. Call desktop_ui_tree first.",
+                element_id
+            )
+        })?;
+
+    crate::desktop_uia::execute_ui_act(
+        &desktop_policy,
+        &snap,
+        &el,
+        action,
+        value,
+        dry_run,
+        confirm_sensitive,
+    )
+    .await
+}
+
+async fn tool_desktop_input(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let mode_str = arg_str(args, "mode").unwrap_or("dry_run").trim().to_ascii_lowercase();
+    let mode = match mode_str.as_str() {
+        "dry_run" => crate::config::DesktopExecutionMode::DryRun,
+        "drive" => crate::config::DesktopExecutionMode::Drive,
+        other => bail!("INVALID_ARGUMENT: mode must be 'dry_run' or 'drive', got '{}'", other),
+    };
+    let confirm_sensitive = arg_bool(args, "confirm_sensitive").unwrap_or(false);
+
+    let raw_actions = args
+        .get("actions")
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: missing required parameter 'actions'"))?;
+    let actions: Vec<crate::desktop_uia::DesktopInputAction> =
+        serde_json::from_value(raw_actions.clone())
+            .map_err(|e| anyhow!("INVALID_ARGUMENT: invalid 'actions' array: {}", e))?;
+
+    let desktop_policy = {
+        let cfg = state.config.read().await;
+        cfg.get_policy(&client.policy_id)
+            .map(|p| p.desktop_policy.clone())
+            .unwrap_or_default()
+    };
+
+    crate::desktop_uia::check_desktop_mode_ceiling(&desktop_policy, mode)?;
+    let steps = crate::desktop_uia::resolve_and_validate_input_actions(
+        &desktop_policy,
+        &state.ui_cache,
+        &client.token_name,
+        &actions,
+        confirm_sensitive,
+    )
+    .await?;
+
+    if mode == crate::config::DesktopExecutionMode::DryRun {
+        let lines: Vec<String> = steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("{}. {}", i + 1, s.summary))
+            .collect();
+        return Ok(format!(
+            "DRY_RUN ({} step(s), no OS input injected):\n{}",
+            steps.len(),
+            lines.join("\n")
+        ));
+    }
+
+    crate::desktop_uia::execute_drive_input_steps(state, &steps).await
 }
 
 async fn tool_desktop_close_window(args: &JsonObject) -> Result<String> {

@@ -149,7 +149,7 @@ impl ServerHandler for McpBoxHandler {
             format!(" Available workspaces: {}", visible_ws.join("; "))
         };
 
-        let filtered = tools::all_tool_definitions()
+        let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
             .into_iter()
             .filter(|t| {
                 let name = t.name.as_ref();
@@ -177,6 +177,14 @@ impl ServerHandler for McpBoxHandler {
                 t
             })
             .collect();
+
+        let upstream_tools = self
+            .state
+            .upstream_pool
+            .list_tools_for_policy(&cfg, &client.policy_id)
+            .await;
+        filtered.extend(upstream_tools);
+
         Ok(ListToolsResult::with_all_items(filtered))
     }
 
@@ -228,6 +236,104 @@ impl ServerHandler for McpBoxHandler {
                 String::new()
             }
         };
+
+        // Check if this is a proxied upstream MCP tool (`<prefix>__<remote_tool>`)
+        let proxied_match = {
+            let cfg = self.state.config.read().await;
+            self.state
+                .upstream_pool
+                .resolve_proxied_tool(&cfg, &tool_name)
+                .await
+        };
+
+        if let Some((upstream_cfg, remote_tool_name, is_readonly_hint)) = proxied_match {
+            let upstream_gate: Result<(), String> = {
+                let cfg = self.state.config.read().await;
+                if let Err(e) = crate::security::check_kill_switch(&cfg) {
+                    Err(e.to_string())
+                } else if cfg.security.mode == SecurityMode::Readonly && !is_readonly_hint {
+                    Err(format!(
+                        "READONLY_MODE: upstream tool '{}' ({}) is blocked while server is in global readonly mode",
+                        tool_name, upstream_cfg.id
+                    ))
+                } else if let Some(policy) = cfg.get_policy(&client.policy_id) {
+                    policy.check_upstream_tool_allowed(
+                        &upstream_cfg.id,
+                        &remote_tool_name,
+                        is_readonly_hint,
+                    )
+                } else {
+                    Err(format!(
+                        "POLICY_DENIED: policy '{}' not found",
+                        client.policy_id
+                    ))
+                }
+            };
+
+            if let Err(msg) = upstream_gate {
+                let dur = started.elapsed().as_millis() as i64;
+                if let Ok(rec) = self.state.db.insert_audit_with_context(
+                    &client.token_name,
+                    &client.client_ip,
+                    &format!("upstream:{}", upstream_cfg.id),
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                ) {
+                    self.state.emit_audit(rec);
+                }
+                return Ok(CallToolResult::error(vec![Content::text(msg)]));
+            }
+
+            match self
+                .state
+                .upstream_pool
+                .call_proxied_tool(&upstream_cfg, &remote_tool_name, &args)
+                .await
+            {
+                Ok(contents) => {
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        &format!("upstream:{}", upstream_cfg.id),
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "ok",
+                        None,
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::success(contents));
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        &format!("upstream:{}", upstream_cfg.id),
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "error",
+                        Some(&msg),
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                }
+            }
+        }
 
         // Gates 1, 3, 4 (Kill Switch, Global Mode, Token-bound Policy)
         let gate_res = {
@@ -288,6 +394,11 @@ impl ServerHandler for McpBoxHandler {
                     || msg.starts_with("KILLED_BY_KILL_SWITCH")
                     || msg.starts_with("PROTECTED_PROCESS_BLOCKED")
                     || msg.starts_with("PERMISSION_DENIED")
+                    || msg.starts_with("DESKTOP_")
+                    || msg.starts_with("SENSITIVE_ACTION_BLOCKED")
+                    || msg.starts_with("HOTKEY_BLOCKED")
+                    || msg.starts_with("RAW_COORDINATES_DENIED")
+                    || msg.starts_with("INTERRUPTED_BY_USER")
                 {
                     "blocked"
                 } else {

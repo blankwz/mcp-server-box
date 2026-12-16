@@ -127,6 +127,8 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "term_close"
             | "desktop_open"
             | "desktop_close_window"
+            | "desktop_ui_act"
+            | "desktop_input"
     )
 }
 

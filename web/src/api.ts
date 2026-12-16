@@ -91,6 +91,57 @@ export interface BrowseFsResponse {
   entries: BrowseFsEntry[];
 }
 
+export type DesktopExecutionMode = 'dry_run' | 'background' | 'drive';
+
+export interface DesktopPolicy {
+  max_mode: DesktopExecutionMode;
+  allowed_apps: string[];
+  excluded_apps: string[];
+  redact_passwords: boolean;
+  allow_raw_coordinates: boolean;
+  blocked_hotkeys: string[];
+  sensitive_action_keywords: string[];
+}
+
+export type UpstreamPolicyMode = 'deny_all' | 'readonly_only' | 'allowlist' | 'allow_all';
+
+export interface UpstreamPolicyRule {
+  mode: UpstreamPolicyMode;
+  allowed_tools: string[];
+  denied_tools: string[];
+}
+
+export interface UpstreamToolSummary {
+  name: string;
+  prefixed_name: string;
+  description: string;
+  read_only_hint: boolean;
+}
+
+export interface UpstreamRuntimeStatus {
+  status: 'connected' | 'error' | 'disabled' | 'unprobed' | string;
+  last_refreshed_at: string | null;
+  last_error: string | null;
+  latency_ms: number | null;
+  tools: UpstreamToolSummary[];
+}
+
+export interface UpstreamMcpItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: 'http' | 'stdio';
+  url: string | null;
+  has_auth_token: boolean;
+  auth_token_preview: string | null;
+  command: string | null;
+  args: string[];
+  env_keys: string[];
+  tool_prefix: string;
+  timeout_secs: number;
+  runtime: UpstreamRuntimeStatus;
+}
+
 export interface PolicyProfile {
   id: string;
   name: string;
@@ -99,6 +150,9 @@ export interface PolicyProfile {
   enabled_tools: Record<string, boolean>;
   shell_whitelist: string[];
   proc_whitelist: string[];
+  desktop_policy?: DesktopPolicy;
+  default_upstream_mode?: UpstreamPolicyMode;
+  upstream_rules?: Record<string, UpstreamPolicyRule>;
 }
 
 export interface PoliciesOverview {

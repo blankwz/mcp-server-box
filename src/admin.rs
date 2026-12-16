@@ -1,6 +1,7 @@
 use crate::config::{
-    generate_secret, normalize_display_path, sha256_hex, OAuthClientConfig, PolicyProfile,
-    SecurityMode, TokenConfig, WorkspaceConfig, WorkspacePermission,
+    generate_secret, normalize_display_path, sha256_hex, DesktopPolicy, OAuthClientConfig,
+    PolicyProfile, SecurityMode, TokenConfig, UpstreamMcpConfig, UpstreamPolicyMode,
+    UpstreamPolicyRule, UpstreamTransport, WorkspaceConfig, WorkspacePermission,
 };
 use crate::state::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -41,6 +42,12 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/admin/policies", get(list_policies))
         .route("/api/admin/policies/{id}", put(update_policy))
+        .route("/api/admin/upstreams", get(list_upstreams).post(create_upstream))
+        .route(
+            "/api/admin/upstreams/{id}",
+            put(update_upstream).delete(delete_upstream),
+        )
+        .route("/api/admin/upstreams/{id}/refresh", post(refresh_upstream))
         .route("/api/admin/limits", put(update_limits))
         .route("/api/admin/tokens", get(list_tokens).post(create_token))
         .route("/api/admin/tokens/{id}/policy", put(update_token_policy))
@@ -528,6 +535,12 @@ struct UpdatePolicyReq {
     enabled_tools: BTreeMap<String, bool>,
     shell_whitelist: Vec<String>,
     proc_whitelist: Vec<String>,
+    #[serde(default)]
+    desktop_policy: Option<DesktopPolicy>,
+    #[serde(default)]
+    default_upstream_mode: Option<UpstreamPolicyMode>,
+    #[serde(default)]
+    upstream_rules: Option<BTreeMap<String, UpstreamPolicyRule>>,
 }
 
 async fn update_policy(
@@ -549,6 +562,15 @@ async fn update_policy(
         p.enabled_tools = req.enabled_tools;
         p.shell_whitelist = req.shell_whitelist;
         p.proc_whitelist = req.proc_whitelist;
+        if let Some(dp) = req.desktop_policy {
+            p.desktop_policy = dp;
+        }
+        if let Some(mode) = req.default_upstream_mode {
+            p.default_upstream_mode = mode;
+        }
+        if let Some(rules) = req.upstream_rules {
+            p.upstream_rules = rules;
+        }
         p.clone()
     };
     if let Err(e) = state.persist_config().await {
@@ -1846,4 +1868,372 @@ async fn export_agent_bundle(Json(req): Json<ExportAgentBundleReq>) -> impl Into
     }
 
     Json(json!({ "ok": true, "files": results })).into_response()
+}
+
+// ============================================================
+// Upstream MCP Proxy Management APIs
+// ============================================================
+
+#[derive(Serialize)]
+struct UpstreamView {
+    id: String,
+    name: String,
+    enabled: bool,
+    transport: UpstreamTransport,
+    url: Option<String>,
+    has_auth_token: bool,
+    auth_token_preview: Option<String>,
+    command: Option<String>,
+    args: Vec<String>,
+    env_keys: Vec<String>,
+    tool_prefix: String,
+    timeout_secs: u64,
+    runtime: crate::upstream_mcp::UpstreamRuntimeStatus,
+}
+
+fn mask_secret_preview(raw: Option<&str>) -> (bool, Option<String>) {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            let prefix: String = s.chars().take(6).collect();
+            (true, Some(format!("{}***", prefix)))
+        }
+        None => (false, None),
+    }
+}
+
+async fn build_upstream_view(state: &AppState, u: &UpstreamMcpConfig) -> UpstreamView {
+    let (has_auth_token, auth_token_preview) = mask_secret_preview(u.auth_token.as_deref());
+    let runtime = state.upstream_pool.get_status(&u.id, u.enabled).await;
+    UpstreamView {
+        id: u.id.clone(),
+        name: u.name.clone(),
+        enabled: u.enabled,
+        transport: u.transport,
+        url: u.url.clone(),
+        has_auth_token,
+        auth_token_preview,
+        command: u.command.clone(),
+        args: u.args.clone(),
+        env_keys: u.env.keys().cloned().collect(),
+        tool_prefix: u.effective_prefix().to_string(),
+        timeout_secs: u.timeout_secs,
+        runtime,
+    }
+}
+
+async fn list_upstreams(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let upstreams = {
+        let cfg = state.config.read().await;
+        cfg.upstreams.clone()
+    };
+    let mut views = Vec::with_capacity(upstreams.len());
+    for u in &upstreams {
+        views.push(build_upstream_view(&state, u).await);
+    }
+    Json(views)
+}
+
+#[derive(Deserialize)]
+struct UpsertUpstreamReq {
+    id: Option<String>,
+    name: String,
+    #[serde(default = "default_true_admin")]
+    enabled: bool,
+    #[serde(default)]
+    transport: UpstreamTransport,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    auth_token: Option<String>,
+    #[serde(default)]
+    clear_auth_token: bool,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    tool_prefix: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+
+fn default_true_admin() -> bool {
+    true
+}
+
+fn sanitize_upstream_ident(raw: &str) -> String {
+    raw.trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+fn validate_upstream_cfg(u: &UpstreamMcpConfig) -> Result<(), String> {
+    if u.id.is_empty() || u.id.contains("__") {
+        return Err("upstream id must be non-empty alphanumeric/_/- and cannot contain '__'".to_string());
+    }
+    let prefix = u.effective_prefix();
+    if prefix.is_empty() || prefix.contains("__") {
+        return Err("tool_prefix must be non-empty and cannot contain '__'".to_string());
+    }
+    match u.transport {
+        UpstreamTransport::Http => {
+            let url = u.url.as_deref().map(str::trim).unwrap_or("");
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err("HTTP upstream requires a valid http:// or https:// url".to_string());
+            }
+        }
+        UpstreamTransport::Stdio => {
+            let cmd = u.command.as_deref().map(str::trim).unwrap_or("");
+            if cmd.is_empty() {
+                return Err("Stdio upstream requires a non-empty command".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn create_upstream(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertUpstreamReq>,
+) -> impl IntoResponse {
+    let raw_id = req
+        .id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&req.name);
+    let id = sanitize_upstream_ident(raw_id);
+    let prefix = req
+        .tool_prefix
+        .as_deref()
+        .map(sanitize_upstream_ident)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| id.clone());
+
+    let new_cfg = UpstreamMcpConfig {
+        id: id.clone(),
+        name: req.name.trim().to_string(),
+        enabled: req.enabled,
+        transport: req.transport,
+        url: req.url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        auth_token: req
+            .auth_token
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        command: req
+            .command
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        args: req.args,
+        env: req.env.unwrap_or_default(),
+        tool_prefix: prefix,
+        timeout_secs: req.timeout_secs.unwrap_or(30).clamp(5, 180),
+    };
+
+    if let Err(msg) = validate_upstream_cfg(&new_cfg) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
+    }
+
+    {
+        let mut cfg = state.config.write().await;
+        if cfg.upstreams.iter().any(|u| u.id == new_cfg.id) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": format!("upstream '{}' already exists", new_cfg.id) })),
+            )
+                .into_response();
+        }
+        if cfg
+            .upstreams
+            .iter()
+            .any(|u| u.effective_prefix() == new_cfg.effective_prefix())
+        {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": format!("tool_prefix '{}' is already in use", new_cfg.effective_prefix()) })),
+            )
+                .into_response();
+        }
+        cfg.upstreams.push(new_cfg.clone());
+    }
+
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    if new_cfg.enabled {
+        let _ = state.upstream_pool.refresh_upstream(&new_cfg).await;
+    }
+
+    let view = build_upstream_view(&state, &new_cfg).await;
+    (StatusCode::CREATED, Json(view)).into_response()
+}
+
+async fn update_upstream(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpsertUpstreamReq>,
+) -> impl IntoResponse {
+    let updated = {
+        let mut cfg = state.config.write().await;
+        let idx = match cfg.upstreams.iter().position(|u| u.id == id) {
+            Some(i) => i,
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "upstream not found" })),
+                )
+                    .into_response();
+            }
+        };
+
+        let existing = cfg.upstreams[idx].clone();
+        let next_prefix = req
+            .tool_prefix
+            .as_deref()
+            .map(sanitize_upstream_ident)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| existing.effective_prefix().to_string());
+
+        let next_auth = if req.clear_auth_token {
+            None
+        } else if let Some(tok) = req
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(tok.to_string())
+        } else {
+            existing.auth_token.clone()
+        };
+
+        let candidate = UpstreamMcpConfig {
+            id: existing.id.clone(),
+            name: if req.name.trim().is_empty() {
+                existing.name.clone()
+            } else {
+                req.name.trim().to_string()
+            },
+            enabled: req.enabled,
+            transport: req.transport,
+            url: req.url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            auth_token: next_auth,
+            command: req
+                .command
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            args: req.args,
+            env: req.env.unwrap_or(existing.env),
+            tool_prefix: next_prefix,
+            timeout_secs: req
+                .timeout_secs
+                .unwrap_or(existing.timeout_secs)
+                .clamp(5, 180),
+        };
+
+        if let Err(msg) = validate_upstream_cfg(&candidate) {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
+        }
+        if cfg
+            .upstreams
+            .iter()
+            .enumerate()
+            .any(|(i, u)| i != idx && u.effective_prefix() == candidate.effective_prefix())
+        {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": format!("tool_prefix '{}' is already in use", candidate.effective_prefix()) })),
+            )
+                .into_response();
+        }
+
+        cfg.upstreams[idx] = candidate.clone();
+        candidate
+    };
+
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    state.upstream_pool.remove_upstream(&id).await;
+    if updated.enabled {
+        let _ = state.upstream_pool.refresh_upstream(&updated).await;
+    }
+
+    let view = build_upstream_view(&state, &updated).await;
+    Json(view).into_response()
+}
+
+async fn delete_upstream(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let removed = {
+        let mut cfg = state.config.write().await;
+        let before = cfg.upstreams.len();
+        cfg.upstreams.retain(|u| u.id != id);
+        for p in &mut cfg.policies {
+            p.upstream_rules.remove(&id);
+        }
+        cfg.upstreams.len() < before
+    };
+
+    if !removed {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "upstream not found" })),
+        )
+            .into_response();
+    }
+
+    state.upstream_pool.remove_upstream(&id).await;
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    Json(json!({ "deleted": id })).into_response()
+}
+
+async fn refresh_upstream(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let upstream = {
+        let cfg = state.config.read().await;
+        cfg.upstreams.iter().find(|u| u.id == id).cloned()
+    };
+    let Some(u) = upstream else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "upstream not found" })),
+        )
+            .into_response();
+    };
+
+    let res = state.upstream_pool.refresh_upstream(&u).await;
+    let view = build_upstream_view(&state, &u).await;
+    match res {
+        Ok(_) => Json(json!({ "ok": true, "upstream": view })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": e.to_string(), "upstream": view })),
+        )
+            .into_response(),
+    }
 }
