@@ -38,6 +38,7 @@ import {
   getPolicyDisplayName,
 } from '../utils/terminology';
 import { UpstreamMcpSection } from './tools/UpstreamMcpSection';
+import { SkillsSection } from './tools/SkillsSection';
 
 interface ToolGroupDef {
   id: string;
@@ -56,6 +57,8 @@ const TOOL_GROUPS: ToolGroupDef[] = [
     title: '查看代码',
     tools: [
       { name: 'workspace_list' },
+      { name: 'skill_list' },
+      { name: 'skill_read' },
       { name: 'fs_tree' },
       { name: 'fs_read' },
       { name: 'fs_read_batch' },
@@ -610,6 +613,8 @@ export const ToolsPage: React.FC = () => {
           );
         })}
       </Space>
+
+      <SkillsSection />
 
       <UpstreamMcpSection activePolicy={activePolicy} onUpdatePolicy={updateActivePolicy} />
 

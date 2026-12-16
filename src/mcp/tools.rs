@@ -184,6 +184,28 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_readonly(false),
         ),
+        make_tool(
+            "skill_list",
+            "List all enabled local host skills (SKILL.md) discovered from configured skill directories (~/.mcp-server-box/skills, ~/.agents/skills, ~/.claude/skills), including each skill's name, description, and bundled resource files.",
+            json!({
+                "type": "object",
+                "properties": {}
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "skill_read",
+            "Read the full SKILL.md instructions (or a bundled relative reference/script file) of an enabled local host skill by name.",
+            json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Skill name from skill_list (or the available skills hint)" },
+                    "file": { "type": "string", "description": "Optional relative file path inside the skill directory (defaults to 'SKILL.md', e.g. 'references/guide.md')" }
+                }
+            }),
+            ann_readonly(false),
+        ),
         // --- Workspace (Read-Only) ---
         make_tool(
             "fs_tree",
@@ -805,6 +827,8 @@ pub async fn dispatch_tool(
     let max_bytes = state.config.read().await.security.max_output_bytes;
     let raw = match tool_name {
         "workspace_list" => tool_workspace_list(state, client).await?,
+        "skill_list" => tool_skill_list(state).await?,
+        "skill_read" => tool_skill_read(state, args).await?,
         "fs_tree" => tool_fs_tree(state, args).await?,
         "fs_read_batch" => tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
         "fs_search" => tool_fs_search(state, args).await?,
@@ -845,6 +869,44 @@ pub async fn dispatch_tool(
         other => bail!("UNKNOWN_TOOL: '{}'", other),
     };
     Ok(vec![Content::text(truncate_output(raw, max_bytes))])
+}
+
+async fn tool_skill_list(state: &Arc<AppState>) -> Result<String> {
+    let cfg = state.config.read().await;
+    let skills = crate::skills::discover_local_skills(&cfg.skills);
+    let items: Vec<Value> = skills
+        .into_iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "description": s.description,
+                "files": s.files,
+                "source_dir": s.source_dir,
+            })
+        })
+        .collect();
+    Ok(serde_json::to_string_pretty(&json!({
+        "enabled": cfg.skills.enabled,
+        "count": items.len(),
+        "skills": items,
+    }))?)
+}
+
+async fn tool_skill_read(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let name = arg_str(args, "name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'name' is required"))?;
+    let rel_file = arg_str(args, "file");
+    let cfg = state.config.read().await;
+    let (skill, file, content) = crate::skills::read_skill_file(&cfg.skills, name, rel_file, false)?;
+    Ok(format!(
+        "# Skill: {} ({})\nAvailable files: {}\n\n{}",
+        skill.name,
+        file,
+        skill.files.join(", "),
+        content
+    ))
 }
 
 async fn tool_workspace_list(

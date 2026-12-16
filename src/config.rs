@@ -33,6 +33,8 @@ pub struct SkillsConfig {
     pub enabled: bool,
     #[serde(default = "default_skills_paths")]
     pub paths: Vec<String>,
+    #[serde(default)]
+    pub disabled_skills: Vec<String>,
 }
 
 impl Default for SkillsConfig {
@@ -40,6 +42,7 @@ impl Default for SkillsConfig {
         Self {
             enabled: true,
             paths: default_skills_paths(),
+            disabled_skills: vec![],
         }
     }
 }
@@ -585,8 +588,10 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 18] = [
+const READONLY_TOOLS: [&str; 20] = [
     "workspace_list",
+    "skill_list",
+    "skill_read",
     "fs_tree",
     "fs_read",
     "fs_read_batch",

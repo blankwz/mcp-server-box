@@ -11,8 +11,9 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, Content, Icon, Implementation, ListToolsResult,
-    PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerInfo,
+    CallToolRequestParams, CallToolResult, Content, GetPromptRequestParams, GetPromptResult, Icon,
+    Implementation, ListPromptsResult, ListToolsResult, PaginatedRequestParams, Prompt,
+    PromptMessage, PromptMessageRole, ProtocolVersion, ServerCapabilities, ServerInfo,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::{
@@ -65,7 +66,10 @@ impl ServerHandler for McpBoxHandler {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
         info.protocol_version = ProtocolVersion::V_2025_03_26;
-        info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info.capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_prompts()
+            .build();
         info.server_info = Implementation::new("mcp-server-box", env!("CARGO_PKG_VERSION"));
         let mut instructions = String::from(
             "mcp-server-box remote development & ops MCP server with token-bound security policies.\n\
@@ -148,6 +152,7 @@ impl ServerHandler for McpBoxHandler {
         } else {
             format!(" Available workspaces: {}", visible_ws.join("; "))
         };
+        let skills_hint = crate::skills::format_skills_tool_hint(&cfg.skills);
 
         let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
             .into_iter()
@@ -162,6 +167,10 @@ impl ServerHandler for McpBoxHandler {
                 if t.name.as_ref() == "workspace_list" && !ws_summary.is_empty() {
                     let base = t.description.as_deref().unwrap_or("");
                     t.description = Some(format!("{}{}", base, ws_summary).into());
+                }
+                if t.name.as_ref() == "skill_read" && !skills_hint.is_empty() {
+                    let base = t.description.as_deref().unwrap_or("");
+                    t.description = Some(format!("{}{}", base, skills_hint).into());
                 }
                 if mode == SecurityMode::Readonly && is_mutating_or_exec_tool(t.name.as_ref()) {
                     let base = t.description.as_deref().unwrap_or("");
@@ -421,6 +430,66 @@ impl ServerHandler for McpBoxHandler {
                 Ok(CallToolResult::error(vec![Content::text(msg)]))
             }
         }
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, McpError> {
+        let client = extract_client(&self.state, &context);
+        let cfg = self.state.config.read().await;
+        if cfg.security.kill_switch || !cfg.is_tool_enabled_for_policy(&client.policy_id, "skill_read")
+        {
+            return Ok(ListPromptsResult::with_all_items(vec![]));
+        }
+        let prompts: Vec<Prompt> = crate::skills::discover_local_skills(&cfg.skills)
+            .into_iter()
+            .map(|s| {
+                let desc = if s.description.is_empty() {
+                    Some(format!("Load local host skill '{}'", s.name))
+                } else {
+                    Some(s.description)
+                };
+                Prompt::new(s.name, desc, None)
+            })
+            .collect();
+        Ok(ListPromptsResult::with_all_items(prompts))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResult, McpError> {
+        let client = extract_client(&self.state, &context);
+        let cfg = self.state.config.read().await;
+        if cfg.security.kill_switch {
+            return Err(McpError::invalid_request(
+                "KILLED_BY_KILL_SWITCH: server kill switch is active",
+                None,
+            ));
+        }
+        if !cfg.is_tool_enabled_for_policy(&client.policy_id, "skill_read") {
+            return Err(McpError::invalid_request(
+                "POLICY_DENIED: skill_read is disabled for this token policy",
+                None,
+            ));
+        }
+        let (skill, _file, content) =
+            crate::skills::read_skill_file(&cfg.skills, &request.name, None, false)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let mut res = GetPromptResult::new(vec![PromptMessage::new_text(
+            PromptMessageRole::User,
+            format!(
+                "Follow the instructions in local host skill '{}' below:\n\n{}",
+                skill.name, content
+            ),
+        )]);
+        if !skill.description.is_empty() {
+            res = res.with_description(skill.description);
+        }
+        Ok(res)
     }
 }
 

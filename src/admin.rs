@@ -70,6 +70,12 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/snapshots/{id}/diff", get(snapshot_diff))
         .route("/api/admin/snapshots/{id}/rollback", post(rollback_snapshot))
         .route("/api/admin/snapshots/batch-rollback", post(batch_rollback_snapshots))
+        .route("/api/admin/skills", get(list_admin_skills).post(save_admin_skill))
+        .route("/api/admin/skills/config", put(update_skills_config))
+        .route(
+            "/api/admin/skills/{name}",
+            get(get_admin_skill_content).delete(delete_admin_skill),
+        )
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             admin_auth_middleware,
@@ -2234,6 +2240,138 @@ async fn refresh_upstream(
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({ "ok": false, "error": e.to_string(), "upstream": view })),
+        )
+            .into_response(),
+    }
+}
+
+// ============================================================
+// Local Host Skills Management API
+// ============================================================
+
+async fn list_admin_skills(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let skills = crate::skills::discover_local_skills_all(&cfg.skills);
+    let managed_dir = crate::config::normalize_display_path(
+        &crate::skills::primary_managed_skills_dir(&cfg.skills).to_string_lossy(),
+    );
+    Json(json!({
+        "enabled": cfg.skills.enabled,
+        "paths": cfg.skills.paths,
+        "disabled_skills": cfg.skills.disabled_skills,
+        "managed_dir": managed_dir,
+        "skills": skills,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UpdateSkillsConfigReq {
+    enabled: Option<bool>,
+    paths: Option<Vec<String>>,
+    disabled_skills: Option<Vec<String>>,
+}
+
+async fn update_skills_config(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateSkillsConfigReq>,
+) -> impl IntoResponse {
+    {
+        let mut cfg = state.config.write().await;
+        if let Some(enabled) = req.enabled {
+            cfg.skills.enabled = enabled;
+        }
+        if let Some(paths) = req.paths {
+            let cleaned: Vec<String> = paths
+                .into_iter()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect();
+            if !cleaned.is_empty() {
+                cfg.skills.paths = cleaned;
+            }
+        }
+        if let Some(disabled) = req.disabled_skills {
+            cfg.skills.disabled_skills = disabled
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let cfg = state.config.read().await;
+    let skills = crate::skills::discover_local_skills_all(&cfg.skills);
+    Json(json!({
+        "ok": true,
+        "enabled": cfg.skills.enabled,
+        "paths": cfg.skills.paths,
+        "disabled_skills": cfg.skills.disabled_skills,
+        "skills": skills,
+    }))
+    .into_response()
+}
+
+async fn get_admin_skill_content(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    match crate::skills::read_skill_file(&cfg.skills, &name, None, true) {
+        Ok((skill, file, content)) => Json(json!({
+            "skill": skill,
+            "file": file,
+            "content": content,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveSkillReq {
+    name: String,
+    content: String,
+}
+
+async fn save_admin_skill(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SaveSkillReq>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    match crate::skills::save_local_skill(&cfg.skills, &req.name, &req.content) {
+        Ok(path) => Json(json!({
+            "ok": true,
+            "path": crate::config::normalize_display_path(&path.to_string_lossy()),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_admin_skill(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    match crate::skills::delete_local_skill(&cfg.skills, &name) {
+        Ok(()) => Json(json!({ "ok": true, "deleted": name })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
     }

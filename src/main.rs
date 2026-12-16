@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 36);
+        assert_eq!(tools.len(), 38);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),
@@ -1521,5 +1521,57 @@ mod tests {
             .unwrap();
         assert_eq!(resolved[0].x, Some(140));
         assert_eq!(resolved[0].y, Some(215));
+    }
+
+    #[test]
+    fn test_local_skills_discovery_read_jail_and_disable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skills_root = tmp.path().join("skills");
+        let cfg = crate::config::SkillsConfig {
+            enabled: true,
+            paths: vec![skills_root.to_string_lossy().to_string()],
+            disabled_skills: vec![],
+        };
+
+        let content = "---\nname: deploy-check\ndescription: Verify release build and version bump.\n---\n# Steps\n1. Run cargo test\n";
+        let saved = crate::skills::save_local_skill(&cfg, "deploy-check", content).unwrap();
+        assert!(saved.is_file());
+
+        // Add a bundled reference file inside the skill directory
+        let ref_dir = skills_root.join("deploy-check").join("references");
+        std::fs::create_dir_all(&ref_dir).unwrap();
+        std::fs::write(ref_dir.join("checklist.md"), "Check icon and version").unwrap();
+
+        let list = crate::skills::discover_local_skills(&cfg);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "deploy-check");
+        assert!(list[0].files.iter().any(|f| f == "SKILL.md"));
+        assert!(list[0].files.iter().any(|f| f == "references/checklist.md"));
+
+        let (_sk, file, body) =
+            crate::skills::read_skill_file(&cfg, "deploy-check", Some("references/checklist.md"), false)
+                .unwrap();
+        assert_eq!(file, "references/checklist.md");
+        assert!(body.contains("Check icon"));
+
+        // Path traversal must be rejected
+        assert!(
+            crate::skills::read_skill_file(&cfg, "deploy-check", Some("../secret.txt"), false)
+                .is_err()
+        );
+
+        // Tool hint includes skill name & description
+        let hint = crate::skills::format_skills_tool_hint(&cfg);
+        assert!(hint.contains("deploy-check"));
+
+        // Disabling hides it from MCP discovery
+        let mut cfg_disabled = cfg.clone();
+        cfg_disabled.disabled_skills.push("deploy-check".to_string());
+        assert!(crate::skills::discover_local_skills(&cfg_disabled).is_empty());
+        assert_eq!(crate::skills::discover_local_skills_all(&cfg_disabled).len(), 1);
+
+        // Cleanup via delete_local_skill
+        crate::skills::delete_local_skill(&cfg, "deploy-check").unwrap();
+        assert!(crate::skills::discover_local_skills_all(&cfg).is_empty());
     }
 }

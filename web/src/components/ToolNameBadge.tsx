@@ -14,6 +14,16 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '列出当前 Token 有权访问的工作空间标识、别名、项目说明与读写权限',
     risk: 'readonly',
   },
+  skill_list: {
+    label: '技能清单',
+    desc: '列出本机已启用的 SKILL.md 技能名称、触发描述与附带资源文件',
+    risk: 'readonly',
+  },
+  skill_read: {
+    label: '读取技能',
+    desc: '读取指定本机技能的完整 SKILL.md 指令或目录内附带参考文档/脚本',
+    risk: 'readonly',
+  },
   fs_tree: {
     label: '目录树浏览',
     desc: '查看工作空间内的文件夹与文件结构（自动遵循 .gitignore 与 .mcpignore）',
