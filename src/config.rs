@@ -588,12 +588,13 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 22] = [
+const READONLY_TOOLS: [&str; 23] = [
     "workspace_list",
     "skill_list",
     "skill_read",
     "task_list",
     "task_get",
+    "worktree_list",
     "fs_tree",
     "fs_read",
     "fs_read_batch",
@@ -613,9 +614,11 @@ const READONLY_TOOLS: [&str; 22] = [
     "desktop_ui_tree",
 ];
 
-const MEDIUM_TOOLS: [&str; 10] = [
+const MEDIUM_TOOLS: [&str; 12] = [
     "task_create",
     "task_update",
+    "worktree_create",
+    "worktree_remove",
     "fs_patch",
     "fs_write",
     "fs_delete",
@@ -686,7 +689,7 @@ pub fn default_policies() -> Vec<PolicyProfile> {
             id: "full".to_string(),
             name: "全权限 · 完整运维".to_string(),
             level: "full".to_string(),
-            description: "开放全部 42 个内置工具，包含项目待办任务、网络诊断、批处理检索/编辑、持久终端、受控 Shell、后台进程池、原生 UIA 桌面操控与上游 MCP 代理（仍受全局模式、桌面策略与双击 Esc 熔断保护）。".to_string(),
+            description: "开放全部 45 个内置工具，包含项目待办任务、Git Worktree 隔离、网络诊断、批处理检索/编辑、持久终端、受控 Shell、后台进程池、原生 UIA 桌面操控与上游 MCP 代理（仍受全局模式、桌面策略与双击 Esc 熔断保护）。".to_string(),
             enabled_tools: build_tool_map(true, true),
             shell_whitelist: [
                 "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls",

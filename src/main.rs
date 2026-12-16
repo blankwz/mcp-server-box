@@ -16,6 +16,7 @@ mod term_pool;
 mod tray;
 mod upstream_mcp;
 mod web;
+mod worktree;
 
 use anyhow::{Context, Result};
 use axum::middleware;
@@ -684,7 +685,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 42);
+        assert_eq!(tools.len(), 45);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),
@@ -1660,5 +1661,52 @@ mod tests {
         // Delete T-002
         crate::tasks::delete_workspace_task(root, "T-002").unwrap();
         assert_eq!(crate::tasks::list_workspace_tasks(root, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_git_worktree_create_diff_and_remove_lifecycle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("demo_repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        // Initialize a tiny git repo with one commit
+        let run = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {:?} failed", args);
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Test"]);
+        std::fs::write(repo.join("README.md"), "# demo\n").unwrap();
+        run(&["add", "README.md"]);
+        run(&["commit", "-m", "init"]);
+
+        // Create worktree for T-001
+        let (wt_path, branch) =
+            crate::worktree::create_task_worktree(&repo, "demo", "T-001", None, None).unwrap();
+        assert_eq!(branch, "task/T-001");
+        assert!(wt_path.join("README.md").is_file());
+
+        // List worktrees finds main + T-001
+        let (is_git, list) = crate::worktree::list_worktrees(&repo).unwrap();
+        assert!(is_git);
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|w| w.task_id.as_deref() == Some("T-001")));
+
+        // Modify a file inside worktree and verify diff summary
+        std::fs::write(wt_path.join("README.md"), "# demo updated\n").unwrap();
+        let diff = crate::worktree::get_worktree_diff_summary(&wt_path).unwrap();
+        assert_eq!(diff.branch, "task/T-001");
+        assert!(diff.status_short.contains("README.md"));
+
+        // Remove worktree with force & delete branch
+        crate::worktree::remove_task_worktree(&repo, &wt_path, true, Some(&branch)).unwrap();
+        assert!(!wt_path.exists());
+        let (_, list_after) = crate::worktree::list_worktrees(&repo).unwrap();
+        assert_eq!(list_after.len(), 1);
     }
 }

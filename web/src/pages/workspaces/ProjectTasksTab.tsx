@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
+  Descriptions,
   Empty,
   Input,
   Modal,
@@ -18,6 +19,7 @@ import {
   BranchesOutlined,
   CopyOutlined,
   DeleteOutlined,
+  DiffOutlined,
   EditOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -33,6 +35,7 @@ export interface ProjectTaskSummary {
   status: TaskStatus;
   priority: TaskPriority;
   branch: string;
+  worktree_path?: string;
   created_at: string;
   updated_at: string;
   rel_path: string;
@@ -46,6 +49,33 @@ export interface ProjectTasksResp {
   workspace: string;
   dir: string;
   tasks: ProjectTaskSummary[];
+}
+
+interface WorktreeInfo {
+  path: string;
+  head: string;
+  branch: string;
+  is_main: boolean;
+  is_detached: boolean;
+  task_id?: string | null;
+}
+
+interface WorktreesResp {
+  workspace: string;
+  is_git_repo: boolean;
+  worktrees: WorktreeInfo[];
+}
+
+interface WorktreeDiffResp {
+  task_id: string;
+  worktree_workspace: string;
+  summary: {
+    path: string;
+    branch: string;
+    status_short: string;
+    diff_stat: string;
+    recent_commits: string;
+  };
 }
 
 const STATUS_META: Record<TaskStatus, { label: string; color: string }> = {
@@ -79,9 +109,15 @@ export interface ProjectTasksTabProps {
 
 export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName, onChanged }) => {
   const [tasks, setTasks] = useState<ProjectTaskSummary[]>([]);
+  const [isGitRepo, setIsGitRepo] = useState(false);
+  const [liveWorktrees, setLiveWorktrees] = useState<Record<string, WorktreeInfo>>({});
   const [loading, setLoading] = useState(false);
   const [filterStatus, setFilterStatus] = useState<'all' | TaskStatus>('all');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [wtBusyId, setWtBusyId] = useState<string | null>(null);
+
+  const [diffModal, setDiffModal] = useState<WorktreeDiffResp | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -96,10 +132,23 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
   const loadTasks = useCallback(async () => {
     setLoading(true);
     try {
-      const resp = await apiFetch<ProjectTasksResp>(
-        `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks`
-      );
-      setTasks(resp.tasks || []);
+      const [tasksResp, wtResp] = await Promise.all([
+        apiFetch<ProjectTasksResp>(
+          `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks`
+        ),
+        apiFetch<WorktreesResp>(
+          `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/worktrees`
+        ).catch(() => ({ workspace: workspaceName, is_git_repo: false, worktrees: [] })),
+      ]);
+      setTasks(tasksResp.tasks || []);
+      setIsGitRepo(Boolean(wtResp.is_git_repo));
+      const wtMap: Record<string, WorktreeInfo> = {};
+      for (const w of wtResp.worktrees || []) {
+        if (w.task_id) {
+          wtMap[w.task_id] = w;
+        }
+      }
+      setLiveWorktrees(wtMap);
     } catch (e: any) {
       message.error(`加载待办任务失败：${e.message}`);
     } finally {
@@ -236,8 +285,65 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
     }
   };
 
-  const copyPromptForAi = (item: ProjectTaskSummary) => {
-    const prompt = `请使用 task_get 读取项目「${workspaceName}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；完成后调用 task_update 将状态设为 in_review 并通过 progress_note 写明变更摘要与验证结果。`;
+  const handleCreateWorktree = async (item: ProjectTaskSummary) => {
+    setWtBusyId(item.id);
+    try {
+      const resp = await apiFetch<{ branch: string; worktree_workspace: string }>(
+        `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks/${encodeURIComponent(item.id)}/worktree`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ branch: item.branch || undefined }),
+        }
+      );
+      message.success(`已创建隔离 Worktree（分支 ${resp.branch}，工作区 ${resp.worktree_workspace}）`);
+      await loadTasks();
+      onChanged?.();
+    } catch (e: any) {
+      message.error(`创建 Worktree 失败：${e.message}`);
+    } finally {
+      setWtBusyId(null);
+    }
+  };
+
+  const handleOpenDiff = async (item: ProjectTaskSummary) => {
+    setDiffLoading(true);
+    try {
+      const resp = await apiFetch<WorktreeDiffResp>(
+        `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks/${encodeURIComponent(item.id)}/worktree/diff`
+      );
+      setDiffModal(resp);
+    } catch (e: any) {
+      message.error(`读取 Worktree 变更失败：${e.message}`);
+    } finally {
+      setDiffLoading(false);
+    }
+  };
+
+  const handleRemoveWorktree = async (taskId: string, force = false) => {
+    setWtBusyId(taskId);
+    try {
+      await apiFetch(
+        `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks/${encodeURIComponent(taskId)}/worktree?force=${force ? 'true' : 'false'}`,
+        { method: 'DELETE' }
+      );
+      message.success(`已清理任务 ${taskId} 的隔离 Worktree`);
+      if (diffModal?.task_id === taskId) {
+        setDiffModal(null);
+      }
+      await loadTasks();
+      onChanged?.();
+    } catch (e: any) {
+      message.error(`清理失败：${e.message}`);
+    } finally {
+      setWtBusyId(null);
+    }
+  };
+
+  const copyPromptForAi = (item: ProjectTaskSummary, hasWt: boolean) => {
+    const wtPart = hasWt
+      ? `请将文件读写与命令工具的 workspace 参数设为「${workspaceName}@${item.id}」（已在独立 Git Worktree 分支隔离，不会影响主目录）。`
+      : '';
+    const prompt = `请使用 task_get 读取项目「${workspaceName}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；${wtPart}完成后调用 task_update 将状态设为 in_review 并通过 progress_note 写明变更摘要与验证结果。`;
     navigator.clipboard?.writeText(prompt);
     message.success(`已复制任务 ${item.id} 的 AI 执行指令`);
   };
@@ -254,8 +360,8 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
         }}
       >
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          任务以 Markdown 文件存放在 <code>.mcp-server-box/tasks/T-*.md</code>，AI 可通过{' '}
-          <code>task_list</code> / <code>task_get</code> / <code>task_update</code> 自动读取与回写状态。
+          任务保存在 <code>.mcp-server-box/tasks/T-*.md</code>；Git 仓库支持一键创建独立{' '}
+          <code>Worktree</code>（通过 <code>{workspaceName}@T-xxx</code> 隔离执行）。
         </Typography.Text>
         <Space size={6}>
           <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={loadTasks}>
@@ -301,87 +407,250 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
             overflow: 'hidden',
           }}
         >
-          {filtered.map((item, idx) => (
-            <div
-              key={item.id}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                padding: '10px 12px',
-                borderBottom:
-                  idx < filtered.length - 1 ? '1px solid var(--border-subtle)' : 'none',
-                opacity: item.status === 'done' ? 0.65 : 1,
-              }}
-            >
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <Space size={6} wrap>
-                  <Tag className="font-mono" style={{ margin: 0, fontSize: 11 }}>
-                    {item.id}
-                  </Tag>
-                  <Tag color={PRIORITY_META[item.priority]?.color} style={{ margin: 0, fontSize: 11 }}>
-                    {PRIORITY_META[item.priority]?.label ?? item.priority}
-                  </Tag>
-                  <Typography.Text
-                    strong
-                    delete={item.status === 'done'}
-                    style={{ fontSize: 13.5, cursor: 'pointer' }}
-                    onClick={() => openEditModal(item)}
-                  >
-                    {item.title}
-                  </Typography.Text>
-                  {item.branch && (
-                    <Tag icon={<BranchesOutlined />} style={{ margin: 0, fontSize: 11 }}>
-                      {item.branch}
+          {filtered.map((item, idx) => {
+            const wt = liveWorktrees[item.id];
+            const hasWt = Boolean(wt);
+            return (
+              <div
+                key={item.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '10px 12px',
+                  borderBottom:
+                    idx < filtered.length - 1 ? '1px solid var(--border-subtle)' : 'none',
+                  opacity: item.status === 'done' ? 0.65 : 1,
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <Space size={6} wrap>
+                    <Tag className="font-mono" style={{ margin: 0, fontSize: 11 }}>
+                      {item.id}
                     </Tag>
+                    <Tag
+                      color={PRIORITY_META[item.priority]?.color}
+                      style={{ margin: 0, fontSize: 11 }}
+                    >
+                      {PRIORITY_META[item.priority]?.label ?? item.priority}
+                    </Tag>
+                    <Typography.Text
+                      strong
+                      delete={item.status === 'done'}
+                      style={{ fontSize: 13.5, cursor: 'pointer' }}
+                      onClick={() => openEditModal(item)}
+                    >
+                      {item.title}
+                    </Typography.Text>
+                    {hasWt ? (
+                      <Tooltip title={`隔离目录：${wt.path}（工作区：${workspaceName}@${item.id}）`}>
+                        <Tag
+                          color="cyan"
+                          icon={<BranchesOutlined />}
+                          style={{ margin: 0, fontSize: 11, cursor: 'pointer' }}
+                          onClick={() => handleOpenDiff(item)}
+                        >
+                          Worktree: {wt.branch || item.branch}
+                        </Tag>
+                      </Tooltip>
+                    ) : (
+                      item.branch && (
+                        <Tag icon={<BranchesOutlined />} style={{ margin: 0, fontSize: 11 }}>
+                          {item.branch}
+                        </Tag>
+                      )
+                    )}
+                  </Space>
+                </div>
+
+                <Space size={4} style={{ flexShrink: 0 }}>
+                  <Select
+                    size="small"
+                    value={item.status}
+                    loading={updatingId === item.id}
+                    style={{ width: 88 }}
+                    onChange={(val) => handleQuickStatus(item, val as TaskStatus)}
+                    options={(Object.keys(STATUS_META) as TaskStatus[]).map((st) => ({
+                      value: st,
+                      label: STATUS_META[st].label,
+                    }))}
+                  />
+                  {isGitRepo && !hasWt && (
+                    <Tooltip title="为此任务创建独立 Git Worktree 隔离目录">
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<BranchesOutlined />}
+                        loading={wtBusyId === item.id}
+                        onClick={() => handleCreateWorktree(item)}
+                      />
+                    </Tooltip>
                   )}
+                  {hasWt && (
+                    <Tooltip title="查看 Worktree 变更与清理">
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<DiffOutlined />}
+                        loading={diffLoading}
+                        onClick={() => handleOpenDiff(item)}
+                      />
+                    </Tooltip>
+                  )}
+                  <Tooltip title="复制给 AI 执行指令">
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<CopyOutlined />}
+                      onClick={() => copyPromptForAi(item, hasWt)}
+                    />
+                  </Tooltip>
+                  <Tooltip title="编辑任务详情">
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<EditOutlined />}
+                      onClick={() => openEditModal(item)}
+                    />
+                  </Tooltip>
+                  <Popconfirm
+                    title={`确认删除任务 ${item.id}？`}
+                    description={`将删除项目中的 ${item.rel_path} 文件，无法撤销。`}
+                    okText="确认删除"
+                    cancelText="取消"
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => handleDelete(item)}
+                  >
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                  </Popconfirm>
                 </Space>
               </div>
-
-              <Space size={6} style={{ flexShrink: 0 }}>
-                <Select
-                  size="small"
-                  value={item.status}
-                  loading={updatingId === item.id}
-                  style={{ width: 92 }}
-                  onChange={(val) => handleQuickStatus(item, val as TaskStatus)}
-                  options={(Object.keys(STATUS_META) as TaskStatus[]).map((st) => ({
-                    value: st,
-                    label: STATUS_META[st].label,
-                  }))}
-                />
-                <Tooltip title="复制给 AI 执行指令">
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={<CopyOutlined />}
-                    onClick={() => copyPromptForAi(item)}
-                  />
-                </Tooltip>
-                <Tooltip title="编辑任务详情">
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={<EditOutlined />}
-                    onClick={() => openEditModal(item)}
-                  />
-                </Tooltip>
-                <Popconfirm
-                  title={`确认删除任务 ${item.id}？`}
-                  description={`将删除项目中的 ${item.rel_path} 文件，无法撤销。`}
-                  okText="确认删除"
-                  cancelText="取消"
-                  okButtonProps={{ danger: true }}
-                  onConfirm={() => handleDelete(item)}
-                >
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-                </Popconfirm>
-              </Space>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
+
+      <Modal
+        open={!!diffModal}
+        title={diffModal ? `Worktree 隔离环境 — ${diffModal.task_id}` : ''}
+        width={700}
+        onCancel={() => setDiffModal(null)}
+        footer={
+          diffModal ? (
+            <Space>
+              <Popconfirm
+                title={`清理 ${diffModal.task_id} 的隔离 Worktree？`}
+                description="将移除独立工作目录（保留分支），若存在未提交改动请使用强制清理。"
+                okText="确认清理"
+                cancelText="取消"
+                onConfirm={() => handleRemoveWorktree(diffModal.task_id, false)}
+              >
+                <Button loading={wtBusyId === diffModal.task_id}>清理 Worktree</Button>
+              </Popconfirm>
+              <Popconfirm
+                title={`强制清理 ${diffModal.task_id} 的 Worktree？`}
+                description="将丢弃该隔离目录中尚未提交的改动并移除目录，无法撤销。"
+                okText="强制清理"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => handleRemoveWorktree(diffModal.task_id, true)}
+              >
+                <Button danger loading={wtBusyId === diffModal.task_id}>
+                  强制清理
+                </Button>
+              </Popconfirm>
+              <Button type="primary" onClick={() => setDiffModal(null)}>
+                关闭
+              </Button>
+            </Space>
+          ) : null
+        }
+      >
+        {diffModal && (
+          <Space direction="vertical" size={14} style={{ width: '100%' }}>
+            <Descriptions size="small" bordered column={1}>
+              <Descriptions.Item label="MCP 工作区标识">
+                <Typography.Text code copyable>
+                  {diffModal.worktree_workspace}
+                </Typography.Text>
+              </Descriptions.Item>
+              <Descriptions.Item label="分支">
+                <Tag color="cyan" icon={<BranchesOutlined />} style={{ margin: 0 }}>
+                  {diffModal.summary.branch}
+                </Tag>
+              </Descriptions.Item>
+              <Descriptions.Item label="本机路径">
+                <Typography.Text code copyable className="font-mono text-12">
+                  {diffModal.summary.path}
+                </Typography.Text>
+              </Descriptions.Item>
+            </Descriptions>
+
+            <div>
+              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                未提交改动（git status --short）
+              </div>
+              <pre
+                style={{
+                  margin: 0,
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border-subtle)',
+                  fontSize: 12,
+                  maxHeight: 140,
+                  overflow: 'auto',
+                }}
+              >
+                {diffModal.summary.status_short || '（工作区干净，无未提交改动）'}
+              </pre>
+            </div>
+
+            {diffModal.summary.diff_stat && (
+              <div>
+                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                  改动统计（git diff --stat）
+                </div>
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: '8px 10px',
+                    borderRadius: 6,
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-subtle)',
+                    fontSize: 12,
+                    maxHeight: 140,
+                    overflow: 'auto',
+                  }}
+                >
+                  {diffModal.summary.diff_stat}
+                </pre>
+              </div>
+            )}
+
+            <div>
+              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                最近提交（git log -n 5）
+              </div>
+              <pre
+                style={{
+                  margin: 0,
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border-subtle)',
+                  fontSize: 12,
+                  maxHeight: 120,
+                  overflow: 'auto',
+                }}
+              >
+                {diffModal.summary.recent_commits || '（暂无提交）'}
+              </pre>
+            </div>
+          </Space>
+        )}
+      </Modal>
 
       <Modal
         open={modalOpen}
@@ -442,7 +711,7 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
             </div>
             <div style={{ flex: 1, minWidth: 200 }}>
               <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                关联分支（可选，预留 Worktree 支持）
+                关联分支（可选，创建 Worktree 时默认使用 task/T-xxx）
               </div>
               <Input
                 value={formBranch}

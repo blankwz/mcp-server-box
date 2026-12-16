@@ -15,6 +15,8 @@ pub struct ProjectTaskSummary {
     pub status: String,
     pub priority: String,
     pub branch: String,
+    #[serde(default)]
+    pub worktree_path: String,
     pub created_at: String,
     pub updated_at: String,
     pub rel_path: String,
@@ -27,6 +29,8 @@ pub struct ProjectTask {
     pub status: String,
     pub priority: String,
     pub branch: String,
+    #[serde(default)]
+    pub worktree_path: String,
     pub created_at: String,
     pub updated_at: String,
     pub rel_path: String,
@@ -39,6 +43,7 @@ pub struct TaskUpdatePatch {
     pub status: Option<String>,
     pub priority: Option<String>,
     pub branch: Option<String>,
+    pub worktree_path: Option<String>,
     pub body: Option<String>,
     pub progress_note: Option<String>,
     pub actor: Option<String>,
@@ -144,6 +149,7 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
     let mut status = "todo".to_string();
     let mut priority = "medium".to_string();
     let mut branch = String::new();
+    let mut worktree_path = String::new();
     let mut created_at = String::new();
     let mut updated_at = String::new();
     let mut body = normalized.clone();
@@ -179,6 +185,7 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
                             priority = val.to_lowercase();
                         }
                         "branch" => branch = val,
+                        "worktree_path" => worktree_path = val,
                         "created_at" => created_at = val,
                         "updated_at" => updated_at = val,
                         _ => {}
@@ -194,6 +201,7 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
         status,
         priority,
         branch,
+        worktree_path,
         created_at,
         updated_at,
         rel_path,
@@ -209,6 +217,12 @@ fn render_task_markdown(task: &ProjectTask) -> String {
     out.push_str(&format!("status: {}\n", task.status));
     out.push_str(&format!("priority: {}\n", task.priority));
     out.push_str(&format!("branch: {}\n", quote_yaml(&task.branch)));
+    if !task.worktree_path.is_empty() {
+        out.push_str(&format!(
+            "worktree_path: {}\n",
+            quote_yaml(&task.worktree_path)
+        ));
+    }
     out.push_str(&format!("created_at: {}\n", task.created_at));
     out.push_str(&format!("updated_at: {}\n", task.updated_at));
     out.push_str("---\n\n");
@@ -266,6 +280,7 @@ pub fn list_workspace_tasks(
             status: task.status,
             priority: task.priority,
             branch: task.branch,
+            worktree_path: task.worktree_path,
             created_at: task.created_at,
             updated_at: task.updated_at,
             rel_path: task.rel_path,
@@ -347,6 +362,7 @@ pub fn create_workspace_task(
         status: "todo".to_string(),
         priority: norm_priority,
         branch: branch.unwrap_or("").trim().to_string(),
+        worktree_path: String::new(),
         created_at: now.clone(),
         updated_at: now,
         rel_path: format!("{}/{}.md", TASKS_REL_DIR, id),
@@ -380,6 +396,9 @@ pub fn update_workspace_task(
     }
     if let Some(branch) = patch.branch {
         task.branch = branch.trim().to_string();
+    }
+    if let Some(wt) = patch.worktree_path {
+        task.worktree_path = wt.trim().to_string();
     }
     if let Some(body) = patch.body {
         task.body = body.replace("\r\n", "\n");

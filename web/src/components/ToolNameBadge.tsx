@@ -34,6 +34,11 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '读取指定项目任务的完整 Markdown 需求说明、验收标准与进展记录',
     risk: 'readonly',
   },
+  worktree_list: {
+    label: 'Worktree 清单',
+    desc: '列出 Git 仓库的主工作树与所有隔离任务 Worktree 分支及路径',
+    risk: 'readonly',
+  },
   fs_tree: {
     label: '目录树浏览',
     desc: '查看工作空间内的文件夹与文件结构（自动遵循 .gitignore 与 .mcpignore）',
@@ -79,6 +84,16 @@ export const TOOL_META: Record<string, ToolMeta> = {
   task_update: {
     label: '更新任务状态',
     desc: '更新项目任务状态（in_progress/in_review/blocked/done）并带时间戳追加进展记录',
+    risk: 'write',
+  },
+  worktree_create: {
+    label: '创建任务 Worktree',
+    desc: '在仓库外创建独立 Git Worktree 与分支，返回 <workspace>@<task_id> 隔离工作区标识',
+    risk: 'write',
+  },
+  worktree_remove: {
+    label: '清理任务 Worktree',
+    desc: '移除指定任务的隔离 Git Worktree 目录并清理任务文件引用（保护主仓库）',
     risk: 'write',
   },
   fs_patch: {

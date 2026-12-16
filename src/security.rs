@@ -116,6 +116,8 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
         tool_name,
         "task_create"
             | "task_update"
+            | "worktree_create"
+            | "worktree_remove"
             | "fs_patch"
             | "fs_write"
             | "fs_delete"
@@ -283,8 +285,15 @@ pub fn resolve_workspace_path(
     rel_path: &str,
     require_write: bool,
 ) -> Result<ResolvedPath> {
+    let (base_ws_query, worktree_task_id) = match workspace_name.split_once('@') {
+        Some((base, tid)) if !base.trim().is_empty() && !tid.trim().is_empty() => {
+            (base.trim(), Some(tid.trim()))
+        }
+        _ => (workspace_name, None),
+    };
+
     let ws = cfg
-        .find_workspace(workspace_name)
+        .find_workspace(base_ws_query)
         .ok_or_else(|| anyhow!("WORKSPACE_NOT_FOUND: workspace '{}' not configured", workspace_name))?;
 
     if require_write && ws.permission != WorkspacePermission::Rw {
@@ -294,8 +303,28 @@ pub fn resolve_workspace_path(
         );
     }
 
-    let root = dunce::canonicalize(&ws.path)
-        .map_err(|e| anyhow!("invalid workspace root '{}': {}", ws.path, e))?;
+    let (effective_ws_name, root) = if let Some(tid) = worktree_task_id {
+        let safe_tid = crate::tasks::validate_task_id(tid)?;
+        let wt_dir = crate::worktree::compute_task_worktree_dir(
+            Path::new(&ws.path),
+            &ws.name,
+            &safe_tid,
+        )?;
+        if !wt_dir.is_dir() {
+            bail!(
+                "WORKTREE_NOT_FOUND: task worktree '{}@{}' does not exist (call worktree_create first)",
+                ws.name,
+                safe_tid
+            );
+        }
+        let canon = dunce::canonicalize(&wt_dir)
+            .map_err(|e| anyhow!("invalid worktree root '{}': {}", wt_dir.display(), e))?;
+        (format!("{}@{}", ws.name, safe_tid), canon)
+    } else {
+        let canon = dunce::canonicalize(&ws.path)
+            .map_err(|e| anyhow!("invalid workspace root '{}': {}", ws.path, e))?;
+        (ws.name.clone(), canon)
+    };
 
     let rel = rel_path.trim();
     let rel_pb = PathBuf::from(rel);
@@ -357,7 +386,7 @@ pub fn resolve_workspace_path(
         .replace('\\', "/");
 
     Ok(ResolvedPath {
-        workspace_name: ws.name.clone(),
+        workspace_name: effective_ws_name,
         root,
         abs_path: resolved,
         rel_path: clean_rel,

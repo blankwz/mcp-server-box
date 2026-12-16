@@ -50,6 +50,18 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
                 .put(update_workspace_task_api)
                 .delete(delete_workspace_task_api),
         )
+        .route(
+            "/api/admin/workspaces/{name}/worktrees",
+            get(list_workspace_worktrees_api),
+        )
+        .route(
+            "/api/admin/workspaces/{name}/tasks/{task_id}/worktree",
+            post(create_task_worktree_api).delete(delete_task_worktree_api),
+        )
+        .route(
+            "/api/admin/workspaces/{name}/tasks/{task_id}/worktree/diff",
+            get(get_task_worktree_diff_api),
+        )
         .route("/api/admin/policies", get(list_policies))
         .route("/api/admin/policies/{id}", put(update_policy))
         .route("/api/admin/upstreams", get(list_upstreams).post(create_upstream))
@@ -2515,6 +2527,7 @@ async fn update_workspace_task_api(
         status: req.status,
         priority: req.priority,
         branch: req.branch,
+        worktree_path: None,
         body: req.body,
         progress_note: req.progress_note,
         actor: Some("admin".to_string()),
@@ -2544,6 +2557,211 @@ async fn delete_workspace_task_api(
     let root = std::path::PathBuf::from(&ws.path);
     match crate::tasks::delete_workspace_task(&root, &task_id) {
         Ok(()) => Json(json!({ "ok": true, "deleted": task_id })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ============================================================
+// Task Git Worktree Isolation
+// ============================================================
+
+async fn list_workspace_worktrees_api(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let Some(ws) = cfg.find_workspace(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workspace '{}' not found", name) })),
+        )
+            .into_response();
+    };
+    let root = std::path::PathBuf::from(&ws.path);
+    match crate::worktree::list_worktrees(&root) {
+        Ok((is_git_repo, worktrees)) => Json(json!({
+            "workspace": ws.name,
+            "is_git_repo": is_git_repo,
+            "worktrees": worktrees,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct CreateWorktreeReq {
+    branch: Option<String>,
+    base_ref: Option<String>,
+}
+
+async fn create_task_worktree_api(
+    State(state): State<Arc<AppState>>,
+    Path((name, task_id)): Path<(String, String)>,
+    body: Option<Json<CreateWorktreeReq>>,
+) -> impl IntoResponse {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let cfg = state.config.read().await;
+    let Some(ws) = cfg.find_workspace(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workspace '{}' not found", name) })),
+        )
+            .into_response();
+    };
+    let root = std::path::PathBuf::from(&ws.path);
+    let existing_branch = crate::tasks::get_workspace_task(&root, &task_id)
+        .ok()
+        .map(|t| t.branch)
+        .filter(|b| !b.is_empty());
+    let chosen_branch = req.branch.or(existing_branch);
+
+    match crate::worktree::create_task_worktree(
+        &root,
+        &ws.name,
+        &task_id,
+        chosen_branch.as_deref(),
+        req.base_ref.as_deref(),
+    ) {
+        Ok((wt_path, branch)) => {
+            let wt_display = crate::config::normalize_display_path(&wt_path.to_string_lossy());
+            let wt_ws = format!("{}@{}", ws.name, task_id);
+            let _ = crate::tasks::update_workspace_task(
+                &root,
+                &task_id,
+                crate::tasks::TaskUpdatePatch {
+                    branch: Some(branch.clone()),
+                    worktree_path: Some(wt_display.clone()),
+                    progress_note: Some(format!(
+                        "已创建隔离 Worktree（分支 `{}`，工作区 `{}`）",
+                        branch, wt_ws
+                    )),
+                    actor: Some("admin".to_string()),
+                    ..Default::default()
+                },
+            );
+            Json(json!({
+                "ok": true,
+                "task_id": task_id,
+                "branch": branch,
+                "worktree_path": wt_display,
+                "worktree_workspace": wt_ws,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_task_worktree_diff_api(
+    State(state): State<Arc<AppState>>,
+    Path((name, task_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let Some(ws) = cfg.find_workspace(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workspace '{}' not found", name) })),
+        )
+            .into_response();
+    };
+    let root = std::path::PathBuf::from(&ws.path);
+    let wt_dir = match crate::worktree::compute_task_worktree_dir(&root, &ws.name, &task_id) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    match crate::worktree::get_worktree_diff_summary(&wt_dir) {
+        Ok(summary) => Json(json!({
+            "task_id": task_id,
+            "worktree_workspace": format!("{}@{}", ws.name, task_id),
+            "summary": summary,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct DeleteWorktreeQuery {
+    force: Option<bool>,
+    delete_branch: Option<bool>,
+}
+
+async fn delete_task_worktree_api(
+    State(state): State<Arc<AppState>>,
+    Path((name, task_id)): Path<(String, String)>,
+    Query(q): Query<DeleteWorktreeQuery>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let Some(ws) = cfg.find_workspace(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workspace '{}' not found", name) })),
+        )
+            .into_response();
+    };
+    let root = std::path::PathBuf::from(&ws.path);
+    let wt_dir = match crate::worktree::compute_task_worktree_dir(&root, &ws.name, &task_id) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let branch_to_del = if q.delete_branch.unwrap_or(false) {
+        crate::tasks::get_workspace_task(&root, &task_id)
+            .ok()
+            .map(|t| t.branch)
+            .filter(|b| !b.is_empty())
+            .or_else(|| Some(format!("task/{}", task_id)))
+    } else {
+        None
+    };
+
+    match crate::worktree::remove_task_worktree(
+        &root,
+        &wt_dir,
+        q.force.unwrap_or(false),
+        branch_to_del.as_deref(),
+    ) {
+        Ok(()) => {
+            let _ = crate::tasks::update_workspace_task(
+                &root,
+                &task_id,
+                crate::tasks::TaskUpdatePatch {
+                    worktree_path: Some(String::new()),
+                    progress_note: Some("已清理任务隔离 Worktree".to_string()),
+                    actor: Some("admin".to_string()),
+                    ..Default::default()
+                },
+            );
+            Json(json!({ "ok": true, "removed": task_id })).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),

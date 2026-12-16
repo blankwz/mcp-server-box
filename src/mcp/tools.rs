@@ -269,6 +269,48 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_write(true),
         ),
+        // --- Git Worktree Isolation ---
+        make_tool(
+            "worktree_list",
+            "List Git worktrees for an authorized workspace (main repo and isolated task worktrees).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "worktree_create",
+            "Create an isolated Git worktree and branch (default 'task/<task_id>') outside the main repo for a project task. Returns 'worktree_workspace' ('<workspace>@<task_id>') to pass to file/shell tools.",
+            json!({
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "task_id": { "type": "string", "description": "Task ID (e.g. 'T-001')" },
+                    "branch": { "type": "string", "description": "Optional Git branch name (default: 'task/<task_id>')" },
+                    "base_ref": { "type": "string", "description": "Optional base branch/commit to branch from (default: HEAD)" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "worktree_remove",
+            "Remove an isolated task Git worktree and clear worktree_path from the task file (never removes the main working tree).",
+            json!({
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "task_id": { "type": "string", "description": "Task ID whose worktree should be removed (e.g. 'T-001')" },
+                    "force": { "type": "boolean", "description": "Force removal even with uncommitted changes (default: false)" },
+                    "delete_branch": { "type": "boolean", "description": "Also delete the associated Git branch (default: false)" }
+                }
+            }),
+            ann_write(false),
+        ),
         // --- Workspace (Read-Only) ---
         make_tool(
             "fs_tree",
@@ -853,6 +895,9 @@ pub async fn dispatch_tool(
             | "task_get"
             | "task_create"
             | "task_update"
+            | "worktree_list"
+            | "worktree_create"
+            | "worktree_remove"
             | "fs_tree"
             | "fs_read"
             | "fs_read_batch"
@@ -871,11 +916,12 @@ pub async fn dispatch_tool(
             | "term_open"
     ) {
         let raw_ws = workspace_arg(args);
+        let base_ws = raw_ws.split_once('@').map(|(b, _)| b).unwrap_or(raw_ws);
         let canonical_ws = {
             let cfg = state.config.read().await;
-            cfg.find_workspace(raw_ws)
+            cfg.find_workspace(base_ws)
                 .map(|w| w.name.clone())
-                .unwrap_or_else(|| raw_ws.to_string())
+                .unwrap_or_else(|| base_ws.to_string())
         };
         check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
     }
@@ -900,6 +946,9 @@ pub async fn dispatch_tool(
         "task_get" => tool_task_get(state, args).await?,
         "task_create" => tool_task_create(state, args).await?,
         "task_update" => tool_task_update(state, &client.token_name, args).await?,
+        "worktree_list" => tool_worktree_list(state, args).await?,
+        "worktree_create" => tool_worktree_create(state, &client.token_name, args).await?,
+        "worktree_remove" => tool_worktree_remove(state, &client.token_name, args).await?,
         "fs_tree" => tool_fs_tree(state, args).await?,
         "fs_read_batch" => tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
         "fs_search" => tool_fs_search(state, args).await?,
@@ -1097,12 +1146,134 @@ async fn tool_task_update(
         status: arg_str(args, "status").map(ToString::to_string),
         priority: arg_str(args, "priority").map(ToString::to_string),
         branch: arg_str(args, "branch").map(ToString::to_string),
+        worktree_path: None,
         body: arg_str(args, "body").map(ToString::to_string),
         progress_note: arg_str(args, "progress_note").map(ToString::to_string),
         actor: Some(format!("ai:{}", token_name)),
     };
     let task = crate::tasks::update_workspace_task(&resolved.abs_path, task_id, patch)?;
     Ok(serde_json::to_string_pretty(&task)?)
+}
+
+async fn tool_worktree_list(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let ws = workspace_arg(args);
+    let base_ws = ws.split_once('@').map(|(b, _)| b).unwrap_or(ws);
+    let cfg = state.config.read().await;
+    let resolved = resolve_workspace_path(&cfg, base_ws, ".", false)?;
+    let (is_git_repo, worktrees) = crate::worktree::list_worktrees(&resolved.abs_path)?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "workspace": resolved.workspace_name,
+        "is_git_repo": is_git_repo,
+        "worktrees": worktrees,
+    }))?)
+}
+
+async fn tool_worktree_create(
+    state: &Arc<AppState>,
+    token_name: &str,
+    args: &JsonObject,
+) -> Result<String> {
+    let ws = workspace_arg(args);
+    let base_ws = ws.split_once('@').map(|(b, _)| b).unwrap_or(ws);
+    let task_id = arg_str(args, "task_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'task_id' is required"))?;
+    let branch_opt = arg_str(args, "branch");
+    let base_ref_opt = arg_str(args, "base_ref");
+
+    let cfg = state.config.read().await;
+    let resolved = resolve_workspace_path(&cfg, base_ws, ".", true)?;
+    let (wt_path, branch) = crate::worktree::create_task_worktree(
+        &resolved.abs_path,
+        &resolved.workspace_name,
+        task_id,
+        branch_opt,
+        base_ref_opt,
+    )?;
+    let wt_display = crate::config::normalize_display_path(&wt_path.to_string_lossy());
+    let wt_ws = format!("{}@{}", resolved.workspace_name, task_id);
+
+    // Best-effort sync task .md metadata if task file exists
+    let _ = crate::tasks::update_workspace_task(
+        &resolved.abs_path,
+        task_id,
+        crate::tasks::TaskUpdatePatch {
+            branch: Some(branch.clone()),
+            worktree_path: Some(wt_display.clone()),
+            progress_note: Some(format!(
+                "已创建隔离 Worktree（分支 `{}`，工作区 `{}`）",
+                branch, wt_ws
+            )),
+            actor: Some(format!("ai:{}", token_name)),
+            ..Default::default()
+        },
+    );
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "ok": true,
+        "task_id": task_id,
+        "branch": branch,
+        "worktree_path": wt_display,
+        "worktree_workspace": wt_ws,
+        "hint": format!("Pass workspace='{}' to fs_* / shell_exec tools to work inside this isolated branch.", wt_ws),
+    }))?)
+}
+
+async fn tool_worktree_remove(
+    state: &Arc<AppState>,
+    token_name: &str,
+    args: &JsonObject,
+) -> Result<String> {
+    let ws = workspace_arg(args);
+    let base_ws = ws.split_once('@').map(|(b, _)| b).unwrap_or(ws);
+    let task_id = arg_str(args, "task_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'task_id' is required"))?;
+    let force = arg_bool(args, "force").unwrap_or(false);
+    let delete_branch = arg_bool(args, "delete_branch").unwrap_or(false);
+
+    let cfg = state.config.read().await;
+    let resolved = resolve_workspace_path(&cfg, base_ws, ".", true)?;
+    let wt_dir = crate::worktree::compute_task_worktree_dir(
+        &resolved.abs_path,
+        &resolved.workspace_name,
+        task_id,
+    )?;
+    let branch_to_del = if delete_branch {
+        crate::tasks::get_workspace_task(&resolved.abs_path, task_id)
+            .ok()
+            .map(|t| t.branch)
+            .filter(|b| !b.is_empty())
+            .or_else(|| Some(format!("task/{}", task_id)))
+    } else {
+        None
+    };
+
+    crate::worktree::remove_task_worktree(
+        &resolved.abs_path,
+        &wt_dir,
+        force,
+        branch_to_del.as_deref(),
+    )?;
+
+    let _ = crate::tasks::update_workspace_task(
+        &resolved.abs_path,
+        task_id,
+        crate::tasks::TaskUpdatePatch {
+            worktree_path: Some(String::new()),
+            progress_note: Some("已清理任务隔离 Worktree".to_string()),
+            actor: Some(format!("ai:{}", token_name)),
+            ..Default::default()
+        },
+    );
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "ok": true,
+        "removed_task_id": task_id,
+        "deleted_branch": branch_to_del,
+    }))?)
 }
 
 async fn tool_workspace_list(
