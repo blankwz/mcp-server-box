@@ -11,6 +11,7 @@ mod security;
 mod service;
 mod skills;
 mod state;
+mod tasks;
 mod term_pool;
 mod tray;
 mod upstream_mcp;
@@ -683,7 +684,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 38);
+        assert_eq!(tools.len(), 42);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),
@@ -1604,5 +1605,60 @@ mod tests {
         // Cleanup via delete_local_skill
         crate::skills::delete_local_skill(&cfg, "deploy-check").unwrap();
         assert_eq!(crate::skills::discover_local_skills_all(&cfg, &workspaces).len(), 1);
+    }
+
+    #[test]
+    fn test_project_markdown_tasks_crud_and_progress_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // Empty workspace returns no tasks
+        assert!(crate::tasks::list_workspace_tasks(root, None).unwrap().is_empty());
+
+        // Create two tasks -> auto-increment T-001, T-002
+        let t1 = crate::tasks::create_workspace_task(
+            root,
+            "实现登录限流",
+            Some("high"),
+            Some("## 需求说明\n\n按 IP 限流"),
+            Some("feat/rate-limit"),
+        )
+        .unwrap();
+        assert_eq!(t1.id, "T-001");
+        assert_eq!(t1.status, "todo");
+        assert_eq!(t1.priority, "high");
+        assert!(root.join(".mcp-server-box/tasks/T-001.md").is_file());
+
+        let t2 = crate::tasks::create_workspace_task(root, "补充单测", Some("low"), None, None)
+            .unwrap();
+        assert_eq!(t2.id, "T-002");
+
+        // Update T-001 -> in_progress + progress_note
+        let updated = crate::tasks::update_workspace_task(
+            root,
+            "T-001",
+            crate::tasks::TaskUpdatePatch {
+                status: Some("in_progress".to_string()),
+                progress_note: Some("已开始改造限流中间件".to_string()),
+                actor: Some("ai:gemini".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.status, "in_progress");
+        assert!(updated.body.contains("## 进展记录"));
+        assert!(updated.body.contains("(ai:gemini) [in_progress]: 已开始改造限流中间件"));
+
+        // Filter by status
+        let in_prog = crate::tasks::list_workspace_tasks(root, Some("in_progress")).unwrap();
+        assert_eq!(in_prog.len(), 1);
+        assert_eq!(in_prog[0].id, "T-001");
+
+        // Invalid task_id path traversal rejected
+        assert!(crate::tasks::get_workspace_task(root, "../secret").is_err());
+
+        // Delete T-002
+        crate::tasks::delete_workspace_task(root, "T-002").unwrap();
+        assert_eq!(crate::tasks::list_workspace_tasks(root, None).unwrap().len(), 1);
     }
 }

@@ -18,6 +18,7 @@ import {
 } from 'antd';
 import {
   BookOutlined,
+  CheckSquareOutlined,
   EyeOutlined,
   FolderOutlined,
   ReloadOutlined,
@@ -35,8 +36,9 @@ import { EffectiveAccess, RelativeTime, StatusDot } from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
 import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
 import type { HostSkillItem, SkillsOverviewResp } from '../tools/SkillsSection';
+import { ProjectTasksTab } from './ProjectTasksTab';
 
-export type FolderDrawerTab = 'overview' | 'skills';
+export type FolderDrawerTab = 'overview' | 'tasks' | 'skills';
 
 export interface FolderDetailDrawerProps {
   folder: WorkspaceItem | null;
@@ -340,6 +342,18 @@ export const FolderDetailDrawer: React.FC<FolderDetailDrawerProps> = ({
                       )}
                     </div>
                   </Space>
+                ),
+              },
+              {
+                key: 'tasks',
+                label: (
+                  <Space size={6}>
+                    <CheckSquareOutlined />
+                    <span>待办任务</span>
+                  </Space>
+                ),
+                children: (
+                  <ProjectTasksTab workspaceName={folder.name} onChanged={onUpdated} />
                 ),
               },
               {

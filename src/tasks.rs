@@ -1,0 +1,432 @@
+use anyhow::{anyhow, bail, Result};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const TASKS_REL_DIR: &str = ".mcp-server-box/tasks";
+
+pub const VALID_STATUSES: [&str; 5] = ["todo", "in_progress", "in_review", "blocked", "done"];
+pub const VALID_PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectTaskSummary {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    pub branch: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub rel_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectTask {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    pub branch: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub rel_path: String,
+    pub body: String,
+}
+
+#[derive(Debug, Default)]
+pub struct TaskUpdatePatch {
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub branch: Option<String>,
+    pub body: Option<String>,
+    pub progress_note: Option<String>,
+    pub actor: Option<String>,
+}
+
+pub fn normalize_status(raw: &str) -> Result<String> {
+    let s = raw.trim().to_lowercase();
+    if VALID_STATUSES.contains(&s.as_str()) {
+        Ok(s)
+    } else {
+        bail!(
+            "INVALID_TASK_STATUS: '{}' (expected one of: {})",
+            raw,
+            VALID_STATUSES.join(", ")
+        )
+    }
+}
+
+pub fn normalize_priority(raw: &str) -> Result<String> {
+    let p = raw.trim().to_lowercase();
+    if VALID_PRIORITIES.contains(&p.as_str()) {
+        Ok(p)
+    } else {
+        bail!(
+            "INVALID_TASK_PRIORITY: '{}' (expected one of: {})",
+            raw,
+            VALID_PRIORITIES.join(", ")
+        )
+    }
+}
+
+pub fn validate_task_id(id: &str) -> Result<String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        bail!("INVALID_TASK_ID: task_id must be 1..64 characters");
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!(
+            "INVALID_TASK_ID: '{}' may only contain ASCII letters, digits, '-' and '_'",
+            trimmed
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+fn tasks_dir(workspace_root: &Path) -> PathBuf {
+    workspace_root.join(".mcp-server-box").join("tasks")
+}
+
+fn task_file_path(workspace_root: &Path, task_id: &str) -> Result<PathBuf> {
+    let safe = validate_task_id(task_id)?;
+    Ok(tasks_dir(workspace_root).join(format!("{}.md", safe)))
+}
+
+fn status_rank(status: &str) -> u8 {
+    match status {
+        "in_progress" => 0,
+        "blocked" => 1,
+        "in_review" => 2,
+        "todo" => 3,
+        "done" => 4,
+        _ => 5,
+    }
+}
+
+fn priority_rank(priority: &str) -> u8 {
+    match priority {
+        "urgent" => 0,
+        "high" => 1,
+        "medium" => 2,
+        "low" => 3,
+        _ => 4,
+    }
+}
+
+fn unquote_yaml(v: &str) -> String {
+    let t = v.trim();
+    if t.len() >= 2 && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\''))) {
+        let inner = &t[1..t.len() - 1];
+        if t.starts_with('"') {
+            inner.replace("\\\"", "\"").replace("\\\\", "\\")
+        } else {
+            inner.replace("''", "'")
+        }
+    } else {
+        t.to_string()
+    }
+}
+
+fn quote_yaml(v: &str) -> String {
+    let clean = v.replace('\r', " ").replace('\n', " ");
+    let escaped = clean.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{}\"", escaped)
+}
+
+fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> ProjectTask {
+    let normalized = raw.replace("\r\n", "\n");
+    let mut id = fallback_id.to_string();
+    let mut title = fallback_id.to_string();
+    let mut status = "todo".to_string();
+    let mut priority = "medium".to_string();
+    let mut branch = String::new();
+    let mut created_at = String::new();
+    let mut updated_at = String::new();
+    let mut body = normalized.clone();
+
+    if let Some(rest) = normalized.strip_prefix("---\n") {
+        if let Some(end_idx) = rest.find("\n---\n").or_else(|| {
+            if rest.ends_with("\n---") {
+                Some(rest.len() - 4)
+            } else {
+                None
+            }
+        }) {
+            let fm = &rest[..end_idx];
+            let after = &rest[end_idx..];
+            body = after
+                .strip_prefix("\n---\n")
+                .or_else(|| after.strip_prefix("\n---"))
+                .unwrap_or("")
+                .trim_start_matches('\n')
+                .to_string();
+
+            for line in fm.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    let key = k.trim();
+                    let val = unquote_yaml(v);
+                    match key {
+                        "id" if !val.is_empty() => id = val,
+                        "title" if !val.is_empty() => title = val,
+                        "status" if VALID_STATUSES.contains(&val.to_lowercase().as_str()) => {
+                            status = val.to_lowercase();
+                        }
+                        "priority" if VALID_PRIORITIES.contains(&val.to_lowercase().as_str()) => {
+                            priority = val.to_lowercase();
+                        }
+                        "branch" => branch = val,
+                        "created_at" => created_at = val,
+                        "updated_at" => updated_at = val,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    ProjectTask {
+        id,
+        title,
+        status,
+        priority,
+        branch,
+        created_at,
+        updated_at,
+        rel_path,
+        body,
+    }
+}
+
+fn render_task_markdown(task: &ProjectTask) -> String {
+    let mut out = String::new();
+    out.push_str("---\n");
+    out.push_str(&format!("id: {}\n", task.id));
+    out.push_str(&format!("title: {}\n", quote_yaml(&task.title)));
+    out.push_str(&format!("status: {}\n", task.status));
+    out.push_str(&format!("priority: {}\n", task.priority));
+    out.push_str(&format!("branch: {}\n", quote_yaml(&task.branch)));
+    out.push_str(&format!("created_at: {}\n", task.created_at));
+    out.push_str(&format!("updated_at: {}\n", task.updated_at));
+    out.push_str("---\n\n");
+    let trimmed_body = task.body.trim_start_matches('\n');
+    out.push_str(trimmed_body);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+pub fn list_workspace_tasks(
+    workspace_root: &Path,
+    status_filter: Option<&str>,
+) -> Result<Vec<ProjectTaskSummary>> {
+    let filter_norm = match status_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(normalize_status(s)?),
+        None => None,
+    };
+
+    let dir = tasks_dir(workspace_root);
+    if !dir.is_dir() {
+        return Ok(vec![]);
+    }
+
+    let mut list = Vec::new();
+    let entries = std::fs::read_dir(&dir)?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")) != Some(true)
+        {
+            continue;
+        }
+        let stem = match p.file_stem().and_then(|s| s.to_str()) {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => continue,
+        };
+        let raw = match std::fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let rel_path = format!("{}/{}.md", TASKS_REL_DIR, stem);
+        let task = parse_task_markdown(&stem, rel_path, &raw);
+        if let Some(ref wanted) = filter_norm {
+            if &task.status != wanted {
+                continue;
+            }
+        }
+        list.push(ProjectTaskSummary {
+            id: task.id,
+            title: task.title,
+            status: task.status,
+            priority: task.priority,
+            branch: task.branch,
+            created_at: task.created_at,
+            updated_at: task.updated_at,
+            rel_path: task.rel_path,
+        });
+    }
+
+    list.sort_by(|a, b| {
+        status_rank(&a.status)
+            .cmp(&status_rank(&b.status))
+            .then_with(|| priority_rank(&a.priority).cmp(&priority_rank(&b.priority)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(list)
+}
+
+pub fn get_workspace_task(workspace_root: &Path, task_id: &str) -> Result<ProjectTask> {
+    let safe_id = validate_task_id(task_id)?;
+    let path = task_file_path(workspace_root, &safe_id)?;
+    if !path.is_file() {
+        bail!("TASK_NOT_FOUND: task '{}' not found in {}", safe_id, TASKS_REL_DIR);
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    let rel_path = format!("{}/{}.md", TASKS_REL_DIR, safe_id);
+    Ok(parse_task_markdown(&safe_id, rel_path, &raw))
+}
+
+fn next_task_id(dir: &Path) -> String {
+    let mut max_num: u32 = 0;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md"))
+                != Some(true)
+            {
+                continue;
+            }
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                if let Some(num_str) = stem.strip_prefix("T-").or_else(|| stem.strip_prefix("t-")) {
+                    if let Ok(n) = num_str.parse::<u32>() {
+                        if n > max_num {
+                            max_num = n;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    format!("T-{:03}", max_num + 1)
+}
+
+pub fn create_workspace_task(
+    workspace_root: &Path,
+    title: &str,
+    priority: Option<&str>,
+    body: Option<&str>,
+    branch: Option<&str>,
+) -> Result<ProjectTask> {
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        bail!("INVALID_TASK_TITLE: title cannot be empty");
+    }
+    let norm_priority = match priority.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => normalize_priority(p)?,
+        None => "medium".to_string(),
+    };
+    let dir = tasks_dir(workspace_root);
+    std::fs::create_dir_all(&dir)?;
+
+    let id = next_task_id(&dir);
+    let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let default_body = match body.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(b) => b.to_string(),
+        None => "## 需求说明\n\n（待补充）\n\n## 验收标准\n\n- [ ] 完成核心实现与自测\n".to_string(),
+    };
+
+    let task = ProjectTask {
+        id: id.clone(),
+        title: clean_title.to_string(),
+        status: "todo".to_string(),
+        priority: norm_priority,
+        branch: branch.unwrap_or("").trim().to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        rel_path: format!("{}/{}.md", TASKS_REL_DIR, id),
+        body: default_body,
+    };
+
+    let path = dir.join(format!("{}.md", id));
+    std::fs::write(&path, render_task_markdown(&task))?;
+    Ok(task)
+}
+
+pub fn update_workspace_task(
+    workspace_root: &Path,
+    task_id: &str,
+    patch: TaskUpdatePatch,
+) -> Result<ProjectTask> {
+    let mut task = get_workspace_task(workspace_root, task_id)?;
+
+    if let Some(title) = patch.title {
+        let t = title.trim();
+        if t.is_empty() {
+            bail!("INVALID_TASK_TITLE: title cannot be empty");
+        }
+        task.title = t.to_string();
+    }
+    if let Some(status) = patch.status {
+        task.status = normalize_status(&status)?;
+    }
+    if let Some(priority) = patch.priority {
+        task.priority = normalize_priority(&priority)?;
+    }
+    if let Some(branch) = patch.branch {
+        task.branch = branch.trim().to_string();
+    }
+    if let Some(body) = patch.body {
+        task.body = body.replace("\r\n", "\n");
+    }
+
+    let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let now_short = Utc::now().format("%Y-%m-%d %H:%M").to_string();
+    task.updated_at = now_iso;
+
+    if let Some(note) = patch.progress_note {
+        let clean_note = note.trim();
+        if !clean_note.is_empty() {
+            let actor = patch
+                .actor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("ai");
+            let entry = format!(
+                "- [{}] ({}) [{}]: {}",
+                now_short, actor, task.status, clean_note
+            );
+            let trimmed = task.body.trim_end();
+            if trimmed.contains("## 进展记录") {
+                task.body = format!("{}\n{}\n", trimmed, entry);
+            } else if trimmed.is_empty() {
+                task.body = format!("## 进展记录\n\n{}\n", entry);
+            } else {
+                task.body = format!("{}\n\n## 进展记录\n\n{}\n", trimmed, entry);
+            }
+        }
+    }
+
+    let path = task_file_path(workspace_root, &task.id)?;
+    if !path.parent().map(|p| p.exists()).unwrap_or(false) {
+        return Err(anyhow!("TASK_DIR_MISSING: {}", TASKS_REL_DIR));
+    }
+    std::fs::write(&path, render_task_markdown(&task))?;
+    Ok(task)
+}
+
+pub fn delete_workspace_task(workspace_root: &Path, task_id: &str) -> Result<()> {
+    let safe_id = validate_task_id(task_id)?;
+    let path = task_file_path(workspace_root, &safe_id)?;
+    if !path.is_file() {
+        bail!("TASK_NOT_FOUND: task '{}' not found in {}", safe_id, TASKS_REL_DIR);
+    }
+    std::fs::remove_file(&path)?;
+    Ok(())
+}

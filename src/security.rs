@@ -114,7 +114,9 @@ pub struct ResolvedPath {
 pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
-        "fs_patch"
+        "task_create"
+            | "task_update"
+            | "fs_patch"
             | "fs_write"
             | "fs_delete"
             | "fs_move"

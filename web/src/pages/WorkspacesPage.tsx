@@ -40,6 +40,7 @@ import { EmptyState, PageHeader, RelativeTime } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { DirBrowserModal } from './workspaces/DirBrowserModal';
 import { FolderDetailDrawer, FolderDrawerTab } from './workspaces/FolderDetailDrawer';
+import type { ProjectTasksResp } from './workspaces/ProjectTasksTab';
 import type { SkillsOverviewResp } from './tools/SkillsSection';
 
 const IGNORE_TEMPLATES = ['.env', '*.pem', 'node_modules/', 'secrets/', '.git/'];
@@ -53,6 +54,7 @@ export const WorkspacesPage: React.FC = () => {
   const [snapMeta, setSnapMeta] = useState<Record<string, { count: number; latest?: string }>>({});
   const [auditLatest, setAuditLatest] = useState<Record<string, string>>({});
   const [skillCounts, setSkillCounts] = useState<Record<string, number>>({});
+  const [openTaskCounts, setOpenTaskCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
 
   const [detailFolder, setDetailFolder] = useState<WorkspaceItem | null>(null);
@@ -91,6 +93,24 @@ export const WorkspacesPage: React.FC = () => {
         }
       }
       setSkillCounts(sc);
+
+      const taskResps = await Promise.all(
+        wsList.map((w) =>
+          apiFetch<ProjectTasksResp>(
+            `/api/admin/workspaces/${encodeURIComponent(w.name)}/tasks`
+          )
+            .then((r) => ({
+              name: w.name,
+              open: (r.tasks || []).filter((t) => t.status !== 'done').length,
+            }))
+            .catch(() => ({ name: w.name, open: 0 }))
+        )
+      );
+      const tc: Record<string, number> = {};
+      for (const tr of taskResps) {
+        tc[tr.name] = tr.open;
+      }
+      setOpenTaskCounts(tc);
 
       const sm: Record<string, { count: number; latest?: string }> = {};
       for (const s of snaps) {
@@ -343,6 +363,19 @@ export const WorkspacesPage: React.FC = () => {
                   <div>
                     <Space size={6} wrap>
                       <span className="text-14 fw-600 text-primary">{name}</span>
+                      {(openTaskCounts[name] ?? 0) > 0 && (
+                        <Tag
+                          color="blue"
+                          style={{ margin: 0, fontSize: 11, cursor: 'pointer' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDetailTab('tasks');
+                            setDetailFolder(rec);
+                          }}
+                        >
+                          {openTaskCounts[name]} 个待办
+                        </Tag>
+                      )}
                       {(skillCounts[name] ?? 0) > 0 && (
                         <Tag
                           color="purple"

@@ -59,6 +59,8 @@ const TOOL_GROUPS: ToolGroupDef[] = [
       { name: 'workspace_list' },
       { name: 'skill_list' },
       { name: 'skill_read' },
+      { name: 'task_list' },
+      { name: 'task_get' },
       { name: 'fs_tree' },
       { name: 'fs_read' },
       { name: 'fs_read_batch' },
@@ -75,6 +77,8 @@ const TOOL_GROUPS: ToolGroupDef[] = [
     title: '修改代码',
     danger: true,
     tools: [
+      { name: 'task_create', riskNote: '在项目 .mcp-server-box/tasks/ 目录下新建任务 Markdown 文件' },
+      { name: 'task_update', riskNote: '更新项目任务状态、优先级或追加进展记录' },
       { name: 'fs_patch', riskNote: '会修改文件内容，修改前自动留档可撤销' },
       { name: 'fs_write', riskNote: '可新建或覆盖文件，修改前自动留档可撤销' },
       { name: 'fs_delete', riskNote: '会删除文件，删除前自动留档可撤销' },

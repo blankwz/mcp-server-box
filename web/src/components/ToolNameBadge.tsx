@@ -24,6 +24,16 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '读取指定本机技能的完整 SKILL.md 指令或目录内附带参考文档/脚本',
     risk: 'readonly',
   },
+  task_list: {
+    label: '项目任务清单',
+    desc: '列出项目 .mcp-server-box/tasks/*.md 待办任务的状态、优先级与分支',
+    risk: 'readonly',
+  },
+  task_get: {
+    label: '读取任务详情',
+    desc: '读取指定项目任务的完整 Markdown 需求说明、验收标准与进展记录',
+    risk: 'readonly',
+  },
   fs_tree: {
     label: '目录树浏览',
     desc: '查看工作空间内的文件夹与文件结构（自动遵循 .gitignore 与 .mcpignore）',
@@ -61,6 +71,16 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
 
   // 工作空间写入
+  task_create: {
+    label: '新建项目任务',
+    desc: '在项目 .mcp-server-box/tasks/ 目录下自动编号创建 T-NNN.md 任务文件',
+    risk: 'write',
+  },
+  task_update: {
+    label: '更新任务状态',
+    desc: '更新项目任务状态（in_progress/in_review/blocked/done）并带时间戳追加进展记录',
+    risk: 'write',
+  },
   fs_patch: {
     label: '增量补丁修改',
     desc: '精确替换文件片段并返回 Diff；写入前自动快照，支持次数校验与模糊纠错',

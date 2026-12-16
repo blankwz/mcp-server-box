@@ -208,6 +208,67 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_readonly(false),
         ),
+        // --- Project Tasks (.mcp-server-box/tasks/*.md) ---
+        make_tool(
+            "task_list",
+            "List project Markdown tasks stored in <workspace>/.mcp-server-box/tasks/*.md with status, priority, branch, and updated_at. Optional status filter.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "status": { "type": "string", "enum": ["todo", "in_progress", "in_review", "blocked", "done"], "description": "Optional status filter" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "task_get",
+            "Read full metadata and Markdown body (requirements, acceptance criteria, progress log) of a project task by task_id.",
+            json!({
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "task_id": { "type": "string", "description": "Task ID (e.g. 'T-001')" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "task_create",
+            "Create a new Markdown task file in <workspace>/.mcp-server-box/tasks/T-NNN.md (requires RW workspace).",
+            json!({
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "title": { "type": "string", "description": "Concise task title" },
+                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"], "description": "Task priority (default: 'medium')" },
+                    "branch": { "type": "string", "description": "Optional Git branch name associated with this task" },
+                    "body": { "type": "string", "description": "Optional Markdown body (requirements, acceptance criteria)" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "task_update",
+            "Update a project task's status, priority, title, branch, or body, and/or append a timestamped progress_note under '## 进展记录' (requires RW workspace).",
+            json!({
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "task_id": { "type": "string", "description": "Task ID to update (e.g. 'T-001')" },
+                    "status": { "type": "string", "enum": ["todo", "in_progress", "in_review", "blocked", "done"], "description": "New task status (use 'in_progress' when starting, 'in_review' when ready for human check, 'blocked' if stuck)" },
+                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"], "description": "Optional updated priority" },
+                    "title": { "type": "string", "description": "Optional updated title" },
+                    "branch": { "type": "string", "description": "Optional Git branch name" },
+                    "progress_note": { "type": "string", "description": "Optional concise progress/result note to append with timestamp under '## 进展记录'" },
+                    "body": { "type": "string", "description": "Optional full Markdown body replacement (omit if only appending progress_note)" }
+                }
+            }),
+            ann_write(true),
+        ),
         // --- Workspace (Read-Only) ---
         make_tool(
             "fs_tree",
@@ -788,7 +849,11 @@ pub async fn dispatch_tool(
 ) -> Result<Vec<Content>> {
     if matches!(
         tool_name,
-        "fs_tree"
+        "task_list"
+            | "task_get"
+            | "task_create"
+            | "task_update"
+            | "fs_tree"
             | "fs_read"
             | "fs_read_batch"
             | "fs_read_image"
@@ -831,6 +896,10 @@ pub async fn dispatch_tool(
         "workspace_list" => tool_workspace_list(state, client).await?,
         "skill_list" => tool_skill_list(state, client, args).await?,
         "skill_read" => tool_skill_read(state, client, args).await?,
+        "task_list" => tool_task_list(state, args).await?,
+        "task_get" => tool_task_get(state, args).await?,
+        "task_create" => tool_task_create(state, args).await?,
+        "task_update" => tool_task_update(state, &client.token_name, args).await?,
         "fs_tree" => tool_fs_tree(state, args).await?,
         "fs_read_batch" => tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
         "fs_search" => tool_fs_search(state, args).await?,
@@ -962,6 +1031,78 @@ async fn tool_skill_read(
         skill.files.join(", "),
         content
     ))
+}
+
+async fn tool_task_list(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let ws = workspace_arg(args);
+    let status = arg_str(args, "status");
+    let cfg = state.config.read().await;
+    let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
+    let tasks = crate::tasks::list_workspace_tasks(&resolved.abs_path, status)?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "workspace": resolved.workspace_name,
+        "dir": crate::tasks::TASKS_REL_DIR,
+        "count": tasks.len(),
+        "tasks": tasks,
+    }))?)
+}
+
+async fn tool_task_get(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let ws = workspace_arg(args);
+    let task_id = arg_str(args, "task_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'task_id' is required"))?;
+    let cfg = state.config.read().await;
+    let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
+    let task = crate::tasks::get_workspace_task(&resolved.abs_path, task_id)?;
+    Ok(serde_json::to_string_pretty(&task)?)
+}
+
+async fn tool_task_create(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let ws = workspace_arg(args);
+    let title = arg_str(args, "title")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'title' is required"))?;
+    let priority = arg_str(args, "priority");
+    let body = arg_str(args, "body");
+    let branch = arg_str(args, "branch");
+    let cfg = state.config.read().await;
+    let resolved = resolve_workspace_path(&cfg, ws, ".", true)?;
+    let task = crate::tasks::create_workspace_task(
+        &resolved.abs_path,
+        title,
+        priority,
+        body,
+        branch,
+    )?;
+    Ok(serde_json::to_string_pretty(&task)?)
+}
+
+async fn tool_task_update(
+    state: &Arc<AppState>,
+    token_name: &str,
+    args: &JsonObject,
+) -> Result<String> {
+    let ws = workspace_arg(args);
+    let task_id = arg_str(args, "task_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'task_id' is required"))?;
+    let cfg = state.config.read().await;
+    let resolved = resolve_workspace_path(&cfg, ws, ".", true)?;
+    let patch = crate::tasks::TaskUpdatePatch {
+        title: arg_str(args, "title").map(ToString::to_string),
+        status: arg_str(args, "status").map(ToString::to_string),
+        priority: arg_str(args, "priority").map(ToString::to_string),
+        branch: arg_str(args, "branch").map(ToString::to_string),
+        body: arg_str(args, "body").map(ToString::to_string),
+        progress_note: arg_str(args, "progress_note").map(ToString::to_string),
+        actor: Some(format!("ai:{}", token_name)),
+    };
+    let task = crate::tasks::update_workspace_task(&resolved.abs_path, task_id, patch)?;
+    Ok(serde_json::to_string_pretty(&task)?)
 }
 
 async fn tool_workspace_list(

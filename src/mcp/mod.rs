@@ -74,7 +74,10 @@ impl ServerHandler for McpBoxHandler {
         let mut instructions = String::from(
             "mcp-server-box remote development & ops MCP server with token-bound security policies.\n\
              When the user mentions a project or workspace name/alias (e.g. 'XXX项目', 'XXX空间'), \
-             call `workspace_list` or match against the configured workspaces below and pass the exact `workspace` name to file/shell tools.",
+             call `workspace_list` or match against the configured workspaces below and pass the exact `workspace` name to file/shell/task tools.\n\
+             Project Tasks Workflow: Projects store Markdown tasks in `.mcp-server-box/tasks/T-*.md`. \
+             When asked to pick up or check project tasks, call `task_list` -> `task_get`, update status to `in_progress` via `task_update` when starting, \
+             and update status to `in_review` (or `blocked` if stuck) with a concise `progress_note` upon finishing.",
         );
         if let Ok(cfg) = self.state.config.try_read() {
             if let Some(title) = cfg.server.mcp_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {

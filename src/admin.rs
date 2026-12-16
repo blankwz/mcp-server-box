@@ -40,6 +40,16 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             "/api/admin/workspaces/{name}/mcpignore",
             get(get_mcpignore).put(put_mcpignore),
         )
+        .route(
+            "/api/admin/workspaces/{name}/tasks",
+            get(list_workspace_tasks_api).post(create_workspace_task_api),
+        )
+        .route(
+            "/api/admin/workspaces/{name}/tasks/{task_id}",
+            get(get_workspace_task_api)
+                .put(update_workspace_task_api)
+                .delete(delete_workspace_task_api),
+        )
         .route("/api/admin/policies", get(list_policies))
         .route("/api/admin/policies/{id}", put(update_policy))
         .route("/api/admin/upstreams", get(list_upstreams).post(create_upstream))
@@ -2369,6 +2379,171 @@ async fn delete_admin_skill(
     let cfg = state.config.read().await;
     match crate::skills::delete_local_skill(&cfg.skills, &name) {
         Ok(()) => Json(json!({ "ok": true, "deleted": name })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ============================================================
+// Project Markdown Tasks (.mcp-server-box/tasks/*.md)
+// ============================================================
+
+#[derive(Deserialize)]
+struct TaskListQuery {
+    status: Option<String>,
+}
+
+async fn list_workspace_tasks_api(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Query(q): Query<TaskListQuery>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let Some(ws) = cfg.find_workspace(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workspace '{}' not found", name) })),
+        )
+            .into_response();
+    };
+    let root = std::path::PathBuf::from(&ws.path);
+    match crate::tasks::list_workspace_tasks(&root, q.status.as_deref()) {
+        Ok(tasks) => Json(json!({
+            "workspace": ws.name,
+            "dir": crate::tasks::TASKS_REL_DIR,
+            "tasks": tasks,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateTaskReq {
+    title: String,
+    priority: Option<String>,
+    branch: Option<String>,
+    body: Option<String>,
+}
+
+async fn create_workspace_task_api(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Json(req): Json<CreateTaskReq>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let Some(ws) = cfg.find_workspace(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workspace '{}' not found", name) })),
+        )
+            .into_response();
+    };
+    let root = std::path::PathBuf::from(&ws.path);
+    match crate::tasks::create_workspace_task(
+        &root,
+        &req.title,
+        req.priority.as_deref(),
+        req.body.as_deref(),
+        req.branch.as_deref(),
+    ) {
+        Ok(task) => Json(json!({ "ok": true, "task": task })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_workspace_task_api(
+    State(state): State<Arc<AppState>>,
+    Path((name, task_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let Some(ws) = cfg.find_workspace(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workspace '{}' not found", name) })),
+        )
+            .into_response();
+    };
+    let root = std::path::PathBuf::from(&ws.path);
+    match crate::tasks::get_workspace_task(&root, &task_id) {
+        Ok(task) => Json(json!({ "task": task })).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateTaskReq {
+    title: Option<String>,
+    status: Option<String>,
+    priority: Option<String>,
+    branch: Option<String>,
+    body: Option<String>,
+    progress_note: Option<String>,
+}
+
+async fn update_workspace_task_api(
+    State(state): State<Arc<AppState>>,
+    Path((name, task_id)): Path<(String, String)>,
+    Json(req): Json<UpdateTaskReq>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let Some(ws) = cfg.find_workspace(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workspace '{}' not found", name) })),
+        )
+            .into_response();
+    };
+    let root = std::path::PathBuf::from(&ws.path);
+    let patch = crate::tasks::TaskUpdatePatch {
+        title: req.title,
+        status: req.status,
+        priority: req.priority,
+        branch: req.branch,
+        body: req.body,
+        progress_note: req.progress_note,
+        actor: Some("admin".to_string()),
+    };
+    match crate::tasks::update_workspace_task(&root, &task_id, patch) {
+        Ok(task) => Json(json!({ "ok": true, "task": task })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_workspace_task_api(
+    State(state): State<Arc<AppState>>,
+    Path((name, task_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let Some(ws) = cfg.find_workspace(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("workspace '{}' not found", name) })),
+        )
+            .into_response();
+    };
+    let root = std::path::PathBuf::from(&ws.path);
+    match crate::tasks::delete_workspace_task(&root, &task_id) {
+        Ok(()) => Json(json!({ "ok": true, "deleted": task_id })).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
