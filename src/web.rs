@@ -1,10 +1,116 @@
-use axum::http::{header, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::{header, HeaderValue, StatusCode, Uri};
+use axum::response::{IntoResponse, Redirect, Response};
+use base64::Engine;
 use rust_embed::Embed;
+
+use crate::state::AppState;
+
+pub const MAX_MCP_ICON_URL_BYTES: usize = 262_144; // 256 KiB
+const MAX_MCP_ICON_DECODED_BYTES: usize = 196_608; // 192 KiB
+
+const ALLOWED_IMAGE_MIMES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/webp",
+    "image/svg+xml",
+    "image/x-icon",
+    "image/vnd.microsoft.icon",
+];
+
+const DEFAULT_MCP_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#4F46E5"/><stop offset="100%" stop-color="#2563EB"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#bg)"/><path d="M32 14L48 23V41L32 50L16 41V23L32 14Z" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linejoin="round"/><path d="M32 14V32M32 32L48 23M32 32L16 23M32 32V50" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/></svg>"##;
 
 #[derive(Embed)]
 #[folder = "web/dist"]
 struct WebAssets;
+
+pub fn decode_data_uri_icon(uri: &str) -> Option<(String, Vec<u8>)> {
+    let rest = uri.strip_prefix("data:")?;
+    let (meta, b64) = rest.split_once(',')?;
+    let mime = meta.strip_suffix(";base64")?.trim().to_ascii_lowercase();
+    if !ALLOWED_IMAGE_MIMES.contains(&mime.as_str()) {
+        return None;
+    }
+    let normalized_mime = if mime == "image/jpg" {
+        "image/jpeg".to_string()
+    } else {
+        mime
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_MCP_ICON_DECODED_BYTES {
+        return None;
+    }
+    Some((normalized_mime, bytes))
+}
+
+pub fn validate_mcp_icon_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() > MAX_MCP_ICON_URL_BYTES {
+        return Err(format!(
+            "图标数据过大（上限 {} KB），请压缩或选择更小的图片",
+            MAX_MCP_ICON_URL_BYTES / 1024
+        ));
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("图标 URL 不能包含空白或控制字符".to_string());
+        }
+        return Ok(trimmed.to_string());
+    }
+    if trimmed.starts_with("data:") {
+        if decode_data_uri_icon(trimmed).is_some() {
+            return Ok(trimmed.to_string());
+        }
+        return Err(
+            "不支持的 Data URI 图标格式（仅支持 PNG/JPEG/WebP/SVG/ICO 的 Base64 编码）"
+                .to_string(),
+        );
+    }
+    Err("图标地址需为 http(s):// URL 或受支持的 Base64 图片 Data URI".to_string())
+}
+
+pub async fn mcp_icon_handler(State(state): State<Arc<AppState>>) -> Response {
+    let icon_url = state.config.read().await.server.mcp_icon_url.clone();
+    if let Some(url) = icon_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((mime, bytes)) = decode_data_uri_icon(url) {
+            return serve_icon_bytes(&mime, bytes);
+        }
+        if url.starts_with("http://") || url.starts_with("https://") {
+            return Redirect::temporary(url).into_response();
+        }
+    }
+
+    if let Some(file) = WebAssets::get("favicon.ico") {
+        return serve_icon_bytes("image/x-icon", file.data.into_owned());
+    }
+
+    serve_icon_bytes("image/svg+xml", DEFAULT_MCP_ICON_SVG.as_bytes().to_vec())
+}
+
+fn serve_icon_bytes(mime: &str, bytes: Vec<u8>) -> Response {
+    let mut res = (StatusCode::OK, bytes).into_response();
+    let headers = res.headers_mut();
+    if let Ok(ct) = HeaderValue::from_str(mime) {
+        headers.insert(header::CONTENT_TYPE, ct);
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if mime == "image/svg+xml" {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
+        );
+    }
+    res
+}
 
 pub async fn static_handler(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');

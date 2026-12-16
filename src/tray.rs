@@ -1,5 +1,177 @@
 //! Lightweight cross-platform desktop launch helpers & native Windows system tray (zero external crates).
 
+/// Build a crisp 32x32 32-bit BGRA Win32 DIB icon buffer (Indigo-Blue rounded squircle + white 3D cube)
+/// using 4x4 supersampling so edges and diagonal lines render smoothly at 16x16 and 32x32 in the tray.
+pub fn build_custom_tray_icon_dib() -> Vec<u8> {
+    const SIZE: usize = 32;
+    const SUB: usize = 4;
+    const HEADER_SIZE: usize = 40;
+    const XOR_SIZE: usize = SIZE * SIZE * 4;
+    const AND_SIZE: usize = SIZE * (SIZE / 8); // 32 * 4 = 128 bytes
+
+    let mut buf = Vec::with_capacity(HEADER_SIZE + XOR_SIZE + AND_SIZE);
+
+    // BITMAPINFOHEADER (40 bytes, little-endian)
+    buf.extend_from_slice(&(HEADER_SIZE as u32).to_le_bytes()); // biSize
+    buf.extend_from_slice(&(SIZE as i32).to_le_bytes()); // biWidth
+    buf.extend_from_slice(&((SIZE * 2) as i32).to_le_bytes()); // biHeight (XOR + AND)
+    buf.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    buf.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+    buf.extend_from_slice(&0u32.to_le_bytes()); // biCompression (BI_RGB)
+    buf.extend_from_slice(&(XOR_SIZE as u32).to_le_bytes()); // biSizeImage
+    buf.extend_from_slice(&0i32.to_le_bytes()); // biXPelsPerMeter
+    buf.extend_from_slice(&0i32.to_le_bytes()); // biYPelsPerMeter
+    buf.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+    buf.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+
+    let mut and_mask = vec![0u8; AND_SIZE];
+
+    // Cube geometry in 64x64 virtual coordinate space
+    let top = (32.0f32, 13.0f32);
+    let tr = (48.5f32, 22.5f32);
+    let br = (48.5f32, 41.5f32);
+    let bot = (32.0f32, 51.0f32);
+    let bl = (15.5f32, 41.5f32);
+    let tl = (15.5f32, 22.5f32);
+    let ctr = (32.0f32, 32.0f32);
+
+    let outer_edges = [
+        (top, tr),
+        (tr, br),
+        (br, bot),
+        (bot, bl),
+        (bl, tl),
+        (tl, top),
+    ];
+    let inner_edges = [(ctr, tl), (ctr, tr), (ctr, bot)];
+
+    // Bottom-up rows for Win32 DIB (row 31 down to 0)
+    for dib_row in 0..SIZE {
+        let py = SIZE - 1 - dib_row;
+        for px in 0..SIZE {
+            let mut sum_r = 0.0f32;
+            let mut sum_g = 0.0f32;
+            let mut sum_b = 0.0f32;
+            let mut sum_a = 0.0f32;
+
+            for sy in 0..SUB {
+                for sx in 0..SUB {
+                    let x = ((px as f32) + (sx as f32 + 0.5) / SUB as f32) * 2.0;
+                    let y = ((py as f32) + (sy as f32 + 0.5) / SUB as f32) * 2.0;
+
+                    // Rounded squircle SDF centered at (32, 32), half-extent 30, radius 15
+                    let dx = (x - 32.0).abs() - (30.0 - 15.0);
+                    let dy = (y - 32.0).abs() - (30.0 - 15.0);
+                    let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
+                    let inside = dx.max(dy).min(0.0);
+                    let sdf = outside + inside - 15.0;
+
+                    if sdf > 0.0 {
+                        continue;
+                    }
+
+                    // Diagonal indigo (#4F46E5) -> royal blue (#2563EB) gradient
+                    let t = ((x + y) / 128.0).clamp(0.0, 1.0);
+                    let mut r = 79.0 + (37.0 - 79.0) * t;
+                    let mut g = 70.0 + (99.0 - 70.0) * t;
+                    let mut b = 229.0 + (235.0 - 229.0) * t;
+
+                    // Subtle top-face highlight inside the cube's upper diamond for 3D depth
+                    if point_in_quad((x, y), top, tr, ctr, tl) {
+                        r = r * 0.84 + 255.0 * 0.16;
+                        g = g * 0.84 + 255.0 * 0.16;
+                        b = b * 0.84 + 255.0 * 0.16;
+                    }
+
+                    // Crisp white cube strokes
+                    let on_outer = outer_edges
+                        .iter()
+                        .any(|&(a, b_pt)| dist_to_segment((x, y), a, b_pt) <= 2.35);
+                    let on_inner = inner_edges
+                        .iter()
+                        .any(|&(a, b_pt)| dist_to_segment((x, y), a, b_pt) <= 2.05);
+
+                    if on_outer {
+                        r = 255.0;
+                        g = 255.0;
+                        b = 255.0;
+                    } else if on_inner {
+                        r = r * 0.12 + 255.0 * 0.88;
+                        g = g * 0.12 + 255.0 * 0.88;
+                        b = b * 0.12 + 255.0 * 0.88;
+                    }
+
+                    sum_r += r;
+                    sum_g += g;
+                    sum_b += b;
+                    sum_a += 1.0;
+                }
+            }
+
+            let samples = (SUB * SUB) as f32;
+            let alpha_f = sum_a / samples;
+            let (r_u8, g_u8, b_u8, a_u8) = if sum_a > 0.0 {
+                (
+                    (sum_r / sum_a).round().clamp(0.0, 255.0) as u8,
+                    (sum_g / sum_a).round().clamp(0.0, 255.0) as u8,
+                    (sum_b / sum_a).round().clamp(0.0, 255.0) as u8,
+                    (alpha_f * 255.0).round().clamp(0.0, 255.0) as u8,
+                )
+            } else {
+                (0, 0, 0, 0)
+            };
+
+            buf.push(b_u8);
+            buf.push(g_u8);
+            buf.push(r_u8);
+            buf.push(a_u8);
+
+            if a_u8 == 0 {
+                let byte_idx = dib_row * 4 + (px / 8);
+                let bit_mask = 0x80u8 >> (px % 8);
+                and_mask[byte_idx] |= bit_mask;
+            }
+        }
+    }
+
+    buf.extend_from_slice(&and_mask);
+    buf
+}
+
+fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let vx = b.0 - a.0;
+    let vy = b.1 - a.1;
+    let wx = p.0 - a.0;
+    let wy = p.1 - a.1;
+    let len_sq = vx * vx + vy * vy;
+    if len_sq <= 1e-6 {
+        return (wx * wx + wy * wy).sqrt();
+    }
+    let t = ((wx * vx + wy * vy) / len_sq).clamp(0.0, 1.0);
+    let proj_x = a.0 + t * vx;
+    let proj_y = a.1 + t * vy;
+    ((p.0 - proj_x).powi(2) + (p.1 - proj_y).powi(2)).sqrt()
+}
+
+fn cross2d(a: (f32, f32), b: (f32, f32), p: (f32, f32)) -> f32 {
+    (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+}
+
+fn point_in_quad(
+    p: (f32, f32),
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+    d: (f32, f32),
+) -> bool {
+    let c1 = cross2d(a, b, p);
+    let c2 = cross2d(b, c, p);
+    let c3 = cross2d(c, d, p);
+    let c4 = cross2d(d, a, p);
+    (c1 >= 0.0 && c2 >= 0.0 && c3 >= 0.0 && c4 >= 0.0)
+        || (c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0 && c4 <= 0.0)
+}
+
 #[cfg(target_os = "windows")]
 mod win_tray {
     use std::ffi::OsStr;
@@ -38,14 +210,19 @@ mod win_tray {
     const TPM_BOTTOMALIGN: u32 = 0x0020;
 
     const MB_OK: u32 = 0x00000000;
+    #[allow(dead_code)]
     const MB_ICONINFORMATION: u32 = 0x00000040;
     const MB_ICONERROR: u32 = 0x00000010;
 
-    const IDI_SHIELD: usize = 32518;
+    const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
+
     const IDI_APPLICATION: usize = 32512;
 
     const CMD_OPEN_UI: usize = 1001;
     const CMD_OPEN_DIR: usize = 1002;
+    const CMD_TOGGLE_CONSOLE: usize = 1004;
+    const CMD_OPEN_LOGS: usize = 1005;
     const CMD_EXIT: usize = 1003;
 
     #[repr(C)]
@@ -121,6 +298,16 @@ mod win_tray {
         fn PostQuitMessage(n_exit_code: i32);
         fn DestroyWindow(h_wnd: HWND) -> i32;
         fn LoadIconW(h_instance: HINSTANCE, lp_icon_name: *const u16) -> HICON;
+        fn CreateIconFromResourceEx(
+            presbits: *const u8,
+            dw_res_size: u32,
+            f_icon: i32,
+            dw_ver: u32,
+            cx_desired: i32,
+            cy_desired: i32,
+            flags: u32,
+        ) -> HICON;
+        fn DestroyIcon(h_icon: HICON) -> i32;
         fn CreatePopupMenu() -> HMENU;
         fn AppendMenuW(h_menu: HMENU, u_flags: u32, u_id_new_item: usize, lp_new_item: *const u16) -> i32;
         fn TrackPopupMenu(
@@ -135,6 +322,8 @@ mod win_tray {
         fn DestroyMenu(h_menu: HMENU) -> i32;
         fn GetCursorPos(lp_point: *mut POINT) -> i32;
         fn SetForegroundWindow(h_wnd: HWND) -> i32;
+        fn ShowWindow(h_wnd: HWND, n_cmd_show: i32) -> i32;
+        fn IsWindowVisible(h_wnd: HWND) -> i32;
         fn MessageBoxW(h_wnd: HWND, lp_text: *const u16, lp_caption: *const u16, u_type: u32) -> i32;
     }
 
@@ -146,6 +335,9 @@ mod win_tray {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetModuleHandleW(lp_module_name: *const u16) -> HINSTANCE;
+        fn GetConsoleWindow() -> HWND;
+        fn GetConsoleProcessList(lpdw_process_list: *mut u32, dw_process_count: u32) -> u32;
+        fn FreeConsole() -> i32;
     }
 
     struct TrayContext {
@@ -166,6 +358,75 @@ mod win_tray {
             .spawn();
     }
 
+    /// Hide the console window automatically when mcp-server-box owns its own console
+    /// (e.g., double-clicked from Explorer or launched via shortcut).
+    /// Handles both classic conhost (`ShowWindow(SW_HIDE)`) and Windows 11 Windows Terminal
+    /// (`FreeConsole()` when `GetConsoleWindow()` is a hidden ConPTY pseudo-window).
+    pub fn hide_console_if_owned() {
+        unsafe {
+            let hwnd = GetConsoleWindow();
+            if hwnd.is_null() {
+                return;
+            }
+            let mut pids = [0u32; 4];
+            let count = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+            if count <= 1 {
+                if IsWindowVisible(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_HIDE);
+                } else {
+                    // Hosted under Windows Terminal (ConPTY): detach so the black terminal tab closes cleanly
+                    FreeConsole();
+                }
+            }
+        }
+    }
+
+    fn is_console_visible() -> bool {
+        unsafe {
+            let hwnd = GetConsoleWindow();
+            !hwnd.is_null() && IsWindowVisible(hwnd) != 0
+        }
+    }
+
+    fn has_console_window() -> bool {
+        unsafe { !GetConsoleWindow().is_null() }
+    }
+
+    pub fn toggle_console_window() {
+        unsafe {
+            let hwnd = GetConsoleWindow();
+            if hwnd.is_null() {
+                return;
+            }
+            if IsWindowVisible(hwnd) != 0 {
+                ShowWindow(hwnd, SW_HIDE);
+            } else {
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
+    fn create_custom_tray_hicon() -> (HICON, bool) {
+        let dib = super::build_custom_tray_icon_dib();
+        unsafe {
+            let hicon = CreateIconFromResourceEx(
+                dib.as_ptr(),
+                dib.len() as u32,
+                1,
+                0x00030000,
+                32,
+                32,
+                0,
+            );
+            if !hicon.is_null() {
+                return (hicon, true);
+            }
+            (LoadIconW(null_mut(), IDI_APPLICATION as *const u16), false)
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn show_info_box(title: &str, body: &str) {
         let t = to_wide(title);
         let b = to_wide(body);
@@ -203,6 +464,22 @@ mod win_tray {
                         let exit_txt = to_wide("退出 mcp-server-box");
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_UI, open_ui.as_ptr());
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_DIR, open_dir.as_ptr());
+                        if has_console_window() {
+                            let toggle_console = to_wide(if is_console_visible() {
+                                "隐藏日志控制台"
+                            } else {
+                                "显示日志控制台"
+                            });
+                            AppendMenuW(
+                                menu,
+                                MF_STRING,
+                                CMD_TOGGLE_CONSOLE,
+                                toggle_console.as_ptr(),
+                            );
+                        } else {
+                            let open_logs = to_wide("查看实时活动日志");
+                            AppendMenuW(menu, MF_STRING, CMD_OPEN_LOGS, open_logs.as_ptr());
+                        }
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         AppendMenuW(menu, MF_STRING, CMD_EXIT, exit_txt.as_ptr());
 
@@ -234,6 +511,14 @@ mod win_tray {
                     CMD_OPEN_DIR => {
                         if let Some(ctx) = TRAY_CTX.get() {
                             open_target(&ctx.config_dir.to_string_lossy());
+                        }
+                    }
+                    CMD_TOGGLE_CONSOLE => {
+                        toggle_console_window();
+                    }
+                    CMD_OPEN_LOGS => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            open_target(&format!("{}#/activity", ctx.ui_url));
                         }
                     }
                     CMD_EXIT => {
@@ -312,10 +597,7 @@ mod win_tray {
                 return;
             }
 
-            let mut icon = LoadIconW(null_mut(), IDI_SHIELD as *const u16);
-            if icon.is_null() {
-                icon = LoadIconW(null_mut(), IDI_APPLICATION as *const u16);
-            }
+            let (icon, owned_icon) = create_custom_tray_hicon();
 
             let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
             nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -334,8 +616,17 @@ mod win_tray {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+
+            if owned_icon && !icon.is_null() {
+                DestroyIcon(icon);
+            }
         });
     }
+}
+
+pub fn hide_console_if_owned() {
+    #[cfg(target_os = "windows")]
+    win_tray::hide_console_if_owned();
 }
 
 pub fn open_browser(url: &str) {
@@ -355,6 +646,7 @@ pub fn open_browser(url: &str) {
     }
 }
 
+#[allow(dead_code)]
 pub fn show_first_run_dialog(title: &str, body: &str) {
     #[cfg(target_os = "windows")]
     win_tray::show_info_box(title, body);

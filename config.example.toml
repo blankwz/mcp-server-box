@@ -1,6 +1,15 @@
 [server]
 bind = "127.0.0.1:8787"
 db_path = "mcp-server-box.db"
+# SSE keepalive comment interval in seconds (default: 15, prevents Cloudflare Tunnel / proxy drops)
+sse_keep_alive_secs = 15
+# MCP session idle TTL in seconds before soft auto-renewal (default: 7200 = 2 hours)
+mcp_session_ttl_secs = 7200
+# TCP keepalive probe interval in seconds (default: 30)
+tcp_keepalive_secs = 30
+# Optional MCP ServerInfo display title & icon URL (supported by MCP 2025-06-18+ clients)
+# mcp_title = "HomeMcpBox"
+# mcp_icon_url = "https://your-domain.example/favicon.ico"
 
 [admin]
 # Admin Web UI login password (SHA-256 hex digest); strictly isolated from MCP Bearer Tokens

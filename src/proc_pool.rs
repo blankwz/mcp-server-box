@@ -197,14 +197,16 @@ impl ProcessPool {
         Ok((info, joined))
     }
 
-    /// Long-poll wait up to `wait_secs` (0..=45) until the process exits or timeout elapses, then return logs.
+    pub const MAX_WAIT_SECS: u64 = 120;
+
+    /// Long-poll wait up to `wait_secs` (0..=120) until the process exits or timeout elapses, then return logs.
     pub async fn wait_for_logs(
         &self,
         id: &str,
         tail: usize,
         wait_secs: u64,
     ) -> Result<(ManagedProcessInfo, String)> {
-        let cap = wait_secs.min(45);
+        let cap = wait_secs.min(Self::MAX_WAIT_SECS);
         if cap > 0 {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(cap);
             loop {

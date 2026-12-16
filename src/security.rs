@@ -4,6 +4,96 @@ use chrono::Utc;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::path::{Component, Path, PathBuf};
 
+#[derive(Debug, Clone, Default)]
+pub struct RequestRouteInfo {
+    pub request_host: String,
+    pub forward_via: String,
+}
+
+/// Extract the accessed domain/host and how the request was forwarded (Cloudflare Tunnel / Reverse Proxy / Direct).
+pub fn extract_request_route_info(headers: &http::HeaderMap, peer_ip: &str) -> RequestRouteInfo {
+    let hdr = |name: &str| -> Option<String> {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+
+    let xf_host = hdr("x-forwarded-host")
+        .and_then(|v| v.split(',').next().map(str::trim).map(ToString::to_string))
+        .filter(|s| !s.is_empty());
+    let host_hdr = hdr("host");
+    let fwd_hdr = hdr("forwarded");
+    let fwd_host = fwd_hdr.as_deref().and_then(|raw| {
+        raw.split(',')
+            .next()
+            .and_then(|entry| {
+                entry.split(';').find_map(|part| {
+                    let (k, v) = part.trim().split_once('=')?;
+                    if k.trim().eq_ignore_ascii_case("host") {
+                        let clean = v.trim().trim_matches('"');
+                        if !clean.is_empty() {
+                            return Some(clean.to_string());
+                        }
+                    }
+                    None
+                })
+            })
+    });
+
+    let request_host = xf_host
+        .clone()
+        .or(fwd_host)
+        .or_else(|| host_hdr.clone())
+        .unwrap_or_default();
+
+    let xf_proto = hdr("x-forwarded-proto")
+        .and_then(|v| v.split(',').next().map(str::trim).map(ToString::to_string));
+    let cf_ip = hdr("cf-connecting-ip");
+    let cf_ray = hdr("cf-ray");
+    let xff = hdr("x-forwarded-for");
+    let x_real_ip = hdr("x-real-ip");
+
+    let forward_via = if cf_ip.is_some() || cf_ray.is_some() {
+        let mut parts = Vec::new();
+        if let Some(p) = xf_proto.as_deref() {
+            parts.push(p.to_string());
+        }
+        if let Some(ip) = cf_ip.as_deref() {
+            parts.push(format!("CF-Connecting-IP={}", ip));
+        }
+        if let Some(ray) = cf_ray.as_deref() {
+            parts.push(format!("CF-Ray={}", ray));
+        }
+        parts.push(format!("peer={}", peer_ip));
+        format!("Cloudflare Tunnel ({})", parts.join(", "))
+    } else if xf_host.is_some() || xff.is_some() || x_real_ip.is_some() || fwd_hdr.is_some() {
+        let mut parts = Vec::new();
+        if let Some(p) = xf_proto.as_deref() {
+            parts.push(p.to_string());
+        }
+        if let Some(h) = xf_host.as_deref() {
+            parts.push(format!("X-Forwarded-Host={}", h));
+        }
+        if let Some(f) = xff.as_deref() {
+            parts.push(format!("X-Forwarded-For={}", f));
+        } else if let Some(r) = x_real_ip.as_deref() {
+            parts.push(format!("X-Real-IP={}", r));
+        }
+        parts.push(format!("peer={}", peer_ip));
+        format!("Reverse Proxy ({})", parts.join(", "))
+    } else {
+        format!("Direct (peer={})", peer_ip)
+    };
+
+    RequestRouteInfo {
+        request_host,
+        forward_via,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AuthenticatedClient {
     pub token_name: String,
@@ -36,6 +126,7 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "term_send"
             | "term_close"
             | "desktop_open"
+            | "desktop_close_window"
     )
 }
 

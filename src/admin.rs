@@ -57,6 +57,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/settings", get(get_settings))
         .route("/api/admin/account", put(update_account))
         .route("/api/admin/network", put(update_network))
+        .route("/api/admin/mcp-identity", put(update_mcp_identity))
         .route("/api/admin/export-agent-bundle", post(export_agent_bundle))
         .route("/api/admin/snapshots", get(list_snapshots))
         .route("/api/admin/snapshots/{id}/diff", get(snapshot_diff))
@@ -1361,9 +1362,12 @@ async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "port": port,
         "active_bind": state.active_bind,
         "restart_required": bind != state.active_bind,
+        "config_path": state.config_path.to_string_lossy(),
         "db_path": cfg.server.db_path,
         "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH
+        "arch": std::env::consts::ARCH,
+        "mcp_title": cfg.server.mcp_title,
+        "mcp_icon_url": cfg.server.mcp_icon_url
     }))
 }
 
@@ -1496,6 +1500,71 @@ async fn update_network(
         "active_bind": state.active_bind,
         "port_available": port_available,
         "restart_required": bind_str != state.active_bind
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct UpdateMcpIdentityReq {
+    #[serde(default)]
+    mcp_title: Option<String>,
+    #[serde(default)]
+    mcp_icon_url: Option<String>,
+}
+
+async fn update_mcp_identity(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateMcpIdentityReq>,
+) -> impl IntoResponse {
+    let title = req
+        .mcp_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if let Some(ref t) = title {
+        if t.chars().count() > 64 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "MCP 默认名称长度不能超过 64 个字符" })),
+            )
+                .into_response();
+        }
+    }
+
+    let icon_url = match req
+        .mcp_icon_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(raw) => match crate::web::validate_mcp_icon_url(raw) {
+            Ok(valid) => Some(valid),
+            Err(err) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response();
+            }
+        },
+    };
+
+    {
+        let mut cfg = state.config.write().await;
+        cfg.server.mcp_title = title.clone();
+        cfg.server.mcp_icon_url = icon_url.clone();
+    }
+
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    Json(json!({
+        "saved": true,
+        "mcp_title": title,
+        "mcp_icon_url": icon_url
     }))
     .into_response()
 }

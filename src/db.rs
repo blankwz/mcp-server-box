@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     token_name    TEXT    NOT NULL,
     client_ip     TEXT    NOT NULL,
     workspace     TEXT    NOT NULL DEFAULT '',
+    request_host  TEXT    NOT NULL DEFAULT '',
+    forward_via   TEXT    NOT NULL DEFAULT '',
     tool_name     TEXT    NOT NULL,
     args_summary  TEXT    NOT NULL,
     duration_ms   INTEGER NOT NULL,
@@ -62,6 +64,10 @@ pub struct AuditLogRecord {
     pub client_ip: String,
     #[serde(default)]
     pub workspace: String,
+    #[serde(default)]
+    pub request_host: String,
+    #[serde(default)]
+    pub forward_via: String,
     pub tool_name: String,
     pub args_summary: String,
     pub duration_ms: i64,
@@ -143,6 +149,18 @@ impl Database {
                     [],
                 )?;
             }
+            if !cols.iter().any(|c| c == "request_host") {
+                conn.execute(
+                    "ALTER TABLE audit_logs ADD COLUMN request_host TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            if !cols.iter().any(|c| c == "forward_via") {
+                conn.execute(
+                    "ALTER TABLE audit_logs ADD COLUMN forward_via TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
         }
         Ok(())
     }
@@ -191,16 +209,46 @@ impl Database {
         status: &str,
         error_message: Option<&str>,
     ) -> Result<AuditLogRecord> {
+        self.insert_audit_with_context(
+            token_name,
+            client_ip,
+            workspace,
+            "",
+            "",
+            tool_name,
+            args_summary,
+            duration_ms,
+            status,
+            error_message,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_audit_with_context(
+        &self,
+        token_name: &str,
+        client_ip: &str,
+        workspace: &str,
+        request_host: &str,
+        forward_via: &str,
+        tool_name: &str,
+        args_summary: &str,
+        duration_ms: i64,
+        status: &str,
+        error_message: Option<&str>,
+    ) -> Result<AuditLogRecord> {
         let timestamp = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO audit_logs (timestamp, token_name, client_ip, workspace, tool_name, args_summary, duration_ms, status, error_message)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO audit_logs (timestamp, token_name, client_ip, workspace, request_host, forward_via, tool_name, args_summary, duration_ms, status, error_message)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 timestamp,
                 token_name,
                 client_ip,
                 workspace,
+                request_host,
+                forward_via,
                 tool_name,
                 args_summary,
                 duration_ms,
@@ -215,6 +263,8 @@ impl Database {
             token_name: token_name.to_string(),
             client_ip: client_ip.to_string(),
             workspace: workspace.to_string(),
+            request_host: request_host.to_string(),
+            forward_via: forward_via.to_string(),
             tool_name: tool_name.to_string(),
             args_summary: args_summary.to_string(),
             duration_ms,
@@ -239,12 +289,12 @@ impl Database {
         let kw_pat = format!("%{}%", keyword.unwrap_or("").trim());
 
         let mut stmt = conn.prepare(
-            "SELECT id, timestamp, token_name, client_ip, workspace, tool_name, args_summary, duration_ms, status, error_message
+            "SELECT id, timestamp, token_name, client_ip, workspace, request_host, forward_via, tool_name, args_summary, duration_ms, status, error_message
              FROM audit_logs
              WHERE (?1 = '' OR tool_name = ?1)
                AND (?2 = '' OR status = ?2)
                AND (?3 = '' OR workspace = ?3)
-               AND (args_summary LIKE ?4 OR token_name LIKE ?4 OR tool_name LIKE ?4 OR workspace LIKE ?4 OR COALESCE(error_message, '') LIKE ?4)
+               AND (args_summary LIKE ?4 OR token_name LIKE ?4 OR tool_name LIKE ?4 OR workspace LIKE ?4 OR request_host LIKE ?4 OR forward_via LIKE ?4 OR COALESCE(error_message, '') LIKE ?4)
              ORDER BY id DESC
              LIMIT ?5",
         )?;
@@ -256,11 +306,13 @@ impl Database {
                 token_name: row.get(2)?,
                 client_ip: row.get(3)?,
                 workspace: row.get(4)?,
-                tool_name: row.get(5)?,
-                args_summary: row.get(6)?,
-                duration_ms: row.get(7)?,
-                status: row.get(8)?,
-                error_message: row.get(9)?,
+                request_host: row.get(5)?,
+                forward_via: row.get(6)?,
+                tool_name: row.get(7)?,
+                args_summary: row.get(8)?,
+                duration_ms: row.get(9)?,
+                status: row.get(10)?,
+                error_message: row.get(11)?,
             })
         })?;
 

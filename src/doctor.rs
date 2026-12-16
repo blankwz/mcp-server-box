@@ -192,6 +192,38 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                 });
             }
         }
+
+        // 4b. Transport keepalive, session TTL & Smart Hold limits
+        let sse_ka = cfg.server.sse_keep_alive_secs;
+        let sess_ttl = cfg.server.mcp_session_ttl_secs;
+        let tcp_ka = cfg.server.tcp_keepalive_secs;
+        let smart_hold_default = cfg
+            .security
+            .smart_hold_secs
+            .clamp(1, crate::mcp::tools::MAX_SMART_HOLD_SECS);
+        let transport_ok = sse_ka <= 30 && sess_ttl >= 7200;
+        items.push(CheckItem {
+            level: if transport_ok {
+                CheckLevel::Pass
+            } else {
+                CheckLevel::Warn
+            },
+            name: "Transport & Keepalive".to_string(),
+            detail: format!(
+                "SSE keepalive={}s, MCP session TTL={}s ({:.1}h), TCP keepalive={}s, Smart Hold default={}s (max={}s)",
+                sse_ka,
+                sess_ttl,
+                sess_ttl as f64 / 3600.0,
+                tcp_ka,
+                smart_hold_default,
+                crate::mcp::tools::MAX_SMART_HOLD_SECS
+            ),
+            hint: if transport_ok {
+                None
+            } else {
+                Some("Recommended: sse_keep_alive_secs <= 30 and mcp_session_ttl_secs >= 7200 for stable Cloudflare Tunnel / remote MCP sessions.".to_string())
+            },
+        });
     }
 
     // 5. MCP Tool JSON Schema & Annotations validation

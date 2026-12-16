@@ -369,6 +369,18 @@ export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
               language="text"
               title={createdSecret.isOAuth ? 'Client Secret' : '连接密钥'}
             />
+            {createdSecret.isOAuth && (
+              <div className="surface-subtle text-12 text-primary" style={{ lineHeight: 1.7 }}>
+                <div className="fw-600" style={{ marginBottom: 4 }}>
+                  Gemini 网页版免重复询问设置（推荐）
+                </div>
+                <div>
+                  Gemini 默认会对每个工具弹窗询问；由于你已在本控制台配置好权限策略，建议在 Gemini 网页版中一次性放行：
+                  <strong>自定义 → 关联应用 → 点击你的应用 → 将所有权限设置为「始终允许」</strong>。
+                  设置后，后续只需在本控制台统一管理权限即可。
+                </div>
+              </div>
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <Button onClick={resetAndClose}>稍后配置</Button>
               <Button type="primary" icon={<CopyOutlined />} onClick={handleCopyAndContinue}>

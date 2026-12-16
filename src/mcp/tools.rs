@@ -305,17 +305,31 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         // --- Workspace (Write, auto-snapshot to SQLite) ---
         make_tool(
             "fs_patch",
-            "Incrementally patch a file by replacing an exact target snippet and returning a unified diff (auto-snapshots before write, verifies expected_replacements, and suggests closest context on mismatch).",
+            "Incrementally patch a file by replacing an exact target snippet (old_str/new_str) or applying an ordered `edits` array atomically under a single file lock and 1 SQLite snapshot, returning a unified diff with closest context on mismatch.",
             json!({
                 "type": "object",
-                "required": ["path", "old_str", "new_str"],
+                "required": ["path"],
                 "properties": {
                     "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
                     "path": { "type": "string", "description": "Relative file path" },
-                    "old_str": { "type": "string", "description": "Exact existing text to replace" },
-                    "new_str": { "type": "string", "description": "Replacement text" },
+                    "old_str": { "type": "string", "description": "Exact existing text to replace (single-hunk mode)" },
+                    "new_str": { "type": "string", "description": "Replacement text (single-hunk mode)" },
                     "replace_all": { "type": "boolean", "description": "Replace all occurrences (default: false)" },
-                    "expected_replacements": { "type": "integer", "description": "Expected number of matches (default: 1 when replace_all is false)" }
+                    "expected_replacements": { "type": "integer", "description": "Expected number of matches (default: 1 when replace_all is false)" },
+                    "edits": {
+                        "type": "array",
+                        "description": "Optional ordered list of patch hunks to apply atomically to this file in a single snapshot (alternative to old_str/new_str)",
+                        "items": {
+                            "type": "object",
+                            "required": ["old_str", "new_str"],
+                            "properties": {
+                                "old_str": { "type": "string", "description": "Exact existing text to replace" },
+                                "new_str": { "type": "string", "description": "Replacement text" },
+                                "expected_replacements": { "type": "integer", "description": "Expected number of matches (default: 1)" },
+                                "replace_all": { "type": "boolean", "description": "Replace all occurrences for this hunk (default: false)" }
+                            }
+                        }
+                    }
                 }
             }),
             ann_write(false),
@@ -498,7 +512,7 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         // --- Controlled Shell Exec (High-risk, disabled by default) ---
         make_tool(
             "shell_exec",
-            "Execute a whitelisted command inside a workspace with 45s Smart Hold & Kill Switch. Prefer passing `args` array to bypass shell quoting/PowerShell comma splitting.",
+            "Execute a whitelisted command inside a workspace with configurable Smart Hold (default 45s, max 120s) & Kill Switch. Prefer passing `args` array to bypass shell quoting/PowerShell comma splitting.",
             json!({
                 "type": "object",
                 "required": ["command"],
@@ -510,7 +524,7 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                         "items": { "type": "string" },
                         "description": "Optional explicit argv array (bypasses shell/PowerShell parsing, e.g. ['script.py', '80,443'])"
                     },
-                    "timeout_secs": { "type": "integer", "description": "Optional Smart Hold seconds (1-45; if still running after hold, auto-promotes to background process)" }
+                    "timeout_secs": { "type": "integer", "description": "Optional Smart Hold seconds (1-120, default: 45; if still running after hold, auto-promotes to background process)" }
                 }
             }),
             ann_exec(true),
@@ -531,14 +545,14 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "proc_logs",
-            "Read recent stdout/stderr logs and status of a managed background process, with optional server-side long-poll wait_secs (0-45).",
+            "Read recent stdout/stderr logs and status of a managed background process, with optional server-side long-poll wait_secs (0-120).",
             json!({
                 "type": "object",
                 "required": ["proc_id"],
                 "properties": {
                     "proc_id": { "type": "string", "description": "Process ID returned by proc_start or shell_exec Smart Hold" },
                     "tail": { "type": "integer", "description": "Tail line count (default: 100)" },
-                    "wait_secs": { "type": "integer", "description": "Optional server-side long-poll wait seconds (0-45, default: 0)" }
+                    "wait_secs": { "type": "integer", "description": "Optional server-side long-poll wait seconds (0-120, default: 0)" }
                 }
             }),
             ann_readonly(false),
@@ -597,12 +611,14 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         // --- Lightweight Desktop Control ---
         make_tool(
             "desktop_screenshot",
-            "Capture the primary desktop screen and return a compressed JPEG/PNG image so AI can see what is on screen.",
+            "Capture the primary desktop screen or a specific target window (by window_title substring or pid) and return a compressed JPEG/PNG image for visual inspection.",
             json!({
                 "type": "object",
                 "properties": {
+                    "window_title": { "type": "string", "description": "Optional case-insensitive substring of target window title to capture only that window" },
+                    "pid": { "type": "integer", "description": "Optional exact process PID to capture that process's main window" },
                     "quality": { "type": "integer", "description": "JPEG quality 30-95 (default: 75)" },
-                    "max_width": { "type": "integer", "description": "Max image width in pixels 320-3840 (default: 1600)" }
+                    "max_width": { "type": "integer", "description": "Max image width in pixels 320-3840 (default: 1280 for window capture, 1600 for fullscreen)" }
                 }
             }),
             ann_readonly(false),
@@ -641,6 +657,20 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                 "properties": {}
             }),
             ann_readonly(false),
+        ),
+        make_tool(
+            "desktop_close_window",
+            "Gracefully close a visible desktop window via WM_CLOSE (RW mode + full policy only; fail-closed blacklist protects system/shell processes and the MCP server itself; never force-kills).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window_title": { "type": "string", "description": "Optional case-insensitive substring of target window title" },
+                    "pid": { "type": "integer", "description": "Optional exact target process PID" },
+                    "process_name": { "type": "string", "description": "Optional target process name (case-insensitive, with or without .exe)" },
+                    "wait_ms": { "type": "integer", "description": "Milliseconds to wait for process exit after WM_CLOSE (0-10000, default: 2000)" }
+                }
+            }),
+            ann_write(false),
         ),
     ]
 }
@@ -745,6 +775,7 @@ pub async fn dispatch_tool(
         "desktop_clipboard" => tool_desktop_clipboard(state, args).await?,
         "desktop_open" => tool_desktop_open(state, client, args).await?,
         "desktop_windows" => desktop::list_desktop_windows().await?,
+        "desktop_close_window" => tool_desktop_close_window(args).await?,
         other => bail!("UNKNOWN_TOOL: '{}'", other),
     };
     Ok(vec![Content::text(truncate_output(raw, max_bytes))])
@@ -1252,6 +1283,13 @@ pub fn find_closest_context(original: &str, needle: &str) -> Option<String> {
     Some(snippet)
 }
 
+struct SingleFileEditHunk {
+    old_str: String,
+    new_str: String,
+    replace_all: bool,
+    expected: Option<usize>,
+}
+
 async fn tool_fs_patch(
     state: &Arc<AppState>,
     token_name: &str,
@@ -1259,14 +1297,64 @@ async fn tool_fs_patch(
 ) -> Result<String> {
     let ws = workspace_arg(args);
     let rel = arg_str(args, "path").ok_or_else(|| anyhow!("missing required parameter 'path'"))?;
-    let old_str = arg_str(args, "old_str")
-        .or_else(|| arg_str(args, "old_text"))
-        .ok_or_else(|| anyhow!("missing required parameter 'old_str'"))?;
-    let new_str = arg_str(args, "new_str")
-        .or_else(|| arg_str(args, "new_text"))
-        .ok_or_else(|| anyhow!("missing required parameter 'new_str'"))?;
-    let replace_all = arg_bool(args, "replace_all").unwrap_or(false);
-    let expected = arg_u64(args, "expected_replacements").map(|v| v as usize);
+
+    // Check whether multi-hunk `edits` array was provided (100% backward-compatible with old_str/new_str)
+    let hunks: Vec<SingleFileEditHunk> = if let Some(edits_val) =
+        args.get("edits").filter(|v| !v.is_null())
+    {
+        let arr = edits_val
+            .as_array()
+            .ok_or_else(|| anyhow!("'edits' must be an array of edit objects"))?;
+        if arr.is_empty() {
+            bail!("'edits' array must not be empty");
+        }
+        let mut parsed = Vec::with_capacity(arr.len());
+        for (idx, item) in arr.iter().enumerate() {
+            let obj = item
+                .as_object()
+                .ok_or_else(|| anyhow!("edits[{}] must be an object", idx))?;
+            let old_s = obj
+                .get("old_str")
+                .or_else(|| obj.get("old_text"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("edits[{}] missing required 'old_str'", idx))?;
+            let new_s = obj
+                .get("new_str")
+                .or_else(|| obj.get("new_text"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("edits[{}] missing required 'new_str'", idx))?;
+            let rep_all = obj
+                .get("replace_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let exp = obj
+                .get("expected_replacements")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            parsed.push(SingleFileEditHunk {
+                old_str: old_s.to_string(),
+                new_str: new_s.to_string(),
+                replace_all: rep_all,
+                expected: exp,
+            });
+        }
+        parsed
+    } else {
+        let old_str = arg_str(args, "old_str")
+            .or_else(|| arg_str(args, "old_text"))
+            .ok_or_else(|| anyhow!("missing required parameter 'old_str' (or provide 'edits' array)"))?;
+        let new_str = arg_str(args, "new_str")
+            .or_else(|| arg_str(args, "new_text"))
+            .ok_or_else(|| anyhow!("missing required parameter 'new_str' (or provide 'edits' array)"))?;
+        let replace_all = arg_bool(args, "replace_all").unwrap_or(false);
+        let expected = arg_u64(args, "expected_replacements").map(|v| v as usize);
+        vec![SingleFileEditHunk {
+            old_str: old_str.to_string(),
+            new_str: new_str.to_string(),
+            replace_all,
+            expected,
+        }]
+    };
 
     let resolved = {
         let cfg = state.config.read().await;
@@ -1274,16 +1362,43 @@ async fn tool_fs_patch(
     };
     let _file_guard = state.file_lock(&resolved.abs_path).lock_owned().await;
     let original = tokio::fs::read_to_string(&resolved.abs_path).await?;
-    let (updated, occurrences, diff) = apply_eol_normalized_patch(
-        &original,
-        &resolved.rel_path,
-        old_str,
-        new_str,
-        replace_all,
-        expected,
-    )?;
+    let eol = detect_eol(&original);
+    let orig_lf = normalize_lf(&original);
 
-    // Snapshot original before modifying
+    // All-or-Nothing sequential in-memory validation & dry-run before touching SQLite or disk
+    let mut working_lf = orig_lf.clone();
+    let mut total_occurrences = 0usize;
+    let hunk_count = hunks.len();
+    for (idx, hunk) in hunks.iter().enumerate() {
+        let (next_lf, occ, _) = apply_eol_normalized_patch(
+            &working_lf,
+            &resolved.rel_path,
+            &hunk.old_str,
+            &hunk.new_str,
+            hunk.replace_all,
+            hunk.expected,
+        )
+        .map_err(|e| {
+            if hunk_count > 1 {
+                anyhow!("PATCH_FAILED (hunk #{} of {}): {}", idx + 1, hunk_count, e)
+            } else {
+                e
+            }
+        })?;
+        working_lf = next_lf;
+        total_occurrences += occ;
+    }
+
+    let updated = restore_eol(&working_lf, eol);
+    let diff = TextDiff::from_lines(&orig_lf, &working_lf)
+        .unified_diff()
+        .header(
+            &format!("a/{}", resolved.rel_path),
+            &format!("b/{}", resolved.rel_path),
+        )
+        .to_string();
+
+    // Snapshot original once before writing
     let batch_id = uuid::Uuid::new_v4().to_string();
     let snap_id = state.db.insert_snapshot(
         &batch_id,
@@ -1299,10 +1414,17 @@ async fn tool_fs_patch(
     tokio::fs::write(&resolved.abs_path, &updated).await?;
     state.mark_file_read(token_name, &resolved.abs_path).await;
 
-    Ok(format!(
-        "Patched '{}' (replacements={}, snapshot_id={})\n\n{}",
-        resolved.rel_path, occurrences, snap_id, diff
-    ))
+    if hunk_count > 1 {
+        Ok(format!(
+            "Patched '{}' (hunks={}, replacements={}, snapshot_id={})\n\n{}",
+            resolved.rel_path, hunk_count, total_occurrences, snap_id, diff
+        ))
+    } else {
+        Ok(format!(
+            "Patched '{}' (replacements={}, snapshot_id={})\n\n{}",
+            resolved.rel_path, total_occurrences, snap_id, diff
+        ))
+    }
 }
 
 async fn tool_fs_write(
@@ -1859,6 +1981,21 @@ async fn tool_net_probe(args: &JsonObject) -> Result<String> {
     }))?)
 }
 
+pub const MAX_SMART_HOLD_SECS: u64 = 120;
+
+/// Resolve effective Smart Hold seconds for `shell_exec`:
+/// - Uses `config_default` (clamped 1..=120, default 45s) when caller omits `timeout_secs`.
+/// - When caller explicitly passes `timeout_secs` (e.g. 90 or 120), clamps to 1..=120.
+pub fn resolve_shell_hold_secs(requested: Option<u64>, config_default: u64) -> u64 {
+    let default_hold = config_default.clamp(1, MAX_SMART_HOLD_SECS);
+    requested.unwrap_or(default_hold).clamp(1, MAX_SMART_HOLD_SECS)
+}
+
+/// Resolve effective server-side long-poll wait seconds for `proc_logs` (0..=120).
+pub fn resolve_proc_wait_secs(requested: Option<u64>) -> u64 {
+    requested.unwrap_or(0).min(MAX_SMART_HOLD_SECS)
+}
+
 async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObject) -> Result<String> {
     const SMART_OUTPUT_BYTES: usize = 10 * 1024;
     let ws = workspace_arg(args);
@@ -1886,9 +2023,8 @@ async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
             &cfg.security.blocked_command_patterns,
         )?;
         let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
-        let default_hold = cfg.security.smart_hold_secs.clamp(1, 55);
-        let req_hold = arg_u64(args, "timeout_secs").unwrap_or(default_hold);
-        (resolved, req_hold.clamp(1, default_hold))
+        let hold = resolve_shell_hold_secs(arg_u64(args, "timeout_secs"), cfg.security.smart_hold_secs);
+        (resolved, hold)
     };
 
     // Start via ProcessPool; when `args` array is provided, spawn executable directly (no PowerShell comma splitting!)
@@ -1912,7 +2048,7 @@ async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
 
     if latest.status == "running" {
         Ok(format!(
-            "status: running (exceeded {}s Smart Hold; auto-promoted to background managed process)\nprocess_id: {}\npid: {:?}\nhint: Call proc_logs(proc_id=\"{}\", wait_secs=45) to keep waiting for completion.\n---\n{}",
+            "status: running (exceeded {}s Smart Hold; auto-promoted to background managed process)\nprocess_id: {}\npid: {:?}\nhint: Call proc_logs(proc_id=\"{}\", wait_secs=60) to keep waiting for completion (max wait_secs=120).\n---\n{}",
             hold_secs, latest.id, latest.pid, latest.id, bounded
         ))
     } else {
@@ -1956,7 +2092,7 @@ async fn tool_proc_logs(state: &Arc<AppState>, args: &JsonObject) -> Result<Stri
     let proc_id =
         arg_str(args, "proc_id").ok_or_else(|| anyhow!("missing required parameter 'proc_id'"))?;
     let tail = arg_u64(args, "tail").unwrap_or(200) as usize;
-    let wait_secs = arg_u64(args, "wait_secs").unwrap_or(0).min(45);
+    let wait_secs = resolve_proc_wait_secs(arg_u64(args, "wait_secs"));
     let (info, logs) = state
         .proc_pool
         .wait_for_logs(proc_id, tail, wait_secs)
@@ -2044,13 +2180,52 @@ async fn tool_term_close(state: &Arc<AppState>, args: &JsonObject) -> Result<Str
 }
 
 async fn tool_desktop_screenshot(args: &JsonObject) -> Result<Vec<Content>> {
+    let window_title = arg_str(args, "window_title").map(String::from);
+    let pid = arg_u64(args, "pid").map(|v| v as u32);
+    let targeting_window = window_title.is_some() || pid.is_some();
     let quality = arg_u64(args, "quality").unwrap_or(75).clamp(30, 95) as u8;
-    let max_width = arg_u64(args, "max_width").unwrap_or(1600).clamp(320, 3840) as u32;
-    let (b64, mime, meta) = desktop::capture_screenshot(quality, max_width).await?;
+    let default_max_width = if targeting_window { 1280 } else { 1600 };
+    let max_width = arg_u64(args, "max_width")
+        .unwrap_or(default_max_width)
+        .clamp(320, 3840) as u32;
+
+    let res = desktop::capture_screenshot_with_options(desktop::ScreenshotOptions {
+        quality,
+        max_width,
+        window_title,
+        pid,
+    })
+    .await?;
+
+    // Audit metadata only (never log image pixel bytes)
+    tracing::info!(
+        window_title = ?res.window_title,
+        width = ?res.width,
+        height = ?res.height,
+        fallback = ?res.fallback,
+        "desktop_screenshot captured"
+    );
+
+    let mut summary = format!("Captured {}", res.meta);
+    if let Some(fb) = &res.fallback {
+        summary.push_str(&format!(" (fallback: \"{}\")", fb));
+    }
+
     Ok(vec![
-        Content::image(b64, mime),
-        Content::text(format!("Captured {}", meta)),
+        Content::image(res.base64, res.mime_type),
+        Content::text(summary),
     ])
+}
+
+async fn tool_desktop_close_window(args: &JsonObject) -> Result<String> {
+    let opts = desktop::CloseWindowOptions {
+        window_title: arg_str(args, "window_title").map(String::from),
+        pid: arg_u64(args, "pid").map(|v| v as u32),
+        process_name: arg_str(args, "process_name").map(String::from),
+        wait_ms: arg_u64(args, "wait_ms"),
+    };
+    let res = desktop::close_desktop_window(opts).await?;
+    Ok(serde_json::to_string_pretty(&res)?)
 }
 
 async fn tool_desktop_clipboard(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {

@@ -31,6 +31,7 @@ pub struct AppState {
     pub audit_tx: broadcast::Sender<AuditLogRecord>,
     pub admin_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
     pub oauth_codes: RwLock<HashMap<String, OAuthAuthCode>>,
+    pub mcp_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
     pub default_client: Option<AuthenticatedClient>,
     pub started_at: DateTime<Utc>,
     pub active_bind: String,
@@ -60,6 +61,7 @@ impl AppState {
             audit_tx,
             admin_sessions: RwLock::new(HashMap::new()),
             oauth_codes: RwLock::new(HashMap::new()),
+            mcp_sessions: RwLock::new(HashMap::new()),
             default_client,
             started_at: Utc::now(),
             active_bind,
@@ -100,6 +102,39 @@ impl AppState {
             crate::config::normalize_display_path(&abs_path.to_string_lossy())
         );
         self.read_files.read().await.contains(&key)
+    }
+
+    /// Touch an MCP session ID (sliding TTL) or auto-renew/create it if missing or expired.
+    /// Returns `true` if the session was newly created or renewed after expiry.
+    pub async fn touch_or_renew_mcp_session(&self, session_id: &str, ttl_secs: u64) -> bool {
+        const MAX_MCP_SESSIONS: usize = 10_000;
+        let now = Utc::now();
+        let ttl = chrono::Duration::seconds(ttl_secs.max(60) as i64);
+        let mut sessions = self.mcp_sessions.write().await;
+        let was_missing_or_expired = match sessions.get(session_id) {
+            Some(exp) => *exp <= now,
+            None => true,
+        };
+        if !sessions.contains_key(session_id) && sessions.len() >= MAX_MCP_SESSIONS {
+            sessions.retain(|_, exp| *exp > now);
+            if sessions.len() >= MAX_MCP_SESSIONS {
+                if let Some(oldest_key) = sessions
+                    .iter()
+                    .min_by_key(|(_, exp)| *exp)
+                    .map(|(k, _)| k.clone())
+                {
+                    sessions.remove(&oldest_key);
+                }
+            }
+        }
+        sessions.insert(session_id.to_string(), now + ttl);
+        was_missing_or_expired
+    }
+
+    /// Remove expired MCP sessions from memory.
+    pub async fn reap_expired_mcp_sessions(&self) {
+        let now = Utc::now();
+        self.mcp_sessions.write().await.retain(|_, exp| *exp > now);
     }
 
     pub async fn persist_config(&self) -> anyhow::Result<()> {

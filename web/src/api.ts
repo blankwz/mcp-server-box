@@ -53,9 +53,12 @@ export interface SystemSettings {
   port: number;
   active_bind: string;
   restart_required: boolean;
+  config_path?: string;
   db_path: string;
   os: string;
   arch: string;
+  mcp_title?: string | null;
+  mcp_icon_url?: string | null;
 }
 
 export interface ManagedProcess {
@@ -124,6 +127,8 @@ export interface AuditRecord {
   token_name: string;
   client_ip: string;
   workspace?: string;
+  request_host?: string;
+  forward_via?: string;
   tool_name: string;
   args_summary: string;
   duration_ms: number;

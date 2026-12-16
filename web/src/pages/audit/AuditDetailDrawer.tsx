@@ -38,6 +38,20 @@ export const AuditDetailDrawer: React.FC<AuditDetailDrawerProps> = ({ record, on
             <Descriptions.Item label="客户端 IP">
               <span className="font-mono text-12">{record.client_ip}</span>
             </Descriptions.Item>
+            <Descriptions.Item label="访问域名">
+              {record.request_host ? (
+                <span className="font-mono text-12">{record.request_host}</span>
+              ) : (
+                <span className="text-secondary">-</span>
+              )}
+            </Descriptions.Item>
+            <Descriptions.Item label="转发链路">
+              {record.forward_via ? (
+                <span className="font-mono text-12">{record.forward_via}</span>
+              ) : (
+                <span className="text-secondary">-</span>
+              )}
+            </Descriptions.Item>
             <Descriptions.Item label="工作空间">
               {record.workspace || <span className="text-secondary">全局 / 系统</span>}
             </Descriptions.Item>

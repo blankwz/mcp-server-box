@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Button,
   Card,
@@ -13,19 +13,29 @@ import {
   Space,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
 import {
   ApiOutlined,
+  AppstoreOutlined,
+  CheckCircleFilled,
   DeleteOutlined,
   InfoCircleOutlined,
   LockOutlined,
+  ReloadOutlined,
   SaveOutlined,
+  UploadOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { SystemSettings, WorkspaceItem, apiFetch } from '../api';
 import { PageHeader } from '../components/ui';
+import {
+  DEFAULT_PREVIEW_ICON_URI,
+  PRESET_MCP_ICONS,
+  processUploadedIconFile,
+} from '../utils/mcpIcons';
 
 interface Props {
   onRequireRelogin: () => void;
@@ -41,6 +51,11 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
 
   const [accountDirty, setAccountDirty] = useState(false);
   const [netDirty, setNetDirty] = useState(false);
+  const [identityDirty, setIdentityDirty] = useState(false);
+  const [mcpTitle, setMcpTitle] = useState('');
+  const [mcpIconUrl, setMcpIconUrl] = useState('');
+  const [uploadingIcon, setUploadingIcon] = useState(false);
+  const iconFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [accountForm] = Form.useForm();
   const [netForm] = Form.useForm();
@@ -66,8 +81,11 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
         host: data.host,
         port: data.port,
       });
+      setMcpTitle(data.mcp_title || '');
+      setMcpIconUrl(data.mcp_icon_url || '');
       setAccountDirty(false);
       setNetDirty(false);
+      setIdentityDirty(false);
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -130,10 +148,60 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
     setNetDirty(false);
   };
 
+  const handleSaveIdentity = async () => {
+    const trimmedTitle = mcpTitle.trim();
+    const trimmedIcon = mcpIconUrl.trim();
+    if (trimmedTitle.length > 64) {
+      message.error('MCP 默认名称长度不能超过 64 个字符');
+      return;
+    }
+    await apiFetch<{
+      saved: boolean;
+      mcp_title: string | null;
+      mcp_icon_url: string | null;
+    }>('/api/admin/mcp-identity', {
+      method: 'PUT',
+      body: JSON.stringify({
+        mcp_title: trimmedTitle || null,
+        mcp_icon_url: trimmedIcon || null,
+      }),
+    });
+    message.success('MCP 默认名称与图标已保存（新连接与 /favicon.ico 立即生效）');
+    setIdentityDirty(false);
+    // Refresh browser tab favicon immediately
+    let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'icon';
+      document.head.appendChild(link);
+    }
+    link.href = `/favicon.ico?v=${Date.now()}`;
+  };
+
+  const handleIconFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingIcon(true);
+    try {
+      const dataUri = await processUploadedIconFile(file);
+      setMcpIconUrl(dataUri);
+      setIdentityDirty(true);
+      message.success(`已载入自定义图标「${file.name}」，点击「保存更改」生效`);
+    } catch (err: any) {
+      message.error(err?.message || '图标处理失败');
+    } finally {
+      setUploadingIcon(false);
+    }
+  };
+
   const handleSaveChanges = async () => {
     setSavingAll(true);
     try {
       let relogin = false;
+      if (identityDirty) {
+        await handleSaveIdentity();
+      }
       if (accountDirty) {
         relogin = await handleSaveAccount();
       }
@@ -187,13 +255,17 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
     }
   };
 
-  const hasUnsaved = accountDirty || netDirty;
+  const hasUnsaved = identityDirty || accountDirty || netDirty;
+  const activePreset = PRESET_MCP_ICONS.find((item) => item.dataUri === mcpIconUrl);
+  const previewIconSrc = mcpIconUrl.trim() || DEFAULT_PREVIEW_ICON_URI;
+  const isExternalIconUrl =
+    mcpIconUrl.trim().startsWith('http://') || mcpIconUrl.trim().startsWith('https://');
 
   return (
     <div>
       <PageHeader
         title="系统设置"
-        description="管理本机控制台账号、服务监听地址与关于信息。"
+        description="管理 MCP 默认名称与图标、本机控制台账号、服务监听地址与关于信息。"
       />
 
       {loading && !settings ? (
@@ -205,6 +277,212 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
           <Tabs
             tabPosition="left"
             items={[
+              {
+                key: 'mcp_identity',
+                label: (
+                  <Space size={6}>
+                    <AppstoreOutlined />
+                    <span>MCP 名称与图标</span>
+                  </Space>
+                ),
+                children: (
+                  <Space direction="vertical" size={18} style={{ width: '100%', maxWidth: 620 }}>
+                    <div
+                      className="surface-subtle"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 14,
+                        padding: '14px 16px',
+                      }}
+                    >
+                      <img
+                        src={previewIconSrc}
+                        alt="MCP Icon Preview"
+                        style={{
+                          width: 48,
+                          height: 48,
+                          borderRadius: 12,
+                          objectFit: 'contain',
+                          background: '#fff',
+                          border: '1px solid rgba(15, 23, 42, 0.08)',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontSize: 15, fontWeight: 600 }}>
+                            {mcpTitle.trim() || 'HomeMcpBox'}
+                          </span>
+                          <Tag color="blue" style={{ margin: 0 }}>
+                            MCP 预览
+                          </Tag>
+                        </div>
+                        <div className="text-12 text-secondary" style={{ marginTop: 2 }}>
+                          协议标识 <code className="font-mono">mcp-server-box</code> · 动态图标端点{' '}
+                          <code className="font-mono">/mcp-icon</code> 与{' '}
+                          <code className="font-mono">/favicon.ico</code>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div style={{ fontWeight: 500, marginBottom: 6 }}>MCP 默认显示名称</div>
+                      <Input
+                        allowClear
+                        maxLength={64}
+                        showCount
+                        value={mcpTitle}
+                        placeholder="留空则使用默认名称（如 HomeMcpBox / 我的开发机）"
+                        onChange={(e) => {
+                          setMcpTitle(e.target.value);
+                          setIdentityDirty(true);
+                        }}
+                      />
+                      <div className="text-12 text-secondary" style={{ marginTop: 6 }}>
+                        通过 MCP 协议 <code className="font-mono">ServerInfo.title</code> 下发给支持该字段的客户端（保存后对新连接立即生效）。
+                      </div>
+                    </div>
+
+                    <div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          marginBottom: 10,
+                        }}
+                      >
+                        <span style={{ fontWeight: 500 }}>内置预设图标（点击选用）</span>
+                        <Space size={8}>
+                          <input
+                            ref={iconFileInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/svg+xml,image/x-icon,.ico"
+                            style={{ display: 'none' }}
+                            onChange={handleIconFileSelected}
+                          />
+                          <Button
+                            size="small"
+                            icon={<UploadOutlined />}
+                            loading={uploadingIcon}
+                            onClick={() => iconFileInputRef.current?.click()}
+                          >
+                            上传自定义图标
+                          </Button>
+                          <Button
+                            size="small"
+                            icon={<ReloadOutlined />}
+                            disabled={!mcpIconUrl}
+                            onClick={() => {
+                              setMcpIconUrl('');
+                              setIdentityDirty(true);
+                            }}
+                          >
+                            恢复默认
+                          </Button>
+                        </Space>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))',
+                          gap: 10,
+                        }}
+                      >
+                        {PRESET_MCP_ICONS.map((preset) => {
+                          const selected = mcpIconUrl === preset.dataUri;
+                          return (
+                            <Tooltip key={preset.id} title={preset.desc}>
+                              <div
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => {
+                                  setMcpIconUrl(preset.dataUri);
+                                  setIdentityDirty(true);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setMcpIconUrl(preset.dataUri);
+                                    setIdentityDirty(true);
+                                  }
+                                }}
+                                style={{
+                                  position: 'relative',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  alignItems: 'center',
+                                  gap: 8,
+                                  padding: '12px 10px',
+                                  borderRadius: 10,
+                                  cursor: 'pointer',
+                                  border: selected
+                                    ? '2px solid #2563eb'
+                                    : '1px solid rgba(15, 23, 42, 0.12)',
+                                  background: selected ? 'rgba(37, 99, 235, 0.05)' : '#fff',
+                                  transition: 'all 0.15s ease',
+                                }}
+                              >
+                                {selected && (
+                                  <CheckCircleFilled
+                                    style={{
+                                      position: 'absolute',
+                                      top: 6,
+                                      right: 6,
+                                      color: '#2563eb',
+                                      fontSize: 15,
+                                    }}
+                                  />
+                                )}
+                                <img
+                                  src={preset.dataUri}
+                                  alt={preset.name}
+                                  style={{ width: 42, height: 42, borderRadius: 10 }}
+                                />
+                                <span style={{ fontSize: 12, fontWeight: selected ? 600 : 400 }}>
+                                  {preset.name}
+                                </span>
+                              </div>
+                            </Tooltip>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div style={{ fontWeight: 500, marginBottom: 6 }}>
+                        自定义图标来源
+                        {mcpIconUrl && !activePreset && !isExternalIconUrl && (
+                          <Tag color="green" style={{ marginLeft: 8 }}>
+                            已上传自定义图片
+                          </Tag>
+                        )}
+                      </div>
+                      <Input
+                        allowClear
+                        value={isExternalIconUrl ? mcpIconUrl : ''}
+                        placeholder={
+                          activePreset
+                            ? `当前使用预设图标：${activePreset.name}（也可直接粘贴 https:// 图片链接）`
+                            : mcpIconUrl
+                              ? '当前使用已上传的本地图片（也可粘贴 https:// 图片链接覆盖）'
+                              : '可选：粘贴 https://... 图标 URL，或点击上方「上传自定义图标」'
+                        }
+                        onChange={(e) => {
+                          setMcpIconUrl(e.target.value);
+                          setIdentityDirty(true);
+                        }}
+                      />
+                      <div className="text-12 text-secondary" style={{ marginTop: 6 }}>
+                        上传 PNG/JPEG/WebP/ICO 会自动等比缩放为 128×128 紧凑图标并保存至{' '}
+                        <code className="font-mono">config.toml</code>；SVG 支持 64 KB 以内原样嵌入。
+                      </div>
+                    </div>
+                  </Space>
+                ),
+              },
               {
                 key: 'account',
                 label: (
@@ -352,6 +630,13 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                         {settings.restart_required && <Tag color="orange">需要重启才能生效</Tag>}
                       </Space>
                     </Descriptions.Item>
+                    {settings.config_path && (
+                      <Descriptions.Item label="配置文件路径">
+                        <Typography.Text code copyable className="font-mono text-12">
+                          {settings.config_path}
+                        </Typography.Text>
+                      </Descriptions.Item>
+                    )}
                     <Descriptions.Item label="数据库路径">
                       <Typography.Text code copyable className="font-mono text-12">
                         {settings.db_path}
@@ -459,7 +744,14 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
         <div className="sticky-save-bar">
           <span className="text-13 fw-500 text-primary">
             有未保存的配置改动（
-            {[accountDirty && '账号与密码', netDirty && '服务地址'].filter(Boolean).join('、')}）
+            {[
+              identityDirty && 'MCP 名称与图标',
+              accountDirty && '账号与密码',
+              netDirty && '服务地址',
+            ]
+              .filter(Boolean)
+              .join('、')}
+            ）
           </span>
           <Space size={8}>
             <Button onClick={load} disabled={savingAll}>

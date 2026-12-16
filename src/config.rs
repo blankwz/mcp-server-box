@@ -59,6 +59,21 @@ pub struct ServerConfig {
     pub bind: String,
     #[serde(default = "default_db_path")]
     pub db_path: String,
+    /// SSE keepalive comment interval in seconds (default: 15s, prevents Cloudflare Tunnel / proxy idle disconnects)
+    #[serde(default = "default_sse_keep_alive_secs")]
+    pub sse_keep_alive_secs: u64,
+    /// MCP session idle TTL in seconds before soft auto-renewal (default: 7200s = 2 hours)
+    #[serde(default = "default_mcp_session_ttl_secs")]
+    pub mcp_session_ttl_secs: u64,
+    /// TCP keepalive probe interval in seconds for accepted HTTP connections (default: 30s)
+    #[serde(default = "default_tcp_keepalive_secs")]
+    pub tcp_keepalive_secs: u64,
+    /// Optional custom MCP server title advertised in ServerInfo.server_info.title
+    #[serde(default)]
+    pub mcp_title: Option<String>,
+    /// Optional MCP server icon URL or data URI advertised in ServerInfo.server_info.icons
+    #[serde(default)]
+    pub mcp_icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,7 +104,7 @@ pub struct SecurityConfig {
     pub max_output_bytes: usize,
     #[serde(default = "default_shell_timeout_secs")]
     pub shell_timeout_secs: u64,
-    /// Max seconds to hold a shell command synchronously before auto-promoting it to a background process (default: 45s to stay under Gemini's 60s timeout)
+    /// Max seconds to hold a shell command synchronously before auto-promoting it to a background process (default: 45s, configurable up to 120s)
     #[serde(default = "default_smart_hold_secs")]
     pub smart_hold_secs: u64,
     /// Grace period (seconds) during which a rotated OAuth refresh_token remains valid for concurrent subagents (default: 300s)
@@ -131,6 +146,48 @@ pub struct WorkspaceConfig {
     /// Optional aliases/nicknames (e.g. ["gTool", "工具箱项目"]) that AI/users can use to refer to this workspace.
     #[serde(default)]
     pub aliases: Vec<String>,
+}
+
+/// Return the OS-standard per-user data directory for `mcp-server-box` config & SQLite database.
+/// - Windows: `%APPDATA%\mcp-server-box` (fallback `%LOCALAPPDATA%\mcp-server-box` / `%USERPROFILE%\.mcp-server-box`)
+/// - macOS: `~/Library/Application Support/mcp-server-box`
+/// - Linux/Unix: `$XDG_CONFIG_HOME/mcp-server-box` or `~/.config/mcp-server-box`
+pub fn default_user_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata).join("mcp-server-box");
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local).join("mcp-server-box");
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return PathBuf::from(profile).join(".mcp-server-box");
+        }
+        return PathBuf::from(".");
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("mcp-server-box");
+        }
+        return PathBuf::from(".");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(xdg).join("mcp-server-box");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home).join(".config").join("mcp-server-box");
+        }
+        return PathBuf::from(".");
+    }
 }
 
 /// Normalize a filesystem path for display/storage, stripping Windows extended-length `\\?\` prefixes.
@@ -203,6 +260,18 @@ fn default_db_path() -> String {
     "mcp-server-box.db".to_string()
 }
 
+fn default_sse_keep_alive_secs() -> u64 {
+    15
+}
+
+fn default_mcp_session_ttl_secs() -> u64 {
+    7200
+}
+
+fn default_tcp_keepalive_secs() -> u64 {
+    30
+}
+
 fn default_admin_username() -> String {
     "admin".to_string()
 }
@@ -265,7 +334,7 @@ const MEDIUM_TOOLS: [&str; 7] = [
     "desktop_clipboard",
 ];
 
-const EXEC_TOOLS: [&str; 8] = [
+const EXEC_TOOLS: [&str; 9] = [
     "shell_exec",
     "proc_start",
     "proc_logs",
@@ -274,6 +343,7 @@ const EXEC_TOOLS: [&str; 8] = [
     "term_send",
     "term_close",
     "desktop_open",
+    "desktop_close_window",
 ];
 
 fn build_tool_map(allow_medium: bool, allow_exec: bool) -> BTreeMap<String, bool> {
@@ -317,7 +387,7 @@ pub fn default_policies() -> Vec<PolicyProfile> {
             id: "full".to_string(),
             name: "全权限 · 完整运维".to_string(),
             level: "full".to_string(),
-            description: "开放全部 32 个工具，包含网络诊断、批处理检索/编辑、持久终端、受控 Shell、后台进程池与桌面操控（仍受全局模式与熔断保护）。".to_string(),
+            description: "开放全部 33 个工具，包含网络诊断、批处理检索/编辑、持久终端、受控 Shell、后台进程池与桌面操控（仍受全局模式与熔断保护）。".to_string(),
             enabled_tools: build_tool_map(true, true),
             shell_whitelist: [
                 "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls",
@@ -359,6 +429,11 @@ impl AppConfig {
             server: ServerConfig {
                 bind: default_bind(),
                 db_path: default_db_path(),
+                sse_keep_alive_secs: default_sse_keep_alive_secs(),
+                mcp_session_ttl_secs: default_mcp_session_ttl_secs(),
+                tcp_keepalive_secs: default_tcp_keepalive_secs(),
+                mcp_title: None,
+                mcp_icon_url: None,
             },
             admin: AdminConfig {
                 username: default_admin_username(),

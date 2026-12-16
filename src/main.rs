@@ -57,6 +57,9 @@ enum Commands {
         /// Automatically open the Admin Web UI in default browser
         #[arg(long, default_value_t = false)]
         open: bool,
+        /// Keep the Windows console window visible when running with --tray
+        #[arg(long, default_value_t = false)]
+        show_console: bool,
     },
     /// Install or uninstall as a native OS service (systemd / Windows Service)
     Service {
@@ -131,7 +134,17 @@ async fn main() -> Result<()> {
             workspace,
             force,
         }) => cmd_init(config, workspace, force),
-        Some(Commands::Run { config, tray, open }) => cmd_run(config, tray, open).await,
+        Some(Commands::Run {
+            config,
+            tray,
+            open,
+            show_console,
+        }) => {
+            if tray && !show_console {
+                tray::hide_console_if_owned();
+            }
+            cmd_run(config, tray, open).await
+        }
         Some(Commands::Service { action }) => match action {
             ServiceAction::Install { config } => service::install_service(&config),
             ServiceAction::Uninstall => service::uninstall_service(),
@@ -159,27 +172,74 @@ async fn main() -> Result<()> {
 }
 
 /// Zero-config desktop launch when user double-clicks the executable with no CLI arguments:
-/// 1. Uses `config.toml` next to the executable (auto-creates with empty admin password so Web UI guides user to set their own username & password).
+/// 1. Stores `config.toml` and SQLite DB in the OS per-user data directory (`%APPDATA%\mcp-server-box` on Windows)
+///    so upgrading or moving `mcp-server-box.exe` never loses existing tokens, OAuth clients, or settings.
+///    If a legacy `config.toml` exists next to the executable and the user-data dir has none yet, migrates it automatically.
 /// 2. If already running on the configured port, opens the Web UI in browser instead of failing.
 /// 3. Starts the HTTP MCP server, mounts the Windows system tray icon, and opens the Web UI automatically.
 async fn cmd_desktop_launch() -> Result<()> {
-    let base_dir = std::env::current_exe()
+    tray::hide_console_if_owned();
+
+    let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let config_path = base_dir.join("config.toml");
+    let data_dir = config::default_user_data_dir();
+    std::fs::create_dir_all(&data_dir).with_context(|| {
+        format!(
+            "failed to create user data directory '{}'",
+            data_dir.display()
+        )
+    })?;
+    let config_path = data_dir.join("config.toml");
 
     if !config_path.exists() {
-        let ws_abs = dunce::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
-        let mcp_token = config::generate_secret("mcp_live_", 20);
-        let mut cfg = config::AppConfig::new_default("", &mcp_token, &ws_abs);
-        // Leave password_hash empty so the Web UI shows the first-run setup screen (no random password!)
-        cfg.admin.password_hash.clear();
-        cfg.save(&config_path)?;
-        tracing::info!(
-            "First run detected: created '{}' awaiting Web UI admin account setup",
-            config_path.display()
-        );
+        let legacy_cfg_path = exe_dir.join("config.toml");
+        if legacy_cfg_path.exists() {
+            std::fs::copy(&legacy_cfg_path, &config_path).with_context(|| {
+                format!(
+                    "failed to migrate legacy config '{}' to '{}'",
+                    legacy_cfg_path.display(),
+                    config_path.display()
+                )
+            })?;
+            if let Ok(legacy_cfg) = config::AppConfig::load(&legacy_cfg_path) {
+                let db_rel = PathBuf::from(&legacy_cfg.server.db_path);
+                if !db_rel.is_absolute() {
+                    let legacy_db = exe_dir.join(&db_rel);
+                    let target_db = data_dir.join(&db_rel);
+                    if legacy_db.exists() && !target_db.exists() {
+                        if let Some(p) = target_db.parent() {
+                            let _ = std::fs::create_dir_all(p);
+                        }
+                        let _ = std::fs::copy(&legacy_db, &target_db);
+                        for suffix in ["-wal", "-shm"] {
+                            let leg_side = PathBuf::from(format!("{}{}", legacy_db.display(), suffix));
+                            let tgt_side = PathBuf::from(format!("{}{}", target_db.display(), suffix));
+                            if leg_side.exists() {
+                                let _ = std::fs::copy(&leg_side, &tgt_side);
+                            }
+                        }
+                    }
+                }
+            }
+            tracing::info!(
+                "Migrated legacy config & database from '{}' to '{}'",
+                exe_dir.display(),
+                data_dir.display()
+            );
+        } else {
+            let ws_abs = dunce::canonicalize(&exe_dir).unwrap_or_else(|_| exe_dir.clone());
+            let mcp_token = config::generate_secret("mcp_live_", 20);
+            let mut cfg = config::AppConfig::new_default("", &mcp_token, &ws_abs);
+            // Leave password_hash empty so the Web UI shows the first-run setup screen (no random password!)
+            cfg.admin.password_hash.clear();
+            cfg.save(&config_path)?;
+            tracing::info!(
+                "First run detected: created '{}' awaiting Web UI admin account setup",
+                config_path.display()
+            );
+        }
     }
 
     // If port is already occupied (likely already running), open browser directly instead of crashing
@@ -281,11 +341,20 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         .merge(mcp_router)
         .merge(oauth::oauth_router(Arc::clone(&state)))
         .merge(admin::admin_router(Arc::clone(&state)))
+        .route(
+            "/favicon.ico",
+            axum::routing::get(web::mcp_icon_handler).with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/mcp-icon",
+            axum::routing::get(web::mcp_icon_handler).with_state(Arc::clone(&state)),
+        )
         .fallback(web::static_handler)
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http());
 
-    let listener = tokio::net::TcpListener::bind(&bind_addr)
+    let tcp_keepalive_secs = state.config.read().await.server.tcp_keepalive_secs.clamp(10, 300);
+    let listener = bind_keepalive_tcp_listener(&bind_addr, tcp_keepalive_secs)
         .await
         .with_context(|| format!("failed to bind to {}", bind_addr))?;
 
@@ -302,6 +371,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .term_pool
                 .reap_idle(term_pool::DEFAULT_IDLE_REAP_SECS)
                 .await;
+            state_reaper.reap_expired_mcp_sessions().await;
             let now = chrono::Utc::now();
             state_reaper
                 .admin_sessions
@@ -367,6 +437,22 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
     .await?;
 
     Ok(())
+}
+
+/// Bind a `tokio::net::TcpListener` with TCP keepalive enabled on the socket so accepted
+/// connections inherit OS-level keepalive probes (prevents tunnel/proxy idle drops).
+async fn bind_keepalive_tcp_listener(
+    bind_addr: &str,
+    keepalive_secs: u64,
+) -> Result<tokio::net::TcpListener> {
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    let ka = socket2::TcpKeepalive::new()
+        .with_time(std::time::Duration::from_secs(keepalive_secs))
+        .with_interval(std::time::Duration::from_secs(10));
+    if let Err(e) = socket2::SockRef::from(&listener).set_tcp_keepalive(&ka) {
+        tracing::warn!(error = %e, "failed to set TCP keepalive on listener socket");
+    }
+    Ok(listener)
 }
 
 #[cfg(test)]
@@ -577,7 +663,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 32);
+        assert_eq!(tools.len(), 33);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),
@@ -938,5 +1024,343 @@ mod tests {
         assert!(formatted.contains("TAIL_FINAL_ERROR_MARKER"));
         assert!(formatted.contains("full_log_path="));
         assert!(std::fs::read_dir(&logs_dir).unwrap().count() == 1);
+    }
+
+    #[tokio::test]
+    async fn test_fs_patch_multi_hunk_atomic_and_single_snapshot() {
+        use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
+        use crate::db::Database;
+        use crate::mcp::tools::dispatch_tool;
+        use crate::security::AuthenticatedClient;
+        use crate::state::AppState;
+        use serde_json::{json, Map};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("app.rs");
+        let initial = "fn alpha() {}\r\nfn beta() {}\r\nfn gamma() {}\r\n";
+        std::fs::write(&target, initial).unwrap();
+
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+        cfg.security.mode = SecurityMode::Readwrite;
+        cfg.workspaces[0].permission = WorkspacePermission::Rw;
+        cfg.save(&cfg_path).unwrap();
+
+        let db = Arc::new(Database::open(&dir.path().join("patch_multi.db")).unwrap());
+        let state = AppState::new(cfg_path, cfg, Arc::clone(&db));
+        let client = AuthenticatedClient {
+            token_name: "tester".to_string(),
+            client_ip: "127.0.0.1".to_string(),
+            policy_id: "full".to_string(),
+            allowed_workspaces: vec![],
+        };
+
+        // 1. Failing second hunk must abort atomically: file untouched & 0 snapshots created
+        let mut fail_args = Map::new();
+        fail_args.insert("path".into(), json!("app.rs"));
+        fail_args.insert(
+            "edits".into(),
+            json!([
+                { "old_str": "fn alpha() {}", "new_str": "fn alpha_v2() {}" },
+                { "old_str": "fn gammX() {}", "new_str": "fn gamma_v2() {}" }
+            ]),
+        );
+        let err = dispatch_tool(&state, &client, "fs_patch", &fail_args)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("hunk #2 of 2"));
+        assert!(err.to_string().contains("Closest context"));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), initial);
+        assert_eq!(db.list_snapshots(None, None, None, None, 10).unwrap().len(), 0);
+
+        // 2. Valid multi-hunk patch applies all hunks, preserves CRLF, and creates exactly 1 snapshot
+        let mut ok_args = Map::new();
+        ok_args.insert("path".into(), json!("app.rs"));
+        ok_args.insert(
+            "edits".into(),
+            json!([
+                { "old_str": "fn alpha() {}", "new_str": "fn alpha_v2() {}" },
+                { "old_str": "fn gamma() {}", "new_str": "fn gamma_v2() {}" }
+            ]),
+        );
+        let out = dispatch_tool(&state, &client, "fs_patch", &ok_args)
+            .await
+            .unwrap();
+        let out_str = format!("{:?}", out);
+        assert!(out_str.contains("hunks=2"));
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "fn alpha_v2() {}\r\nfn beta() {}\r\nfn gamma_v2() {}\r\n"
+        );
+        assert_eq!(db.list_snapshots(None, None, None, None, 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_desktop_close_window_blacklist_and_policy_gates() {
+        use crate::config::{AppConfig, SecurityMode};
+        use crate::desktop::{check_close_window_safety, close_desktop_window, CloseWindowOptions};
+        use crate::security::check_tool_gate;
+
+        let self_pid = std::process::id();
+        // Protected system & shell processes blocked
+        for proc_name in [
+            "explorer",
+            "EXPLORER.EXE",
+            "csrss",
+            "lsass",
+            "wininit",
+            "winlogon",
+            "smss",
+            "services",
+            "svchost",
+            "dwm",
+            "cmd.exe",
+            "powershell",
+            "pwsh",
+            "wt",
+            "conhost",
+            "mcp-server-box",
+        ] {
+            let err = check_close_window_safety(12345, proc_name, self_pid, Some(99999)).unwrap_err();
+            assert!(
+                err.to_string().contains("PROTECTED_PROCESS_BLOCKED"),
+                "expected '{}' to be blocked, got: {}",
+                proc_name,
+                err
+            );
+        }
+
+        // Self PID and parent PID blocked
+        assert!(check_close_window_safety(self_pid, "my-app", self_pid, Some(99999))
+            .unwrap_err()
+            .to_string()
+            .contains("PROTECTED_PROCESS_BLOCKED"));
+        assert!(check_close_window_safety(99999, "my-app", self_pid, Some(99999))
+            .unwrap_err()
+            .to_string()
+            .contains("PROTECTED_PROCESS_BLOCKED"));
+
+        // Normal user app passes safety check
+        assert!(check_close_window_safety(54321, "zt-tunnel-gui.exe", self_pid, Some(99999)).is_ok());
+
+        // Calling close_desktop_window with self PID or protected process fails closed immediately
+        let err_self = close_desktop_window(CloseWindowOptions {
+            window_title: None,
+            pid: Some(self_pid),
+            process_name: None,
+            wait_ms: Some(100),
+        })
+        .await
+        .unwrap_err();
+        assert!(err_self.to_string().contains("PROTECTED_PROCESS_BLOCKED"));
+
+        let err_empty = close_desktop_window(CloseWindowOptions {
+            window_title: None,
+            pid: None,
+            process_name: None,
+            wait_ms: None,
+        })
+        .await
+        .unwrap_err();
+        assert!(err_empty.to_string().contains("INVALID_ARGUMENT"));
+
+        // Policy & global mode gates: blocked in Readonly / low / medium; allowed in Readwrite + full
+        let mut cfg = AppConfig::new_default("pw", "tok", Path::new("."));
+        assert!(check_tool_gate(&cfg, "low", "desktop_close_window").is_err());
+        assert!(check_tool_gate(&cfg, "medium", "desktop_close_window").is_err());
+        assert!(check_tool_gate(&cfg, "full", "desktop_close_window").is_err()); // Readonly mode
+        cfg.security.mode = SecurityMode::Readwrite;
+        assert!(check_tool_gate(&cfg, "full", "desktop_close_window").is_ok());
+    }
+
+    #[test]
+    fn test_smart_hold_and_proc_logs_120s_bounds() {
+        use crate::mcp::tools::{resolve_proc_wait_secs, resolve_shell_hold_secs};
+
+        // shell_exec: default 45s when omitted, explicit up to 120s honored, >120 clamped to 120, 0 clamped to 1
+        assert_eq!(resolve_shell_hold_secs(None, 45), 45);
+        assert_eq!(resolve_shell_hold_secs(Some(90), 45), 90);
+        assert_eq!(resolve_shell_hold_secs(Some(120), 45), 120);
+        assert_eq!(resolve_shell_hold_secs(Some(300), 45), 120);
+        assert_eq!(resolve_shell_hold_secs(Some(0), 45), 1);
+
+        // proc_logs: default 0, up to 120s honored, >120 clamped to 120
+        assert_eq!(resolve_proc_wait_secs(None), 0);
+        assert_eq!(resolve_proc_wait_secs(Some(45)), 45);
+        assert_eq!(resolve_proc_wait_secs(Some(90)), 90);
+        assert_eq!(resolve_proc_wait_secs(Some(120)), 120);
+        assert_eq!(resolve_proc_wait_secs(Some(500)), 120);
+    }
+
+    #[tokio::test]
+    async fn test_desktop_screenshot_validation_and_missing_window() {
+        use crate::desktop::{
+            capture_screenshot_with_options, validate_screenshot_options, ScreenshotOptions,
+        };
+
+        assert!(validate_screenshot_options(&ScreenshotOptions {
+            quality: 75,
+            max_width: 1280,
+            window_title: None,
+            pid: Some(0),
+        })
+        .is_err());
+
+        assert!(validate_screenshot_options(&ScreenshotOptions {
+            quality: 75,
+            max_width: 1280,
+            window_title: Some("   ".to_string()),
+            pid: None,
+        })
+        .is_err());
+
+        #[cfg(target_os = "windows")]
+        {
+            let err = capture_screenshot_with_options(ScreenshotOptions {
+                quality: 75,
+                max_width: 1280,
+                window_title: Some("__MCP_NONEXISTENT_WINDOW_XYZ_99999__".to_string()),
+                pid: None,
+            })
+            .await
+            .unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("WINDOW_NOT_FOUND"), "unexpected error: {}", msg);
+            assert!(msg.contains("Visible windows:"), "expected window list hint: {}", msg);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_mcp_session_soft_renewal_and_doctor_keepalive() {
+        use crate::config::AppConfig;
+        use crate::db::Database;
+        use crate::state::AppState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let cfg = AppConfig::new_default("pw", "tok", dir.path());
+        cfg.save(&cfg_path).unwrap();
+
+        let db = Arc::new(Database::open(&dir.path().join("sess.db")).unwrap());
+        let state = AppState::new(cfg_path.clone(), cfg, db);
+
+        // First touch registers/renews session; second touch refreshes existing session
+        assert!(state.touch_or_renew_mcp_session("sess-abc", 7200).await);
+        assert!(!state.touch_or_renew_mcp_session("sess-abc", 7200).await);
+
+        let report = crate::doctor::run_doctor(&cfg_path, None).await.unwrap();
+        assert!(!report.has_failures(), "doctor reported failures: {:?}", report.items);
+        let transport_item = report
+            .items
+            .iter()
+            .find(|i| i.name == "Transport & Keepalive")
+            .expect("missing Transport & Keepalive doctor check");
+        assert_eq!(transport_item.level, crate::doctor::CheckLevel::Pass);
+        assert!(transport_item.detail.contains("SSE keepalive=15s"));
+        assert!(transport_item.detail.contains("max=120s"));
+    }
+
+    #[test]
+    fn test_mcp_icon_url_validation_and_decoding() {
+        use base64::Engine;
+
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"></svg>"#;
+        let data_uri = format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg.as_bytes())
+        );
+        assert!(crate::web::validate_mcp_icon_url(&data_uri).is_ok());
+        let (mime, bytes) = crate::web::decode_data_uri_icon(&data_uri).unwrap();
+        assert_eq!(mime, "image/svg+xml");
+        assert_eq!(bytes, svg.as_bytes());
+
+        assert!(crate::web::validate_mcp_icon_url("https://example.com/icon.png").is_ok());
+        assert!(crate::web::validate_mcp_icon_url("javascript:alert(1)").is_err());
+        assert!(crate::web::validate_mcp_icon_url("data:text/html;base64,PGh0bWw+").is_err());
+    }
+
+    #[test]
+    fn test_custom_tray_icon_dib_generation() {
+        let dib = crate::tray::build_custom_tray_icon_dib();
+        // 40-byte BITMAPINFOHEADER + 32*32*4 BGRA XOR pixels + 32*4 AND mask
+        assert_eq!(dib.len(), 40 + 32 * 32 * 4 + 128);
+        assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
+        assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 32);
+        assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 64);
+        // Corner pixel (0, 0) should be fully transparent (rounded squircle)
+        assert_eq!(dib[40 + 3], 0);
+        // Center pixel (16, 16) should be fully opaque
+        let center_offset = 40 + (16 * 32 + 16) * 4;
+        assert_eq!(dib[center_offset + 3], 255);
+    }
+
+    #[test]
+    fn test_default_user_data_dir_and_route_info_extraction() {
+        let dir = crate::config::default_user_data_dir();
+        let dir_str = dir.to_string_lossy();
+        assert!(
+            dir_str.ends_with("mcp-server-box") || dir_str.ends_with(".mcp-server-box"),
+            "unexpected user data dir: {}",
+            dir_str
+        );
+
+        let mut cf_headers = http::HeaderMap::new();
+        cf_headers.insert("host", "127.0.0.1:8787".parse().unwrap());
+        cf_headers.insert("x-forwarded-host", "mcp.example.com".parse().unwrap());
+        cf_headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        cf_headers.insert("cf-connecting-ip", "203.0.113.9".parse().unwrap());
+        cf_headers.insert("cf-ray", "8abc123-LAX".parse().unwrap());
+        let cf_info = crate::security::extract_request_route_info(&cf_headers, "127.0.0.1");
+        assert_eq!(cf_info.request_host, "mcp.example.com");
+        assert!(cf_info.forward_via.starts_with("Cloudflare Tunnel ("));
+        assert!(cf_info.forward_via.contains("CF-Connecting-IP=203.0.113.9"));
+
+        let mut direct_headers = http::HeaderMap::new();
+        direct_headers.insert("host", "127.0.0.1:8787".parse().unwrap());
+        let direct_info = crate::security::extract_request_route_info(&direct_headers, "127.0.0.1");
+        assert_eq!(direct_info.request_host, "127.0.0.1:8787");
+        assert_eq!(direct_info.forward_via, "Direct (peer=127.0.0.1)");
+    }
+
+    #[tokio::test]
+    async fn test_fs_patch_ignores_null_edits_in_single_hunk_mode() {
+        use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
+        use crate::db::Database;
+        use crate::mcp::tools::dispatch_tool;
+        use crate::security::AuthenticatedClient;
+        use crate::state::AppState;
+        use serde_json::{json, Map};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("demo.txt"), "hello world\n").unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+        cfg.security.mode = SecurityMode::Readwrite;
+        cfg.workspaces[0].permission = WorkspacePermission::Rw;
+        cfg.save(&cfg_path).unwrap();
+
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        let state = AppState::new(cfg_path, cfg, db);
+        let client = AuthenticatedClient {
+            token_name: "tester".to_string(),
+            client_ip: "127.0.0.1".to_string(),
+            policy_id: "full".to_string(),
+            allowed_workspaces: vec![],
+        };
+
+        let mut args = Map::new();
+        args.insert("path".into(), json!("demo.txt"));
+        args.insert("old_str".into(), json!("hello"));
+        args.insert("new_str".into(), json!("hi"));
+        args.insert("edits".into(), serde_json::Value::Null);
+
+        let res = dispatch_tool(&state, &client, "fs_patch", &args)
+            .await
+            .unwrap();
+        assert!(res[0].as_text().unwrap().text.contains("replacements=1"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("demo.txt")).unwrap(),
+            "hi world\n"
+        );
     }
 }

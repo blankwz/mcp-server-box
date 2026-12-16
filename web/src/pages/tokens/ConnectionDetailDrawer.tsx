@@ -132,7 +132,7 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
   const configSnippet = useMemo(() => {
     if (activeClient === 'gemini_web') {
       const cid = connection?.kind === 'oauth' ? connection.item.client_id : '<请创建网页版连接>';
-      return `MCP 地址：${mcpUrl}\nClient ID：${cid}\nClient Secret：${secretText}\n\n提示：在 Gemini 网页版 Custom Connector 中填入以上信息（公网访问需将本机服务通过 HTTPS 隧道暴露）。`;
+      return `MCP 地址：${mcpUrl}\nClient ID：${cid}\nClient Secret：${secretText}\n\n提示：\n1. 在 Gemini 网页版 Custom Connector 中填入以上信息（公网访问需将本机服务通过 HTTPS 隧道暴露）。\n2. 接入后建议在 Gemini 网页版关闭重复询问：自定义 → 关联应用 → 点击你的应用 → 将所有权限设置为「始终允许」。`;
     }
     return buildMcpConfigJson(activeClient, mcpUrl, secretText);
   }, [activeClient, mcpUrl, secretText, connection]);
@@ -390,6 +390,18 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                   title={activeClient === 'gemini_web' ? 'Gemini 网页版配置' : clientMeta.mcpPath}
                   maxHeight={200}
                 />
+
+                {activeClient === 'gemini_web' && (
+                  <div className="surface-warn text-12 text-primary" style={{ lineHeight: 1.7 }}>
+                    <div className="fw-600" style={{ marginBottom: 4 }}>
+                      Gemini 网页版权限提醒（避免每次调用弹窗询问）
+                    </div>
+                    <div>
+                      本后台已管控实际权限边界。如需取消 Gemini 侧的重复确认弹窗，请在 Gemini 网页版中操作：
+                      <strong>自定义 → 关联应用 → 点击你的应用 → 将所有权限设置为「始终允许」</strong>。
+                    </div>
+                  </div>
+                )}
 
                 {!isOAuth && (
                   <div className="surface-subtle">

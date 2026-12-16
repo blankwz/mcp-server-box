@@ -2,8 +2,8 @@ pub mod tools;
 
 use crate::config::{SecurityMode, WorkspacePermission};
 use crate::security::{
-    check_tool_gate, extract_client_ip, is_mutating_or_exec_tool, verify_mcp_bearer,
-    AuthenticatedClient,
+    check_tool_gate, extract_client_ip, extract_request_route_info, is_mutating_or_exec_tool,
+    verify_mcp_bearer, AuthenticatedClient, RequestRouteInfo,
 };
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, Request, State};
@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, Content, Implementation, ListToolsResult,
+    CallToolRequestParams, CallToolResult, Content, Icon, Implementation, ListToolsResult,
     PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerInfo,
 };
 use rmcp::service::RequestContext;
@@ -49,6 +49,18 @@ fn extract_client(state: &AppState, context: &RequestContext<RoleServer>) -> Aut
         })
 }
 
+fn extract_route_info(context: &RequestContext<RoleServer>) -> RequestRouteInfo {
+    context
+        .extensions
+        .get::<http::request::Parts>()
+        .and_then(|p| p.extensions.get::<RequestRouteInfo>())
+        .cloned()
+        .unwrap_or_else(|| RequestRouteInfo {
+            request_host: String::new(),
+            forward_via: "stdio".to_string(),
+        })
+}
+
 impl ServerHandler for McpBoxHandler {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
@@ -61,6 +73,12 @@ impl ServerHandler for McpBoxHandler {
              call `workspace_list` or match against the configured workspaces below and pass the exact `workspace` name to file/shell tools.",
         );
         if let Ok(cfg) = self.state.config.try_read() {
+            if let Some(title) = cfg.server.mcp_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                info.server_info.title = Some(title.to_string());
+            }
+            if let Some(icon_url) = cfg.server.mcp_icon_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                info.server_info.icons = Some(vec![Icon::new(icon_url)]);
+            }
             if !cfg.workspaces.is_empty() {
                 instructions.push_str("\n\nConfigured workspaces:");
                 for ws in &cfg.workspaces {
@@ -171,6 +189,7 @@ impl ServerHandler for McpBoxHandler {
         let tool_name = request.name.to_string();
         let args = request.arguments.unwrap_or_default();
         let client = extract_client(&self.state, &context);
+        let route_info = extract_route_info(&context);
         let args_summary = summarize_args(&args);
 
         // Resolve canonical workspace name (if this tool targets a workspace) for workspace-scoped audit logs
@@ -219,10 +238,12 @@ impl ServerHandler for McpBoxHandler {
         if let Err(err) = gate_res {
             let msg = err.to_string();
             let dur = started.elapsed().as_millis() as i64;
-            if let Ok(rec) = self.state.db.insert_audit_with_workspace(
+            if let Ok(rec) = self.state.db.insert_audit_with_context(
                 &client.token_name,
                 &client.client_ip,
                 &audit_workspace,
+                &route_info.request_host,
+                &route_info.forward_via,
                 &tool_name,
                 &args_summary,
                 dur,
@@ -238,10 +259,12 @@ impl ServerHandler for McpBoxHandler {
         match tools::dispatch_tool(&self.state, &client, &tool_name, &args).await {
             Ok(contents) => {
                 let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = self.state.db.insert_audit_with_workspace(
+                if let Ok(rec) = self.state.db.insert_audit_with_context(
                     &client.token_name,
                     &client.client_ip,
                     &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
                     &tool_name,
                     &args_summary,
                     dur,
@@ -263,15 +286,19 @@ impl ServerHandler for McpBoxHandler {
                     || msg.starts_with("WRITE_GUARD")
                     || msg.starts_with("POLICY_")
                     || msg.starts_with("KILLED_BY_KILL_SWITCH")
+                    || msg.starts_with("PROTECTED_PROCESS_BLOCKED")
+                    || msg.starts_with("PERMISSION_DENIED")
                 {
                     "blocked"
                 } else {
                     "error"
                 };
-                if let Ok(rec) = self.state.db.insert_audit_with_workspace(
+                if let Ok(rec) = self.state.db.insert_audit_with_context(
                     &client.token_name,
                     &client.client_ip,
                     &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
                     &tool_name,
                     &args_summary,
                     dur,
@@ -303,10 +330,18 @@ pub fn build_mcp_service(
     state: Arc<AppState>,
 ) -> StreamableHttpService<McpBoxHandler, LocalSessionManager> {
     let mut http_cfg = StreamableHttpServerConfig::default();
+    let sse_keep_alive_secs = state
+        .config
+        .try_read()
+        .map(|c| c.server.sse_keep_alive_secs)
+        .unwrap_or(15)
+        .clamp(5, 60);
     // Use stateless JSON-direct responses (allowed by MCP Streamable HTTP spec) to avoid
-    // SSE priming-event / chunked-stream incompatibilities with Gemini Web & reverse proxies.
+    // SSE priming-event / chunked-stream incompatibilities with Gemini Web & reverse proxies,
+    // while enabling periodic SSE keepalive comments (default 15s) to prevent proxy/tunnel idle drops.
     http_cfg.stateful_mode = false;
     http_cfg.json_response = true;
+    http_cfg.sse_keep_alive = Some(std::time::Duration::from_secs(sse_keep_alive_secs));
     http_cfg.sse_retry = None;
     // `/mcp` already enforces Bearer / OAuth 2.1 authentication, so allow reverse-proxied public Host headers
     // (e.g. Cloudflare Tunnel / Tailscale Serve / Nginx forwarding to 127.0.0.1:8787).
@@ -329,6 +364,7 @@ pub async fn mcp_auth_middleware(
         .map(|ci| ci.0.ip().to_string())
         .unwrap_or_else(|| "127.0.0.1".to_string());
     let client_ip = extract_client_ip(req.headers(), &peer_ip);
+    let route_info = extract_request_route_info(req.headers(), &peer_ip);
 
     let bearer = req
         .headers()
@@ -352,8 +388,36 @@ pub async fn mcp_auth_middleware(
                 .unwrap_or("-")
                 .to_string();
             let token_name = client.token_name.clone();
+            let incoming_session_id = req
+                .headers()
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            if let Some(ref sid) = incoming_session_id {
+                let ttl_secs = state.config.read().await.server.mcp_session_ttl_secs;
+                let renewed = state.touch_or_renew_mcp_session(sid, ttl_secs).await;
+                if renewed {
+                    tracing::info!(
+                        session_id = %sid,
+                        ttl_secs = ttl_secs,
+                        token = %token_name,
+                        "Auto-renewed MCP session via soft Mcp-Session-Id routing"
+                    );
+                }
+            }
             req.extensions_mut().insert(client);
-            let resp = next.run(req).await;
+            req.extensions_mut().insert(route_info.clone());
+            let mut resp = next.run(req).await;
+            if let Some(ref sid) = incoming_session_id {
+                if !resp.headers().contains_key("mcp-session-id") {
+                    if let Ok(val) = http::HeaderValue::from_str(sid) {
+                        resp.headers_mut()
+                            .insert(http::header::HeaderName::from_static("mcp-session-id"), val);
+                    }
+                }
+            }
             let ct = resp
                 .headers()
                 .get(http::header::CONTENT_TYPE)
@@ -366,6 +430,8 @@ pub async fn mcp_auth_middleware(
                 content_type = %ct,
                 mcp_protocol_version = %proto_ver,
                 client_ip = %client_ip,
+                request_host = %route_info.request_host,
+                forward_via = %route_info.forward_via,
                 token = %token_name,
                 "MCP HTTP request"
             );
@@ -463,9 +529,12 @@ pub async fn mcp_auth_middleware(
                 );
             }
 
-            if let Ok(rec) = state.db.insert_audit(
+            if let Ok(rec) = state.db.insert_audit_with_context(
                 "unauthenticated",
                 &client_ip,
+                "",
+                &route_info.request_host,
+                &route_info.forward_via,
                 "mcp_http_auth",
                 &diag_json,
                 0,
