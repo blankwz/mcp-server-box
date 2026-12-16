@@ -274,6 +274,85 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
         });
     }
 
+    // 5b. Desktop Policy & Upstream MCP Proxy health check
+    if let Some(cfg) = &cfg_opt {
+        let mut desktop_warns = Vec::new();
+        for p in &cfg.policies {
+            if !p.desktop_policy.redact_passwords {
+                desktop_warns.push(format!("policy '{}': redact_passwords=false", p.id));
+            }
+            if p.desktop_policy.excluded_apps.is_empty() {
+                desktop_warns.push(format!("policy '{}': excluded_apps is empty", p.id));
+            }
+            if p.desktop_policy.allow_raw_coordinates {
+                desktop_warns.push(format!("policy '{}': allow_raw_coordinates=true", p.id));
+            }
+        }
+        if desktop_warns.is_empty() {
+            items.push(CheckItem {
+                level: CheckLevel::Pass,
+                name: "Desktop Security Policy".to_string(),
+                detail: format!(
+                    "all {} policies enforce password redaction, privacy denylist, and element_id targeting",
+                    cfg.policies.len()
+                ),
+                hint: None,
+            });
+        } else {
+            items.push(CheckItem {
+                level: CheckLevel::Warn,
+                name: "Desktop Security Policy".to_string(),
+                detail: desktop_warns.join("; "),
+                hint: Some("Review Desktop Policy settings in the Web UI Tools/Policies page.".to_string()),
+            });
+        }
+
+        if cfg.upstreams.is_empty() {
+            items.push(CheckItem {
+                level: CheckLevel::Pass,
+                name: "Upstream MCP Proxy".to_string(),
+                detail: "no upstream MCP servers configured".to_string(),
+                hint: None,
+            });
+        } else {
+            let pool = crate::upstream_mcp::UpstreamMcpPool::new();
+            for u in &cfg.upstreams {
+                if !u.enabled {
+                    items.push(CheckItem {
+                        level: CheckLevel::Pass,
+                        name: format!("Upstream MCP ({})", u.id),
+                        detail: "disabled".to_string(),
+                        hint: None,
+                    });
+                    continue;
+                }
+                match pool.refresh_upstream(u).await {
+                    Ok(st) => items.push(CheckItem {
+                        level: CheckLevel::Pass,
+                        name: format!("Upstream MCP ({})", u.id),
+                        detail: format!(
+                            "connected ({} tools, {}ms, prefix={}__*)",
+                            st.tools.len(),
+                            st.latency_ms.unwrap_or(0),
+                            u.effective_prefix()
+                        ),
+                        hint: None,
+                    }),
+                    Err(e) => items.push(CheckItem {
+                        level: CheckLevel::Warn,
+                        name: format!("Upstream MCP ({})", u.id),
+                        detail: format!("unreachable: {}", e),
+                        hint: Some(
+                            "Start the upstream MCP server (e.g. `freefall mcp --http 127.0.0.1:8766`) or disable it in Web UI."
+                                .to_string(),
+                        ),
+                    }),
+                }
+            }
+            let _ = pool.shutdown_all_stdio().await;
+        }
+    }
+
     // 6. Optional remote public URL OAuth 2.1 & MCP endpoint verification
     if let Some(raw_url) = public_url {
         let base = raw_url.trim().trim_end_matches('/');

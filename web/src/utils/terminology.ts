@@ -171,6 +171,9 @@ export function extractTargetFromArgs(argsSummary: string): string {
       parsed.path ||
       parsed.rel_path ||
       parsed.file_path ||
+      parsed.element_id ||
+      parsed.window_title ||
+      parsed.keys ||
       parsed.command ||
       parsed.cmd ||
       parsed.query ||
@@ -223,6 +226,62 @@ export function parseBlockedReason(record: AuditRecord): BlockedDiagnosis {
       detail: err,
       actionType: 'enable_global',
       actionLabel: '立即打开总开关',
+    };
+  }
+  if (lower.includes('interrupted_by_user')) {
+    return {
+      headline: '检测到你移动了鼠标或按下 Esc，已自动暂停桌面操控',
+      detail: err,
+      actionType: 'open_policy_write',
+      actionLabel: '查看桌面策略',
+    };
+  }
+  if (lower.includes('desktop_mode_denied')) {
+    return {
+      headline: '请求的操作超出了当前权限方案的桌面模式上限（Dry-run / Background / Drive）',
+      detail: err,
+      actionType: 'open_policy_write',
+      actionLabel: '去权限方案调整模式上限',
+    };
+  }
+  if (lower.includes('desktop_app_excluded') || lower.includes('desktop_app_not_allowed')) {
+    return {
+      headline: '目标窗口命中桌面隐私黑名单，或不在允许操作的应用白名单内',
+      detail: err,
+      actionType: 'open_policy_write',
+      actionLabel: '去权限方案查看应用名单',
+    };
+  }
+  if (lower.includes('sensitive_action_blocked')) {
+    return {
+      headline: '目标按钮或密码框命中敏感操作保护规则，需要你明确确认后才能继续',
+      detail: err,
+      actionType: 'open_policy_write',
+      actionLabel: '查看敏感词规则',
+    };
+  }
+  if (lower.includes('hotkey_blocked')) {
+    return {
+      headline: '该快捷键命中高危拦截规则（如 Alt+F4 / Win+L）',
+      detail: err,
+      actionType: 'open_policy_write',
+      actionLabel: '查看快捷键拦截规则',
+    };
+  }
+  if (lower.includes('raw_coordinates_denied')) {
+    return {
+      headline: '当前策略禁止裸像素坐标点击（默认仅允许按控件编号操作）',
+      detail: err,
+      actionType: 'open_policy_write',
+      actionLabel: '查看桌面策略',
+    };
+  }
+  if (lower.includes('upstream_policy_denied')) {
+    return {
+      headline: '当前权限方案未放行该上游 MCP 工具',
+      detail: err,
+      actionType: 'open_policy_write',
+      actionLabel: '去权限方案配置上游授权',
     };
   }
   if (lower.includes('whitelist') || lower.includes('白名单') || lower.includes('command')) {

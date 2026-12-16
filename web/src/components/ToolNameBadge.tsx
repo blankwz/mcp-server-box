@@ -235,13 +235,24 @@ const RISK_LABEL: Record<ToolMeta['risk'], string> = {
 };
 
 export function getToolMeta(name: string): ToolMeta {
-  return (
-    TOOL_META[name] || {
-      label: name,
-      desc: `MCP 工具：${name}`,
-      risk: 'system',
-    }
-  );
+  if (TOOL_META[name]) {
+    return TOOL_META[name];
+  }
+  const sepIdx = name.indexOf('__');
+  if (sepIdx > 0 && sepIdx < name.length - 2) {
+    const prefix = name.slice(0, sepIdx);
+    const remote = name.slice(sepIdx + 2);
+    return {
+      label: `上游 ${prefix} · ${remote}`,
+      desc: `通过上游 MCP 代理「${prefix}」转发调用远端工具 ${remote}`,
+      risk: 'desktop',
+    };
+  }
+  return {
+    label: name,
+    desc: `MCP 工具：${name}`,
+    risk: 'system',
+  };
 }
 
 interface BadgeProps {
