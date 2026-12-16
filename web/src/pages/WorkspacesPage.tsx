@@ -39,7 +39,8 @@ import {
 import { EmptyState, PageHeader, RelativeTime } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { DirBrowserModal } from './workspaces/DirBrowserModal';
-import { FolderDetailDrawer } from './workspaces/FolderDetailDrawer';
+import { FolderDetailDrawer, FolderDrawerTab } from './workspaces/FolderDetailDrawer';
+import type { SkillsOverviewResp } from './tools/SkillsSection';
 
 const IGNORE_TEMPLATES = ['.env', '*.pem', 'node_modules/', 'secrets/', '.git/'];
 
@@ -51,9 +52,11 @@ export const WorkspacesPage: React.FC = () => {
   const [policies, setPolicies] = useState<PolicyProfile[]>([]);
   const [snapMeta, setSnapMeta] = useState<Record<string, { count: number; latest?: string }>>({});
   const [auditLatest, setAuditLatest] = useState<Record<string, string>>({});
+  const [skillCounts, setSkillCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
 
   const [detailFolder, setDetailFolder] = useState<WorkspaceItem | null>(null);
+  const [detailTab, setDetailTab] = useState<FolderDrawerTab>('overview');
   const [addOpen, setAddOpen] = useState(false);
   const [editingWs, setEditingWs] = useState<WorkspaceItem | null>(null);
   const [ignoreModal, setIgnoreModal] = useState<{ name: string; content: string } | null>(null);
@@ -63,7 +66,7 @@ export const WorkspacesPage: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [wsList, tokList, polOverview, snaps, audits] = await Promise.all([
+      const [wsList, tokList, polOverview, snaps, audits, skillsResp] = await Promise.all([
         apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
         apiFetch<TokenItem[]>('/api/admin/tokens').catch(() => [] as TokenItem[]),
         apiFetch<PoliciesOverview>('/api/admin/policies').catch(() => ({
@@ -73,10 +76,21 @@ export const WorkspacesPage: React.FC = () => {
         })),
         apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=200').catch(() => [] as SnapshotItem[]),
         apiFetch<AuditRecord[]>('/api/admin/audits?limit=200').catch(() => [] as AuditRecord[]),
+        apiFetch<SkillsOverviewResp>('/api/admin/skills').catch(() => null),
       ]);
       setList(wsList);
       setTokens(tokList);
       setPolicies(polOverview.policies);
+
+      const sc: Record<string, number> = {};
+      if (skillsResp?.skills) {
+        for (const sk of skillsResp.skills) {
+          if (sk.workspace) {
+            sc[sk.workspace] = (sc[sk.workspace] || 0) + 1;
+          }
+        }
+      }
+      setSkillCounts(sc);
 
       const sm: Record<string, { count: number; latest?: string }> = {};
       for (const s of snaps) {
@@ -316,7 +330,10 @@ export const WorkspacesPage: React.FC = () => {
             scroll={{ x: 'max-content' }}
             onRow={(rec) => ({
               className: 'clickable-row',
-              onClick: () => setDetailFolder(rec),
+              onClick: () => {
+                setDetailTab('overview');
+                setDetailFolder(rec);
+              },
             })}
             columns={[
               {
@@ -324,7 +341,22 @@ export const WorkspacesPage: React.FC = () => {
                 dataIndex: 'name',
                 render: (name: string, rec) => (
                   <div>
-                    <div className="text-14 fw-600 text-primary">{name}</div>
+                    <Space size={6} wrap>
+                      <span className="text-14 fw-600 text-primary">{name}</span>
+                      {(skillCounts[name] ?? 0) > 0 && (
+                        <Tag
+                          color="purple"
+                          style={{ margin: 0, fontSize: 11, cursor: 'pointer' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDetailTab('skills');
+                            setDetailFolder(rec);
+                          }}
+                        >
+                          {skillCounts[name]} 个 Skill
+                        </Tag>
+                      )}
+                    </Space>
                     <div className="font-mono text-12 text-secondary">{rec.path}</div>
                   </div>
                 ),
@@ -560,6 +592,7 @@ export const WorkspacesPage: React.FC = () => {
 
       <FolderDetailDrawer
         folder={detailFolder}
+        initialTab={detailTab}
         connections={tokens}
         policies={policies}
         onClose={() => {

@@ -2,14 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Card,
-  Col,
+  Collapse,
   Empty,
   Input,
   Modal,
-  Pagination,
   Popconfirm,
-  Row,
-  Segmented,
   Select,
   Space,
   Switch,
@@ -30,8 +27,9 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { useNavigation } from '../../utils/navigation';
 
-interface HostSkillItem {
+export interface HostSkillItem {
   name: string;
   description: string;
   path: string;
@@ -42,7 +40,7 @@ interface HostSkillItem {
   managed: boolean;
 }
 
-interface SkillsOverviewResp {
+export interface SkillsOverviewResp {
   enabled: boolean;
   paths: string[];
   disabled_skills: string[];
@@ -50,9 +48,12 @@ interface SkillsOverviewResp {
   skills: HostSkillItem[];
 }
 
-type FilterTab = 'all' | 'project' | 'managed' | 'enabled' | 'disabled';
-
-const PAGE_SIZE = 8;
+interface SkillGroup {
+  sourceDir: string;
+  managed: boolean;
+  items: HostSkillItem[];
+  enabledCount: number;
+}
 
 const DEFAULT_SKILL_TEMPLATE = `---
 name: my-workflow
@@ -65,24 +66,24 @@ description: 描述何时应自动触发此技能，例如排查本机服务、�
 2. 说明应优先调用哪些 HomeMcpBox 工具。
 `;
 
-function formatSourceBadge(sourceDir: string): string {
+function formatSourceLabel(sourceDir: string): string {
   const normalized = sourceDir.replace(/\\/g, '/').replace(/\/+$/, '');
   const parts = normalized.split('/').filter(Boolean);
   if (parts.length >= 2) {
-    return `…/${parts.slice(-2).join('/')}`;
+    return `~/${parts.slice(-2).join('/')}`;
   }
   return sourceDir;
 }
 
 export const SkillsSection: React.FC = () => {
+  const { navigate } = useNavigation();
   const [data, setData] = useState<SkillsOverviewResp | null>(null);
   const [loading, setLoading] = useState(false);
   const [savingCfg, setSavingCfg] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterTab, setFilterTab] = useState<FilterTab>('all');
-  const [page, setPage] = useState(1);
+  const [openKeys, setOpenKeys] = useState<string[]>([]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingReadOnly, setEditingReadOnly] = useState(false);
@@ -105,10 +106,6 @@ export const SkillsSection: React.FC = () => {
   useEffect(() => {
     loadSkills();
   }, [loadSkills]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [searchQuery, filterTab]);
 
   const updateConfig = async (patch: {
     enabled?: boolean;
@@ -148,6 +145,20 @@ export const SkillsSection: React.FC = () => {
       set.delete(key);
     } else {
       set.add(key);
+    }
+    await updateConfig({ disabled_skills: Array.from(set) });
+  };
+
+  const toggleGroupSkills = async (group: SkillGroup, nextEnabled: boolean) => {
+    if (!data) return;
+    const set = new Set((data.disabled_skills || []).map((s) => s.toLowerCase()));
+    for (const item of group.items) {
+      const key = item.name.toLowerCase();
+      if (nextEnabled) {
+        set.delete(key);
+      } else {
+        set.add(key);
+      }
     }
     await updateConfig({ disabled_skills: Array.from(set) });
   };
@@ -205,54 +216,75 @@ export const SkillsSection: React.FC = () => {
     }
   };
 
-  const counts = useMemo(() => {
-    const skills = data?.skills ?? [];
+  const { globalSkills, projectCount, globalEnabledCount } = useMemo(() => {
+    const all = data?.skills ?? [];
+    const global = all.filter((s) => !s.workspace);
+    const project = all.length - global.length;
     return {
-      total: skills.length,
-      project: skills.filter((s) => Boolean(s.workspace)).length,
-      managed: skills.filter((s) => s.managed).length,
-      enabled: skills.filter((s) => s.enabled).length,
-      disabled: skills.filter((s) => !s.enabled).length,
+      globalSkills: global,
+      projectCount: project,
+      globalEnabledCount: global.filter((s) => s.enabled).length,
     };
   }, [data]);
 
-  const filteredSkills = useMemo(() => {
-    const skills = data?.skills ?? [];
+  const groups = useMemo<SkillGroup[]>(() => {
     const q = searchQuery.trim().toLowerCase();
-    return skills.filter((item) => {
-      if (filterTab === 'project' && !item.workspace) return false;
-      if (filterTab === 'managed' && !item.managed) return false;
-      if (filterTab === 'enabled' && !item.enabled) return false;
-      if (filterTab === 'disabled' && item.enabled) return false;
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        (item.description || '').toLowerCase().includes(q) ||
-        (item.workspace || '').toLowerCase().includes(q) ||
-        item.source_dir.toLowerCase().includes(q)
-      );
+    const map = new Map<string, SkillGroup>();
+    for (const item of globalSkills) {
+      if (
+        q &&
+        !item.name.toLowerCase().includes(q) &&
+        !(item.description || '').toLowerCase().includes(q) &&
+        !item.source_dir.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      let g = map.get(item.source_dir);
+      if (!g) {
+        g = {
+          sourceDir: item.source_dir,
+          managed: item.managed,
+          items: [],
+          enabledCount: 0,
+        };
+        map.set(item.source_dir, g);
+      }
+      g.items.push(item);
+      if (item.enabled) g.enabledCount += 1;
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.managed !== b.managed) return a.managed ? -1 : 1;
+      return a.sourceDir.localeCompare(b.sourceDir);
     });
-  }, [data, searchQuery, filterTab]);
+  }, [globalSkills, searchQuery]);
 
-  const pagedSkills = useMemo(() => {
-    const start = (page - 1) * PAGE_SIZE;
-    return filteredSkills.slice(start, start + PAGE_SIZE);
-  }, [filteredSkills, page]);
+  const activeCollapseKeys = useMemo(() => {
+    if (searchQuery.trim()) {
+      return groups.map((g) => g.sourceDir);
+    }
+    return openKeys;
+  }, [searchQuery, groups, openKeys]);
 
   return (
     <Card
       title={
         <Space size={8} wrap>
           <BookOutlined />
-          <span>本机与项目 Skills 自动发现与注入</span>
+          <span>本机全局 Skills</span>
           {data && (
             <Tag color={data.enabled ? 'geekblue' : 'default'} style={{ margin: 0 }}>
-              {data.enabled ? `已启用 ${counts.enabled} / ${counts.total}` : '全局已关闭'}
+              {data.enabled
+                ? `已启用 ${globalEnabledCount} / ${globalSkills.length}`
+                : '全局已关闭'}
             </Tag>
           )}
-          {counts.project > 0 && (
-            <Tag color="purple" style={{ margin: 0 }}>
-              含 {counts.project} 个项目级
+          {projectCount > 0 && (
+            <Tag
+              color="purple"
+              style={{ margin: 0, cursor: 'pointer' }}
+              onClick={() => navigate('folders')}
+            >
+              另有 {projectCount} 个项目级 → 项目文件夹
             </Tag>
           )}
         </Space>
@@ -284,24 +316,23 @@ export const SkillsSection: React.FC = () => {
         </Space>
       }
     >
-      <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      <Space direction="vertical" size={14} style={{ width: '100%' }}>
         {showSettings && data && (
           <div
             style={{
-              padding: '14px 16px',
-              borderRadius: 10,
+              padding: '12px 14px',
+              borderRadius: 8,
               border: '1px solid var(--border-subtle)',
               background: 'var(--bg-subtle)',
             }}
           >
-            <Space direction="vertical" size={10} style={{ width: '100%' }}>
+            <Space direction="vertical" size={8} style={{ width: '100%' }}>
               <Typography.Text type="secondary" style={{ fontSize: 12, lineHeight: 1.6 }}>
-                启用的 <code>SKILL.md</code> 会自动注入到 MCP 握手指令、<code>skill_read</code> 工具描述与 MCP Prompts。系统会自动优先扫描已授权工作区下的{' '}
-                <code>.mcp-server-box/skills</code>、<code>.claude/skills</code>、<code>.agents/skills</code>，再扫描下方全局目录。
+                按目录折叠管理全局 <code>SKILL.md</code>，支持整目录一键启停。项目专属 Skills 已归入「项目文件夹」详情页管理。
               </Typography.Text>
               <div>
                 <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
-                  全局扫描目录（按优先级去重，首项为托管新建目录：<code>{data.managed_dir}</code>）
+                  全局扫描目录（首项为托管新建目录：<code>{data.managed_dir}</code>）
                 </div>
                 <Select
                   mode="tags"
@@ -320,202 +351,174 @@ export const SkillsSection: React.FC = () => {
           </div>
         )}
 
-        {data && data.skills.length > 0 && (
+        {globalSkills.length > 0 && (
           <div
             style={{
               display: 'flex',
               flexWrap: 'wrap',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 12,
+              gap: 10,
             }}
           >
             <Input
               allowClear
               prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-              placeholder="搜索 Skill 名称、描述或项目..."
+              placeholder="搜索全局 Skill 名称、描述或目录..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               style={{ maxWidth: 320, flex: '1 1 220px' }}
             />
-            <Segmented
-              size="small"
-              value={filterTab}
-              onChange={(val) => setFilterTab(val as FilterTab)}
-              options={[
-                { label: `全部 (${counts.total})`, value: 'all' },
-                { label: `项目级 (${counts.project})`, value: 'project' },
-                { label: `托管 (${counts.managed})`, value: 'managed' },
-                { label: `已启用 (${counts.enabled})`, value: 'enabled' },
-                { label: `已禁用 (${counts.disabled})`, value: 'disabled' },
-              ]}
-            />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              共 {groups.length} 个来源目录，默认折叠；点击目录右侧开关可批量启停
+            </Typography.Text>
           </div>
         )}
 
-        {!data || data.skills.length === 0 ? (
+        {!data || globalSkills.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="暂未在工作区或全局目录中发现 SKILL.md，点击右上角「新建 Skill」或将技能放入 ~/.mcp-server-box/skills/<name>/SKILL.md"
+            description="暂未在全局目录中发现 SKILL.md，点击右上角「新建 Skill」或前往「项目文件夹」查看项目级 Skills"
           />
-        ) : filteredSkills.length === 0 ? (
+        ) : groups.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="没有匹配的 Skill，试试调整搜索词或筛选条件"
+            description="没有匹配的全局 Skill，试试调整搜索词"
           />
         ) : (
-          <>
-            <Row gutter={[14, 14]}>
-              {pagedSkills.map((item) => (
-                <Col key={`${item.workspace ?? 'global'}:${item.name}`} xs={24} md={12}>
-                  <div
-                    style={{
-                      height: '100%',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'space-between',
-                      gap: 12,
-                      padding: '14px 16px',
-                      borderRadius: 10,
-                      border: '1px solid var(--border-subtle)',
-                      background: 'var(--bg-subtle)',
-                      opacity: item.enabled && data.enabled ? 1 : 0.65,
-                      transition: 'opacity 0.15s ease',
-                    }}
-                  >
-                    <div>
+          <Collapse
+            size="small"
+            activeKey={activeCollapseKeys}
+            onChange={(keys) => {
+              if (!searchQuery.trim()) {
+                setOpenKeys(Array.isArray(keys) ? keys.map(String) : [String(keys)]);
+              }
+            }}
+            items={groups.map((group) => {
+              const allEnabled = group.enabledCount === group.items.length;
+              const someEnabled = group.enabledCount > 0;
+              return {
+                key: group.sourceDir,
+                label: (
+                  <Space size={8} wrap>
+                    <FolderOutlined style={{ color: 'var(--text-secondary)' }} />
+                    {group.managed ? (
+                      <Tag color="blue" style={{ margin: 0 }}>
+                        托管目录
+                      </Tag>
+                    ) : (
+                      <Tooltip title={group.sourceDir}>
+                        <Typography.Text strong style={{ fontSize: 13 }}>
+                          {formatSourceLabel(group.sourceDir)}
+                        </Typography.Text>
+                      </Tooltip>
+                    )}
+                    <Tag style={{ margin: 0, fontSize: 11 }}>
+                      已启用 {group.enabledCount} / {group.items.length}
+                    </Tag>
+                  </Space>
+                ),
+                extra: (
+                  <div onClick={(e) => e.stopPropagation()}>
+                    <Space size={6}>
+                      <Tooltip
+                        title={
+                          allEnabled
+                            ? '一键禁用该目录下全部 Skill'
+                            : '一键启用该目录下全部 Skill'
+                        }
+                      >
+                        <Switch
+                          size="small"
+                          checked={someEnabled}
+                          disabled={!data.enabled || savingCfg}
+                          onChange={(checked) => toggleGroupSkills(group, checked)}
+                        />
+                      </Tooltip>
+                    </Space>
+                  </div>
+                ),
+                children: (
+                  <div style={{ display: 'flex', flexDirection: 'column' }}>
+                    {group.items.map((item, idx) => (
                       <div
+                        key={item.name}
                         style={{
                           display: 'flex',
                           alignItems: 'center',
-                          justifyContent: 'space-between',
                           gap: 10,
+                          padding: '7px 6px',
+                          borderBottom:
+                            idx < group.items.length - 1
+                              ? '1px solid var(--border-subtle)'
+                              : 'none',
+                          opacity: item.enabled && data.enabled ? 1 : 0.55,
                         }}
                       >
                         <Typography.Text
                           strong
                           ellipsis={{ tooltip: item.name }}
-                          style={{ fontSize: 14, minWidth: 0, flex: 1 }}
+                          style={{ width: 170, flexShrink: 0, fontSize: 13 }}
                         >
                           {item.name}
                         </Typography.Text>
-                        <Switch
-                          size="small"
-                          checked={item.enabled}
-                          disabled={!data.enabled || savingCfg}
-                          onChange={(checked) => toggleSingleSkill(item, checked)}
-                        />
-                      </div>
 
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: 6,
-                          marginTop: 8,
-                        }}
-                      >
-                        {item.workspace ? (
-                          <Tooltip title={`项目目录：${item.source_dir}`}>
-                            <Tag
-                              color="purple"
-                              icon={<FolderOutlined />}
-                              style={{ margin: 0, fontSize: 11 }}
-                            >
-                              项目: {item.workspace}
-                            </Tag>
-                          </Tooltip>
-                        ) : item.managed ? (
-                          <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
-                            托管目录
-                          </Tag>
-                        ) : (
-                          <Tooltip title={item.source_dir}>
-                            <Tag style={{ margin: 0, fontSize: 11 }}>
-                              {formatSourceBadge(item.source_dir)}
-                            </Tag>
-                          </Tooltip>
-                        )}
-                        {item.files.length > 1 && (
-                          <Tooltip title={item.files.slice(0, 12).join(', ') + (item.files.length > 12 ? ' …' : '')}>
-                            <Tag style={{ margin: 0, fontSize: 11 }}>{item.files.length} 个文件</Tag>
-                          </Tooltip>
-                        )}
-                      </div>
-
-                      <Typography.Paragraph
-                        type="secondary"
-                        ellipsis={{ rows: 2, tooltip: item.description || undefined }}
-                        style={{
-                          marginTop: 10,
-                          marginBottom: 0,
-                          fontSize: 12.5,
-                          lineHeight: 1.55,
-                          minHeight: 38,
-                        }}
-                      >
-                        {item.description || '（未在 YAML Frontmatter 中填写 description）'}
-                      </Typography.Paragraph>
-                    </div>
-
-                    <div
-                      style={{
-                        paddingTop: 10,
-                        borderTop: '1px solid var(--border-subtle)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                      }}
-                    >
-                      <Typography.Text
-                        type="secondary"
-                        style={{ fontSize: 11 }}
-                      >
-                        {item.enabled ? '已注入 AI 索引' : '已暂停注入'}
-                      </Typography.Text>
-
-                      <Space size={4}>
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={item.managed ? <EditOutlined /> : <EyeOutlined />}
-                          onClick={() => openEditModal(item)}
+                        <Typography.Text
+                          type="secondary"
+                          ellipsis={{ tooltip: item.description || undefined }}
+                          style={{ flex: 1, minWidth: 0, fontSize: 12 }}
                         >
-                          {item.managed ? '编辑' : '查看'}
-                        </Button>
-                        {item.managed && (
-                          <Popconfirm
-                            title={`确认删除 Skill「${item.name}」？`}
-                            description="将删除托管目录下该 Skill 的整个文件夹，无法撤销。"
-                            okText="确认删除"
-                            cancelText="取消"
-                            okButtonProps={{ danger: true }}
-                            onConfirm={() => handleDeleteSkill(item.name)}
-                          >
-                            <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-                          </Popconfirm>
-                        )}
-                      </Space>
-                    </div>
-                  </div>
-                </Col>
-              ))}
-            </Row>
+                          {item.description || '（无描述）'}
+                        </Typography.Text>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 4 }}>
-              <Pagination
-                size="small"
-                current={page}
-                pageSize={PAGE_SIZE}
-                total={filteredSkills.length}
-                onChange={setPage}
-                showSizeChanger={false}
-                hideOnSinglePage
-                showTotal={(total, range) => `第 ${range[0]}-${range[1]} 项，共 ${total} 个`}
-              />
-            </div>
-          </>
+                        {item.files.length > 1 && (
+                          <Tooltip
+                            title={
+                              item.files.slice(0, 10).join(', ') +
+                              (item.files.length > 10 ? ' …' : '')
+                            }
+                          >
+                            <Tag style={{ margin: 0, fontSize: 11, flexShrink: 0 }}>
+                              {item.files.length} 文件
+                            </Tag>
+                          </Tooltip>
+                        )}
+
+                        <Space size={4} style={{ flexShrink: 0 }}>
+                          <Tooltip title={item.managed ? '编辑 SKILL.md' : '查看 SKILL.md'}>
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={item.managed ? <EditOutlined /> : <EyeOutlined />}
+                              onClick={() => openEditModal(item)}
+                            />
+                          </Tooltip>
+                          {item.managed && (
+                            <Popconfirm
+                              title={`确认删除 Skill「${item.name}」？`}
+                              description="将删除托管目录下该 Skill 的整个文件夹，无法撤销。"
+                              okText="确认删除"
+                              cancelText="取消"
+                              okButtonProps={{ danger: true }}
+                              onConfirm={() => handleDeleteSkill(item.name)}
+                            >
+                              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                            </Popconfirm>
+                          )}
+                          <Switch
+                            size="small"
+                            checked={item.enabled}
+                            disabled={!data.enabled || savingCfg}
+                            onChange={(checked) => toggleSingleSkill(item, checked)}
+                          />
+                        </Space>
+                      </div>
+                    ))}
+                  </div>
+                ),
+              };
+            })}
+          />
         )}
       </Space>
 
