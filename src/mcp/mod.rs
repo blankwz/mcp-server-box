@@ -106,7 +106,9 @@ impl ServerHandler for McpBoxHandler {
                     ));
                 }
             }
-            if let Some(skills_md) = crate::skills::format_skills_instructions(&cfg.skills) {
+            if let Some(skills_md) =
+                crate::skills::format_skills_instructions(&cfg.skills, &cfg.workspaces)
+            {
                 instructions.push_str(&skills_md);
             }
         }
@@ -152,7 +154,16 @@ impl ServerHandler for McpBoxHandler {
         } else {
             format!(" Available workspaces: {}", visible_ws.join("; "))
         };
-        let skills_hint = crate::skills::format_skills_tool_hint(&cfg.skills);
+        let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
+            .workspaces
+            .iter()
+            .filter(|ws| {
+                client.allowed_workspaces.is_empty()
+                    || client.allowed_workspaces.iter().any(|w| w == &ws.name)
+            })
+            .cloned()
+            .collect();
+        let skills_hint = crate::skills::format_skills_tool_hint(&cfg.skills, &authorized_ws);
 
         let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
             .into_iter()
@@ -443,7 +454,16 @@ impl ServerHandler for McpBoxHandler {
         {
             return Ok(ListPromptsResult::with_all_items(vec![]));
         }
-        let prompts: Vec<Prompt> = crate::skills::discover_local_skills(&cfg.skills)
+        let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
+            .workspaces
+            .iter()
+            .filter(|ws| {
+                client.allowed_workspaces.is_empty()
+                    || client.allowed_workspaces.iter().any(|w| w == &ws.name)
+            })
+            .cloned()
+            .collect();
+        let prompts: Vec<Prompt> = crate::skills::discover_local_skills(&cfg.skills, &authorized_ws)
             .into_iter()
             .map(|s| {
                 let desc = if s.description.is_empty() {
@@ -476,8 +496,17 @@ impl ServerHandler for McpBoxHandler {
                 None,
             ));
         }
+        let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
+            .workspaces
+            .iter()
+            .filter(|ws| {
+                client.allowed_workspaces.is_empty()
+                    || client.allowed_workspaces.iter().any(|w| w == &ws.name)
+            })
+            .cloned()
+            .collect();
         let (skill, _file, content) =
-            crate::skills::read_skill_file(&cfg.skills, &request.name, None, false)
+            crate::skills::read_skill_file(&cfg.skills, &authorized_ws, &request.name, None, false)
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
         let mut res = GetPromptResult::new(vec![PromptMessage::new_text(
             PromptMessageRole::User,

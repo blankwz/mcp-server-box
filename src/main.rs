@@ -1527,6 +1527,23 @@ mod tests {
     fn test_local_skills_discovery_read_jail_and_disable() {
         let tmp = tempfile::tempdir().unwrap();
         let skills_root = tmp.path().join("skills");
+        let ws_root = tmp.path().join("my_project");
+        let ws_skill_dir = ws_root.join(".claude").join("skills").join("proj-helper");
+        std::fs::create_dir_all(&ws_skill_dir).unwrap();
+        std::fs::write(
+            ws_skill_dir.join("SKILL.md"),
+            "---\nname: proj-helper\ndescription: >-\n  Project-specific multiline\n  helper workflow.\n---\n# Project Skill\n",
+        )
+        .unwrap();
+
+        let workspaces = vec![crate::config::WorkspaceConfig {
+            name: "my_project".to_string(),
+            path: ws_root.to_string_lossy().to_string(),
+            permission: crate::config::WorkspacePermission::Rw,
+            description: String::new(),
+            aliases: vec![],
+        }];
+
         let cfg = crate::config::SkillsConfig {
             enabled: true,
             paths: vec![skills_root.to_string_lossy().to_string()],
@@ -1542,36 +1559,50 @@ mod tests {
         std::fs::create_dir_all(&ref_dir).unwrap();
         std::fs::write(ref_dir.join("checklist.md"), "Check icon and version").unwrap();
 
-        let list = crate::skills::discover_local_skills(&cfg);
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].name, "deploy-check");
-        assert!(list[0].files.iter().any(|f| f == "SKILL.md"));
-        assert!(list[0].files.iter().any(|f| f == "references/checklist.md"));
+        let list = crate::skills::discover_local_skills(&cfg, &workspaces);
+        assert_eq!(list.len(), 2);
+        // Project skill sorted first with unfolded multiline YAML description
+        assert_eq!(list[0].name, "proj-helper");
+        assert_eq!(list[0].workspace.as_deref(), Some("my_project"));
+        assert_eq!(list[0].description, "Project-specific multiline helper workflow.");
+        assert_eq!(list[1].name, "deploy-check");
+        assert!(list[1].files.iter().any(|f| f == "SKILL.md"));
+        assert!(list[1].files.iter().any(|f| f == "references/checklist.md"));
 
-        let (_sk, file, body) =
-            crate::skills::read_skill_file(&cfg, "deploy-check", Some("references/checklist.md"), false)
-                .unwrap();
+        let (_sk, file, body) = crate::skills::read_skill_file(
+            &cfg,
+            &workspaces,
+            "deploy-check",
+            Some("references/checklist.md"),
+            false,
+        )
+        .unwrap();
         assert_eq!(file, "references/checklist.md");
         assert!(body.contains("Check icon"));
 
         // Path traversal must be rejected
-        assert!(
-            crate::skills::read_skill_file(&cfg, "deploy-check", Some("../secret.txt"), false)
-                .is_err()
-        );
+        assert!(crate::skills::read_skill_file(
+            &cfg,
+            &workspaces,
+            "deploy-check",
+            Some("../secret.txt"),
+            false
+        )
+        .is_err());
 
-        // Tool hint includes skill name & description
-        let hint = crate::skills::format_skills_tool_hint(&cfg);
+        // Tool hint includes both project and global skills
+        let hint = crate::skills::format_skills_tool_hint(&cfg, &workspaces);
+        assert!(hint.contains("proj-helper"));
         assert!(hint.contains("deploy-check"));
 
         // Disabling hides it from MCP discovery
         let mut cfg_disabled = cfg.clone();
         cfg_disabled.disabled_skills.push("deploy-check".to_string());
-        assert!(crate::skills::discover_local_skills(&cfg_disabled).is_empty());
-        assert_eq!(crate::skills::discover_local_skills_all(&cfg_disabled).len(), 1);
+        assert_eq!(crate::skills::discover_local_skills(&cfg_disabled, &workspaces).len(), 1);
+        assert_eq!(crate::skills::discover_local_skills_all(&cfg_disabled, &workspaces).len(), 2);
 
         // Cleanup via delete_local_skill
         crate::skills::delete_local_skill(&cfg, "deploy-check").unwrap();
-        assert!(crate::skills::discover_local_skills_all(&cfg).is_empty());
+        assert_eq!(crate::skills::discover_local_skills_all(&cfg, &workspaces).len(), 1);
     }
 }

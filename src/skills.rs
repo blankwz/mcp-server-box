@@ -1,4 +1,4 @@
-use crate::config::SkillsConfig;
+use crate::config::{SkillsConfig, WorkspaceConfig};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_SKILL_FILE_BYTES: u64 = 256 * 1024;
 const MAX_SKILL_FILES_PER_DIR: usize = 50;
+const MAX_DISCOVERED_SKILLS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredSkill {
@@ -13,6 +14,9 @@ pub struct DiscoveredSkill {
     pub description: String,
     pub path: String,
     pub source_dir: String,
+    /// Optional workspace name if discovered inside a project workspace (`.claude/skills`, `.agents/skills`, `.mcp-server-box/skills`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub files: Vec<String>,
     pub enabled: bool,
     pub managed: bool,
@@ -44,7 +48,8 @@ pub fn primary_managed_skills_dir(cfg: &SkillsConfig) -> PathBuf {
         .unwrap_or_else(|| expand_tilde("~/.mcp-server-box/skills"))
 }
 
-/// Parse simple YAML frontmatter (`--- ... ---`) from a `SKILL.md` file to extract `name` and `description`.
+/// Parse YAML frontmatter (`--- ... ---`) from a `SKILL.md` file to extract `name` and `description`.
+/// Supports single-line values (quoted or plain) as well as YAML block scalars (`>`, `>-`, `|`, `|-`).
 pub fn parse_skill_frontmatter(content: &str) -> Option<(String, String)> {
     let trimmed = content.trim_start_matches('\u{feff}');
     let rest = trimmed
@@ -53,16 +58,58 @@ pub fn parse_skill_frontmatter(content: &str) -> Option<(String, String)> {
     let end_idx = rest.find("\n---").or_else(|| rest.find("\r\n---"))?;
     let yaml_block = &rest[..end_idx];
 
+    let lines: Vec<&str> = yaml_block.lines().collect();
     let mut name = String::new();
     let mut desc = String::new();
-    for line in yaml_block.lines() {
-        let l = line.trim();
-        if let Some(v) = l.strip_prefix("name:") {
-            name = unquote_yaml(v);
-        } else if let Some(v) = l.strip_prefix("description:") {
-            desc = unquote_yaml(v);
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let raw_line = lines[i];
+        let trimmed_line = raw_line.trim();
+        // Only treat non-indented lines as top-level YAML keys
+        let is_top_level = !raw_line.starts_with(' ') && !raw_line.starts_with('\t');
+        if is_top_level {
+            if let Some(v) = trimmed_line.strip_prefix("name:") {
+                name = unquote_yaml(v);
+            } else if let Some(v) = trimmed_line.strip_prefix("description:") {
+                let val = v.trim();
+                if matches!(val, ">" | ">-" | ">+" | "|" | "|-" | "|+") || val.is_empty() {
+                    let mut block_lines = Vec::new();
+                    i += 1;
+                    while i < lines.len() {
+                        let next_line = lines[i];
+                        if next_line.trim().is_empty() {
+                            if !block_lines.is_empty() {
+                                block_lines.push(String::new());
+                            }
+                            i += 1;
+                            continue;
+                        }
+                        if next_line.starts_with(' ') || next_line.starts_with('\t') {
+                            block_lines.push(next_line.trim().to_string());
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    // Trim trailing blank lines and join cleanly
+                    while block_lines.last().map(|s| s.is_empty()).unwrap_or(false) {
+                        block_lines.pop();
+                    }
+                    desc = block_lines
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    continue;
+                } else {
+                    desc = unquote_yaml(val);
+                }
+            }
         }
+        i += 1;
     }
+
     if name.is_empty() {
         return None;
     }
@@ -113,8 +160,74 @@ fn collect_skill_files_rec(root: &Path, dir: &Path, depth: usize, out: &mut Vec<
     }
 }
 
-/// Discover all local skills across configured paths (including disabled ones, for Admin UI).
-pub fn discover_local_skills_all(cfg: &SkillsConfig) -> Vec<DiscoveredSkill> {
+fn scan_skills_dir(
+    dir: &Path,
+    source_label: &str,
+    workspace: Option<&str>,
+    is_managed: bool,
+    global_enabled: bool,
+    disabled_set: &HashSet<String>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<DiscoveredSkill>,
+) {
+    if !dir.is_dir() || out.len() >= MAX_DISCOVERED_SKILLS {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        if out.len() >= MAX_DISCOVERED_SKILLS {
+            break;
+        }
+        let sub = entry.path();
+        if !sub.is_dir() {
+            continue;
+        }
+        let skill_file = sub.join("SKILL.md");
+        if !skill_file.is_file() {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&skill_file) else {
+            continue;
+        };
+        if let Some((name, description)) = parse_skill_frontmatter(&content) {
+            let key = name.to_ascii_lowercase();
+            if seen.insert(key.clone()) {
+                let clean_desc = if description.len() > 220 {
+                    let mut cut = 220;
+                    while cut > 0 && !description.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    format!("{}...", &description[..cut])
+                } else {
+                    description
+                };
+                let files = collect_skill_files(&sub);
+                let enabled = global_enabled && !disabled_set.contains(&key);
+                out.push(DiscoveredSkill {
+                    name,
+                    description: clean_desc,
+                    path: crate::config::normalize_display_path(&skill_file.to_string_lossy()),
+                    source_dir: source_label.to_string(),
+                    workspace: workspace.map(String::from),
+                    files,
+                    enabled,
+                    managed: is_managed,
+                    dir_path: sub,
+                });
+            }
+        }
+    }
+}
+
+/// Discover all local skills across project workspaces AND configured global paths (including disabled ones, for Admin UI).
+/// Project-level skills (`<workspace>/.mcp-server-box/skills`, `.claude/skills`, `.agents/skills`) are scanned first
+/// so project conventions take precedence over global skills of the same name.
+pub fn discover_local_skills_all(
+    cfg: &SkillsConfig,
+    workspaces: &[WorkspaceConfig],
+) -> Vec<DiscoveredSkill> {
     let disabled_set: HashSet<String> = cfg
         .disabled_skills
         .iter()
@@ -126,82 +239,81 @@ pub fn discover_local_skills_all(cfg: &SkillsConfig) -> Vec<DiscoveredSkill> {
 
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for raw_dir in &cfg.paths {
-        let dir = expand_tilde(raw_dir);
-        if !dir.is_dir() {
+
+    // 1. Project-level skills inside each configured workspace
+    const WS_SKILL_SUBDIRS: [&str; 3] = [
+        ".mcp-server-box/skills",
+        ".claude/skills",
+        ".agents/skills",
+    ];
+    for ws in workspaces {
+        let ws_root = PathBuf::from(&ws.path);
+        if !ws_root.is_dir() {
             continue;
         }
+        for rel in WS_SKILL_SUBDIRS {
+            let dir = ws_root.join(rel);
+            let label = format!("{}/{}", ws.name, rel);
+            scan_skills_dir(
+                &dir,
+                &label,
+                Some(&ws.name),
+                false,
+                cfg.enabled,
+                &disabled_set,
+                &mut seen,
+                &mut out,
+            );
+        }
+    }
+
+    // 2. Global host skills directories
+    for raw_dir in &cfg.paths {
+        let dir = expand_tilde(raw_dir);
         let is_managed = match (&managed_canon, dunce::canonicalize(&dir).ok()) {
             (Some(a), Some(b)) => a == &b,
             _ => dir == managed_root,
         };
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in rd.flatten() {
-            let sub = entry.path();
-            if !sub.is_dir() {
-                continue;
-            }
-            let skill_file = sub.join("SKILL.md");
-            if !skill_file.is_file() {
-                continue;
-            }
-            let Ok(content) = std::fs::read_to_string(&skill_file) else {
-                continue;
-            };
-            if let Some((name, description)) = parse_skill_frontmatter(&content) {
-                let key = name.to_ascii_lowercase();
-                if seen.insert(key.clone()) {
-                    let clean_desc = if description.len() > 200 {
-                        let mut cut = 200;
-                        while cut > 0 && !description.is_char_boundary(cut) {
-                            cut -= 1;
-                        }
-                        format!("{}...", &description[..cut])
-                    } else {
-                        description
-                    };
-                    let files = collect_skill_files(&sub);
-                    let enabled = cfg.enabled && !disabled_set.contains(&key);
-                    out.push(DiscoveredSkill {
-                        name,
-                        description: clean_desc,
-                        path: crate::config::normalize_display_path(&skill_file.to_string_lossy()),
-                        source_dir: raw_dir.clone(),
-                        files,
-                        enabled,
-                        managed: is_managed,
-                        dir_path: sub,
-                    });
-                }
-            }
-            if out.len() >= 60 {
-                break;
-            }
-        }
-        if out.len() >= 60 {
-            break;
-        }
+        scan_skills_dir(
+            &dir,
+            raw_dir,
+            None,
+            is_managed,
+            cfg.enabled,
+            &disabled_set,
+            &mut seen,
+            &mut out,
+        );
     }
-    out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+
+    // Sort project skills first, then alphabetical by name
+    out.sort_by(|a, b| {
+        b.workspace
+            .is_some()
+            .cmp(&a.workspace.is_some())
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
     out
 }
 
 /// Discover enabled local skills only (for MCP exposure, tools, and prompts).
-pub fn discover_local_skills(cfg: &SkillsConfig) -> Vec<DiscoveredSkill> {
+pub fn discover_local_skills(
+    cfg: &SkillsConfig,
+    workspaces: &[WorkspaceConfig],
+) -> Vec<DiscoveredSkill> {
     if !cfg.enabled {
         return vec![];
     }
-    discover_local_skills_all(cfg)
+    discover_local_skills_all(cfg, workspaces)
         .into_iter()
         .filter(|s| s.enabled)
         .collect()
 }
 
-/// Safely read `SKILL.md` or a bundled relative file inside an enabled local skill directory.
+/// Safely read `SKILL.md` or a bundled relative file inside an enabled local or project skill directory.
 pub fn read_skill_file(
     cfg: &SkillsConfig,
+    workspaces: &[WorkspaceConfig],
     name: &str,
     rel_file: Option<&str>,
     allow_disabled: bool,
@@ -211,9 +323,9 @@ pub fn read_skill_file(
         bail!("INVALID_ARGUMENT: skill 'name' cannot be empty");
     }
     let pool = if allow_disabled {
-        discover_local_skills_all(cfg)
+        discover_local_skills_all(cfg, workspaces)
     } else {
-        discover_local_skills(cfg)
+        discover_local_skills(cfg, workspaces)
     };
     let skill = pool
         .into_iter()
@@ -313,28 +425,45 @@ pub fn delete_local_skill(cfg: &SkillsConfig, name: &str) -> Result<()> {
 }
 
 /// Format concise skill index for `ServerInfo.instructions`.
-pub fn format_skills_instructions(cfg: &SkillsConfig) -> Option<String> {
-    let skills = discover_local_skills(cfg);
+pub fn format_skills_instructions(
+    cfg: &SkillsConfig,
+    workspaces: &[WorkspaceConfig],
+) -> Option<String> {
+    let skills = discover_local_skills(cfg, workspaces);
     if skills.is_empty() {
         return None;
     }
     let mut buf = String::from(
-        "\n\nLocal host skills available (automatically call `skill_read(name)` when the user's request matches any skill below):",
+        "\n\nLocal & project skills available (automatically call `skill_read(name)` when the user's request matches any skill below):",
     );
-    for s in skills {
+    for s in skills.iter().take(40) {
+        let ws_tag = s
+            .workspace
+            .as_deref()
+            .map(|w| format!(" [project:{}]", w))
+            .unwrap_or_default();
         if s.description.is_empty() {
-            buf.push_str(&format!("\n- `{}`", s.name));
+            buf.push_str(&format!("\n- `{}`{}", s.name, ws_tag));
         } else {
-            buf.push_str(&format!("\n- `{}`: {}", s.name, s.description));
+            buf.push_str(&format!("\n- `{}`{}: {}", s.name, ws_tag, s.description));
         }
+    }
+    if skills.len() > 40 {
+        buf.push_str(&format!(
+            "\n- ... (+{} more; call `skill_list` to search all)",
+            skills.len() - 40
+        ));
     }
     Some(buf)
 }
 
 /// Format compact skill catalog hint injected dynamically into `skill_read`'s tool description
-/// so MCP clients that don't surface `ServerInfo.instructions` still auto-discover and load local skills.
-pub fn format_skills_tool_hint(cfg: &SkillsConfig) -> String {
-    let skills = discover_local_skills(cfg);
+/// so MCP clients that don't surface `ServerInfo.instructions` still auto-discover and load local & project skills.
+pub fn format_skills_tool_hint(
+    cfg: &SkillsConfig,
+    workspaces: &[WorkspaceConfig],
+) -> String {
+    let skills = discover_local_skills(cfg, workspaces);
     if skills.is_empty() {
         return String::new();
     }
@@ -342,21 +471,29 @@ pub fn format_skills_tool_hint(cfg: &SkillsConfig) -> String {
     let mut total_len = 0usize;
     const MAX_LEN: usize = 950;
     for s in &skills {
+        let ws_prefix = s
+            .workspace
+            .as_deref()
+            .map(|w| format!("[{}] ", w))
+            .unwrap_or_default();
         let entry = if s.description.is_empty() {
-            s.name.clone()
+            format!("{}{}", ws_prefix, s.name)
         } else {
-            let short_desc: String = s.description.chars().take(60).collect();
-            format!("{} ({})", s.name, short_desc)
+            let short_desc: String = s.description.chars().take(55).collect();
+            format!("{}{} ({})", ws_prefix, s.name, short_desc)
         };
         if total_len + entry.len() + 2 > MAX_LEN {
-            parts.push(format!("... (+{} more; call skill_list)", skills.len() - parts.len()));
+            parts.push(format!(
+                "... (+{} more; call skill_list)",
+                skills.len() - parts.len()
+            ));
             break;
         }
         total_len += entry.len() + 2;
         parts.push(entry);
     }
     format!(
-        " Automatically call this when a task matches a host skill. Available local skills: {}.",
+        " Automatically call this when a task matches a host or project skill. Available skills: {}.",
         parts.join("; ")
     )
 }

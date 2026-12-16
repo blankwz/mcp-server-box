@@ -186,10 +186,12 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "skill_list",
-            "List all enabled local host skills (SKILL.md) discovered from configured skill directories (~/.mcp-server-box/skills, ~/.agents/skills, ~/.claude/skills), including each skill's name, description, and bundled resource files.",
+            "List enabled local host & project workspace skills (SKILL.md) with compact metadata (name, description, scope/workspace, file_count). Supports optional substring query filtering.",
             json!({
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "query": { "type": "string", "description": "Optional case-insensitive substring filter on skill name, description, or workspace" }
+                }
             }),
             ann_readonly(false),
         ),
@@ -827,8 +829,8 @@ pub async fn dispatch_tool(
     let max_bytes = state.config.read().await.security.max_output_bytes;
     let raw = match tool_name {
         "workspace_list" => tool_workspace_list(state, client).await?,
-        "skill_list" => tool_skill_list(state).await?,
-        "skill_read" => tool_skill_read(state, args).await?,
+        "skill_list" => tool_skill_list(state, client, args).await?,
+        "skill_read" => tool_skill_read(state, client, args).await?,
         "fs_tree" => tool_fs_tree(state, args).await?,
         "fs_read_batch" => tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
         "fs_search" => tool_fs_search(state, args).await?,
@@ -871,39 +873,92 @@ pub async fn dispatch_tool(
     Ok(vec![Content::text(truncate_output(raw, max_bytes))])
 }
 
-async fn tool_skill_list(state: &Arc<AppState>) -> Result<String> {
+async fn tool_skill_list(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let query = arg_str(args, "query")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase());
     let cfg = state.config.read().await;
-    let skills = crate::skills::discover_local_skills(&cfg.skills);
+    let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
+        .workspaces
+        .iter()
+        .filter(|ws| {
+            client.allowed_workspaces.is_empty()
+                || client.allowed_workspaces.iter().any(|w| w == &ws.name)
+        })
+        .cloned()
+        .collect();
+    let skills = crate::skills::discover_local_skills(&cfg.skills, &authorized_ws);
+    let total = skills.len();
     let items: Vec<Value> = skills
         .into_iter()
+        .filter(|s| match &query {
+            None => true,
+            Some(q) => {
+                s.name.to_lowercase().contains(q)
+                    || s.description.to_lowercase().contains(q)
+                    || s.workspace
+                        .as_deref()
+                        .map(|w| w.to_lowercase().contains(q))
+                        .unwrap_or(false)
+            }
+        })
         .map(|s| {
+            let short_desc: String = s.description.chars().take(120).collect();
             json!({
                 "name": s.name,
-                "description": s.description,
-                "files": s.files,
+                "description": short_desc,
+                "scope": if s.workspace.is_some() { "project" } else { "global" },
+                "workspace": s.workspace,
                 "source_dir": s.source_dir,
+                "file_count": s.files.len(),
             })
         })
         .collect();
     Ok(serde_json::to_string_pretty(&json!({
         "enabled": cfg.skills.enabled,
+        "total": total,
         "count": items.len(),
         "skills": items,
     }))?)
 }
 
-async fn tool_skill_read(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+async fn tool_skill_read(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     let name = arg_str(args, "name")
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'name' is required"))?;
     let rel_file = arg_str(args, "file");
     let cfg = state.config.read().await;
-    let (skill, file, content) = crate::skills::read_skill_file(&cfg.skills, name, rel_file, false)?;
+    let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
+        .workspaces
+        .iter()
+        .filter(|ws| {
+            client.allowed_workspaces.is_empty()
+                || client.allowed_workspaces.iter().any(|w| w == &ws.name)
+        })
+        .cloned()
+        .collect();
+    let (skill, file, content) =
+        crate::skills::read_skill_file(&cfg.skills, &authorized_ws, name, rel_file, false)?;
+    let scope_label = skill
+        .workspace
+        .as_deref()
+        .map(|w| format!("project:{}", w))
+        .unwrap_or_else(|| "global".to_string());
     Ok(format!(
-        "# Skill: {} ({})\nAvailable files: {}\n\n{}",
+        "# Skill: {} ({}, scope={})\nAvailable files: {}\n\n{}",
         skill.name,
         file,
+        scope_label,
         skill.files.join(", "),
         content
     ))

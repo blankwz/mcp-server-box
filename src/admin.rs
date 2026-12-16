@@ -2251,7 +2251,7 @@ async fn refresh_upstream(
 
 async fn list_admin_skills(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let cfg = state.config.read().await;
-    let skills = crate::skills::discover_local_skills_all(&cfg.skills);
+    let skills = crate::skills::discover_local_skills_all(&cfg.skills, &cfg.workspaces);
     let managed_dir = crate::config::normalize_display_path(
         &crate::skills::primary_managed_skills_dir(&cfg.skills).to_string_lossy(),
     );
@@ -2306,7 +2306,7 @@ async fn update_skills_config(
             .into_response();
     }
     let cfg = state.config.read().await;
-    let skills = crate::skills::discover_local_skills_all(&cfg.skills);
+    let skills = crate::skills::discover_local_skills_all(&cfg.skills, &cfg.workspaces);
     Json(json!({
         "ok": true,
         "enabled": cfg.skills.enabled,
@@ -2322,7 +2322,7 @@ async fn get_admin_skill_content(
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     let cfg = state.config.read().await;
-    match crate::skills::read_skill_file(&cfg.skills, &name, None, true) {
+    match crate::skills::read_skill_file(&cfg.skills, &cfg.workspaces, &name, None, true) {
         Ok((skill, file, content)) => Json(json!({
             "skill": skill,
             "file": file,
