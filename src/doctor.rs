@@ -33,7 +33,7 @@ impl DoctorReport {
 
     pub fn print(&self) {
         println!("============================================================");
-        println!(" mcp-server-box doctor report");
+        println!(" mcp-server-box v{} doctor report", env!("CARGO_PKG_VERSION"));
         println!("============================================================");
         let mut pass = 0usize;
         let mut warn = 0usize;

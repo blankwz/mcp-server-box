@@ -8,6 +8,7 @@ import {
   Menu,
   Space,
   Switch,
+  Tag,
   Tooltip,
   message,
 } from 'antd';
@@ -65,6 +66,7 @@ export default function App() {
   const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [needsSetup, setNeedsSetup] = useState<boolean>(false);
   const [defaultUsername, setDefaultUsername] = useState<string>('admin');
+  const [serverVersion, setServerVersion] = useState<string>('');
 
   const initialRoute = useMemo(
     () => parseHash(typeof window !== 'undefined' ? window.location.hash : ''),
@@ -130,6 +132,9 @@ export default function App() {
         setNeedsSetup(!data.initialized);
         if (data.username) {
           setDefaultUsername(data.username);
+        }
+        if (data.version) {
+          setServerVersion(String(data.version));
         }
         if (!data.initialized) {
           setAdminToken(null);
@@ -349,6 +354,7 @@ export default function App() {
       <AuthScreen
         mode={needsSetup ? 'setup' : 'login'}
         defaultUsername={defaultUsername}
+        version={serverVersion || status?.version}
         loading={loginLoading}
         onSetup={handleInitialSetup}
         onLogin={handleLogin}
@@ -386,6 +392,7 @@ export default function App() {
 
   const currentMeta = PAGE_META[page] || PAGE_META.home;
   const allowWrite = status?.mode === 'readwrite';
+  const displayVersion = status?.version || serverVersion;
 
   return (
     <NavigationContext.Provider value={navCtxValue}>
@@ -398,10 +405,31 @@ export default function App() {
           trigger={null}
         >
           <div className="console-sider-inner">
-            <div className="console-sider-brand">
-              <div className="console-sider-logo">◆</div>
-              {!collapsed && <span className="console-sider-title">MCP Box</span>}
-            </div>
+            <Tooltip title={collapsed && displayVersion ? `MCP Box v${displayVersion}` : undefined} placement="right">
+              <div className="console-sider-brand">
+                <div className="console-sider-logo">◆</div>
+                {!collapsed && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <span className="console-sider-title">MCP Box</span>
+                    {displayVersion && (
+                      <Tag
+                        color="geekblue"
+                        style={{
+                          marginInlineEnd: 0,
+                          paddingInline: 6,
+                          lineHeight: '18px',
+                          fontSize: 11,
+                          fontWeight: 600,
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        }}
+                      >
+                        v{displayVersion}
+                      </Tag>
+                    )}
+                  </div>
+                )}
+              </div>
+            </Tooltip>
 
             <div className="console-sider-menu">
               <Menu
@@ -490,9 +518,22 @@ export default function App() {
 
         <Layout className="console-content">
           <Header className="console-header">
-            <Space size={6} align="center">
+            <Space size={8} align="center">
               <span className="text-16 fw-600 text-primary">{currentMeta.title}</span>
               <PageHelp page={page} />
+              {displayVersion && (
+                <Tag
+                  color="geekblue"
+                  style={{
+                    marginInlineEnd: 0,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  }}
+                >
+                  v{displayVersion}
+                </Tag>
+              )}
             </Space>
 
             <Space size={10} align="center">

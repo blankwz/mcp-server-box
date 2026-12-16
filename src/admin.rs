@@ -115,7 +115,8 @@ async fn admin_auth_status(State(state): State<Arc<AppState>>) -> impl IntoRespo
     let cfg = state.config.read().await;
     Json(json!({
         "initialized": !cfg.admin.password_hash.trim().is_empty(),
-        "username": cfg.admin.username
+        "username": cfg.admin.username,
+        "version": env!("CARGO_PKG_VERSION")
     }))
 }
 

@@ -459,9 +459,12 @@ mod win_tray {
                 } else if event == WM_RBUTTONUP {
                     let menu = CreatePopupMenu();
                     if !menu.is_null() {
+                        let ver_txt = to_wide(&format!("mcp-server-box v{}", env!("CARGO_PKG_VERSION")));
                         let open_ui = to_wide("打开 Web 管理控制台");
                         let open_dir = to_wide("打开配置所在目录");
                         let exit_txt = to_wide("退出 mcp-server-box");
+                        AppendMenuW(menu, 0x0003 /* MF_DISABLED | MF_GRAYED */, 0, ver_txt.as_ptr());
+                        AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_UI, open_ui.as_ptr());
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_DIR, open_dir.as_ptr());
                         if has_console_window() {
@@ -606,7 +609,11 @@ mod win_tray {
             nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             nid.u_callback_message = WM_TRAYICON;
             nid.h_icon = icon;
-            let tip_wide = to_wide(&format!("mcp-server-box ({})", ui_url));
+            let tip_wide = to_wide(&format!(
+                "mcp-server-box v{} ({})",
+                env!("CARGO_PKG_VERSION"),
+                ui_url
+            ));
             let copy_len = tip_wide.len().min(nid.sz_tip.len() - 1);
             nid.sz_tip[..copy_len].copy_from_slice(&tip_wide[..copy_len]);
             Shell_NotifyIconW(NIM_ADD, &mut nid);

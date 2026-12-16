@@ -11,6 +11,7 @@ import {
 interface AuthScreenProps {
   mode: 'setup' | 'login';
   defaultUsername: string;
+  version?: string;
   loading: boolean;
   onSetup: (vals: { username: string; password: string; confirm_password: string }) => void;
   onLogin: (vals: { username?: string; password: string }) => void;
@@ -27,6 +28,7 @@ const BRAND_POINTS = [
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   mode,
   defaultUsername,
+  version,
   loading,
   onSetup,
   onLogin,
@@ -44,9 +46,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     <div className="login-shell">
       <div className="login-brand">
         <div>
-          <Space size={12} align="center">
-            <div className="console-sider-logo">M</div>
+          <Space size={10} align="center">
+            <div className="console-sider-logo">◆</div>
             <span className="text-16 fw-600">mcp-server-box</span>
+            {version && (
+              <Tag
+                color="geekblue"
+                style={{
+                  marginInlineEnd: 0,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                v{version}
+              </Tag>
+            )}
           </Space>
           <div style={{ marginTop: 48 }}>
             <div className="text-24 fw-600" style={{ marginBottom: 12 }}>
