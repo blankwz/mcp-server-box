@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Descriptions, Drawer, Skeleton, Space, Tag, Typography, message } from 'antd';
+import { Button, Descriptions, Drawer, Popconfirm, Skeleton, Space, Tag, Typography, message } from 'antd';
 import { RollbackOutlined } from '@ant-design/icons';
 import {
   PolicyProfile,
@@ -195,13 +195,18 @@ export const FolderDetailDrawer: React.FC<FolderDetailDrawerProps> = ({
                           查看改动
                         </Button>
                         {!snap.rolled_back && (
-                          <Button
-                            size="small"
-                            icon={<RollbackOutlined />}
-                            onClick={() => handleUndo(snap)}
+                          <Popconfirm
+                            title={`确认撤销对 ${snap.rel_path} 的改动？`}
+                            description="撤销后将恢复该次修改前的内容，当前内容无法再通过界面还原。"
+                            okText="确认撤销"
+                            okButtonProps={{ danger: true }}
+                            cancelText="取消"
+                            onConfirm={() => handleUndo(snap)}
                           >
-                            撤销
-                          </Button>
+                            <Button size="small" icon={<RollbackOutlined />}>
+                              撤销
+                            </Button>
+                          </Popconfirm>
                         )}
                       </Space>
                     </div>

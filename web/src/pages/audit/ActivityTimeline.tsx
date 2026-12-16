@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Modal, Skeleton, Space, Tag, message } from 'antd';
+import { Button, Modal, Popconfirm, Skeleton, Space, Tag, message } from 'antd';
 import {
   DownOutlined,
   EditOutlined,
@@ -261,11 +261,13 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
                               查看改动
                             </Button>
                             {!single.rolled_back && (
-                              <Button
-                                size="small"
-                                icon={<RollbackOutlined />}
-                                loading={undoingKey === `s:${single.id}`}
-                                onClick={async () => {
+                              <Popconfirm
+                                title={`确认撤销对 ${single.rel_path} 的改动？`}
+                                description="撤销后将恢复该次修改前的内容，当前内容无法再通过界面还原。"
+                                okText="确认撤销"
+                                okButtonProps={{ danger: true }}
+                                cancelText="取消"
+                                onConfirm={async () => {
                                   setUndoingKey(`s:${single.id}`);
                                   try {
                                     await onUndoSingle(single.id, single.rel_path);
@@ -274,8 +276,14 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
                                   }
                                 }}
                               >
-                                撤销
-                              </Button>
+                                <Button
+                                  size="small"
+                                  icon={<RollbackOutlined />}
+                                  loading={undoingKey === `s:${single.id}`}
+                                >
+                                  撤销
+                                </Button>
+                              </Popconfirm>
                             )}
                           </>
                         )}
@@ -308,10 +316,13 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
                                 查看改动
                               </Button>
                               {!item.rolled_back && (
-                                <Button
-                                  size="small"
-                                  loading={undoingKey === `s:${item.id}`}
-                                  onClick={async () => {
+                                <Popconfirm
+                                  title={`确认撤销对 ${item.rel_path} 的改动？`}
+                                  description="撤销后将恢复该次修改前的内容，当前内容无法再通过界面还原。"
+                                  okText="确认撤销"
+                                  okButtonProps={{ danger: true }}
+                                  cancelText="取消"
+                                  onConfirm={async () => {
                                     setUndoingKey(`s:${item.id}`);
                                     try {
                                       await onUndoSingle(item.id, item.rel_path);
@@ -320,8 +331,13 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
                                     }
                                   }}
                                 >
-                                  撤销
-                                </Button>
+                                  <Button
+                                    size="small"
+                                    loading={undoingKey === `s:${item.id}`}
+                                  >
+                                    撤销
+                                  </Button>
+                                </Popconfirm>
                               )}
                             </Space>
                           </div>
