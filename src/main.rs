@@ -410,7 +410,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
 
     let tray_shutdown_rx = if cfg!(target_os = "windows") && enable_tray {
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        tray::spawn_system_tray(ui_url.clone(), config_dir, tx);
+        tray::spawn_system_tray(ui_url.clone(), config_dir, Arc::clone(&state), tx);
         Some(rx)
     } else {
         None

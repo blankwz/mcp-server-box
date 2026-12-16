@@ -353,7 +353,7 @@ pub fn create_workspace_task(
     let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let default_body = match body.map(str::trim).filter(|s| !s.is_empty()) {
         Some(b) => b.to_string(),
-        None => "## 需求说明\n\n（待补充）\n\n## 验收标准\n\n- [ ] 完成核心实现与自测\n".to_string(),
+        None => "## 需求说明\n\n（待补充）\n".to_string(),
     };
 
     let task = ProjectTask {

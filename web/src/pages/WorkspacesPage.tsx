@@ -8,6 +8,7 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Segmented,
   Skeleton,
   Space,
   Switch,
@@ -18,6 +19,7 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
+  AppstoreOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -26,6 +28,7 @@ import {
   FolderOutlined,
   MoreOutlined,
   PlusOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import {
   AuditRecord,
@@ -40,10 +43,12 @@ import { EmptyState, PageHeader, RelativeTime } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { DirBrowserModal } from './workspaces/DirBrowserModal';
 import { FolderDetailDrawer, FolderDrawerTab } from './workspaces/FolderDetailDrawer';
+import { ProjectKanbanBoard } from './workspaces/ProjectKanbanBoard';
 import type { ProjectTasksResp } from './workspaces/ProjectTasksTab';
 import type { SkillsOverviewResp } from './tools/SkillsSection';
 
 const IGNORE_TEMPLATES = ['.env', '*.pem', 'node_modules/', 'secrets/', '.git/'];
+const VIEW_MODE_KEY = 'mcp_box_workspaces_view_mode';
 
 export const WorkspacesPage: React.FC = () => {
   const { params, navigate } = useNavigation();
@@ -57,6 +62,13 @@ export const WorkspacesPage: React.FC = () => {
   const [openTaskCounts, setOpenTaskCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
 
+  const [viewMode, setViewMode] = useState<'list' | 'kanban'>(() => {
+    try {
+      return localStorage.getItem(VIEW_MODE_KEY) === 'kanban' ? 'kanban' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
   const [detailFolder, setDetailFolder] = useState<WorkspaceItem | null>(null);
   const [detailTab, setDetailTab] = useState<FolderDrawerTab>('overview');
   const [addOpen, setAddOpen] = useState(false);
@@ -319,15 +331,41 @@ export const WorkspacesPage: React.FC = () => {
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <PageHeader
         title="项目文件夹"
-        description="选择允许 AI 访问的本机目录，单独控制每个文件夹是否可修改。"
+        description="选择允许 AI 访问的本机目录，或切换为任务模式跨项目管理待办看板。"
         extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
-            添加文件夹
-          </Button>
+          <Space size={10} wrap>
+            <Segmented
+              value={viewMode}
+              onChange={(val) => {
+                const next = val as 'list' | 'kanban';
+                setViewMode(next);
+                try {
+                  localStorage.setItem(VIEW_MODE_KEY, next);
+                } catch {}
+              }}
+              options={[
+                { label: '列表模式', value: 'list', icon: <UnorderedListOutlined /> },
+                { label: '任务模式', value: 'kanban', icon: <AppstoreOutlined /> },
+              ]}
+            />
+            <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
+              添加文件夹
+            </Button>
+          </Space>
         }
       />
 
-      <Card>
+      {viewMode === 'kanban' ? (
+        <ProjectKanbanBoard
+          workspaces={list}
+          onTasksChanged={load}
+          onOpenWorkspace={(ws) => {
+            setDetailTab('tasks');
+            setDetailFolder(ws);
+          }}
+        />
+      ) : (
+        <Card>
         {loading && list.length === 0 ? (
           <Skeleton active paragraph={{ rows: 5 }} />
         ) : list.length === 0 ? (
@@ -514,7 +552,8 @@ export const WorkspacesPage: React.FC = () => {
             ]}
           />
         )}
-      </Card>
+        </Card>
+      )}
 
       <Modal
         title={editingWs ? `编辑文件夹：${editingWs.name}` : '添加项目文件夹'}

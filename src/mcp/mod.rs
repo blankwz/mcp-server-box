@@ -78,7 +78,8 @@ impl ServerHandler for McpBoxHandler {
              Project Tasks Workflow: Projects store Markdown tasks in `.mcp-server-box/tasks/T-*.md`. \
              When asked to pick up or check project tasks, call `task_list` -> `task_get`, update status to `in_progress` via `task_update` when starting, \
              and update status to `in_review` (or `blocked` if stuck) with a concise `progress_note` upon finishing. \
-             If a task has an isolated Git worktree (or after calling `worktree_create`), pass `workspace: \"<workspace>@<task_id>\"` to file/shell tools to work inside that isolated branch without touching the main working tree.",
+             Single-agent tasks default to working directly in the main workspace without creating a Git branch or worktree; only create an isolated Git worktree (`worktree_create`, then pass `workspace: \"<workspace>@<task_id>\"`) when running multi-agent parallel tasks or explicitly requested. \
+             Acceptance criteria are optional in task files: if the user did not provide them, automatically determine reasonable acceptance criteria and self-test before marking `in_review`.",
         );
         if let Ok(cfg) = self.state.config.try_read() {
             if let Some(title) = cfg.server.mcp_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {

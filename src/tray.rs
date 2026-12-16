@@ -199,6 +199,7 @@ mod win_tray {
     const WM_RBUTTONUP: u32 = 0x0205;
 
     const NIM_ADD: u32 = 0x00000000;
+    const NIM_MODIFY: u32 = 0x00000001;
     const NIM_DELETE: u32 = 0x00000002;
     const NIF_MESSAGE: u32 = 0x00000001;
     const NIF_ICON: u32 = 0x00000002;
@@ -223,6 +224,7 @@ mod win_tray {
     const CMD_OPEN_DIR: usize = 1002;
     const CMD_TOGGLE_CONSOLE: usize = 1004;
     const CMD_OPEN_LOGS: usize = 1005;
+    const CMD_TOGGLE_KILL_SWITCH: usize = 1006;
     const CMD_EXIT: usize = 1003;
 
     #[repr(C)]
@@ -343,10 +345,40 @@ mod win_tray {
     struct TrayContext {
         ui_url: String,
         config_dir: PathBuf,
+        state: Arc<crate::state::AppState>,
+        rt: tokio::runtime::Handle,
         shutdown_tx: std::sync::Mutex<Option<oneshot::Sender<()>>>,
     }
 
     static TRAY_CTX: OnceLock<Arc<TrayContext>> = OnceLock::new();
+
+    fn is_kill_switch_enabled(ctx: &TrayContext) -> bool {
+        if let Ok(cfg) = ctx.state.config.try_read() {
+            return cfg.security.kill_switch;
+        }
+        ctx.rt
+            .block_on(async { ctx.state.config.read().await.security.kill_switch })
+    }
+
+    fn build_tray_tip(ui_url: &str, paused: bool) -> String {
+        if paused {
+            format!("mcp-server-box v{} [已暂停所有 AI]", env!("CARGO_PKG_VERSION"))
+        } else {
+            format!("mcp-server-box v{} ({})", env!("CARGO_PKG_VERSION"), ui_url)
+        }
+    }
+
+    unsafe fn update_tray_tip(hwnd: HWND, ui_url: &str, paused: bool) {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.h_wnd = hwnd;
+        nid.u_id = 1;
+        nid.u_flags = NIF_TIP;
+        let tip_wide = to_wide(&build_tray_tip(ui_url, paused));
+        let copy_len = tip_wide.len().min(nid.sz_tip.len() - 1);
+        nid.sz_tip[..copy_len].copy_from_slice(&tip_wide[..copy_len]);
+        Shell_NotifyIconW(NIM_MODIFY, &mut nid);
+    }
 
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -459,11 +491,26 @@ mod win_tray {
                 } else if event == WM_RBUTTONUP {
                     let menu = CreatePopupMenu();
                     if !menu.is_null() {
-                        let ver_txt = to_wide(&format!("mcp-server-box v{}", env!("CARGO_PKG_VERSION")));
+                        let paused = TRAY_CTX
+                            .get()
+                            .map(|ctx| is_kill_switch_enabled(ctx))
+                            .unwrap_or(false);
+                        let ver_txt = to_wide(&if paused {
+                            format!("mcp-server-box v{}（已暂停所有 AI）", env!("CARGO_PKG_VERSION"))
+                        } else {
+                            format!("mcp-server-box v{}", env!("CARGO_PKG_VERSION"))
+                        });
+                        let kill_switch_txt = to_wide(if paused {
+                            "恢复 AI 服务（当前已暂停）"
+                        } else {
+                            "暂停所有 AI（停止全部工作）"
+                        });
                         let open_ui = to_wide("打开 Web 管理控制台");
                         let open_dir = to_wide("打开配置所在目录");
                         let exit_txt = to_wide("退出 mcp-server-box");
                         AppendMenuW(menu, 0x0003 /* MF_DISABLED | MF_GRAYED */, 0, ver_txt.as_ptr());
+                        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                        AppendMenuW(menu, MF_STRING, CMD_TOGGLE_KILL_SWITCH, kill_switch_txt.as_ptr());
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_UI, open_ui.as_ptr());
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_DIR, open_dir.as_ptr());
@@ -524,6 +571,30 @@ mod win_tray {
                             open_target(&format!("{}#/activity", ctx.ui_url));
                         }
                     }
+                    CMD_TOGGLE_KILL_SWITCH => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            let next_enable = !is_kill_switch_enabled(ctx);
+                            update_tray_tip(hwnd, &ctx.ui_url, next_enable);
+                            let state = Arc::clone(&ctx.state);
+                            ctx.rt.spawn(async move {
+                                match state.trigger_kill_switch(next_enable).await {
+                                    Ok(killed) => {
+                                        tracing::warn!(
+                                            kill_switch = next_enable,
+                                            killed_processes = killed,
+                                            "System tray toggled Kill Switch"
+                                        );
+                                    }
+                                    Err(e) => {
+                                        tracing::error!(
+                                            error = %e,
+                                            "System tray failed to toggle Kill Switch"
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                    }
                     CMD_EXIT => {
                         DestroyWindow(hwnd);
                     }
@@ -554,11 +625,20 @@ mod win_tray {
     pub fn spawn_tray_thread(
         ui_url: String,
         config_dir: PathBuf,
+        state: Arc<crate::state::AppState>,
         shutdown_tx: oneshot::Sender<()>,
     ) {
+        let rt = tokio::runtime::Handle::current();
+        let initial_paused = state
+            .config
+            .try_read()
+            .map(|c| c.security.kill_switch)
+            .unwrap_or(false);
         let ctx = Arc::new(TrayContext {
             ui_url: ui_url.clone(),
             config_dir,
+            state,
+            rt,
             shutdown_tx: std::sync::Mutex::new(Some(shutdown_tx)),
         });
         let _ = TRAY_CTX.set(ctx);
@@ -609,11 +689,7 @@ mod win_tray {
             nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             nid.u_callback_message = WM_TRAYICON;
             nid.h_icon = icon;
-            let tip_wide = to_wide(&format!(
-                "mcp-server-box v{} ({})",
-                env!("CARGO_PKG_VERSION"),
-                ui_url
-            ));
+            let tip_wide = to_wide(&build_tray_tip(&ui_url, initial_paused));
             let copy_len = tip_wide.len().min(nid.sz_tip.len() - 1);
             nid.sz_tip[..copy_len].copy_from_slice(&tip_wide[..copy_len]);
             Shell_NotifyIconW(NIM_ADD, &mut nid);
@@ -675,12 +751,13 @@ pub fn show_error_dialog(title: &str, body: &str) {
 pub fn spawn_system_tray(
     ui_url: String,
     config_dir: std::path::PathBuf,
+    state: std::sync::Arc<crate::state::AppState>,
     shutdown_tx: tokio::sync::oneshot::Sender<()>,
 ) {
     #[cfg(target_os = "windows")]
-    win_tray::spawn_tray_thread(ui_url, config_dir, shutdown_tx);
+    win_tray::spawn_tray_thread(ui_url, config_dir, state, shutdown_tx);
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (ui_url, config_dir, shutdown_tx);
+        let _ = (ui_url, config_dir, state, shutdown_tx);
     }
 }

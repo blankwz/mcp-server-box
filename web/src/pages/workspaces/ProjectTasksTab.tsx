@@ -93,14 +93,8 @@ const PRIORITY_META: Record<TaskPriority, { label: string; color: string }> = {
   low: { label: '低', color: 'default' },
 };
 
-const DEFAULT_TASK_BODY = `## 需求说明
-
-描述需要实现的功能或修复的问题。
-
-## 验收标准
-
-- [ ] 完成代码修改并通过测试
-`;
+const TASK_BODY_PLACEHOLDER = `描述需要实现的功能或修复的问题即可（可选）。
+验收标准无需手动填写；如未提供，AI 会自动制定合理的验收标准并完成自测。`;
 
 export interface ProjectTasksTabProps {
   workspaceName: string;
@@ -181,7 +175,7 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
     setFormStatus('todo');
     setFormPriority('medium');
     setFormBranch('');
-    setFormBody(DEFAULT_TASK_BODY);
+    setFormBody('');
     setFormNote('');
     setModalOpen(true);
   };
@@ -342,8 +336,8 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
   const copyPromptForAi = (item: ProjectTaskSummary, hasWt: boolean) => {
     const wtPart = hasWt
       ? `请将文件读写与命令工具的 workspace 参数设为「${workspaceName}@${item.id}」（已在独立 Git Worktree 分支隔离，不会影响主目录）。`
-      : '';
-    const prompt = `请使用 task_get 读取项目「${workspaceName}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；${wtPart}完成后调用 task_update 将状态设为 in_review 并通过 progress_note 写明变更摘要与验证结果。`;
+      : '单 Agent 执行默认直接在主工作区修改，无需新建分支或 Worktree。';
+    const prompt = `请使用 task_get 读取项目「${workspaceName}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；${wtPart}若任务未填写验收标准请自行制定合理标准并完成自测，完成后调用 task_update 将状态设为 in_review 并通过 progress_note 写明变更摘要与验证结果。`;
     navigator.clipboard?.writeText(prompt);
     message.success(`已复制任务 ${item.id} 的 AI 执行指令`);
   };
@@ -360,8 +354,7 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
         }}
       >
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          任务保存在 <code>.mcp-server-box/tasks/T-*.md</code>；Git 仓库支持一键创建独立{' '}
-          <code>Worktree</code>（通过 <code>{workspaceName}@T-xxx</code> 隔离执行）。
+          任务保存在 <code>.mcp-server-box/tasks/T-*.md</code>；单 Agent 默认直接在主目录执行，多 Agent 并行时可按需创建独立 <code>Worktree</code>。
         </Typography.Text>
         <Space size={6}>
           <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={loadTasks}>
@@ -711,24 +704,25 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
             </div>
             <div style={{ flex: 1, minWidth: 200 }}>
               <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                关联分支（可选，创建 Worktree 时默认使用 task/T-xxx）
+                多 Agent 隔离分支（可选，单 Agent 默认无需分支）
               </div>
               <Input
                 value={formBranch}
                 onChange={(e) => setFormBranch(e.target.value)}
-                placeholder="例如：feat/rate-limit"
+                placeholder="留空则直接在当前分支执行"
               />
             </div>
           </Space>
 
           <div>
             <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              任务正文（Markdown）
+              需求说明（Markdown，验收标准可留空由 AI 自动判断）
             </div>
             <Input.TextArea
-              rows={11}
+              rows={9}
               value={formBody}
               onChange={(e) => setFormBody(e.target.value)}
+              placeholder={TASK_BODY_PLACEHOLDER}
               style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
             />
           </div>
