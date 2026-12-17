@@ -2957,9 +2957,32 @@ async fn delete_agent_log_api(
     }
 }
 
+fn resolve_mcp_prefix(cfg: &crate::config::AppConfig) -> String {
+    let raw = cfg
+        .server
+        .mcp_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("McpHome");
+    if raw.starts_with('@') {
+        raw.to_string()
+    } else {
+        format!("@{}", raw)
+    }
+}
+
 async fn get_quick_phrases_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let qp = state.config.read().await.quick_phrases.clone();
-    Json(qp).into_response()
+    let cfg = state.config.read().await;
+    let qp = &cfg.quick_phrases;
+    Json(json!({
+        "hotkey": qp.hotkey,
+        "append_space_for_mention": qp.append_space_for_mention,
+        "auto_prefix_mcp": qp.auto_prefix_mcp,
+        "items": qp.items,
+        "mcp_prefix": resolve_mcp_prefix(&cfg),
+    }))
+    .into_response()
 }
 
 async fn update_quick_phrases_api(
@@ -2974,10 +2997,11 @@ async fn update_quick_phrases_api(
         item.label = item.label.trim().to_string();
     }
     req.items.retain(|i| !i.text.trim().is_empty());
-    {
+    let mcp_prefix = {
         let mut cfg = state.config.write().await;
         cfg.quick_phrases = req.clone();
-    }
+        resolve_mcp_prefix(&cfg)
+    };
     if let Err(e) = state.persist_config().await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2986,7 +3010,14 @@ async fn update_quick_phrases_api(
             .into_response();
     }
     crate::tray::reload_quick_phrase_hotkey();
-    Json(req).into_response()
+    Json(json!({
+        "hotkey": req.hotkey,
+        "append_space_for_mention": req.append_space_for_mention,
+        "auto_prefix_mcp": req.auto_prefix_mcp,
+        "items": req.items,
+        "mcp_prefix": mcp_prefix,
+    }))
+    .into_response()
 }
 
 async fn open_quick_phrase_picker_api() -> impl IntoResponse {

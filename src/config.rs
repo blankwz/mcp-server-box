@@ -51,6 +51,9 @@ pub struct QuickPhrasesConfig {
     /// Automatically append a trailing space for bare `@mention` phrases (e.g. `@McpHome` -> `@McpHome `)
     #[serde(default = "default_true")]
     pub append_space_for_mention: bool,
+    /// Automatically prepend `@<mcp_title> ` when adding new quick phrases in Web UI
+    #[serde(default = "default_true")]
+    pub auto_prefix_mcp: bool,
     #[serde(default = "default_quick_phrases")]
     pub items: Vec<QuickPhraseItem>,
 }
@@ -93,6 +96,7 @@ impl Default for QuickPhrasesConfig {
         Self {
             hotkey: default_phrase_hotkey(),
             append_space_for_mention: true,
+            auto_prefix_mcp: true,
             items: default_quick_phrases(),
         }
     }

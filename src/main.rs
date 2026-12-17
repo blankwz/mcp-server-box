@@ -2153,5 +2153,16 @@ mod tests {
         let expanded = crate::tray::expand_phrase_text("日期 {{date}} {{time}}", true);
         assert!(!expanded.contains("{{date}}"));
         assert!(!expanded.contains("{{time}}"));
+
+        // Auto-split multi-requirement task body into checklist subtasks
+        let multi = "1、支持默认 @MCP 前缀\n2、自动拆分多需求为子任务\n3、内置复述与拷问规则\n";
+        let split = crate::tasks::auto_split_subtasks_in_body(multi);
+        assert!(split.contains("## 拆解子任务"));
+        assert_eq!(crate::tasks::count_markdown_checklist(&split), (3, 0));
+        // Idempotent when already split
+        assert_eq!(crate::tasks::auto_split_subtasks_in_body(&split), split);
+        // Single requirement is not split
+        let single = "1、只做一件事\n";
+        assert!(!crate::tasks::auto_split_subtasks_in_body(single).contains("## 拆解子任务"));
     }
 }

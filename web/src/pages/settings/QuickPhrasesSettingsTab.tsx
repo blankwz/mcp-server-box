@@ -39,7 +39,9 @@ export interface QuickPhraseItem {
 export interface QuickPhrasesConfig {
   hotkey: string;
   append_space_for_mention: boolean;
+  auto_prefix_mcp: boolean;
   items: QuickPhraseItem[];
+  mcp_prefix?: string;
 }
 
 const HOTKEY_OPTIONS = [
@@ -58,8 +60,11 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
   const [cfg, setCfg] = useState<QuickPhrasesConfig>({
     hotkey: 'Alt+Q',
     append_space_for_mention: true,
+    auto_prefix_mcp: true,
     items: [],
+    mcp_prefix: '@McpHome',
   });
+  const mcpPrefix = cfg.mcp_prefix || '@McpHome';
 
   const [newText, setNewText] = useState('');
   const [newLabel, setNewLabel] = useState('');
@@ -74,6 +79,7 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
   const [customDelim, setCustomDelim] = useState('---');
   const [batchRaw, setBatchRaw] = useState('');
   const [batchDedup, setBatchDedup] = useState(true);
+  const [batchAutoPrefix, setBatchAutoPrefix] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -132,14 +138,21 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
     return parts.map((s) => s.trim()).filter(Boolean);
   }, [batchRaw, splitMode, customDelim]);
 
+  const applyPrefix = (raw: string, enabled: boolean) => {
+    const trimmed = raw.trim();
+    if (!enabled || !trimmed || trimmed.startsWith('@')) return raw;
+    return `${mcpPrefix} ${raw}`;
+  };
+
   const handleAdd = async () => {
     if (!newText.trim()) {
       message.warning('请输入短语内容');
       return;
     }
+    const finalText = applyPrefix(newText, cfg.auto_prefix_mcp);
     const nextItem: QuickPhraseItem = {
       id: `qp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      text: newText,
+      text: finalText,
       label: newLabel.trim(),
       pinned: false,
     };
@@ -157,7 +170,8 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
     const seen = new Set(base.map((i) => i.text.trim()));
     let added = 0;
     const now = Date.now().toString(36);
-    parsedBatch.forEach((txt, idx) => {
+    parsedBatch.forEach((rawTxt, idx) => {
+      const txt = applyPrefix(rawTxt, batchAutoPrefix).trim();
       if (batchDedup && seen.has(txt)) return;
       seen.add(txt);
       base.push({
@@ -244,26 +258,58 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
           />
         </Space>
 
-        <Space size={8}>
-          <span className="text-12 text-secondary">@提及短语自动补空格</span>
-          <Switch
-            size="small"
-            checked={cfg.append_space_for_mention}
-            disabled={saving}
-            onChange={(checked) =>
-              persist({ ...cfg, append_space_for_mention: checked }, '已保存设置')
-            }
-          />
+        <Space size={12} wrap>
+          <Tooltip title={`开启后，新增短语默认自动带上 ${mcpPrefix} 前缀，无需手动输入（已以 @ 开头的短语不会重复拼接）`}>
+            <Space size={6}>
+              <span className="text-12 text-secondary">
+                新增默认加 <code>{mcpPrefix}</code> 前缀
+              </span>
+              <Switch
+                size="small"
+                checked={cfg.auto_prefix_mcp}
+                disabled={saving}
+                onChange={(checked) => {
+                  setBatchAutoPrefix(checked);
+                  persist(
+                    { ...cfg, auto_prefix_mcp: checked },
+                    checked ? `已开启默认 ${mcpPrefix} 前缀` : '已关闭默认 MCP 前缀'
+                  );
+                }}
+              />
+            </Space>
+          </Tooltip>
+          <Space size={6}>
+            <span className="text-12 text-secondary">@提及自动补空格</span>
+            <Switch
+              size="small"
+              checked={cfg.append_space_for_mention}
+              disabled={saving}
+              onChange={(checked) =>
+                persist({ ...cfg, append_space_for_mention: checked }, '已保存设置')
+              }
+            />
+          </Space>
         </Space>
       </div>
 
       {/* Quick Add Row */}
       <div style={{ display: 'flex', gap: 8, flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
         <Input
+          addonBefore={
+            cfg.auto_prefix_mcp ? (
+              <span className="font-mono text-12" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
+                {mcpPrefix}
+              </span>
+            ) : undefined
+          }
           value={newText}
           onChange={(e) => setNewText(e.target.value)}
           onPressEnter={handleAdd}
-          placeholder="添加常用短语，例如：@McpHome 继续刚才的任务"
+          placeholder={
+            cfg.auto_prefix_mcp
+              ? '只需输入后面的短语内容，例如：继续刚才的任务'
+              : '添加常用短语，例如：@McpHome 继续刚才的任务'
+          }
           style={{ flex: 1, minWidth: 200 }}
         />
         <Input
@@ -276,7 +322,13 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
         <Button type="primary" icon={<PlusOutlined />} loading={saving} onClick={handleAdd}>
           添加
         </Button>
-        <Button icon={<ImportOutlined />} onClick={() => setBatchOpen(true)}>
+        <Button
+          icon={<ImportOutlined />}
+          onClick={() => {
+            setBatchAutoPrefix(cfg.auto_prefix_mcp);
+            setBatchOpen(true);
+          }}
+        >
           批量导入
         </Button>
       </div>
@@ -497,13 +549,21 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
             placeholder={`粘贴多条短语，默认每行一条：\n@McpHome \n@McpHome 继续刚才的任务\n@McpHome 检查报错并修复`}
           />
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <span className="text-12 text-secondary">
               {parsedBatch.length > 0 ? `已识别 ${parsedBatch.length} 条短语` : '等待输入...'}
             </span>
-            <Checkbox checked={batchDedup} onChange={(e) => setBatchDedup(e.target.checked)}>
-              自动跳过重复短语
-            </Checkbox>
+            <Space size={12} wrap>
+              <Checkbox
+                checked={batchAutoPrefix}
+                onChange={(e) => setBatchAutoPrefix(e.target.checked)}
+              >
+                自动加 <code>{mcpPrefix}</code> 前缀
+              </Checkbox>
+              <Checkbox checked={batchDedup} onChange={(e) => setBatchDedup(e.target.checked)}>
+                自动跳过重复短语
+              </Checkbox>
+            </Space>
           </div>
         </Space>
       </Modal>

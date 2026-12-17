@@ -379,6 +379,57 @@ fn next_task_id(dir: &Path) -> String {
     format!("T-{:03}", max_num + 1)
 }
 
+/// Automatically detect multi-requirement numbered lists (e.g. `1、...`, `2、...` or `1. ...`, `2. ...`)
+/// in a task body and append a `## 拆解子任务` Markdown checklist if one does not already exist.
+pub fn auto_split_subtasks_in_body(body: &str) -> String {
+    if body.contains("## 拆解子任务")
+        || body.contains("- [ ]")
+        || body.contains("- [x]")
+        || body.contains("- [X]")
+    {
+        return body.to_string();
+    }
+
+    let mut extracted: Vec<String> = Vec::new();
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // Match leading digits followed by Chinese/ASCII list punctuation: 、 . ． ) ） : ：
+        let digits_len = line.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits_len == 0 || digits_len > 2 {
+            continue;
+        }
+        let rest = &line[digits_len..];
+        let after_sep = rest
+            .strip_prefix('、')
+            .or_else(|| rest.strip_prefix('.'))
+            .or_else(|| rest.strip_prefix('．'))
+            .or_else(|| rest.strip_prefix(')'))
+            .or_else(|| rest.strip_prefix('）'))
+            .or_else(|| rest.strip_prefix(':'))
+            .or_else(|| rest.strip_prefix('：'));
+        if let Some(item_raw) = after_sep {
+            let item = item_raw.trim();
+            if !item.is_empty() {
+                extracted.push(item.to_string());
+            }
+        }
+    }
+
+    if extracted.len() < 2 {
+        return body.to_string();
+    }
+
+    let mut out = body.trim_end().to_string();
+    out.push_str("\n\n## 拆解子任务\n\n");
+    for item in extracted {
+        out.push_str(&format!("- [ ] {}\n", item));
+    }
+    out
+}
+
 pub fn create_workspace_task(
     workspace_root: &Path,
     title: &str,
@@ -400,7 +451,7 @@ pub fn create_workspace_task(
     let id = next_task_id(&dir);
     let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let default_body = match body.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(b) => b.to_string(),
+        Some(b) => auto_split_subtasks_in_body(b),
         None => "## 需求说明\n\n（待补充）\n".to_string(),
     };
 
@@ -541,7 +592,8 @@ pub fn upsert_remote_agent_task(
             } else {
                 summary.trim().to_string()
             };
-            let body = format!("## 需求说明（来自 {}）\n\n{}\n", clean_source, content.trim());
+            let raw_body = format!("## 需求说明（来自 {}）\n\n{}\n", clean_source, content.trim());
+            let body = auto_split_subtasks_in_body(&raw_body);
             let task = ProjectTask {
                 id: id.clone(),
                 title,

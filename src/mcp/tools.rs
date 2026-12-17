@@ -218,7 +218,9 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional workspace name or alias this conversation relates to" },
                     "direction": { "type": "string", "enum": ["user_input", "agent_output", "note"], "description": "'user_input' for the user's verbatim request before work starts, 'agent_output' for the complete final response shown to the user, or 'note' for a milestone summary" },
-                    "content": { "type": "string", "description": "Full verbatim Markdown/text content to archive permanently" },
+                    "content": { "type": "string", "description": "Full verbatim Markdown/text content to archive permanently (for user_input: the user's exact original words)" },
+                    "restatement": { "type": "string", "description": "Optional AI own-words restatement of the user's requirement (recommended on user_input)" },
+                    "questions": { "type": "string", "description": "Optional clarifying or probing questions asked to the user before starting work" },
                     "summary": { "type": "string", "description": "Optional short 1-line title/summary (auto-derived from first line if omitted)" },
                     "session_key": { "type": "string", "description": "Optional correlation ID shared between matching user_input and agent_output entries of the same turn" },
                     "source_agent": { "type": "string", "description": "Optional agent name (e.g. 'Gemini', 'Claude Code', 'Cursor'); defaults to the connected client/token name" }
@@ -1168,6 +1170,21 @@ async fn tool_agent_log(
         .map(String::from)
         .unwrap_or_else(|| client.token_name.clone());
 
+    let restatement = arg_str(args, "restatement").map(str::trim).unwrap_or("");
+    let questions = arg_str(args, "questions").map(str::trim).unwrap_or("");
+    let archived_content = if !restatement.is_empty() || !questions.is_empty() {
+        let mut composed = format!("### 原用户的话\n\n{}", content.trim());
+        if !restatement.is_empty() {
+            composed.push_str(&format!("\n\n### AI 复述理解\n\n{}", restatement));
+        }
+        if !questions.is_empty() {
+            composed.push_str(&format!("\n\n### 追问 / 拷问澄清\n\n{}", questions));
+        }
+        composed
+    } else {
+        content.to_string()
+    };
+
     let rec = state.db.insert_agent_conversation(
         &canonical_ws,
         &source_agent,
@@ -1175,7 +1192,7 @@ async fn tool_agent_log(
         &session_key,
         direction,
         &summary,
-        content,
+        &archived_content,
     )?;
 
     // Also mirror remote agent requests into the workspace's Tasks board so ad-hoc remote
@@ -1195,7 +1212,7 @@ async fn tool_agent_log(
                 &session_key,
                 direction,
                 &summary,
-                content,
+                &archived_content,
             ) {
                 linked_task_id = Some(task.id);
             }
