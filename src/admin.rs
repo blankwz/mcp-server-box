@@ -87,6 +87,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/account", put(update_account))
         .route("/api/admin/network", put(update_network))
         .route("/api/admin/mcp-identity", put(update_mcp_identity))
+        .route("/api/admin/tunnel/status", get(get_tunnel_status_api))
+        .route("/api/admin/tunnel/config", put(update_tunnel_config_api))
+        .route("/api/admin/tunnel/start", post(start_tunnel_api))
+        .route("/api/admin/tunnel/stop", post(stop_tunnel_api))
         .route("/api/admin/export-agent-bundle", post(export_agent_bundle))
         .route("/api/admin/snapshots", get(list_snapshots))
         .route("/api/admin/snapshots/{id}/diff", get(snapshot_diff))
@@ -2768,4 +2772,103 @@ async fn delete_task_worktree_api(
         )
             .into_response(),
     }
+}
+
+fn tunnel_config_dir(state: &AppState) -> std::path::PathBuf {
+    state
+        .config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf()
+}
+
+#[derive(Deserialize)]
+struct UpdateTunnelConfigReq {
+    #[serde(default)]
+    auto_start: Option<bool>,
+    #[serde(default)]
+    bin_path: Option<String>,
+    #[serde(default)]
+    data_dir: Option<String>,
+    #[serde(default)]
+    allow_origin: Option<String>,
+}
+
+async fn get_tunnel_status_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let (tunnel_cfg, bind) = {
+        let cfg = state.config.read().await;
+        (cfg.tunnel.clone(), cfg.server.bind.clone())
+    };
+    let cfg_dir = tunnel_config_dir(&state);
+    let local_port = crate::tunnel::TunnelSidecarManager::parse_bind_port(&bind);
+    let snap = state.tunnel.status(&tunnel_cfg, &cfg_dir, local_port).await;
+    Json(snap).into_response()
+}
+
+async fn update_tunnel_config_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateTunnelConfigReq>,
+) -> impl IntoResponse {
+    let (tunnel_cfg, bind) = {
+        let mut cfg = state.config.write().await;
+        if let Some(v) = req.auto_start {
+            cfg.tunnel.auto_start = v;
+        }
+        if let Some(v) = req.bin_path {
+            cfg.tunnel.bin_path = v.trim().to_string();
+        }
+        if let Some(v) = req.data_dir {
+            cfg.tunnel.data_dir = v.trim().to_string();
+        }
+        if let Some(v) = req.allow_origin {
+            let clean = v.trim();
+            cfg.tunnel.allow_origin = if clean.is_empty() {
+                "*".to_string()
+            } else {
+                clean.to_string()
+            };
+        }
+        (cfg.tunnel.clone(), cfg.server.bind.clone())
+    };
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("保存隧道配置失败: {}", e) })),
+        )
+            .into_response();
+    }
+    let cfg_dir = tunnel_config_dir(&state);
+    let local_port = crate::tunnel::TunnelSidecarManager::parse_bind_port(&bind);
+    let snap = state.tunnel.status(&tunnel_cfg, &cfg_dir, local_port).await;
+    Json(snap).into_response()
+}
+
+async fn start_tunnel_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let (tunnel_cfg, bind) = {
+        let cfg = state.config.read().await;
+        (cfg.tunnel.clone(), cfg.server.bind.clone())
+    };
+    let cfg_dir = tunnel_config_dir(&state);
+    let local_port = crate::tunnel::TunnelSidecarManager::parse_bind_port(&bind);
+    match state.tunnel.start(&tunnel_cfg, &cfg_dir, local_port).await {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn stop_tunnel_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    state.tunnel.shutdown().await;
+    let (tunnel_cfg, bind) = {
+        let cfg = state.config.read().await;
+        (cfg.tunnel.clone(), cfg.server.bind.clone())
+    };
+    let cfg_dir = tunnel_config_dir(&state);
+    let local_port = crate::tunnel::TunnelSidecarManager::parse_bind_port(&bind);
+    let snap = state.tunnel.status(&tunnel_cfg, &cfg_dir, local_port).await;
+    Json(snap).into_response()
 }

@@ -14,6 +14,7 @@ mod state;
 mod tasks;
 mod term_pool;
 mod tray;
+mod tunnel;
 mod upstream_mcp;
 mod web;
 mod worktree;
@@ -405,6 +406,31 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         }
     });
 
+    // Best-effort auto-start of tunnel-gui sidecar when enabled in config
+    let state_tunnel_init = Arc::clone(&state);
+    tokio::spawn(async move {
+        let (tunnel_cfg, bind) = {
+            let cfg = state_tunnel_init.config.read().await;
+            (cfg.tunnel.clone(), cfg.server.bind.clone())
+        };
+        if tunnel_cfg.auto_start {
+            let cfg_dir = state_tunnel_init
+                .config_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .to_path_buf();
+            let local_port = tunnel::TunnelSidecarManager::parse_bind_port(&bind);
+            if let Err(e) = state_tunnel_init
+                .tunnel
+                .start(&tunnel_cfg, &cfg_dir, local_port)
+                .await
+            {
+                tracing::warn!(error = %e, "Auto-start tunnel-gui sidecar failed");
+            }
+        }
+    });
+
     // Spawn physical emergency stop monitor (Double-Esc within 800ms activates Kill Switch on Windows)
     desktop_uia::spawn_double_esc_watcher(Arc::clone(&state));
 
@@ -455,6 +481,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         tracing::info!("Shutting down mcp-server-box, terminating managed processes and terminal sessions...");
         let _ = state_shutdown.proc_pool.kill_all().await;
         let _ = state_shutdown.term_pool.kill_all().await;
+        state_shutdown.tunnel.shutdown().await;
     })
     .await?;
 
@@ -1708,5 +1735,88 @@ mod tests {
         assert!(!wt_path.exists());
         let (_, list_after) = crate::worktree::list_worktrees(&repo).unwrap();
         assert_eq!(list_after.len(), 1);
+    }
+
+    #[test]
+    fn test_tunnel_handshake_parsing_and_node_port_patch() {
+        assert!(crate::tunnel::parse_handshake_line("starting server...").is_none());
+        let line = r#"{"ready":true,"pid":456,"host":"127.0.0.1","port":54321,"url":"http://127.0.0.1:54321","apiBase":"http://127.0.0.1:54321/api/v1","embedUrl":"http://127.0.0.1:54321/?embed=1&token=abc","token":"abc","dataDir":"./tunnel-data"}"#;
+        let hs = crate::tunnel::parse_handshake_line(line).expect("valid handshake");
+        assert!(hs.ready);
+        assert_eq!(hs.pid, 456);
+        assert_eq!(hs.port, 54321);
+        assert_eq!(hs.token, "abc");
+        assert!(hs.embed_url.contains("embed=1"));
+
+        let mut cfg = serde_json::json!({ "nodes": [{ "name": "default", "port": 3000 }] });
+        assert!(crate::tunnel::patch_default_node_port(&mut cfg, 8787));
+        assert_eq!(cfg["nodes"][0]["port"], 8787);
+        assert_eq!(cfg["nodes"][0]["host"], "127.0.0.1");
+        // Idempotent when already matching
+        assert!(!crate::tunnel::patch_default_node_port(&mut cfg, 8787));
+    }
+
+    #[tokio::test]
+    async fn test_tunnel_sync_default_local_port_over_http() {
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        let store = Arc::new(Mutex::new(serde_json::json!({
+            "nodes": [{ "name": "app", "host": "127.0.0.1", "port": 3000 }]
+        })));
+        let store_get = Arc::clone(&store);
+        let store_put = Arc::clone(&store);
+
+        let app = Router::new().route(
+            "/api/v1/config",
+            get(move |headers: HeaderMap| {
+                let s = Arc::clone(&store_get);
+                async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        != Some("Bearer secret-tok")
+                    {
+                        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({}))).into_response();
+                    }
+                    Json(s.lock().await.clone()).into_response()
+                }
+            })
+            .put(move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                let s = Arc::clone(&store_put);
+                async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        != Some("Bearer secret-tok")
+                    {
+                        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({}))).into_response();
+                    }
+                    *s.lock().await = body;
+                    Json(serde_json::json!({ "ok": true })).into_response()
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let api_base = format!("http://{}/api/v1", addr);
+        let changed =
+            crate::tunnel::sync_default_local_port(&client, &api_base, "secret-tok", 8787)
+                .await
+                .unwrap();
+        assert!(changed);
+        assert_eq!(store.lock().await["nodes"][0]["port"], 8787);
+
+        let changed_again =
+            crate::tunnel::sync_default_local_port(&client, &api_base, "secret-tok", 8787)
+                .await
+                .unwrap();
+        assert!(!changed_again);
     }
 }

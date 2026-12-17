@@ -25,6 +25,40 @@ pub struct AppConfig {
     /// Upstream MCP servers proxied & governed by mcp-server-box (e.g. Freefall, Playwright MCP)
     #[serde(default)]
     pub upstreams: Vec<UpstreamMcpConfig>,
+    /// Embedded tunnel-gui Sidecar configuration for public HTTPS access
+    #[serde(default)]
+    pub tunnel: TunnelConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TunnelConfig {
+    /// Automatically start tunnel-gui sidecar when mcp-server-box launches
+    #[serde(default)]
+    pub auto_start: bool,
+    /// Path to tunnel-gui executable (empty = auto-detect beside binary / bin / PATH)
+    #[serde(default)]
+    pub bin_path: String,
+    /// Independent data directory for tunnel-gui (empty = `<config_dir>/tunnel-data`)
+    #[serde(default)]
+    pub data_dir: String,
+    /// Host origin allowed to embed tunnel-gui iframe (default: "*")
+    #[serde(default = "default_tunnel_allow_origin")]
+    pub allow_origin: String,
+}
+
+fn default_tunnel_allow_origin() -> String {
+    "*".to_string()
+}
+
+impl Default for TunnelConfig {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            bin_path: String::new(),
+            data_dir: String::new(),
+            allow_origin: default_tunnel_allow_origin(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -779,6 +813,7 @@ impl AppConfig {
             oauth_clients: vec![],
             skills: SkillsConfig::default(),
             upstreams: vec![],
+            tunnel: TunnelConfig::default(),
         }
     }
 

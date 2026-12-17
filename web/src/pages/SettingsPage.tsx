@@ -23,6 +23,7 @@ import {
   AppstoreOutlined,
   CheckCircleFilled,
   DeleteOutlined,
+  GlobalOutlined,
   InfoCircleOutlined,
   LockOutlined,
   MobileOutlined,
@@ -39,6 +40,7 @@ import {
   processUploadedIconFile,
 } from '../utils/mcpIcons';
 import { useMobileAdvancedNav, useResponsive } from '../utils/responsive';
+import { TunnelSettingsTab } from './settings/TunnelSettingsTab';
 
 interface Props {
   onRequireRelogin: () => void;
@@ -325,6 +327,16 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                     </div>
                   </Space>
                 ),
+              },
+              {
+                key: 'tunnel',
+                label: (
+                  <Space size={6}>
+                    <GlobalOutlined />
+                    <span>内网穿透</span>
+                  </Space>
+                ),
+                children: <TunnelSettingsTab />,
               },
               {
                 key: 'mcp_identity',
