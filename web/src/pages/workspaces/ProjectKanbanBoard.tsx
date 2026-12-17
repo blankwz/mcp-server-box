@@ -49,6 +49,7 @@ import type {
 } from './ProjectTasksTab';
 
 const LAST_TASK_WS_KEY = 'mcp_box_last_task_workspace';
+const SHOW_DONE_KEY = 'mcp_box_kanban_show_done';
 
 interface KanbanTaskItem extends ProjectTaskSummary {
   workspace: string;
@@ -139,6 +140,13 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
   const [loading, setLoading] = useState(true);
   const [selectedWs, setSelectedWs] = useState<string>('all');
   const [selectedPriority, setSelectedPriority] = useState<'all' | TaskPriority>('all');
+  const [showDone, setShowDone] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SHOW_DONE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [mobileStatus, setMobileStatus] = useState<TaskStatus>('todo');
   const [mobileGrouped, setMobileGrouped] = useState<boolean>(true);
   const [keyword, setKeyword] = useState('');
@@ -571,7 +579,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     return (
       <div
         key={cardKey}
-        className="kanban-card-v2"
+        className={`kanban-card-v2${isDone ? ' done-compact' : ''}`}
         style={{ ['--task-prio-color' as any]: pMeta.stripeColor }}
       >
         <div
@@ -582,7 +590,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
             gap: 6,
           }}
         >
-          <Space size={6} align="center">
+          <Space size={6} align="center" style={{ flexShrink: 0 }}>
             <span className="font-mono text-12 text-tertiary">{item.id}</span>
             <span
               style={{
@@ -592,6 +600,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
                 fontSize: 11,
                 fontWeight: 500,
                 color: pMeta.stripeColor,
+                whiteSpace: 'nowrap',
               }}
             >
               <span
@@ -607,28 +616,35 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
             </span>
           </Space>
 
-          <div className="kanban-card-v2-actions" onClick={(e) => e.stopPropagation()}>
-            <Tooltip title="复制给 AI 执行指令">
-              <Button
-                size="small"
-                type="text"
-                icon={<CopyOutlined />}
-                onClick={() => copyPromptForAi(item)}
-              />
-            </Tooltip>
-            <Dropdown menu={{ items: statusSubItems }} trigger={['click']} placement="bottomRight">
-              <Button size="small" type="text" icon={<MoreOutlined />} />
-            </Dropdown>
-            <Popconfirm
-              title={`删除任务 ${item.id}？`}
-              description={`将删除 ${item.workspace} 中的 ${item.rel_path}，无法撤销。`}
-              okText="确认删除"
-              cancelText="取消"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => handleDelete(item)}
-            >
-              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-            </Popconfirm>
+          <div className="kanban-card-v2-right" onClick={(e) => e.stopPropagation()}>
+            {item.updated_at && (
+              <span className="kanban-card-v2-time">
+                <RelativeTime value={item.updated_at} />
+              </span>
+            )}
+            <div className="kanban-card-v2-actions">
+              <Tooltip title="复制给 AI 执行指令">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<CopyOutlined />}
+                  onClick={() => copyPromptForAi(item)}
+                />
+              </Tooltip>
+              <Dropdown menu={{ items: statusSubItems }} trigger={['click']} placement="bottomRight">
+                <Button size="small" type="text" icon={<MoreOutlined />} />
+              </Dropdown>
+              <Popconfirm
+                title={`删除任务 ${item.id}？`}
+                description={`将删除 ${item.workspace} 中的 ${item.rel_path}，无法撤销。`}
+                okText="确认删除"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => handleDelete(item)}
+              >
+                <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+              </Popconfirm>
+            </div>
           </div>
         </div>
 
@@ -636,7 +652,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           className="kanban-card-v2-title"
           style={
             isDone
-              ? { textDecoration: 'line-through', color: 'var(--text-tertiary)' }
+              ? { textDecoration: 'line-through', color: 'var(--text-tertiary)', WebkitLineClamp: 1 }
               : undefined
           }
           onClick={() => openEditModal(item)}
@@ -644,7 +660,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           {item.title}
         </div>
 
-        {(item.branch || item.worktree_path) && (
+        {!isDone && (item.branch || item.worktree_path) && (
           <div>
             <Tag
               color="cyan"
@@ -657,22 +673,18 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
         )}
 
         <div className="kanban-card-v2-foot">
-          <Space size={6} style={{ minWidth: 0 }}>
-            <Tooltip title={`打开项目「${item.workspace}」`}>
-              <span
-                className="mobile-task-row-ws"
-                style={{ cursor: wsObj && onOpenWorkspace ? 'pointer' : 'default' }}
-                onClick={() => wsObj && onOpenWorkspace?.(wsObj)}
-              >
-                {item.workspace}
-              </span>
-            </Tooltip>
-            {item.updated_at && (
-              <span className="text-12 text-tertiary" style={{ fontSize: 11 }}>
-                <RelativeTime value={item.updated_at} />
-              </span>
-            )}
-          </Space>
+          <Tooltip title={`打开项目「${item.workspace}」`}>
+            <span
+              className="mobile-task-row-ws"
+              style={{
+                cursor: wsObj && onOpenWorkspace ? 'pointer' : 'default',
+                maxWidth: 140,
+              }}
+              onClick={() => wsObj && onOpenWorkspace?.(wsObj)}
+            >
+              {item.workspace}
+            </span>
+          </Tooltip>
 
           <button
             type="button"
@@ -994,6 +1006,24 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           </div>
 
           <Space size={8} wrap>
+            <Tooltip title={showDone ? '点击隐藏「已完成」列' : '点击显示「已完成」列'}>
+              <button
+                type="button"
+                className={`kanban-filter-pill${showDone ? ' active' : ''}`}
+                style={{ padding: '4px 10px', fontSize: 12 }}
+                onClick={() => {
+                  const next = !showDone;
+                  setShowDone(next);
+                  try {
+                    localStorage.setItem(SHOW_DONE_KEY, next ? 'true' : 'false');
+                  } catch {}
+                }}
+              >
+                <CheckOutlined style={{ fontSize: 11 }} />
+                <span>已完成</span>
+                <span className="kanban-filter-pill-cnt">{groupedByStatus.done.length}</span>
+              </button>
+            </Tooltip>
             <Select
               size="small"
               value={selectedPriority}
@@ -1099,47 +1129,57 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           )}
         </div>
       ) : (
-        <div className="kanban-board-grid">
-          {COLUMNS.map((col) => {
-            const colTasks = groupedByStatus[col.status];
-            return (
-              <div key={col.status} className="kanban-col-v2">
-                <div
-                  className="kanban-col-v2-accent"
-                  style={{ background: col.dotColor }}
-                />
-                <div className="kanban-col-v2-head">
-                  <Space size={8}>
-                    <span
-                      className="mobile-status-dot"
+        (() => {
+          const visibleColumns = showDone
+            ? COLUMNS
+            : COLUMNS.filter((c) => c.status !== 'done');
+          return (
+            <div
+              className="kanban-board-grid"
+              style={{ ['--kanban-cols' as any]: visibleColumns.length }}
+            >
+              {visibleColumns.map((col) => {
+                const colTasks = groupedByStatus[col.status];
+                return (
+                  <div key={col.status} className="kanban-col-v2">
+                    <div
+                      className="kanban-col-v2-accent"
                       style={{ background: col.dotColor }}
                     />
-                    <span className="text-13 fw-600 text-primary">{col.label}</span>
-                    <span className="kanban-col-v2-count">{colTasks.length}</span>
-                  </Space>
-                  {col.status === 'todo' && (
-                    <Tooltip title="快速新建待办任务">
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<PlusOutlined />}
-                        onClick={() => openCreateModal('todo')}
-                      />
-                    </Tooltip>
-                  )}
-                </div>
+                    <div className="kanban-col-v2-head">
+                      <Space size={8}>
+                        <span
+                          className="mobile-status-dot"
+                          style={{ background: col.dotColor }}
+                        />
+                        <span className="text-13 fw-600 text-primary">{col.label}</span>
+                        <span className="kanban-col-v2-count">{colTasks.length}</span>
+                      </Space>
+                      {col.status === 'todo' && (
+                        <Tooltip title="快速新建待办任务">
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<PlusOutlined />}
+                            onClick={() => openCreateModal('todo')}
+                          />
+                        </Tooltip>
+                      )}
+                    </div>
 
-                <div className="kanban-col-v2-body">
-                  {colTasks.length === 0 ? (
-                    <div className="kanban-col-v2-empty">暂无任务</div>
-                  ) : (
-                    colTasks.map(renderTaskCard)
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                    <div className="kanban-col-v2-body">
+                      {colTasks.length === 0 ? (
+                        <div className="kanban-col-v2-empty">暂无任务</div>
+                      ) : (
+                        colTasks.map(renderTaskCard)
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()
       )}
 
       {/* Mobile Floating Action Button (Things 3 / Todoist Style) */}

@@ -1126,6 +1126,7 @@ body {
 
 .kanban-card-v2 {
   position: relative;
+  flex-shrink: 0;
   background: var(--bg-container);
   border: 1px solid var(--border-secondary);
   border-radius: 10px;
@@ -1135,6 +1136,16 @@ body {
   gap: 9px;
   transition: border-color 150ms ease, transform 140ms ease, box-shadow 160ms ease;
   overflow: hidden;
+}
+
+.kanban-card-v2.done-compact {
+  padding: 9px 11px 9px 14px;
+  gap: 6px;
+  opacity: 0.88;
+}
+
+.kanban-card-v2.done-compact:hover {
+  opacity: 1;
 }
 
 .kanban-card-v2::before {
@@ -1158,17 +1169,46 @@ body {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
 }
 
+.kanban-card-v2-right {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 24px;
+  flex-shrink: 0;
+}
+
+.kanban-card-v2-time {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  transition: opacity 140ms ease;
+}
+
 .kanban-card-v2-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  opacity: 0.25;
-  transition: opacity 150ms ease;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--bg-container);
+  padding-left: 6px;
+  transition: opacity 140ms ease;
+}
+
+.kanban-card-v2:hover .kanban-card-v2-time,
+.kanban-card-v2:focus-within .kanban-card-v2-time {
+  opacity: 0;
 }
 
 .kanban-card-v2:hover .kanban-card-v2-actions,
 .kanban-card-v2:focus-within .kanban-card-v2-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .kanban-card-v2-title {
@@ -1222,7 +1262,7 @@ body {
 /* Kanban Board Smooth Horizontal Scroll on iPad/Desktop */
 .kanban-board-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(248px, 1fr));
+  grid-template-columns: repeat(var(--kanban-cols, 4), minmax(260px, 1fr));
   gap: 14px;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
