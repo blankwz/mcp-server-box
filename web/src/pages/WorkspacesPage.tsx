@@ -7,7 +7,6 @@ import {
   Form,
   Input,
   Modal,
-  Popconfirm,
   Segmented,
   Skeleton,
   Space,
@@ -83,6 +82,7 @@ export const WorkspacesPage: React.FC = () => {
   const [permFilter, setPermFilter] = useState<'all' | 'RW' | 'RO'>('all');
   const [addOpen, setAddOpen] = useState(false);
   const [editingWs, setEditingWs] = useState<WorkspaceItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<WorkspaceItem | null>(null);
   const [ignoreModal, setIgnoreModal] = useState<{ name: string; content: string } | null>(null);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [form] = Form.useForm();
@@ -441,6 +441,25 @@ export const WorkspacesPage: React.FC = () => {
         </Form>
       </Modal>
 
+      <Modal
+        title={`移除项目文件夹「${deleteTarget?.name || ''}」？`}
+        open={!!deleteTarget}
+        okText="确认移除"
+        okButtonProps={{ danger: true }}
+        cancelText="取消"
+        onOk={async () => {
+          if (!deleteTarget) return;
+          const name = deleteTarget.name;
+          setDeleteTarget(null);
+          await handleDelete(name);
+        }}
+        onCancel={() => setDeleteTarget(null)}
+      >
+        <div className="text-14 text-secondary">
+          移除后 AI 将无法再访问此目录，但<strong className="text-primary">不会删除本机上的任何文件</strong>。
+        </div>
+      </Modal>
+
       <DirBrowserModal
         open={browseOpen}
         initialPath={form.getFieldValue('path')}
@@ -552,7 +571,11 @@ export const WorkspacesPage: React.FC = () => {
 
       {!isMobile && list.length > 0 && viewMode === 'list' && (
         <div className="ws-kpi-strip">
-          <div className="ws-kpi-item">
+          <div
+            className="ws-kpi-item clickable"
+            onClick={() => setPermFilter('all')}
+            style={permFilter === 'all' ? { borderColor: 'var(--color-primary)' } : undefined}
+          >
             <div>
               <div className="text-12 text-secondary">已授权项目</div>
               <div className="text-24 fw-600 text-primary" style={{ marginTop: 2 }}>
@@ -567,7 +590,11 @@ export const WorkspacesPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="ws-kpi-item">
+          <div
+            className="ws-kpi-item clickable"
+            onClick={() => setPermFilter((p) => (p === 'RW' ? 'all' : 'RW'))}
+            style={permFilter === 'RW' ? { borderColor: 'var(--color-primary)' } : undefined}
+          >
             <div>
               <div className="text-12 text-secondary">可修改项目 (RW)</div>
               <div className="text-24 fw-600 text-primary" style={{ marginTop: 2 }}>
@@ -599,7 +626,7 @@ export const WorkspacesPage: React.FC = () => {
             </div>
             <div
               className="ws-kpi-icon"
-              style={{ background: 'rgba(114, 46, 209, 0.12)', color: '#722ed1' }}
+              style={{ background: 'var(--color-primary-bg)', color: 'var(--color-primary)' }}
             >
               <CheckSquareOutlined />
             </div>
@@ -677,7 +704,25 @@ export const WorkspacesPage: React.FC = () => {
             </div>
           </div>
 
-          {isMobile ? (
+          {filteredList.length === 0 ? (
+            <Card>
+              <EmptyState
+                icon={<SearchOutlined />}
+                title="没有匹配的项目文件夹"
+                description="换个关键词或切换权限筛选条件试试。"
+                action={
+                  <Button
+                    onClick={() => {
+                      setSearchKw('');
+                      setPermFilter('all');
+                    }}
+                  >
+                    清除筛选
+                  </Button>
+                }
+              />
+            </Card>
+          ) : isMobile ? (
             <div className="mobile-ws-card-list">
               {filteredList.map((rec) => {
               const sm = snapMeta[rec.name];
@@ -699,19 +744,10 @@ export const WorkspacesPage: React.FC = () => {
                 { type: 'divider' },
                 {
                   key: 'delete',
-                  label: (
-                    <Popconfirm
-                      title={`删除「${rec.name}」？删除后 AI 将无法访问此目录（不会删除本机文件）。`}
-                      okText="删除"
-                      okButtonProps={{ danger: true }}
-                      cancelText="取消"
-                      onConfirm={() => handleDelete(rec.name)}
-                    >
-                      <span className="text-error">
-                        <DeleteOutlined /> 移除文件夹
-                      </span>
-                    </Popconfirm>
-                  ),
+                  danger: true,
+                  icon: <DeleteOutlined />,
+                  label: '移除文件夹',
+                  onClick: () => setDeleteTarget(rec),
                 },
               ];
               return (
@@ -745,7 +781,7 @@ export const WorkspacesPage: React.FC = () => {
                         )}
                         {(skillCounts[rec.name] ?? 0) > 0 && (
                           <Tag
-                            color="purple"
+                            color="geekblue"
                             style={{ margin: 0, fontSize: 11 }}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -765,7 +801,7 @@ export const WorkspacesPage: React.FC = () => {
                     </div>
                     <div onClick={(e) => e.stopPropagation()}>
                       <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
-                        <Button size="small" type="text" icon={<MoreOutlined />} />
+                        <Button size="small" type="text" aria-label={`更多操作：${rec.name}`} icon={<MoreOutlined />} />
                       </Dropdown>
                     </div>
                   </div>
@@ -838,19 +874,10 @@ export const WorkspacesPage: React.FC = () => {
                 { type: 'divider' },
                 {
                   key: 'delete',
-                  label: (
-                    <Popconfirm
-                      title={`删除「${rec.name}」？删除后 AI 将无法访问此目录（不会删除本机文件）。`}
-                      okText="删除，AI 将无法访问"
-                      okButtonProps={{ danger: true }}
-                      cancelText="取消"
-                      onConfirm={() => handleDelete(rec.name)}
-                    >
-                      <span className="text-error">
-                        <DeleteOutlined /> 移除文件夹
-                      </span>
-                    </Popconfirm>
-                  ),
+                  danger: true,
+                  icon: <DeleteOutlined />,
+                  label: '移除文件夹',
+                  onClick: () => setDeleteTarget(rec),
                 },
               ];
               return (
@@ -901,7 +928,7 @@ export const WorkspacesPage: React.FC = () => {
                         />
                       </Tooltip>
                       <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
-                        <Button size="small" type="text" icon={<MoreOutlined />} />
+                        <Button size="small" type="text" aria-label={`更多操作：${rec.name}`} icon={<MoreOutlined />} />
                       </Dropdown>
                     </Space>
                   </div>

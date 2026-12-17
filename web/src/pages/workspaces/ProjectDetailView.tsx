@@ -109,6 +109,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [savingSkillCfg, setSavingSkillCfg] = useState(false);
   const [previewSkill, setPreviewSkill] = useState<{ name: string; content: string } | null>(null);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
 
   const switchTab = (next: ProjectWorkbenchTab) => {
     setActiveTab(next);
@@ -269,20 +270,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     { type: 'divider' },
     {
       key: 'delete',
-      label: (
-        <Popconfirm
-          title={`移除「${folder.name}」？`}
-          description="移除后 AI 将无法访问此目录（不会删除本机文件）。"
-          okText="确认移除"
-          okButtonProps={{ danger: true }}
-          cancelText="取消"
-          onConfirm={() => onDeleteFolder(folder.name)}
-        >
-          <span className="text-error">
-            <DeleteOutlined /> 移除项目文件夹
-          </span>
-        </Popconfirm>
-      ),
+      danger: true,
+      icon: <DeleteOutlined />,
+      label: '移除项目文件夹',
+      onClick: () => setDeleteModalOpen(true),
     },
   ];
 
@@ -375,7 +366,11 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           )}
 
           <Dropdown menu={{ items: moreMenuItems }} trigger={['click']} placement="bottomRight">
-            <Button size={isMobile ? 'middle' : 'small'} icon={<MoreOutlined />} />
+            <Button
+              size={isMobile ? 'middle' : 'small'}
+              aria-label={`项目更多操作：${folder.name}`}
+              icon={<MoreOutlined />}
+            />
           </Dropdown>
         </Space>
       </div>
@@ -763,6 +758,23 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           value={previewSkill?.content ?? ''}
           style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
         />
+      </Modal>
+
+      <Modal
+        open={deleteModalOpen}
+        title={`移除项目文件夹「${folder.name}」？`}
+        okText="确认移除"
+        okButtonProps={{ danger: true }}
+        cancelText="取消"
+        onCancel={() => setDeleteModalOpen(false)}
+        onOk={() => {
+          setDeleteModalOpen(false);
+          onDeleteFolder(folder.name);
+        }}
+      >
+        <div className="text-14 text-secondary">
+          移除后 AI 将无法再访问此目录，但<strong className="text-primary">不会删除本机上的任何文件</strong>。
+        </div>
       </Modal>
 
       <SnapshotDiffDrawer

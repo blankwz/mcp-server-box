@@ -53,6 +53,11 @@ export const ConfirmDanger: React.FC<ConfirmDangerProps> = ({
         <Input
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          onPressEnter={() => {
+            if (input.trim() === confirmWord && !loading) {
+              onConfirm();
+            }
+          }}
           placeholder={`输入 ${confirmWord}`}
           autoFocus
         />

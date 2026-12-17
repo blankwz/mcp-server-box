@@ -37,6 +37,7 @@ import {
   MoonOutlined,
   PauseCircleOutlined,
   SafetyOutlined,
+  SearchOutlined,
   SettingOutlined,
   SunOutlined,
   ThunderboltOutlined,
@@ -47,6 +48,7 @@ import {
 import { AuditRecord, ServerStatus, apiFetch, getAdminToken, setAdminToken } from './api';
 import { useThemeMode } from './theme/ThemeContext';
 import { AuthScreen } from './components/AuthScreen';
+import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDanger, PageHelp, StatusDot } from './components/ui';
 import { DashboardPage } from './pages/DashboardPage';
 import { TasksPage } from './pages/TasksPage';
@@ -109,6 +111,7 @@ export default function App() {
   const [pauseModalOpen, setPauseModalOpen] = useState(false);
   const [pauseSubmitting, setPauseSubmitting] = useState(false);
   const [modeSwitching, setModeSwitching] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
 
   const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = useThemeMode();
 
@@ -150,6 +153,17 @@ export default function App() {
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   const checkAuthStatus = async () => {
@@ -425,8 +439,9 @@ export default function App() {
 
   const navMenuItems: MenuProps['items'] = [
     { key: 'home', icon: <HomeOutlined />, label: '首页' },
-    { key: 'connections', icon: <ThunderboltOutlined />, label: '连接 AI' },
+    { key: 'tasks', icon: <CheckSquareOutlined />, label: '项目任务' },
     { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
+    { key: 'connections', icon: <ThunderboltOutlined />, label: '连接 AI' },
     { key: 'policies', icon: <SafetyOutlined />, label: '权限方案' },
     {
       key: 'activity',
@@ -461,6 +476,20 @@ export default function App() {
   ];
 
   const activeSettingsTab = params.tab || 'tunnel';
+  const SETTINGS_TAB_LABEL: Record<string, string> = {
+    tunnel: '内网穿透',
+    quick_phrases: '常用短语',
+    mcp_identity: 'MCP 名称与图标',
+    account: '账号与密码',
+    network: '服务地址',
+    mobile_security: '移动端',
+    about: '关于',
+    purge: '清理记录',
+  };
+  const headerTitle =
+    page === 'settings' && SETTINGS_TAB_LABEL[activeSettingsTab]
+      ? `系统设置 · ${SETTINGS_TAB_LABEL[activeSettingsTab]}`
+      : currentMeta.title;
 
   const mobileDrawerMenuItems: MenuProps['items'] = [
     { key: 'home', icon: <HomeOutlined />, label: '首页' },
@@ -625,6 +654,7 @@ export default function App() {
                     <Button
                       type="text"
                       size="small"
+                      aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
                       icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
                       onClick={() => setCollapsed((c) => !c)}
                     />
@@ -676,7 +706,7 @@ export default function App() {
                 />
               )}
               <span className="text-16 fw-600 text-primary" style={{ whiteSpace: 'nowrap' }}>
-                {currentMeta.title}
+                {headerTitle}
               </span>
               {!isMobile && <PageHelp page={page} />}
               {!isMobile && displayVersion && (
@@ -695,6 +725,18 @@ export default function App() {
             </Space>
 
             <Space size={isMobile ? 6 : 10} align="center">
+              {!isMobile && (
+                <button
+                  type="button"
+                  className="cmd-trigger-btn"
+                  onClick={() => setCmdOpen(true)}
+                  aria-label="打开快速跳转 (Ctrl+K)"
+                >
+                  <SearchOutlined style={{ fontSize: 13 }} />
+                  <span>快速跳转</span>
+                  <kbd className="cmd-kbd">⌘K</kbd>
+                </button>
+              )}
               {!isMobile && (
                 <Tooltip
                   title={
@@ -783,6 +825,7 @@ export default function App() {
                   <Button
                     type="text"
                     size="small"
+                    aria-label="切换外观主题"
                     icon={resolvedTheme === 'dark' ? <MoonOutlined /> : <SunOutlined />}
                   />
                 </Tooltip>
@@ -790,7 +833,7 @@ export default function App() {
 
               <Dropdown menu={{ items: userMenuItems }} trigger={['click']} placement="bottomRight">
                 <Tooltip title={`账号：${defaultUsername}`}>
-                  <Button type="text" size="small" style={{ paddingInline: 4 }}>
+                  <Button type="text" size="small" aria-label={`账号菜单：${defaultUsername}`} style={{ paddingInline: 4 }}>
                     <Avatar size={24} icon={<UserOutlined />} />
                   </Button>
                 </Tooltip>
@@ -953,6 +996,8 @@ export default function App() {
             )}
           </div>
         </Drawer>
+
+        <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
 
         <ConfirmDanger
           open={pauseModalOpen}

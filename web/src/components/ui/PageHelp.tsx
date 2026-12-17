@@ -112,7 +112,12 @@ export const PageHelp: React.FC<{ page: PageKey }> = ({ page }) => {
       }
     >
       <span className="help-btn-wrap">
-        <Button type="text" size="small" icon={<QuestionCircleOutlined />} />
+        <Button
+          type="text"
+          size="small"
+          aria-label="查看这一页的使用说明"
+          icon={<QuestionCircleOutlined />}
+        />
         {!seen && <span className="help-unread-dot" />}
       </span>
     </Popover>
