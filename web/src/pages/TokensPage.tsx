@@ -5,8 +5,10 @@ import {
   Col,
   Collapse,
   Dropdown,
+  Input,
   Popconfirm,
   Row,
+  Select,
   Skeleton,
   Space,
   Tag,
@@ -15,6 +17,7 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
+  CloseCircleOutlined,
   CompassOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -22,6 +25,7 @@ import {
   MoreOutlined,
   PlusOutlined,
   RedoOutlined,
+  SearchOutlined,
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -58,6 +62,15 @@ export const TokensPage: React.FC = () => {
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<UnifiedConnection | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [searchKw, setSearchKw] = useState('');
+  const [kindFilter, setKindFilter] = useState<'' | 'token' | 'oauth'>('');
+  const [policyFilter, setPolicyFilter] = useState<string>(params.policy || '');
+
+  useEffect(() => {
+    if (params.policy !== undefined) {
+      setPolicyFilter(params.policy || '');
+    }
+  }, [params.policy]);
 
   const origin =
     window.location.origin && window.location.origin !== 'null'
@@ -97,19 +110,38 @@ export const TokensPage: React.FC = () => {
     }
   }, [params.action]);
 
-  const allConnections = useMemo<UnifiedConnection[]>(() => {
-    const list: UnifiedConnection[] = [
+  const rawConnections = useMemo<UnifiedConnection[]>(
+    () => [
       ...tokens.map((item) => ({ kind: 'token' as const, item })),
       ...oauthClients.map((item) => ({ kind: 'oauth' as const, item })),
-    ];
-    if (params.policy) {
-      return list.filter((c) => {
-        const pid = c.kind === 'token' ? c.item.policy_id : c.item.default_policy_id;
-        return pid === params.policy;
-      });
-    }
-    return list;
-  }, [tokens, oauthClients, params.policy]);
+    ],
+    [tokens, oauthClients]
+  );
+
+  const allConnections = useMemo<UnifiedConnection[]>(() => {
+    const kw = searchKw.trim().toLowerCase();
+    return rawConnections.filter((c) => {
+      if (kindFilter && c.kind !== kindFilter) return false;
+      const pid = c.kind === 'token' ? c.item.policy_id : c.item.default_policy_id;
+      if (policyFilter && pid !== policyFilter) return false;
+      if (!kw) return true;
+      const wsText = (c.item.allowed_workspaces || []).join(' ').toLowerCase();
+      return (
+        c.item.name.toLowerCase().includes(kw) ||
+        wsText.includes(kw) ||
+        getPolicyDisplayName(pid).toLowerCase().includes(kw)
+      );
+    });
+  }, [rawConnections, kindFilter, policyFilter, searchKw]);
+
+  const hasActiveFilters = Boolean(searchKw.trim()) || Boolean(kindFilter) || Boolean(policyFilter);
+
+  const handleResetFilters = () => {
+    setSearchKw('');
+    setKindFilter('');
+    setPolicyFilter('');
+    if (params.policy) navigate('connections');
+  };
 
   // Open detail drawer automatically if ?conn=name is in URL
   useEffect(() => {
@@ -368,13 +400,13 @@ export const TokensPage: React.FC = () => {
                     okText="删除"
                     onConfirm={() => handleDelete(conn)}
                   >
-                    <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                    <Button size="small" type="text" danger aria-label={`删除连接：${name}`} icon={<DeleteOutlined />} />
                   </Popconfirm>
                 </Space>
               ) : (
                 <Dropdown menu={{ items: menuItems }} trigger={['click']} placement="bottomRight">
                   <Tooltip title="更多操作">
-                    <Button size="small" type="text" icon={<MoreOutlined />} />
+                    <Button size="small" type="text" aria-label={`更多操作：${name}`} icon={<MoreOutlined />} />
                   </Tooltip>
                 </Dropdown>
               )}
@@ -413,7 +445,64 @@ export const TokensPage: React.FC = () => {
         }
       />
 
-      {loading && allConnections.length === 0 ? (
+      {rawConnections.length > 0 && (
+        <div className="filter-bar" style={{ marginBottom: 0 }}>
+          <Space size={8} wrap style={{ flex: 1 }}>
+            <Input
+              allowClear
+              prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+              placeholder="搜索连接名称、文件夹或权限..."
+              value={searchKw}
+              onChange={(e) => setSearchKw(e.target.value)}
+              style={{ width: 250, maxWidth: '100%', borderRadius: 9999 }}
+            />
+            <Select
+              allowClear
+              placeholder="全部连接方式"
+              value={kindFilter || undefined}
+              onChange={(v) => setKindFilter((v || '') as '' | 'token' | 'oauth')}
+              style={{ width: 140 }}
+              options={[
+                { value: 'token', label: '本地 Token' },
+                { value: 'oauth', label: '网页版 OAuth' },
+              ]}
+            />
+            <Select
+              allowClear
+              placeholder="全部权限方案"
+              value={policyFilter || undefined}
+              onChange={(v) => {
+                const next = v || '';
+                setPolicyFilter(next);
+                navigate('connections', next ? { policy: next } : undefined);
+              }}
+              style={{ width: 140 }}
+              options={policies.map((p) => ({
+                value: p.id,
+                label: getPolicyDisplayName(p.id, p.name),
+              }))}
+            />
+            {hasActiveFilters && (
+              <Button
+                type="text"
+                size="small"
+                icon={<CloseCircleOutlined />}
+                onClick={handleResetFilters}
+                style={{ color: 'var(--color-primary)' }}
+              >
+                重置筛选
+              </Button>
+            )}
+          </Space>
+          <span className="text-12 text-secondary">
+            {hasActiveFilters
+              ? `筛选命中 ${allConnections.length} 个（共 ${rawConnections.length} 个）`
+              : `共 ${rawConnections.length} 个连接`}
+          </span>
+        </div>
+      )}
+
+      {loading && rawConnections.length === 0 ? (
         <Row gutter={[16, 16]}>
           {[1, 2, 3].map((k) => (
             <Col xs={24} md={12} xl={8} key={k}>
@@ -423,7 +512,7 @@ export const TokensPage: React.FC = () => {
             </Col>
           ))}
         </Row>
-      ) : activeConns.length === 0 && inactiveConns.length === 0 ? (
+      ) : rawConnections.length === 0 ? (
         <Card>
           <EmptyState
             icon={<ThunderboltOutlined />}
@@ -434,6 +523,15 @@ export const TokensPage: React.FC = () => {
                 连接新的 AI
               </Button>
             }
+          />
+        </Card>
+      ) : activeConns.length === 0 && inactiveConns.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={<SearchOutlined />}
+            title="当前筛选条件下没有匹配的连接"
+            description="尝试清空搜索词或切换连接方式 / 权限方案。"
+            action={<Button onClick={handleResetFilters}>重置筛选</Button>}
           />
         </Card>
       ) : (

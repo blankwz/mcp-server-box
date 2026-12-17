@@ -17,6 +17,7 @@ import {
 } from 'antd';
 import {
   BookOutlined,
+  CloseCircleOutlined,
   DeleteOutlined,
   EditOutlined,
   EyeOutlined,
@@ -83,6 +84,7 @@ export const SkillsSection: React.FC = () => {
 
   const [showSettings, setShowSettings] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'' | 'enabled' | 'disabled'>('');
   const [openKeys, setOpenKeys] = useState<string[]>([]);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -231,6 +233,8 @@ export const SkillsSection: React.FC = () => {
     const q = searchQuery.trim().toLowerCase();
     const map = new Map<string, SkillGroup>();
     for (const item of globalSkills) {
+      if (statusFilter === 'enabled' && !item.enabled) continue;
+      if (statusFilter === 'disabled' && item.enabled) continue;
       if (
         q &&
         !item.name.toLowerCase().includes(q) &&
@@ -256,14 +260,14 @@ export const SkillsSection: React.FC = () => {
       if (a.managed !== b.managed) return a.managed ? -1 : 1;
       return a.sourceDir.localeCompare(b.sourceDir);
     });
-  }, [globalSkills, searchQuery]);
+  }, [globalSkills, searchQuery, statusFilter]);
 
   const activeCollapseKeys = useMemo(() => {
-    if (searchQuery.trim()) {
+    if (searchQuery.trim() || statusFilter) {
       return groups.map((g) => g.sourceDir);
     }
     return openKeys;
-  }, [searchQuery, groups, openKeys]);
+  }, [searchQuery, statusFilter, groups, openKeys]);
 
   return (
     <Card
@@ -280,7 +284,7 @@ export const SkillsSection: React.FC = () => {
           )}
           {projectCount > 0 && (
             <Tag
-              color="purple"
+              color="blue"
               style={{ margin: 0, cursor: 'pointer' }}
               onClick={() => navigate('folders')}
             >
@@ -361,14 +365,41 @@ export const SkillsSection: React.FC = () => {
               gap: 10,
             }}
           >
-            <Input
-              allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-              placeholder="搜索全局 Skill 名称、描述或目录..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              style={{ maxWidth: 320, flex: '1 1 220px' }}
-            />
+            <Space size={8} wrap style={{ flex: '1 1 280px' }}>
+              <Input
+                allowClear
+                prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+                placeholder="搜索全局 Skill 名称、描述或目录..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                style={{ width: 280, maxWidth: '100%', borderRadius: 9999 }}
+              />
+              <Select
+                allowClear
+                placeholder="全部状态"
+                value={statusFilter || undefined}
+                onChange={(v) => setStatusFilter((v || '') as '' | 'enabled' | 'disabled')}
+                style={{ width: 120 }}
+                options={[
+                  { value: 'enabled', label: '已启用' },
+                  { value: 'disabled', label: '已停用' },
+                ]}
+              />
+              {(searchQuery.trim() || statusFilter) && (
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<CloseCircleOutlined />}
+                  onClick={() => {
+                    setSearchQuery('');
+                    setStatusFilter('');
+                  }}
+                  style={{ color: 'var(--color-primary)' }}
+                >
+                  重置筛选
+                </Button>
+              )}
+            </Space>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               共 {groups.length} 个来源目录，默认折叠；点击目录右侧开关可批量启停
             </Typography.Text>
@@ -383,8 +414,17 @@ export const SkillsSection: React.FC = () => {
         ) : groups.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="没有匹配的全局 Skill，试试调整搜索词"
-          />
+            description="当前筛选条件下没有匹配的全局 Skill"
+          >
+            <Button
+              onClick={() => {
+                setSearchQuery('');
+                setStatusFilter('');
+              }}
+            >
+              重置筛选
+            </Button>
+          </Empty>
         ) : (
           <Collapse
             size="small"

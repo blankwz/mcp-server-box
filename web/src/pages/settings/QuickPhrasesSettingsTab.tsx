@@ -5,6 +5,7 @@ import {
   Empty,
   Input,
   Modal,
+  Pagination,
   Popconfirm,
   Select,
   Skeleton,
@@ -16,6 +17,7 @@ import {
   message,
 } from 'antd';
 import {
+  CloseCircleOutlined,
   CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
@@ -69,6 +71,9 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
   const [newText, setNewText] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [keyword, setKeyword] = useState('');
+  const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const [editItem, setEditItem] = useState<QuickPhraseItem | null>(null);
   const [editText, setEditText] = useState('');
@@ -119,11 +124,20 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
 
   const filteredItems = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    if (!kw) return sortedItems;
-    return sortedItems.filter(
-      (i) => i.text.toLowerCase().includes(kw) || i.label.toLowerCase().includes(kw)
-    );
-  }, [sortedItems, keyword]);
+    return sortedItems.filter((i) => {
+      if (pinnedOnly && !i.pinned) return false;
+      if (!kw) return true;
+      return i.text.toLowerCase().includes(kw) || i.label.toLowerCase().includes(kw);
+    });
+  }, [sortedItems, keyword, pinnedOnly]);
+
+  const hasActiveFilters = Boolean(keyword.trim()) || pinnedOnly;
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedItems = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredItems.slice(start, start + pageSize);
+  }, [filteredItems, safePage, pageSize]);
 
   const parsedBatch = useMemo(() => {
     if (!batchRaw.trim()) return [];
@@ -333,33 +347,80 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
         </Button>
       </div>
 
-      {/* Search */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <Input
-          size="small"
-          allowClear
-          prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-          placeholder="搜索短语或标签..."
-          value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-          style={{ flex: 1 }}
-        />
-        <span className="text-12 text-secondary">共 {cfg.items.length} 条</span>
+      {/* Search & Filter */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <Space size={8} wrap style={{ flex: 1 }}>
+          <Input
+            allowClear
+            prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+            placeholder="搜索短语或标签..."
+            value={keyword}
+            onChange={(e) => {
+              setKeyword(e.target.value);
+              setPage(1);
+            }}
+            style={{ width: 260, maxWidth: '100%', borderRadius: 9999 }}
+          />
+          <Select
+            allowClear
+            placeholder="全部短语"
+            value={pinnedOnly ? 'pinned' : undefined}
+            onChange={(v) => {
+              setPinnedOnly(v === 'pinned');
+              setPage(1);
+            }}
+            style={{ width: 120 }}
+            options={[{ value: 'pinned', label: '仅看置顶' }]}
+          />
+          {hasActiveFilters && (
+            <Button
+              type="text"
+              size="small"
+              icon={<CloseCircleOutlined />}
+              onClick={() => {
+                setKeyword('');
+                setPinnedOnly(false);
+                setPage(1);
+              }}
+              style={{ color: 'var(--color-primary)' }}
+            >
+              重置筛选
+            </Button>
+          )}
+        </Space>
+        <span className="text-12 text-secondary">
+          {hasActiveFilters
+            ? `筛选命中 ${filteredItems.length} 条（共 ${cfg.items.length} 条）`
+            : `共 ${cfg.items.length} 条`}
+        </span>
       </div>
 
       {/* Phrase List */}
       {filteredItems.length === 0 ? (
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={keyword ? '没有匹配的短语' : '暂无常用短语，点击上方添加或批量导入'}
-        />
+          description={hasActiveFilters ? '当前筛选条件下没有匹配的短语' : '暂无常用短语，点击上方添加或批量导入'}
+        >
+          {hasActiveFilters && (
+            <Button
+              onClick={() => {
+                setKeyword('');
+                setPinnedOnly(false);
+                setPage(1);
+              }}
+            >
+              重置筛选
+            </Button>
+          )}
+        </Empty>
       ) : (
+        <>
         <div className="task-snap-list">
-          {filteredItems.map((item, idx) => (
+          {pagedItems.map((item, idx) => (
             <div key={item.id} className="task-snap-row">
               <div style={{ minWidth: 0, flex: 1 }}>
                 <Space size={6} wrap>
-                  <span className="font-mono text-12 text-tertiary">{idx + 1}.</span>
+                  <span className="font-mono text-12 text-tertiary">{(safePage - 1) * pageSize + idx + 1}.</span>
                   {item.pinned && (
                     <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
                       置顶
@@ -438,6 +499,27 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
             </div>
           ))}
         </div>
+        {filteredItems.length > pageSize && (
+          <div className="audit-pagination-bar">
+            <Pagination
+              current={safePage}
+              pageSize={pageSize}
+              total={filteredItems.length}
+              pageSizeOptions={['20', '50', '100']}
+              showSizeChanger
+              showTotal={(total, range) => `第 ${range[0]}-${range[1]} 条 / 共 ${total} 条`}
+              onChange={(nextPage, nextSize) => {
+                if (nextSize !== pageSize) {
+                  setPageSize(nextSize);
+                  setPage(1);
+                } else {
+                  setPage(nextPage);
+                }
+              }}
+            />
+          </div>
+        )}
+        </>
       )}
 
       {/* Edit Modal */}

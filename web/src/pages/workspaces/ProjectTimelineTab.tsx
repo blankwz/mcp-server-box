@@ -3,6 +3,7 @@ import {
   Button,
   Empty,
   Input,
+  Pagination,
   Skeleton,
   Space,
   Tag,
@@ -11,6 +12,7 @@ import {
 } from 'antd';
 import {
   CheckSquareOutlined,
+  CloseCircleOutlined,
   DiffOutlined,
   DownOutlined,
   FileTextOutlined,
@@ -57,7 +59,7 @@ interface TimelineEntry {
 const TASK_STATUS_LABEL: Record<string, { label: string; color: string }> = {
   todo: { label: '待办', color: 'default' },
   in_progress: { label: '进行中', color: 'processing' },
-  in_review: { label: '待验收', color: 'purple' },
+  in_review: { label: '待验收', color: 'blue' },
   blocked: { label: '阻塞', color: 'error' },
   done: { label: '已完成', color: 'success' },
 };
@@ -81,6 +83,8 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
   const [filterKind, setFilterKind] = useState<TimelineFilter>('all');
   const [keyword, setKeyword] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
 
   const [diffOpen, setDiffOpen] = useState(false);
@@ -143,7 +147,7 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
         { label: st.label, color: st.color },
       ];
       if (t.source) {
-        tags.push({ label: `🤖 ${t.source}`, color: 'purple' });
+        tags.push({ label: t.source, color: 'blue' });
       }
       if ((t.checklist_total ?? 0) > 0) {
         tags.push({
@@ -193,7 +197,7 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
         l.direction === 'user_input'
           ? 'blue'
           : l.direction === 'agent_output'
-            ? 'purple'
+            ? 'default'
             : 'gold';
       const tags: Array<{ label: string; color?: string }> = [
         { label: dirLabel, color: dirColor },
@@ -265,6 +269,25 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
     setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const hasActiveFilters = filterKind !== 'all' || Boolean(keyword.trim());
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  const paged = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, safePage, pageSize]);
+
+  const handleResetFilters = () => {
+    setFilterKind('all');
+    setKeyword('');
+    setPage(1);
+  };
+
   const filterButtons: Array<{ key: TimelineFilter; label: string; count: number }> = [
     { key: 'all', label: '全部', count: counts.all },
     { key: 'task', label: '任务与改动', count: counts.task },
@@ -279,7 +302,10 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
             key={btn.key}
             type="button"
             className={`mobile-grid-btn inline${filterKind === btn.key ? ' active' : ''}`}
-            onClick={() => setFilterKind(btn.key)}
+            onClick={() => {
+              setFilterKind(btn.key);
+              setPage(1);
+            }}
           >
             <span>{btn.label}</span>
             <span className="mobile-grid-btn-cnt">{btn.count}</span>
@@ -287,16 +313,34 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
         ))}
       </div>
 
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <Input
-          size="small"
           allowClear
           prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
           placeholder="搜索任务、对话内容或修改过的文件..."
           value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-          style={{ flex: 1 }}
+          onChange={(e) => {
+            setKeyword(e.target.value);
+            setPage(1);
+          }}
+          style={{ flex: 1, minWidth: 200, borderRadius: 9999 }}
         />
+        {hasActiveFilters && (
+          <Button
+            type="text"
+            size="small"
+            icon={<CloseCircleOutlined />}
+            onClick={handleResetFilters}
+            style={{ color: 'var(--color-primary)' }}
+          >
+            重置筛选
+          </Button>
+        )}
+        <span className="text-12 text-secondary">
+          {hasActiveFilters
+            ? `筛选命中 ${filtered.length} 条（共 ${entries.length} 条）`
+            : `共 ${entries.length} 条`}
+        </span>
         <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={loadAll}>
           刷新
         </Button>
@@ -305,10 +349,16 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
       {loading && entries.length === 0 ? (
         <Skeleton active paragraph={{ rows: 4 }} />
       ) : filtered.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无时间线记录" />
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={hasActiveFilters ? '当前筛选条件下没有匹配的时间线记录' : '暂无时间线记录'}
+        >
+          {hasActiveFilters && <Button onClick={handleResetFilters}>重置筛选</Button>}
+        </Empty>
       ) : (
+        <>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {filtered.map((item) => {
+          {paged.map((item) => {
             const expanded = Boolean(expandedKeys[item.key]);
             const isTaskLike = item.kind === 'task' || item.kind === 'unknown_task';
             const snaps = item.snapshots || [];
@@ -512,6 +562,27 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
             );
           })}
         </div>
+        {filtered.length > pageSize && (
+          <div className="audit-pagination-bar">
+            <Pagination
+              current={safePage}
+              pageSize={pageSize}
+              total={filtered.length}
+              pageSizeOptions={['20', '50', '100']}
+              showSizeChanger
+              showTotal={(total, range) => `第 ${range[0]}-${range[1]} 条 / 共 ${total} 条`}
+              onChange={(nextPage, nextSize) => {
+                if (nextSize !== pageSize) {
+                  setPageSize(nextSize);
+                  setPage(1);
+                } else {
+                  setPage(nextPage);
+                }
+              }}
+            />
+          </div>
+        )}
+        </>
       )}
 
       <SnapshotDiffDrawer
