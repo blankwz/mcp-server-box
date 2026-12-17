@@ -193,13 +193,14 @@ async fn dynamic_client_register(
         }) {
             let resp = json!({
                 "client_id": existing.client_id,
+                "client_name": existing.name,
                 "client_id_issued_at": existing.created_at.timestamp(),
                 "redirect_uris": existing.redirect_uris,
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "none",
             });
-            return (StatusCode::OK, Json(resp)).into_response();
+            return (StatusCode::CREATED, Json(resp)).into_response();
         }
     }
 
@@ -210,6 +211,7 @@ async fn dynamic_client_register(
         Some(generate_secret("mcp_sec_", 20))
     };
 
+    let entry_client_name = client_name.clone();
     let entry = OAuthClientConfig {
         client_id: client_id.clone(),
         name: client_name,
@@ -238,6 +240,7 @@ async fn dynamic_client_register(
 
     let mut resp = json!({
         "client_id": client_id,
+        "client_name": entry_client_name,
         "client_id_issued_at": Utc::now().timestamp(),
         "redirect_uris": req.redirect_uris,
         "grant_types": ["authorization_code", "refresh_token"],
@@ -767,9 +770,18 @@ async fn token_endpoint(
 
     {
         let mut cfg = state.config.write().await;
-        // Replace any previous oauth token with the same client name so refreshing / re-authorizing
-        // never accumulates duplicate `oauth:<client.name>` entries in the Connections page.
-        cfg.tokens.retain(|t| t.name != token_entry.name);
+        // Prune only expired or revoked tokens for this client so multiple accounts
+        // (e.g. two Gemini accounts sharing the same OAuth client_name) stay connected
+        // simultaneously without kicking each other offline.
+        cfg.tokens.retain(|t| {
+            if t.name != token_entry.name {
+                return true;
+            }
+            if t.revoked {
+                return false;
+            }
+            t.expires_at.map(|exp| exp > now).unwrap_or(true)
+        });
         cfg.tokens.push(token_entry);
     }
     let _ = state.persist_config().await;
