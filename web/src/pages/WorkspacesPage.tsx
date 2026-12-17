@@ -22,6 +22,7 @@ import {
   AppstoreOutlined,
   BookOutlined,
   CheckSquareOutlined,
+  ClockCircleOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -32,6 +33,7 @@ import {
   MoreOutlined,
   PlusOutlined,
   SafetyCertificateOutlined,
+  SearchOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
 import {
@@ -47,7 +49,7 @@ import { EmptyState, PageHeader, RelativeTime } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { useResponsive } from '../utils/responsive';
 import { DirBrowserModal } from './workspaces/DirBrowserModal';
-import { FolderDetailDrawer, FolderDrawerTab } from './workspaces/FolderDetailDrawer';
+import { ProjectDetailView, ProjectWorkbenchTab } from './workspaces/ProjectDetailView';
 import { ProjectKanbanBoard } from './workspaces/ProjectKanbanBoard';
 import type { ProjectTasksResp } from './workspaces/ProjectTasksTab';
 import type { SkillsOverviewResp } from './tools/SkillsSection';
@@ -76,7 +78,9 @@ export const WorkspacesPage: React.FC = () => {
     }
   });
   const [detailFolder, setDetailFolder] = useState<WorkspaceItem | null>(null);
-  const [detailTab, setDetailTab] = useState<FolderDrawerTab>('overview');
+  const [detailTab, setDetailTab] = useState<ProjectWorkbenchTab>('tasks');
+  const [searchKw, setSearchKw] = useState('');
+  const [permFilter, setPermFilter] = useState<'all' | 'RW' | 'RO'>('all');
   const [addOpen, setAddOpen] = useState(false);
   const [editingWs, setEditingWs] = useState<WorkspaceItem | null>(null);
   const [ignoreModal, setIgnoreModal] = useState<{ name: string; content: string } | null>(null);
@@ -153,11 +157,29 @@ export const WorkspacesPage: React.FC = () => {
     load();
   }, [load]);
 
+  const openProjectWorkbench = (ws: WorkspaceItem, tab: ProjectWorkbenchTab = 'tasks') => {
+    setDetailTab(tab);
+    setDetailFolder(ws);
+    navigate('folders', { folder: ws.name, tab });
+  };
+
   useEffect(() => {
-    if (!params.folder || list.length === 0) return;
+    if (!params.folder) {
+      setDetailFolder(null);
+      return;
+    }
+    if (list.length === 0) return;
     const found = list.find((w) => w.name === params.folder);
-    if (found) setDetailFolder(found);
-  }, [params.folder, list]);
+    if (found) {
+      setDetailFolder(found);
+      const rawTab = params.tab;
+      if (rawTab === 'tasks' || rawTab === 'timeline' || rawTab === 'skills' || rawTab === 'overview') {
+        setDetailTab(rawTab);
+      } else if (rawTab === 'conversations') {
+        setDetailTab('timeline');
+      }
+    }
+  }, [params.folder, params.tab, list]);
 
   useEffect(() => {
     if (!detailFolder) return;
@@ -337,6 +359,163 @@ export const WorkspacesPage: React.FC = () => {
   const totalOpenTasks = Object.values(openTaskCounts).reduce((a, b) => a + b, 0);
   const totalSkills = Object.values(skillCounts).reduce((a, b) => a + b, 0);
 
+  const filteredList = list.filter((w) => {
+    if (permFilter !== 'all' && w.permission !== permFilter) return false;
+    const kw = searchKw.trim().toLowerCase();
+    if (!kw) return true;
+    return (
+      w.name.toLowerCase().includes(kw) ||
+      w.path.toLowerCase().includes(kw) ||
+      (w.description || '').toLowerCase().includes(kw) ||
+      (w.aliases || []).some((a) => a.toLowerCase().includes(kw))
+    );
+  });
+
+  const modals = (
+    <>
+      <Modal
+        title={editingWs ? `编辑文件夹：${editingWs.name}` : '添加项目文件夹'}
+        open={addOpen}
+        okText={editingWs ? '保存修改' : '添加文件夹'}
+        cancelText="取消"
+        onOk={handleSave}
+        onCancel={() => {
+          setAddOpen(false);
+          setEditingWs(null);
+        }}
+      >
+        <Form form={form} layout="vertical" initialValues={{ allowWrite: false }}>
+          <Form.Item
+            name="path"
+            label="选择文件夹"
+            rules={[{ required: true, message: '请选择或输入本机目录路径' }]}
+          >
+            <Input
+              placeholder="点击右侧浏览选择本机目录"
+              addonAfter={
+                <span
+                  style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  onClick={() => setBrowseOpen(true)}
+                >
+                  <FolderOpenOutlined />
+                  浏览
+                </span>
+              }
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="allowWrite"
+            label="允许 AI 修改此文件夹"
+            valuePropName="checked"
+            extra={<span className="text-12 text-secondary">开启后，配合左侧「允许 AI 修改」总开关即可编辑代码，每次改动均可撤销</span>}
+          >
+            <Switch checkedChildren="可修改" unCheckedChildren="只读" />
+          </Form.Item>
+
+          <Collapse
+            size="small"
+            items={[
+              {
+                key: 'meta',
+                label: '让 AI 更好地找到它（可选）',
+                children: (
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    <div className="text-12 text-secondary">
+                      AI 可以用这些名字和说明来识别并定位这个文件夹。
+                    </div>
+                    <Form.Item name="name" label="显示名称">
+                      <Input placeholder="留空自动使用文件夹名" disabled={!!editingWs} />
+                    </Form.Item>
+                    <Form.Item name="aliasesText" label="常用别名（逗号分隔）">
+                      <Input placeholder="例如：工具箱项目, 前端仓库" />
+                    </Form.Item>
+                    <Form.Item name="description" label="项目简介">
+                      <Input.TextArea rows={2} placeholder="简要说明这个项目的用途与技术栈" />
+                    </Form.Item>
+                  </Space>
+                ),
+              },
+            ]}
+          />
+        </Form>
+      </Modal>
+
+      <DirBrowserModal
+        open={browseOpen}
+        initialPath={form.getFieldValue('path')}
+        onCancel={() => setBrowseOpen(false)}
+        onConfirm={handleSelectDir}
+      />
+
+      <Modal
+        title={`对 AI 隐藏的文件 — ${ignoreModal?.name}`}
+        open={!!ignoreModal}
+        okText="保存规则"
+        cancelText="取消"
+        onOk={saveIgnore}
+        onCancel={() => setIgnoreModal(null)}
+        width={620}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <div className="text-12 text-secondary">
+            写法与 <code className="font-mono">.gitignore</code> 相同（对应目录内的 <code className="font-mono">.mcpignore</code>）。点击下方常用模板快速添加：
+          </div>
+          <Space size={6} wrap>
+            {IGNORE_TEMPLATES.map((tpl) => (
+              <Button key={tpl} size="small" onClick={() => appendIgnoreRule(tpl)}>
+                + {tpl}
+              </Button>
+            ))}
+          </Space>
+          <Input.TextArea
+            rows={10}
+            className="font-mono"
+            value={ignoreModal?.content || ''}
+            onChange={(e) =>
+              ignoreModal && setIgnoreModal({ ...ignoreModal, content: e.target.value })
+            }
+            placeholder={'# 每行一条忽略规则\n.env\n*.pem\nnode_modules/\n'}
+          />
+        </Space>
+      </Modal>
+    </>
+  );
+
+  // Level 2: Full-page Project Workbench (replaces the old cramped Drawer)
+  if (detailFolder) {
+    return (
+      <>
+        <ProjectDetailView
+          folder={detailFolder}
+          allFolders={list}
+          initialTab={detailTab}
+          openTaskCount={openTaskCounts[detailFolder.name] ?? 0}
+          connections={tokens}
+          policies={policies}
+          onBack={() => {
+            setDetailFolder(null);
+            navigate('folders');
+          }}
+          onSelectFolder={(ws, tab) => openProjectWorkbench(ws, tab || detailTab)}
+          onTabChange={(tab) => {
+            setDetailTab(tab);
+            navigate('folders', { folder: detailFolder.name, tab });
+          }}
+          onTogglePerm={(ws, checked) => handleTogglePerm(ws, checked)}
+          onEditFolder={openEditModal}
+          onOpenIgnore={openIgnoreEditor}
+          onDeleteFolder={(name) => {
+            handleDelete(name);
+            navigate('folders');
+          }}
+          onUpdated={load}
+        />
+        {modals}
+      </>
+    );
+  }
+
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <PageHeader
@@ -447,10 +626,7 @@ export const WorkspacesPage: React.FC = () => {
         <ProjectKanbanBoard
           workspaces={list}
           onTasksChanged={load}
-          onOpenWorkspace={(ws) => {
-            setDetailTab('tasks');
-            setDetailFolder(ws);
-          }}
+          onOpenWorkspace={(ws) => openProjectWorkbench(ws, 'tasks')}
         />
       ) : loading && list.length === 0 ? (
         <Card>
@@ -469,9 +645,41 @@ export const WorkspacesPage: React.FC = () => {
             }
           />
         </Card>
-      ) : isMobile ? (
-        <div className="mobile-ws-card-list">
-            {list.map((rec) => {
+      ) : (
+        <>
+          <div className="proj-index-filterbar">
+            <Input
+              size={isMobile ? 'middle' : 'small'}
+              allowClear
+              prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+              placeholder="搜索项目名称、路径或别名..."
+              value={searchKw}
+              onChange={(e) => setSearchKw(e.target.value)}
+              style={{ flex: 1, maxWidth: isMobile ? '100%' : 320 }}
+            />
+            <div className="mobile-status-grid-3" style={{ maxWidth: isMobile ? '100%' : 240 }}>
+              {(
+                [
+                  { value: 'all', label: `全部 (${list.length})` },
+                  { value: 'RW', label: `可修改 (${totalRwCount})` },
+                  { value: 'RO', label: `只读 (${list.length - totalRwCount})` },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`mobile-grid-btn inline${permFilter === opt.value ? ' active' : ''}`}
+                  onClick={() => setPermFilter(opt.value)}
+                >
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {isMobile ? (
+            <div className="mobile-ws-card-list">
+              {filteredList.map((rec) => {
               const sm = snapMeta[rec.name];
               const latest = sm?.latest || auditLatest[rec.name];
               const conns = getConnsForFolder(rec.name);
@@ -510,10 +718,7 @@ export const WorkspacesPage: React.FC = () => {
                 <div
                   key={rec.name}
                   className="mobile-ws-card"
-                  onClick={() => {
-                    setDetailTab('overview');
-                    setDetailFolder(rec);
-                  }}
+                  onClick={() => openProjectWorkbench(rec, 'tasks')}
                 >
                   <div
                     style={{
@@ -532,8 +737,7 @@ export const WorkspacesPage: React.FC = () => {
                             style={{ margin: 0, fontSize: 11 }}
                             onClick={(e) => {
                               e.stopPropagation();
-                              setDetailTab('tasks');
-                              setDetailFolder(rec);
+                              openProjectWorkbench(rec, 'tasks');
                             }}
                           >
                             {openTaskCounts[rec.name]} 个待办
@@ -545,8 +749,7 @@ export const WorkspacesPage: React.FC = () => {
                             style={{ margin: 0, fontSize: 11 }}
                             onClick={(e) => {
                               e.stopPropagation();
-                              setDetailTab('skills');
-                              setDetailFolder(rec);
+                              openProjectWorkbench(rec, 'skills');
                             }}
                           >
                             {skillCounts[rec.name]} 个 Skill
@@ -598,7 +801,7 @@ export const WorkspacesPage: React.FC = () => {
           </div>
         ) : (
           <div className="pc-ws-grid">
-            {list.map((rec) => {
+            {filteredList.map((rec) => {
               const sm = snapMeta[rec.name];
               const latest = sm?.latest || auditLatest[rec.name];
               const conns = getConnsForFolder(rec.name);
@@ -654,10 +857,7 @@ export const WorkspacesPage: React.FC = () => {
                 <div
                   key={rec.name}
                   className="pc-ws-card"
-                  onClick={() => {
-                    setDetailTab('overview');
-                    setDetailFolder(rec);
-                  }}
+                  onClick={() => openProjectWorkbench(rec, 'tasks')}
                 >
                   <div className="pc-ws-card-head">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
@@ -724,10 +924,7 @@ export const WorkspacesPage: React.FC = () => {
                       <button
                         type="button"
                         className={`pc-ws-pill-btn${openCnt > 0 ? ' highlight-blue' : ''}`}
-                        onClick={() => {
-                          setDetailTab('tasks');
-                          setDetailFolder(rec);
-                        }}
+                        onClick={() => openProjectWorkbench(rec, 'tasks')}
                       >
                         <CheckSquareOutlined />
                         <span>{openCnt > 0 ? `${openCnt} 个待办` : '待办任务'}</span>
@@ -735,10 +932,15 @@ export const WorkspacesPage: React.FC = () => {
                       <button
                         type="button"
                         className="pc-ws-pill-btn"
-                        onClick={() => {
-                          setDetailTab('skills');
-                          setDetailFolder(rec);
-                        }}
+                        onClick={() => openProjectWorkbench(rec, 'timeline')}
+                      >
+                        <ClockCircleOutlined />
+                        <span>时间线</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pc-ws-pill-btn"
+                        onClick={() => openProjectWorkbench(rec, 'skills')}
                       >
                         <BookOutlined />
                         <span>{skCnt > 0 ? `${skCnt} Skills` : 'Skills'}</span>
@@ -765,126 +967,11 @@ export const WorkspacesPage: React.FC = () => {
               );
             })}
           </div>
+          )}
+        </>
       )}
 
-      <Modal
-        title={editingWs ? `编辑文件夹：${editingWs.name}` : '添加项目文件夹'}
-        open={addOpen}
-        okText={editingWs ? '保存修改' : '添加文件夹'}
-        cancelText="取消"
-        onOk={handleSave}
-        onCancel={() => {
-          setAddOpen(false);
-          setEditingWs(null);
-        }}
-      >
-        <Form form={form} layout="vertical" initialValues={{ allowWrite: false }}>
-          <Form.Item
-            name="path"
-            label="选择文件夹"
-            rules={[{ required: true, message: '请选择或输入本机目录路径' }]}
-          >
-            <Input
-              placeholder="点击右侧浏览选择本机目录"
-              addonAfter={
-                <span
-                  style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                  onClick={() => setBrowseOpen(true)}
-                >
-                  <FolderOpenOutlined />
-                  浏览
-                </span>
-              }
-            />
-          </Form.Item>
-
-          <Form.Item
-            name="allowWrite"
-            label="允许 AI 修改此文件夹"
-            valuePropName="checked"
-            extra={<span className="text-12 text-secondary">开启后，配合左侧「允许 AI 修改」总开关即可编辑代码，每次改动均可撤销</span>}
-          >
-            <Switch checkedChildren="可修改" unCheckedChildren="只读" />
-          </Form.Item>
-
-          <Collapse
-            size="small"
-            items={[
-              {
-                key: 'meta',
-                label: '让 AI 更好地找到它（可选）',
-                children: (
-                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                    <div className="text-12 text-secondary">
-                      AI 可以用这些名字和说明来识别并定位这个文件夹。
-                    </div>
-                    <Form.Item name="name" label="显示名称">
-                      <Input placeholder="留空自动使用文件夹名" disabled={!!editingWs} />
-                    </Form.Item>
-                    <Form.Item name="aliasesText" label="常用别名（逗号分隔）">
-                      <Input placeholder="例如：工具箱项目, 前端仓库" />
-                    </Form.Item>
-                    <Form.Item name="description" label="项目简介">
-                      <Input.TextArea rows={2} placeholder="简要说明这个项目的用途与技术栈" />
-                    </Form.Item>
-                  </Space>
-                ),
-              },
-            ]}
-          />
-        </Form>
-      </Modal>
-
-      <DirBrowserModal
-        open={browseOpen}
-        initialPath={form.getFieldValue('path')}
-        onCancel={() => setBrowseOpen(false)}
-        onConfirm={handleSelectDir}
-      />
-
-      <Modal
-        title={`对 AI 隐藏的文件 — ${ignoreModal?.name}`}
-        open={!!ignoreModal}
-        okText="保存规则"
-        cancelText="取消"
-        onOk={saveIgnore}
-        onCancel={() => setIgnoreModal(null)}
-        width={620}
-      >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div className="text-12 text-secondary">
-            写法与 <code className="font-mono">.gitignore</code> 相同（对应目录内的 <code className="font-mono">.mcpignore</code>）。点击下方常用模板快速添加：
-          </div>
-          <Space size={6} wrap>
-            {IGNORE_TEMPLATES.map((tpl) => (
-              <Button key={tpl} size="small" onClick={() => appendIgnoreRule(tpl)}>
-                + {tpl}
-              </Button>
-            ))}
-          </Space>
-          <Input.TextArea
-            rows={10}
-            className="font-mono"
-            value={ignoreModal?.content || ''}
-            onChange={(e) =>
-              ignoreModal && setIgnoreModal({ ...ignoreModal, content: e.target.value })
-            }
-            placeholder={'# 每行一条忽略规则\n.env\n*.pem\nnode_modules/\n'}
-          />
-        </Space>
-      </Modal>
-
-      <FolderDetailDrawer
-        folder={detailFolder}
-        initialTab={detailTab}
-        connections={tokens}
-        policies={policies}
-        onClose={() => {
-          setDetailFolder(null);
-          if (params.folder) navigate('folders');
-        }}
-        onUpdated={load}
-      />
+      {modals}
     </Space>
   );
 };
