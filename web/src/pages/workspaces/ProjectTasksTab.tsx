@@ -25,6 +25,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { PromptLibraryPicker, appendPromptToBody } from './PromptLibraryPicker';
 
 export type TaskStatus = 'todo' | 'in_progress' | 'in_review' | 'blocked' | 'done';
 export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
@@ -718,6 +719,12 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
             <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
               需求说明（Markdown，验收标准可留空由 AI 自动判断）
             </div>
+            <PromptLibraryPicker
+              onInsert={(tpl) => {
+                setFormBody((prev) => appendPromptToBody(prev, tpl));
+                message.success(`已追加提示词「${tpl.title}」`);
+              }}
+            />
             <Input.TextArea
               rows={9}
               value={formBody}

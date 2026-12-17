@@ -41,6 +41,7 @@ import {
 } from '../api';
 import { EmptyState, PageHeader, RelativeTime } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
+import { useResponsive } from '../utils/responsive';
 import { DirBrowserModal } from './workspaces/DirBrowserModal';
 import { FolderDetailDrawer, FolderDrawerTab } from './workspaces/FolderDetailDrawer';
 import { ProjectKanbanBoard } from './workspaces/ProjectKanbanBoard';
@@ -52,6 +53,7 @@ const VIEW_MODE_KEY = 'mcp_box_workspaces_view_mode';
 
 export const WorkspacesPage: React.FC = () => {
   const { params, navigate } = useNavigation();
+  const { isMobile } = useResponsive();
 
   const [list, setList] = useState<WorkspaceItem[]>([]);
   const [tokens, setTokens] = useState<TokenItem[]>([]);
@@ -379,6 +381,133 @@ export const WorkspacesPage: React.FC = () => {
               </Button>
             }
           />
+        ) : isMobile ? (
+          <div className="mobile-ws-card-list">
+            {list.map((rec) => {
+              const sm = snapMeta[rec.name];
+              const latest = sm?.latest || auditLatest[rec.name];
+              const conns = getConnsForFolder(rec.name);
+              const items: MenuProps['items'] = [
+                {
+                  key: 'edit',
+                  icon: <EditOutlined />,
+                  label: '编辑信息',
+                  onClick: () => openEditModal(rec),
+                },
+                {
+                  key: 'ignore',
+                  icon: <FileTextOutlined />,
+                  label: '对 AI 隐藏的文件',
+                  onClick: () => openIgnoreEditor(rec.name),
+                },
+                { type: 'divider' },
+                {
+                  key: 'delete',
+                  label: (
+                    <Popconfirm
+                      title={`删除「${rec.name}」？删除后 AI 将无法访问此目录（不会删除本机文件）。`}
+                      okText="删除"
+                      okButtonProps={{ danger: true }}
+                      cancelText="取消"
+                      onConfirm={() => handleDelete(rec.name)}
+                    >
+                      <span className="text-error">
+                        <DeleteOutlined /> 移除文件夹
+                      </span>
+                    </Popconfirm>
+                  ),
+                },
+              ];
+              return (
+                <div
+                  key={rec.name}
+                  className="mobile-ws-card"
+                  onClick={() => {
+                    setDetailTab('overview');
+                    setDetailFolder(rec);
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <Space size={6} wrap>
+                        <span className="text-14 fw-600 text-primary">{rec.name}</span>
+                        {(openTaskCounts[rec.name] ?? 0) > 0 && (
+                          <Tag
+                            color="blue"
+                            style={{ margin: 0, fontSize: 11 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDetailTab('tasks');
+                              setDetailFolder(rec);
+                            }}
+                          >
+                            {openTaskCounts[rec.name]} 个待办
+                          </Tag>
+                        )}
+                        {(skillCounts[rec.name] ?? 0) > 0 && (
+                          <Tag
+                            color="purple"
+                            style={{ margin: 0, fontSize: 11 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDetailTab('skills');
+                              setDetailFolder(rec);
+                            }}
+                          >
+                            {skillCounts[rec.name]} 个 Skill
+                          </Tag>
+                        )}
+                      </Space>
+                      <div
+                        className="font-mono text-12 text-secondary"
+                        style={{ wordBreak: 'break-all', marginTop: 4 }}
+                      >
+                        {rec.path}
+                      </div>
+                    </div>
+                    <div onClick={(e) => e.stopPropagation()}>
+                      <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
+                        <Button size="small" type="text" icon={<MoreOutlined />} />
+                      </Dropdown>
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      paddingTop: 8,
+                      borderTop: '1px solid var(--border-secondary)',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <Space size={8} onClick={(e) => e.stopPropagation()}>
+                      <Switch
+                        size="small"
+                        checked={rec.permission === 'RW'}
+                        onChange={(checked) => handleTogglePerm(rec, checked)}
+                      />
+                      <span className="text-12 text-secondary">
+                        {rec.permission === 'RW' ? '可修改' : '只读'}
+                      </span>
+                    </Space>
+                    <Space size={8} className="text-12 text-tertiary">
+                      {conns.length > 0 && <span>{conns.length} 个连接</span>}
+                      {latest && <RelativeTime value={latest} />}
+                    </Space>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <Table
             rowKey="name"

@@ -3,6 +3,7 @@ import {
   Avatar,
   Badge,
   Button,
+  Drawer,
   Dropdown,
   Layout,
   Menu,
@@ -19,6 +20,7 @@ import {
   HomeOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
+  MenuOutlined,
   MenuUnfoldOutlined,
   MoonOutlined,
   PauseCircleOutlined,
@@ -49,6 +51,7 @@ import {
   normalizePageKey,
   parseHash,
 } from './utils/navigation';
+import { useResponsive } from './utils/responsive';
 
 const { Header, Sider, Content } = Layout;
 
@@ -78,9 +81,11 @@ export default function App() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [recentBlockedCount, setRecentBlockedCount] = useState<number>(0);
   const [loginLoading, setLoginLoading] = useState(false);
+  const { isMobile } = useResponsive();
   const [collapsed, setCollapsed] = useState<boolean>(
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pauseModalOpen, setPauseModalOpen] = useState(false);
   const [pauseSubmitting, setPauseSubmitting] = useState(false);
   const [modeSwitching, setModeSwitching] = useState(false);
@@ -95,6 +100,7 @@ export default function App() {
     }
     setPage(normalized);
     setParams(nextParams || {});
+    setMobileMenuOpen(false);
     if (nextParams?.focus) {
       focusElementById(nextParams.focus);
     }
@@ -394,134 +400,162 @@ export default function App() {
   const allowWrite = status?.mode === 'readwrite';
   const displayVersion = status?.version || serverVersion;
 
+  const navMenuItems: MenuProps['items'] = [
+    { key: 'home', icon: <HomeOutlined />, label: '首页' },
+    { key: 'connections', icon: <ThunderboltOutlined />, label: '连接 AI' },
+    { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
+    { key: 'policies', icon: <SafetyOutlined />, label: '权限方案' },
+    {
+      key: 'activity',
+      icon: <UnorderedListOutlined />,
+      label: (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+          }}
+        >
+          <span>活动记录</span>
+          {recentBlockedCount > 0 && (!collapsed || isMobile) && (
+            <Badge count={recentBlockedCount} size="small" />
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  const mobileBottomTabs: Array<{
+    key: PageKey;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = [
+    { key: 'home', label: '首页', icon: <HomeOutlined /> },
+    { key: 'folders', label: '项目', icon: <FolderOutlined /> },
+    { key: 'connections', label: '连接', icon: <ThunderboltOutlined /> },
+    { key: 'policies', label: '权限', icon: <SafetyOutlined /> },
+    { key: 'activity', label: '记录', icon: <UnorderedListOutlined />, badge: recentBlockedCount },
+  ];
+
   return (
     <NavigationContext.Provider value={navCtxValue}>
       <Layout className="console-shell">
-        <Sider
-          width={240}
-          collapsedWidth={64}
-          collapsed={collapsed}
-          className="console-sider"
-          trigger={null}
-        >
-          <div className="console-sider-inner">
-            <Tooltip title={collapsed && displayVersion ? `MCP Box v${displayVersion}` : undefined} placement="right">
-              <div className="console-sider-brand">
-                <div className="console-sider-logo">◆</div>
-                {!collapsed && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <span className="console-sider-title">MCP Box</span>
-                    {displayVersion && (
-                      <Tag
-                        color="geekblue"
-                        style={{
-                          marginInlineEnd: 0,
-                          paddingInline: 6,
-                          lineHeight: '18px',
-                          fontSize: 11,
-                          fontWeight: 600,
-                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                        }}
-                      >
-                        v{displayVersion}
-                      </Tag>
-                    )}
-                  </div>
-                )}
-              </div>
-            </Tooltip>
+        {!isMobile && (
+          <Sider
+            width={240}
+            collapsedWidth={64}
+            collapsed={collapsed}
+            className="console-sider"
+            trigger={null}
+          >
+            <div className="console-sider-inner">
+              <Tooltip title={collapsed && displayVersion ? `MCP Box v${displayVersion}` : undefined} placement="right">
+                <div className="console-sider-brand">
+                  <div className="console-sider-logo">◆</div>
+                  {!collapsed && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <span className="console-sider-title">MCP Box</span>
+                      {displayVersion && (
+                        <Tag
+                          color="geekblue"
+                          style={{
+                            marginInlineEnd: 0,
+                            paddingInline: 6,
+                            lineHeight: '18px',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          }}
+                        >
+                          v{displayVersion}
+                        </Tag>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </Tooltip>
 
-            <div className="console-sider-menu">
-              <Menu
-                mode="inline"
-                selectedKeys={[page === 'settings' ? '' : page]}
-                onClick={(e) => navigate(e.key)}
-                items={[
-                  { key: 'home', icon: <HomeOutlined />, label: '首页' },
-                  { key: 'connections', icon: <ThunderboltOutlined />, label: '连接 AI' },
-                  { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
-                  { key: 'policies', icon: <SafetyOutlined />, label: '权限方案' },
-                  {
-                    key: 'activity',
-                    icon: <UnorderedListOutlined />,
-                    label: (
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          width: '100%',
-                        }}
-                      >
-                        <span>活动记录</span>
-                        {recentBlockedCount > 0 && !collapsed && (
-                          <Badge count={recentBlockedCount} size="small" />
-                        )}
-                      </div>
-                    ),
-                  },
-                ]}
-              />
-            </div>
-
-            <div className="console-sider-status" data-focus-id="global-write-switch">
-              <div className="console-sider-switch-row">
-                {status ? (
-                  <StatusDot
-                    status={status.kill_switch ? 'error' : 'ok'}
-                    label={!collapsed ? (status.kill_switch ? '已暂停' : '运行中') : undefined}
-                    muted
-                  />
-                ) : (
-                  <span />
-                )}
-                <Tooltip title={collapsed ? '展开侧栏' : '收起侧栏'}>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-                    onClick={() => setCollapsed((c) => !c)}
-                  />
-                </Tooltip>
+              <div className="console-sider-menu">
+                <Menu
+                  mode="inline"
+                  selectedKeys={[page === 'settings' ? '' : page]}
+                  onClick={(e) => navigate(e.key)}
+                  items={navMenuItems}
+                />
               </div>
 
-              {status && (
-                <Tooltip
-                  placement="right"
-                  title={
-                    allowWrite
-                      ? '标记为「可修改」的文件夹可被改动，每次改动都可撤销'
-                      : '当前所有文件夹都只读，AI 只能查看和排查'
-                  }
-                >
-                  <div className="console-sider-switch-row">
-                    {!collapsed && (
-                      <div>
-                        <div className="text-13 fw-500 text-primary">允许 AI 修改</div>
-                        <div className="text-12 text-secondary">
-                          {allowWrite ? '改动均可撤销' : '当前全局只读'}
-                        </div>
-                      </div>
-                    )}
-                    <Switch
-                      size="small"
-                      checked={allowWrite}
-                      loading={modeSwitching}
-                      onChange={(checked) => handleModeChange(checked ? 'readwrite' : 'readonly')}
+              <div className="console-sider-status" data-focus-id="global-write-switch">
+                <div className="console-sider-switch-row">
+                  {status ? (
+                    <StatusDot
+                      status={status.kill_switch ? 'error' : 'ok'}
+                      label={!collapsed ? (status.kill_switch ? '已暂停' : '运行中') : undefined}
+                      muted
                     />
-                  </div>
-                </Tooltip>
-              )}
+                  ) : (
+                    <span />
+                  )}
+                  <Tooltip title={collapsed ? '展开侧栏' : '收起侧栏'}>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                      onClick={() => setCollapsed((c) => !c)}
+                    />
+                  </Tooltip>
+                </div>
+
+                {status && (
+                  <Tooltip
+                    placement="right"
+                    title={
+                      allowWrite
+                        ? '标记为「可修改」的文件夹可被改动，每次改动都可撤销'
+                        : '当前所有文件夹都只读，AI 只能查看和排查'
+                    }
+                  >
+                    <div className="console-sider-switch-row">
+                      {!collapsed && (
+                        <div>
+                          <div className="text-13 fw-500 text-primary">允许 AI 修改</div>
+                          <div className="text-12 text-secondary">
+                            {allowWrite ? '改动均可撤销' : '当前全局只读'}
+                          </div>
+                        </div>
+                      )}
+                      <Switch
+                        size="small"
+                        checked={allowWrite}
+                        loading={modeSwitching}
+                        onChange={(checked) => handleModeChange(checked ? 'readwrite' : 'readonly')}
+                      />
+                    </div>
+                  </Tooltip>
+                )}
+              </div>
             </div>
-          </div>
-        </Sider>
+          </Sider>
+        )}
 
         <Layout className="console-content">
           <Header className="console-header">
-            <Space size={8} align="center">
-              <span className="text-16 fw-600 text-primary">{currentMeta.title}</span>
-              <PageHelp page={page} />
-              {displayVersion && (
+            <Space size={8} align="center" style={{ minWidth: 0 }}>
+              {isMobile && (
+                <Button
+                  type="text"
+                  size="small"
+                  aria-label="打开菜单"
+                  icon={<MenuOutlined />}
+                  onClick={() => setMobileMenuOpen(true)}
+                />
+              )}
+              <span className="text-16 fw-600 text-primary" style={{ whiteSpace: 'nowrap' }}>
+                {currentMeta.title}
+              </span>
+              {!isMobile && <PageHelp page={page} />}
+              {!isMobile && displayVersion && (
                 <Tag
                   color="geekblue"
                   style={{
@@ -536,7 +570,7 @@ export default function App() {
               )}
             </Space>
 
-            <Space size={10} align="center">
+            <Space size={isMobile ? 6 : 10} align="center">
               <Tooltip
                 title={
                   status?.kill_switch
@@ -557,7 +591,13 @@ export default function App() {
                     }
                   }}
                 >
-                  {status?.kill_switch ? '恢复所有 AI' : '暂停所有 AI'}
+                  {isMobile
+                    ? status?.kill_switch
+                      ? '恢复'
+                      : '暂停'
+                    : status?.kill_switch
+                      ? '恢复所有 AI'
+                      : '暂停所有 AI'}
                 </Button>
               </Tooltip>
 
@@ -626,7 +666,91 @@ export default function App() {
               )}
             </div>
           </Content>
+          {isMobile && (
+            <nav className="mobile-bottom-nav" aria-label="主导航">
+              {mobileBottomTabs.map((tab) => {
+                const active = page === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    className={`mobile-bottom-nav-item${active ? ' active' : ''}`}
+                    onClick={() => navigate(tab.key)}
+                  >
+                    <span className="mobile-bottom-nav-icon">
+                      {tab.badge && tab.badge > 0 ? (
+                        <Badge count={tab.badge} size="small" offset={[6, -2]}>
+                          {tab.icon}
+                        </Badge>
+                      ) : (
+                        tab.icon
+                      )}
+                    </span>
+                    <span className="mobile-bottom-nav-label">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          )}
         </Layout>
+
+        <Drawer
+          open={isMobile && mobileMenuOpen}
+          placement="left"
+          width={272}
+          onClose={() => setMobileMenuOpen(false)}
+          styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}
+          title={
+            <Space size={8}>
+              <div className="console-sider-logo">◆</div>
+              <span>MCP Box</span>
+              {displayVersion && (
+                <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                  v{displayVersion}
+                </Tag>
+              )}
+            </Space>
+          }
+        >
+          <div style={{ flex: 1, overflowY: 'auto', padding: '8px 0' }}>
+            <Menu
+              mode="inline"
+              selectedKeys={[page]}
+              onClick={(e) => navigate(e.key)}
+              items={[
+                ...navMenuItems,
+                { type: 'divider' },
+                { key: 'settings', icon: <SettingOutlined />, label: '系统设置' },
+              ]}
+            />
+          </div>
+          <div className="console-sider-status" data-focus-id="global-write-switch">
+            <div className="console-sider-switch-row">
+              {status && (
+                <StatusDot
+                  status={status.kill_switch ? 'error' : 'ok'}
+                  label={status.kill_switch ? '所有 AI 已暂停' : '服务运行中'}
+                  muted
+                />
+              )}
+            </div>
+            {status && (
+              <div className="console-sider-switch-row">
+                <div>
+                  <div className="text-13 fw-500 text-primary">允许 AI 修改</div>
+                  <div className="text-12 text-secondary">
+                    {allowWrite ? '改动均可撤销' : '当前全局只读'}
+                  </div>
+                </div>
+                <Switch
+                  checked={allowWrite}
+                  loading={modeSwitching}
+                  onChange={(checked) => handleModeChange(checked ? 'readwrite' : 'readonly')}
+                />
+              </div>
+            )}
+          </div>
+        </Drawer>
 
         <ConfirmDanger
           open={pauseModalOpen}

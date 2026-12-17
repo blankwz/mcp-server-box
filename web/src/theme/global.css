@@ -799,3 +799,205 @@ body,
   background: var(--color-error);
   pointer-events: none;
 }
+
+/* ============================================================
+   Responsive Mobile & iPad Support
+   ============================================================ */
+html,
+body {
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: hidden;
+}
+
+/* Mobile Bottom Tab Bar */
+.mobile-bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  background: color-mix(in srgb, var(--bg-container) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-top: 1px solid var(--border-secondary);
+  padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+}
+
+.mobile-bottom-nav-item {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 2px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+.mobile-bottom-nav-item.active {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.mobile-bottom-nav-icon {
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mobile-bottom-nav-label {
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+/* Kanban Board Smooth Horizontal Scroll on iPad/Desktop */
+.kanban-board-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(230px, 1fr));
+  gap: 12px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity;
+  padding-bottom: 6px;
+  align-items: start;
+}
+
+.kanban-board-col {
+  scroll-snap-align: start;
+}
+
+/* Mobile Workspace Card List */
+.mobile-ws-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mobile-ws-card {
+  background: var(--bg-container);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+}
+
+/* iPad & Tablet (<= 1024px) */
+@media (max-width: 1024px) {
+  .console-header {
+    padding: 0 16px !important;
+  }
+
+  .console-content-inner {
+    padding: 16px;
+  }
+
+  .page-header {
+    margin-bottom: 16px;
+    gap: 12px;
+  }
+}
+
+/* Phone (<= 767px) */
+@media (max-width: 767px) {
+  .console-header {
+    height: 52px !important;
+    line-height: 52px !important;
+    padding: 0 12px !important;
+    gap: 8px;
+  }
+
+  .console-content-inner {
+    padding: 12px 12px calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .kill-switch-banner {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+
+  .page-header {
+    flex-direction: column;
+    align-items: stretch;
+    margin-bottom: 14px;
+    gap: 10px;
+  }
+
+  .page-header-title {
+    font-size: 18px;
+  }
+
+  .page-header > div:last-child {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .ant-card .ant-card-body {
+    padding: 12px !important;
+  }
+
+  .ant-card .ant-card-head {
+    padding: 0 12px !important;
+    min-height: 44px;
+  }
+
+  .ant-modal {
+    max-width: calc(100vw - 20px) !important;
+    margin: 12px auto !important;
+  }
+
+  .ant-modal .ant-modal-content {
+    padding: 16px !important;
+  }
+
+  .ant-drawer-content-wrapper {
+    max-width: 100vw !important;
+  }
+
+  .ant-drawer-right .ant-drawer-content-wrapper {
+    width: 100vw !important;
+  }
+
+  .ant-table-wrapper .ant-table-content {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ant-table-wrapper .ant-table-thead > tr > th,
+  .ant-table-wrapper .ant-table-tbody > tr > td {
+    padding: 8px 8px !important;
+  }
+
+  /* Prevent iOS Safari auto-zoom on focused form controls */
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  .ant-segmented {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .timeline-row {
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .tool-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+}

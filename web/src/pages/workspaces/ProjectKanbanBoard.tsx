@@ -7,6 +7,7 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Segmented,
   Select,
   Skeleton,
   Space,
@@ -27,6 +28,8 @@ import {
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch } from '../../api';
 import { RelativeTime } from '../../components/ui';
+import { useResponsive } from '../../utils/responsive';
+import { PromptLibraryPicker, appendPromptToBody } from './PromptLibraryPicker';
 import type {
   ProjectTask,
   ProjectTaskSummary,
@@ -34,6 +37,8 @@ import type {
   TaskPriority,
   TaskStatus,
 } from './ProjectTasksTab';
+
+const LAST_TASK_WS_KEY = 'mcp_box_last_task_workspace';
 
 interface KanbanTaskItem extends ProjectTaskSummary {
   workspace: string;
@@ -81,9 +86,11 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
   onTasksChanged,
   onOpenWorkspace,
 }) => {
+  const { isMobile } = useResponsive();
   const [tasks, setTasks] = useState<KanbanTaskItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedWs, setSelectedWs] = useState<string>('all');
+  const [mobileStatus, setMobileStatus] = useState<TaskStatus>('todo');
   const [keyword, setKeyword] = useState('');
   const [updatingKey, setUpdatingKey] = useState<string | null>(null);
 
@@ -179,6 +186,12 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
 
   const defaultCreateWs = () => {
     if (selectedWs !== 'all') return selectedWs;
+    try {
+      const remembered = localStorage.getItem(LAST_TASK_WS_KEY);
+      if (remembered && workspaces.some((w) => w.name === remembered)) {
+        return remembered;
+      }
+    } catch {}
     const rw = workspaces.find((w) => w.permission === 'RW');
     return rw?.name || workspaces[0]?.name || '';
   };
@@ -260,6 +273,9 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
             }),
           }
         );
+        try {
+          localStorage.setItem(LAST_TASK_WS_KEY, formWorkspace);
+        } catch {}
         message.success(`已向「${formWorkspace}」添加任务`);
       }
       setModalOpen(false);
@@ -401,32 +417,44 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           <Skeleton active paragraph={{ rows: 5 }} />
         </Card>
       ) : (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(5, minmax(230px, 1fr))',
-            gap: 12,
-            overflowX: 'auto',
-            paddingBottom: 6,
-            alignItems: 'start',
-          }}
-        >
-          {COLUMNS.map((col) => {
-            const colTasks = groupedByStatus[col.status];
-            return (
-              <div
-                key={col.status}
-                style={{
-                  background: 'var(--bg-subtle)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 10,
-                  padding: 10,
-                  minHeight: 340,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
+        <>
+          {isMobile && (
+            <Segmented
+              block
+              size="small"
+              value={mobileStatus}
+              onChange={(v) => setMobileStatus(v as TaskStatus)}
+              options={COLUMNS.map((c) => ({
+                value: c.status,
+                label: `${c.label} ${groupedByStatus[c.status].length}`,
+              }))}
+            />
+          )}
+          <div
+            className={isMobile ? undefined : 'kanban-board-grid'}
+            style={
+              isMobile
+                ? { display: 'flex', flexDirection: 'column', gap: 10 }
+                : undefined
+            }
+          >
+            {(isMobile ? COLUMNS.filter((c) => c.status === mobileStatus) : COLUMNS).map((col) => {
+              const colTasks = groupedByStatus[col.status];
+              return (
+                <div
+                  key={col.status}
+                  className="kanban-board-col"
+                  style={{
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 10,
+                    padding: 10,
+                    minHeight: isMobile ? 220 : 340,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
                 <div
                   style={{
                     display: 'flex',
@@ -641,9 +669,10 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
                   })
                 )}
               </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        </>
       )}
 
       <Modal
@@ -740,6 +769,12 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
             <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
               需求说明（Markdown，验收标准可留空由 AI 自动判断）
             </div>
+            <PromptLibraryPicker
+              onInsert={(tpl) => {
+                setFormBody((prev) => appendPromptToBody(prev, tpl));
+                message.success(`已追加提示词「${tpl.title}」`);
+              }}
+            />
             <Input.TextArea
               rows={8}
               value={formBody}
