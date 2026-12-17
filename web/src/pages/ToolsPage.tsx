@@ -82,6 +82,7 @@ const TOOL_GROUPS: ToolGroupDef[] = [
       { name: 'task_update', riskNote: '更新项目任务状态、优先级或追加进展记录' },
       { name: 'worktree_create', riskNote: '在仓库外部创建独立 Git Worktree 目录与分支以隔离并行开发' },
       { name: 'worktree_remove', riskNote: '移除任务隔离 Git Worktree 目录（保护主工作区不被删除）' },
+      { name: 'worktree_finish', riskNote: '完工收尾：自动提交隔离分支、安全合并回主分支（冲突自动回滚保护）并清理临时 Worktree 与分支' },
       { name: 'fs_patch', riskNote: '会修改文件内容，修改前自动留档可撤销' },
       { name: 'fs_write', riskNote: '可新建或覆盖文件，修改前自动留档可撤销' },
       { name: 'fs_delete', riskNote: '会删除文件，删除前自动留档可撤销' },

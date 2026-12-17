@@ -96,6 +96,11 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '移除指定任务的隔离 Git Worktree 目录并清理任务文件引用（保护主仓库）',
     risk: 'write',
   },
+  worktree_finish: {
+    label: '合并并清理 Worktree',
+    desc: '自动提交隔离分支改动、主区干净时安全合并回主分支（冲突自动回滚保护）并清理临时 Worktree 与分支',
+    risk: 'write',
+  },
   fs_patch: {
     label: '增量补丁修改',
     desc: '精确替换文件片段并返回 Diff；写入前自动快照，支持次数校验与模糊纠错',

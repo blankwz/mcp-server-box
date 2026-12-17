@@ -331,6 +331,21 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_write(false),
         ),
+        make_tool(
+            "worktree_finish",
+            "Safely finalize an isolated task Git worktree: auto-commit pending changes in the worktree, check main repo cleanliness, merge into main with --no-ff (auto-aborting on conflict without touching main), and cleanly remove the worktree & merged branch (-d).",
+            json!({
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "task_id": { "type": "string", "description": "Task ID whose worktree should be finalized (e.g. 'T-001')" },
+                    "commit_message": { "type": "string", "description": "Optional Git commit message if the worktree has uncommitted changes" },
+                    "auto_merge": { "type": "boolean", "description": "Whether to auto-merge into main and clean up branch/worktree when main is clean and conflict-free (default: true)" }
+                }
+            }),
+            ann_write(false),
+        ),
         // --- Workspace (Read-Only) ---
         make_tool(
             "fs_tree",
@@ -918,6 +933,7 @@ pub async fn dispatch_tool(
             | "worktree_list"
             | "worktree_create"
             | "worktree_remove"
+            | "worktree_finish"
             | "fs_tree"
             | "fs_read"
             | "fs_read_batch"
@@ -970,6 +986,7 @@ pub async fn dispatch_tool(
         "worktree_list" => tool_worktree_list(state, args).await?,
         "worktree_create" => tool_worktree_create(state, &client.token_name, args).await?,
         "worktree_remove" => tool_worktree_remove(state, &client.token_name, args).await?,
+        "worktree_finish" => tool_worktree_finish(state, &client.token_name, args).await?,
         "fs_tree" => tool_fs_tree(state, args).await?,
         "fs_read_batch" => tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
         "fs_search" => tool_fs_search(state, args).await?,
@@ -1445,6 +1462,42 @@ async fn tool_worktree_remove(
         "removed_task_id": task_id,
         "deleted_branch": branch_to_del,
     }))?)
+}
+
+async fn tool_worktree_finish(
+    state: &Arc<AppState>,
+    token_name: &str,
+    args: &JsonObject,
+) -> Result<String> {
+    let ws = workspace_arg(args);
+    let base_ws = ws.split_once('@').map(|(b, _)| b).unwrap_or(ws);
+    let task_id = arg_str(args, "task_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'task_id' is required"))?;
+    let commit_message = arg_str(args, "commit_message");
+    let auto_merge = arg_bool(args, "auto_merge").unwrap_or(true);
+
+    let cfg = state.config.read().await;
+    let resolved = resolve_workspace_path(&cfg, base_ws, ".", true)?;
+    let outcome = crate::worktree::finish_task_worktree(
+        &resolved.abs_path,
+        &resolved.workspace_name,
+        task_id,
+        commit_message,
+        auto_merge,
+    )?;
+
+    let patch = crate::tasks::TaskUpdatePatch {
+        worktree_path: if outcome.cleaned { Some(String::new()) } else { None },
+        branch: if outcome.cleaned { Some(String::new()) } else { None },
+        progress_note: Some(outcome.detail.clone()),
+        actor: Some(format!("ai:{}", token_name)),
+        ..Default::default()
+    };
+    let _ = crate::tasks::update_workspace_task(&resolved.abs_path, task_id, patch);
+
+    Ok(serde_json::to_string_pretty(&outcome)?)
 }
 
 async fn tool_workspace_list(

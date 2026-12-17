@@ -118,6 +118,7 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "task_update"
             | "worktree_create"
             | "worktree_remove"
+            | "worktree_finish"
             | "fs_patch"
             | "fs_write"
             | "fs_delete"

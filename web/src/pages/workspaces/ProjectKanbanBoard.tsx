@@ -423,9 +423,9 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
   const copyPromptForAi = (item: KanbanTaskItem) => {
     const hasWt = Boolean(item.worktree_path);
     const wtPart = hasWt
-      ? `请将文件读写与命令工具的 workspace 参数设为「${item.workspace}@${item.id}」（已在独立 Git Worktree 分支隔离）。`
-      : '单 Agent 执行默认直接在主工作区修改，无需新建分支或 Worktree。';
-    const prompt = `请使用 task_get 读取项目「${item.workspace}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；${wtPart}若任务包含多个需求请先拆分为「## 拆解子任务」检查清单（- [ ]）并通过 task_update 写入正文，每完成验证一项勾选 - [x]；若未填写验收标准请自行制定合理标准并完成自测，全部子任务确认通过后再调用 task_update 将状态设为 in_review 并写明 progress_note。`;
+      ? `请将文件读写与命令工具的 workspace 参数设为「${item.workspace}@${item.id}」（已在独立 Git Worktree 分支隔离），完工并通过验证后调用 worktree_finish 自动安全合并并清理分支。`
+      : '开工前请自动检查 task_list(status="in_progress") 与 worktree_list：若无其他运行中的任务且主工作区干净，直接在主工作区修改；若存在并发运行或未提交冲突改动，请自动调用 worktree_create 开启隔离分支，完工后调用 worktree_finish 自动安全合并并清理。';
+    const prompt = `请使用 task_get 读取项目「${item.workspace}」的任务 ${item.id}（${item.title}）：1) 先用自己的话复述理解（有歧义先追问）；2) 复述完成后，由你结合代码自主拆解为「## 拆解子任务」（- [ ]）并通过 task_update 写入正文且将状态设为 in_progress；3) ${wtPart} 4) 每完成并验证一项子任务勾选 - [x]，全部确认通过后再设为 in_review 并写明 progress_note。`;
     navigator.clipboard?.writeText(prompt);
     message.success(`已复制 ${item.workspace} / ${item.id} 的 AI 执行指令`);
   };
@@ -907,16 +907,6 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
                 value: p,
                 label: PRIORITY_META[p].label,
               }))}
-            />
-          </div>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              多 Agent 隔离分支（可选，单 Agent 默认无需分支）
-            </div>
-            <Input
-              value={formBranch}
-              onChange={(e) => setFormBranch(e.target.value)}
-              placeholder="留空则直接在当前分支执行"
             />
           </div>
         </Space>

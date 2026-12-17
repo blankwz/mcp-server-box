@@ -307,3 +307,160 @@ pub fn remove_task_worktree(
     }
     Ok(())
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FinishWorktreeOutcome {
+    /// One of: "merged_and_cleaned", "cleaned_no_changes", "deferred_main_dirty",
+    /// "conflict_aborted", "committed_only"
+    pub status: String,
+    pub task_id: String,
+    pub branch: String,
+    pub main_branch: String,
+    pub committed_in_worktree: bool,
+    pub merged: bool,
+    pub cleaned: bool,
+    pub detail: String,
+}
+
+/// Safely finalize an isolated task Git worktree:
+/// 1. Auto-commit any uncommitted changes inside the worktree so work is never lost.
+/// 2. If there are no commits ahead of the main repo HEAD, cleanly remove the worktree & branch.
+/// 3. If `auto_merge` is true:
+///    - Abort/defer cleanly if the main working tree has uncommitted changes (never clobber main).
+///    - Otherwise run `git merge --no-ff` in main; on success remove worktree & `-d` delete branch;
+///      on conflict immediately run `git merge --abort` and keep the task branch intact.
+pub fn finish_task_worktree(
+    repo_root: &Path,
+    workspace_name: &str,
+    task_id: &str,
+    commit_message_opt: Option<&str>,
+    auto_merge: bool,
+) -> Result<FinishWorktreeOutcome> {
+    if !is_git_repo(repo_root) {
+        bail!("NOT_A_GIT_REPO: workspace '{}' is not a Git repository", workspace_name);
+    }
+    let safe_task = validate_task_id(task_id)?;
+    let wt_dir = compute_task_worktree_dir(repo_root, workspace_name, &safe_task)?;
+    if !wt_dir.is_dir() {
+        bail!(
+            "WORKTREE_NOT_FOUND: task worktree '{}' does not exist",
+            normalize_display_path(&wt_dir.to_string_lossy())
+        );
+    }
+
+    let (_, wt_branch_out, _) = run_git(&wt_dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let branch = wt_branch_out.trim().to_string();
+    let (_, main_branch_out, _) = run_git(repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let main_branch = main_branch_out.trim().to_string();
+
+    // 1. Commit any pending changes inside the isolated worktree
+    let (_, wt_status, _) = run_git(&wt_dir, &["status", "--porcelain"])?;
+    let mut committed_in_worktree = false;
+    if !wt_status.trim().is_empty() {
+        let (ok_add, _, err_add) = run_git(&wt_dir, &["add", "-A"])?;
+        if !ok_add {
+            bail!("GIT_ADD_FAILED: {}", err_add.trim());
+        }
+        let msg = commit_message_opt
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("task({}): complete isolated task changes", safe_task));
+        let (ok_commit, _, err_commit) = run_git(&wt_dir, &["commit", "-m", &msg])?;
+        if !ok_commit {
+            bail!("GIT_COMMIT_FAILED: {}", err_commit.trim());
+        }
+        committed_in_worktree = true;
+    }
+
+    // 2. Check if the task branch has any commits ahead of main HEAD
+    let range = format!("HEAD..{}", branch);
+    let (_, ahead_out, _) = run_git(repo_root, &["rev-list", "--count", &range])?;
+    let ahead_count: usize = ahead_out.trim().parse().unwrap_or(0);
+    if ahead_count == 0 {
+        remove_task_worktree(repo_root, &wt_dir, false, Some(&branch))?;
+        return Ok(FinishWorktreeOutcome {
+            status: "cleaned_no_changes".to_string(),
+            task_id: safe_task,
+            branch,
+            main_branch,
+            committed_in_worktree,
+            merged: false,
+            cleaned: true,
+            detail: "隔离分支无新增提交，已自动清理临时 Worktree 与空分支。".to_string(),
+        });
+    }
+
+    if !auto_merge {
+        return Ok(FinishWorktreeOutcome {
+            status: "committed_only".to_string(),
+            task_id: safe_task,
+            branch,
+            main_branch,
+            committed_in_worktree,
+            merged: false,
+            cleaned: false,
+            detail: format!("已在隔离分支提交 {} 个变更提交（未自动合并）。", ahead_count),
+        });
+    }
+
+    // 3. Guard: never merge into a dirty main working tree
+    let (_, main_status, _) = run_git(repo_root, &["status", "--porcelain"])?;
+    if !main_status.trim().is_empty() {
+        return Ok(FinishWorktreeOutcome {
+            status: "deferred_main_dirty".to_string(),
+            task_id: safe_task,
+            branch: branch.clone(),
+            main_branch,
+            committed_in_worktree,
+            merged: false,
+            cleaned: false,
+            detail: format!(
+                "主工作区当前有未提交改动，已暂停自动合并并保留分支 `{}`（包含 {} 个提交）。待主工作区干净后再合并。",
+                branch, ahead_count
+            ),
+        });
+    }
+
+    // 4. Attempt safe --no-ff merge into main; abort immediately on conflict
+    let merge_msg = format!("merge({}): merge branch {}", safe_task, branch);
+    let (ok_merge, merge_out, merge_err) =
+        run_git(repo_root, &["merge", "--no-ff", &branch, "-m", &merge_msg])?;
+    if !ok_merge {
+        let _ = run_git(repo_root, &["merge", "--abort"]);
+        let reason = if !merge_err.trim().is_empty() {
+            merge_err.trim().to_string()
+        } else {
+            merge_out.trim().to_string()
+        };
+        return Ok(FinishWorktreeOutcome {
+            status: "conflict_aborted".to_string(),
+            task_id: safe_task,
+            branch: branch.clone(),
+            main_branch,
+            committed_in_worktree,
+            merged: false,
+            cleaned: false,
+            detail: format!(
+                "自动合并到主分支时发生冲突，已自动回滚主工作区并保留分支 `{}` 供排查：{}",
+                branch, reason
+            ),
+        });
+    }
+
+    // 5. Merge succeeded -> remove worktree & safely delete merged branch (-d)
+    remove_task_worktree(repo_root, &wt_dir, false, Some(&branch))?;
+    Ok(FinishWorktreeOutcome {
+        status: "merged_and_cleaned".to_string(),
+        task_id: safe_task,
+        branch: branch.clone(),
+        main_branch: main_branch.clone(),
+        committed_in_worktree,
+        merged: true,
+        cleaned: true,
+        detail: format!(
+            "已将分支 `{}`（{} 个提交）安全合并至 `{}`，并自动清理临时 Worktree 与分支。",
+            branch, ahead_count, main_branch
+        ),
+    })
+}

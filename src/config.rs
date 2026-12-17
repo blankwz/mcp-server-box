@@ -721,11 +721,12 @@ const READONLY_TOOLS: [&str; 24] = [
     "desktop_ui_tree",
 ];
 
-const MEDIUM_TOOLS: [&str; 12] = [
+const MEDIUM_TOOLS: [&str; 13] = [
     "task_create",
     "task_update",
     "worktree_create",
     "worktree_remove",
+    "worktree_finish",
     "fs_patch",
     "fs_write",
     "fs_delete",

@@ -451,7 +451,7 @@ pub fn create_workspace_task(
     let id = next_task_id(&dir);
     let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let default_body = match body.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(b) => auto_split_subtasks_in_body(b),
+        Some(b) => format!("{}\n", b),
         None => "## 需求说明\n\n（待补充）\n".to_string(),
     };
 
@@ -592,8 +592,7 @@ pub fn upsert_remote_agent_task(
             } else {
                 summary.trim().to_string()
             };
-            let raw_body = format!("## 需求说明（来自 {}）\n\n{}\n", clean_source, content.trim());
-            let body = auto_split_subtasks_in_body(&raw_body);
+            let body = format!("## 需求说明（来自 {}）\n\n{}\n", clean_source, content.trim());
             let task = ProjectTask {
                 id: id.clone(),
                 title,
