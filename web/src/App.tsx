@@ -17,15 +17,22 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
+  ApiOutlined,
+  AppstoreOutlined,
+  ArrowLeftOutlined,
   CheckSquareOutlined,
+  DeleteOutlined,
   DesktopOutlined,
   FolderOutlined,
+  GlobalOutlined,
   HomeOutlined,
+  InfoCircleOutlined,
   LockOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuOutlined,
   MenuUnfoldOutlined,
+  MobileOutlined,
   MoonOutlined,
   PauseCircleOutlined,
   SafetyOutlined,
@@ -85,6 +92,9 @@ export default function App() {
   );
   const [page, setPage] = useState<PageKey>(initialRoute.page);
   const [params, setParams] = useState<NavParams>(initialRoute.params);
+  const [lastMainPage, setLastMainPage] = useState<PageKey>(
+    initialRoute.page === 'settings' ? 'home' : initialRoute.page
+  );
 
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [recentBlockedCount, setRecentBlockedCount] = useState<number>(0);
@@ -106,6 +116,9 @@ export default function App() {
     const nextHash = buildHash(normalized, nextParams);
     if (window.location.hash !== nextHash) {
       window.location.hash = nextHash;
+    }
+    if (normalized !== 'settings') {
+      setLastMainPage(normalized);
     }
     setPage(normalized);
     setParams(nextParams || {});
@@ -435,6 +448,18 @@ export default function App() {
     },
   ];
 
+  const settingsNavItems: MenuProps['items'] = [
+    { key: 'tunnel', icon: <GlobalOutlined />, label: '内网穿透' },
+    { key: 'mcp_identity', icon: <AppstoreOutlined />, label: 'MCP 名称与图标' },
+    { key: 'account', icon: <UserOutlined />, label: '账号与密码' },
+    { key: 'network', icon: <ApiOutlined />, label: '服务地址' },
+    { key: 'mobile_security', icon: <MobileOutlined />, label: '移动端' },
+    { key: 'about', icon: <InfoCircleOutlined />, label: '关于' },
+    { key: 'purge', icon: <DeleteOutlined />, label: '清理记录' },
+  ];
+
+  const activeSettingsTab = params.tab || 'tunnel';
+
   const mobileDrawerMenuItems: MenuProps['items'] = [
     { key: 'home', icon: <HomeOutlined />, label: '首页' },
     { key: 'tasks', icon: <CheckSquareOutlined />, label: '任务' },
@@ -528,13 +553,60 @@ export default function App() {
               </Tooltip>
 
               <div className="console-sider-menu">
-                <Menu
-                  mode="inline"
-                  selectedKeys={[page === 'settings' ? '' : page]}
-                  onClick={(e) => navigate(e.key)}
-                  items={navMenuItems}
-                />
+                {page === 'settings' ? (
+                  <>
+                    <div style={{ padding: collapsed ? '0 10px 10px' : '0 12px 10px' }}>
+                      <Tooltip title={collapsed ? '返回主菜单' : undefined} placement="right">
+                        <Button
+                          block
+                          size="small"
+                          icon={<ArrowLeftOutlined />}
+                          onClick={() => navigate(lastMainPage || 'home')}
+                        >
+                          {!collapsed && '返回主菜单'}
+                        </Button>
+                      </Tooltip>
+                    </div>
+                    <Menu
+                      mode="inline"
+                      selectedKeys={[activeSettingsTab]}
+                      onClick={(e) => navigate('settings', { tab: e.key })}
+                      items={settingsNavItems}
+                    />
+                  </>
+                ) : (
+                  <Menu
+                    mode="inline"
+                    selectedKeys={[page]}
+                    onClick={(e) => navigate(e.key)}
+                    items={navMenuItems}
+                  />
+                )}
               </div>
+
+              {page !== 'settings' && (
+                <div
+                  style={{
+                    padding: collapsed ? '8px 10px' : '8px 12px',
+                    borderTop: '1px solid var(--border-secondary)',
+                  }}
+                >
+                  <Tooltip title={collapsed ? '系统设置' : undefined} placement="right">
+                    <Button
+                      type="text"
+                      block
+                      icon={<SettingOutlined />}
+                      style={{
+                        justifyContent: collapsed ? 'center' : 'flex-start',
+                        color: 'var(--text-secondary)',
+                      }}
+                      onClick={() => navigate('settings', { tab: 'tunnel' })}
+                    >
+                      {!collapsed && '系统设置'}
+                    </Button>
+                  </Tooltip>
+                </div>
+              )}
 
               <div className="console-sider-status" data-focus-id="global-write-switch">
                 <div className="console-sider-switch-row">

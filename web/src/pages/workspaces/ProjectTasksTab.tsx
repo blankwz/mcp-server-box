@@ -39,6 +39,8 @@ export interface ProjectTaskSummary {
   priority: TaskPriority;
   branch: string;
   worktree_path?: string;
+  checklist_total?: number;
+  checklist_done?: number;
   created_at: string;
   updated_at: string;
   rel_path: string;
@@ -341,7 +343,7 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
     const wtPart = hasWt
       ? `请将文件读写与命令工具的 workspace 参数设为「${workspaceName}@${item.id}」（已在独立 Git Worktree 分支隔离，不会影响主目录）。`
       : '单 Agent 执行默认直接在主工作区修改，无需新建分支或 Worktree。';
-    const prompt = `请使用 task_get 读取项目「${workspaceName}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；${wtPart}若任务未填写验收标准请自行制定合理标准并完成自测，完成后调用 task_update 将状态设为 in_review 并通过 progress_note 写明变更摘要与验证结果。`;
+    const prompt = `请使用 task_get 读取项目「${workspaceName}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；${wtPart}若任务包含多个需求请先拆分为「## 拆解子任务」检查清单（- [ ]）并通过 task_update 写入正文，每完成验证一项勾选 - [x]；若未填写验收标准请自行制定合理标准并完成自测，全部子任务确认通过后再调用 task_update 将状态设为 in_review 并写明 progress_note。`;
     navigator.clipboard?.writeText(prompt);
     message.success(`已复制任务 ${item.id} 的 AI 执行指令`);
   };

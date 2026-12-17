@@ -39,6 +39,7 @@ import {
   PRESET_MCP_ICONS,
   processUploadedIconFile,
 } from '../utils/mcpIcons';
+import { useNavigation } from '../utils/navigation';
 import { useMobileAdvancedNav, useResponsive } from '../utils/responsive';
 import { TunnelSettingsTab } from './settings/TunnelSettingsTab';
 
@@ -48,8 +49,10 @@ interface Props {
 }
 
 export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatus }) => {
+  const { params, navigate } = useNavigation();
   const { isMobile } = useResponsive();
   const [mobileShowAdv, setMobileShowAdv] = useMobileAdvancedNav();
+  const activeTab = params.tab || (isMobile ? 'mobile_security' : 'tunnel');
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -280,11 +283,8 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
           <Skeleton active paragraph={{ rows: 6 }} />
         </Card>
       ) : (
-        <Card>
-          <Tabs
-            tabPosition={isMobile ? 'top' : 'left'}
-            size={isMobile ? 'small' : 'middle'}
-            items={[
+        (() => {
+          const tabItems = [
               {
                 key: 'mobile_security',
                 label: (
@@ -808,9 +808,23 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                   </div>
                 ),
               },
-            ]}
-          />
-        </Card>
+            ];
+          if (isMobile) {
+            return (
+              <Card>
+                <Tabs
+                  tabPosition="top"
+                  size="small"
+                  activeKey={activeTab}
+                  onChange={(k) => navigate('settings', { tab: k })}
+                  items={tabItems}
+                />
+              </Card>
+            );
+          }
+          const currentItem = tabItems.find((i) => i.key === activeTab) || tabItems[1];
+          return <Card>{currentItem.children}</Card>;
+        })()
       )}
 
       {hasUnsaved && (

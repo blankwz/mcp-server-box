@@ -1878,4 +1878,69 @@ mod tests {
             .unwrap();
         assert_eq!(after.len(), 1);
     }
+
+    #[test]
+    fn test_tunnel_version_detection_and_checklist_count() {
+        assert!(crate::tunnel::is_tunnel_gui_filename(
+            "Tunnel-GUI-v1.2.0-Windows-amd64.exe"
+        ));
+        assert!(crate::tunnel::is_tunnel_gui_filename("tunnel-gui.exe"));
+        assert!(!crate::tunnel::is_tunnel_gui_filename(
+            "Tunnel-GUI-v1.2.0-Windows-amd64.zip"
+        ));
+
+        assert_eq!(
+            crate::tunnel::extract_semver_from_filename("Tunnel-GUI-v1.2.0-Windows-amd64.exe"),
+            Some((1, 2, 0))
+        );
+        assert_eq!(
+            crate::tunnel::extract_semver_from_filename("Tunnel-GUI-v1.1.9-Windows-amd64.exe"),
+            Some((1, 1, 9))
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let old_bin = dir.path().join("Tunnel-GUI-v1.1.0-Windows-amd64.exe");
+        let new_bin = dir.path().join("Tunnel-GUI-v1.2.0-Windows-amd64.exe");
+        let newer_bin = dir.path().join("Tunnel-GUI-v1.3.1-Windows-amd64.exe");
+        std::fs::write(&old_bin, b"old").unwrap();
+        std::fs::write(&new_bin, b"v12").unwrap();
+        std::fs::write(&newer_bin, b"v13").unwrap();
+
+        let candidates = crate::tunnel::TunnelSidecarManager::discover_binaries("", dir.path());
+        let c_old = candidates
+            .iter()
+            .find(|c| c.file_name == "Tunnel-GUI-v1.1.0-Windows-amd64.exe")
+            .unwrap();
+        assert!(!c_old.compatible);
+        let c_new = candidates
+            .iter()
+            .find(|c| c.file_name == "Tunnel-GUI-v1.2.0-Windows-amd64.exe")
+            .unwrap();
+        assert!(c_new.compatible);
+        let c_newer = candidates
+            .iter()
+            .find(|c| c.file_name == "Tunnel-GUI-v1.3.1-Windows-amd64.exe")
+            .unwrap();
+        assert!(c_newer.compatible);
+
+        // Auto-resolve picks newest compatible (v1.3.1)
+        let resolved = crate::tunnel::TunnelSidecarManager::resolve_bin_path("", dir.path())
+            .unwrap();
+        assert!(resolved
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("1.3.1"));
+
+        // Explicit old version (< 1.2.0) is rejected
+        assert!(crate::tunnel::TunnelSidecarManager::resolve_bin_path(
+            &old_bin.to_string_lossy(),
+            dir.path()
+        )
+        .is_none());
+
+        // Checklist counter
+        let body = "## 拆解子任务\n- [x] 子任务1\n- [ ] 子任务2\n- [X] 子任务3\n";
+        assert_eq!(crate::tasks::count_markdown_checklist(body), (3, 2));
+    }
 }

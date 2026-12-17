@@ -387,7 +387,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     const wtPart = hasWt
       ? `请将文件读写与命令工具的 workspace 参数设为「${item.workspace}@${item.id}」（已在独立 Git Worktree 分支隔离）。`
       : '单 Agent 执行默认直接在主工作区修改，无需新建分支或 Worktree。';
-    const prompt = `请使用 task_get 读取项目「${item.workspace}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；${wtPart}若任务未填写验收标准请自行制定合理标准并完成自测，完成后调用 task_update 将状态设为 in_review 并通过 progress_note 写明变更摘要与验证结果。`;
+    const prompt = `请使用 task_get 读取项目「${item.workspace}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；${wtPart}若任务包含多个需求请先拆分为「## 拆解子任务」检查清单（- [ ]）并通过 task_update 写入正文，每完成验证一项勾选 - [x]；若未填写验收标准请自行制定合理标准并完成自测，全部子任务确认通过后再调用 task_update 将状态设为 in_review 并写明 progress_note。`;
     navigator.clipboard?.writeText(prompt);
     message.success(`已复制 ${item.workspace} / ${item.id} 的 AI 执行指令`);
   };
@@ -500,6 +500,20 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
             </span>
             {showProjectTag && (
               <span className="mobile-task-row-ws">{item.workspace}</span>
+            )}
+            {(item.checklist_total ?? 0) > 0 && (
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 500,
+                  color:
+                    item.checklist_done === item.checklist_total
+                      ? 'var(--color-success)'
+                      : 'var(--color-primary)',
+                }}
+              >
+                ✓ {item.checklist_done ?? 0}/{item.checklist_total}
+              </span>
             )}
             {(item.branch || item.worktree_path) && (
               <span style={{ color: '#0891b2', fontSize: 11 }}>
@@ -660,16 +674,26 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           {item.title}
         </div>
 
-        {!isDone && (item.branch || item.worktree_path) && (
-          <div>
-            <Tag
-              color="cyan"
-              icon={<BranchesOutlined />}
-              style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
-            >
-              {item.branch || 'worktree'}
-            </Tag>
-          </div>
+        {!isDone && ((item.checklist_total ?? 0) > 0 || item.branch || item.worktree_path) && (
+          <Space size={6} wrap>
+            {(item.checklist_total ?? 0) > 0 && (
+              <Tag
+                color={item.checklist_done === item.checklist_total ? 'success' : 'processing'}
+                style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+              >
+                子任务 {item.checklist_done ?? 0}/{item.checklist_total}
+              </Tag>
+            )}
+            {(item.branch || item.worktree_path) && (
+              <Tag
+                color="cyan"
+                icon={<BranchesOutlined />}
+                style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+              >
+                {item.branch || 'worktree'}
+              </Tag>
+            )}
+          </Space>
         )}
 
         <div className="kanban-card-v2-foot">

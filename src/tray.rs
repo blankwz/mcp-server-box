@@ -206,6 +206,7 @@ mod win_tray {
     const NIF_TIP: u32 = 0x00000004;
 
     const MF_STRING: u32 = 0x00000000;
+    const MF_POPUP: u32 = 0x00000010;
     const MF_SEPARATOR: u32 = 0x00000800;
     const TPM_RIGHTBUTTON: u32 = 0x0002;
     const TPM_BOTTOMALIGN: u32 = 0x0020;
@@ -225,6 +226,12 @@ mod win_tray {
     const CMD_TOGGLE_CONSOLE: usize = 1004;
     const CMD_OPEN_LOGS: usize = 1005;
     const CMD_TOGGLE_KILL_SWITCH: usize = 1006;
+    const CMD_TUNNEL_OPEN_URL: usize = 1007;
+    const CMD_TUNNEL_COPY_URL: usize = 1008;
+    const CMD_TUNNEL_COPY_MCP: usize = 1009;
+    const CMD_TUNNEL_STOP: usize = 1010;
+    const CMD_TUNNEL_START: usize = 1011;
+    const CMD_TUNNEL_SETTINGS: usize = 1012;
     const CMD_EXIT: usize = 1003;
 
     #[repr(C)]
@@ -390,6 +397,22 @@ mod win_tray {
             .spawn();
     }
 
+    fn copy_to_clipboard(text: &str) {
+        use std::io::Write;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        if let Ok(mut child) = std::process::Command::new("clip")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+
     /// Hide the console window automatically when mcp-server-box owns its own console
     /// (e.g., double-clicked from Explorer or launched via shortcut).
     /// Handles both classic conhost (`ShowWindow(SW_HIDE)`) and Windows 11 Windows Terminal
@@ -512,6 +535,49 @@ mod win_tray {
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         AppendMenuW(menu, MF_STRING, CMD_TOGGLE_KILL_SWITCH, kill_switch_txt.as_ptr());
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+                        // Tunnel Sidecar submenu
+                        let tunnel_sub = CreatePopupMenu();
+                        if !tunnel_sub.is_null() {
+                            let (t_running, t_url, _) = TRAY_CTX
+                                .get()
+                                .map(|ctx| ctx.state.tunnel.try_cached_tray_info())
+                                .unwrap_or((false, None, None));
+                            if t_running {
+                                if let Some(ref url) = t_url {
+                                    let url_label = to_wide(&format!("当前网址：{}", url));
+                                    let open_t_url = to_wide("打开当前网址");
+                                    let copy_t_url = to_wide("复制当前网址");
+                                    let copy_t_mcp = to_wide("复制公网 MCP 地址 (/mcp)");
+                                    AppendMenuW(tunnel_sub, 0x0003, 0, url_label.as_ptr());
+                                    AppendMenuW(tunnel_sub, MF_SEPARATOR, 0, null());
+                                    AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_OPEN_URL, open_t_url.as_ptr());
+                                    AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_COPY_URL, copy_t_url.as_ptr());
+                                    AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_COPY_MCP, copy_t_mcp.as_ptr());
+                                } else {
+                                    let no_url = to_wide("当前网址：尚未获取（请在设置中开启隧道）");
+                                    AppendMenuW(tunnel_sub, 0x0003, 0, no_url.as_ptr());
+                                }
+                                AppendMenuW(tunnel_sub, MF_SEPARATOR, 0, null());
+                                let stop_t = to_wide("停止内网穿透");
+                                let open_t_cfg = to_wide("打开内网穿透设置");
+                                AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_STOP, stop_t.as_ptr());
+                                AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_SETTINGS, open_t_cfg.as_ptr());
+                            } else {
+                                let start_t = to_wide("启动内网穿透");
+                                let open_t_cfg = to_wide("打开内网穿透设置");
+                                AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_START, start_t.as_ptr());
+                                AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_SETTINGS, open_t_cfg.as_ptr());
+                            }
+                            let sub_title = to_wide(if t_running {
+                                "内网穿透（运行中）"
+                            } else {
+                                "内网穿透"
+                            });
+                            AppendMenuW(menu, MF_POPUP, tunnel_sub as usize, sub_title.as_ptr());
+                            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                        }
+
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_UI, open_ui.as_ptr());
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_DIR, open_dir.as_ptr());
                         if has_console_window() {
@@ -593,6 +659,59 @@ mod win_tray {
                                     }
                                 }
                             });
+                        }
+                    }
+                    CMD_TUNNEL_OPEN_URL => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            let (_, url, _) = ctx.state.tunnel.try_cached_tray_info();
+                            if let Some(u) = url {
+                                open_target(&u);
+                            }
+                        }
+                    }
+                    CMD_TUNNEL_COPY_URL => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            let (_, url, _) = ctx.state.tunnel.try_cached_tray_info();
+                            if let Some(u) = url {
+                                copy_to_clipboard(&u);
+                            }
+                        }
+                    }
+                    CMD_TUNNEL_COPY_MCP => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            let (_, url, _) = ctx.state.tunnel.try_cached_tray_info();
+                            if let Some(u) = url {
+                                copy_to_clipboard(&format!("{}/mcp", u.trim_end_matches('/')));
+                            }
+                        }
+                    }
+                    CMD_TUNNEL_STOP => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            let state = Arc::clone(&ctx.state);
+                            ctx.rt.spawn(async move {
+                                state.tunnel.shutdown().await;
+                            });
+                        }
+                    }
+                    CMD_TUNNEL_START => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            let state = Arc::clone(&ctx.state);
+                            let cfg_dir = ctx.config_dir.clone();
+                            ctx.rt.spawn(async move {
+                                let (tcfg, bind) = {
+                                    let cfg = state.config.read().await;
+                                    (cfg.tunnel.clone(), cfg.server.bind.clone())
+                                };
+                                let port = crate::tunnel::TunnelSidecarManager::parse_bind_port(&bind);
+                                if let Err(e) = state.tunnel.start(&tcfg, &cfg_dir, port).await {
+                                    tracing::warn!(error = %e, "Tray failed to start tunnel-gui sidecar");
+                                }
+                            });
+                        }
+                    }
+                    CMD_TUNNEL_SETTINGS => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            open_target(&format!("{}#/settings?tab=tunnel", ctx.ui_url));
                         }
                     }
                     CMD_EXIT => {

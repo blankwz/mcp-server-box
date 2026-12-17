@@ -17,9 +17,32 @@ pub struct ProjectTaskSummary {
     pub branch: String,
     #[serde(default)]
     pub worktree_path: String,
+    #[serde(default)]
+    pub checklist_total: usize,
+    #[serde(default)]
+    pub checklist_done: usize,
     pub created_at: String,
     pub updated_at: String,
     pub rel_path: String,
+}
+
+pub fn count_markdown_checklist(body: &str) -> (usize, usize) {
+    let mut total = 0usize;
+    let mut done = 0usize;
+    for line in body.lines() {
+        let t = line.trim_start();
+        if t.starts_with("- [ ] ") || t.starts_with("* [ ] ") {
+            total += 1;
+        } else if t.starts_with("- [x] ")
+            || t.starts_with("- [X] ")
+            || t.starts_with("* [x] ")
+            || t.starts_with("* [X] ")
+        {
+            total += 1;
+            done += 1;
+        }
+    }
+    (total, done)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +297,7 @@ pub fn list_workspace_tasks(
                 continue;
             }
         }
+        let (checklist_total, checklist_done) = count_markdown_checklist(&task.body);
         list.push(ProjectTaskSummary {
             id: task.id,
             title: task.title,
@@ -281,6 +305,8 @@ pub fn list_workspace_tasks(
             priority: task.priority,
             branch: task.branch,
             worktree_path: task.worktree_path,
+            checklist_total,
+            checklist_done,
             created_at: task.created_at,
             updated_at: task.updated_at,
             rel_path: task.rel_path,

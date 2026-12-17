@@ -25,10 +25,20 @@ pub struct TunnelHandshake {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct TunnelBinaryCandidate {
+    pub path: String,
+    pub file_name: String,
+    pub version: Option<String>,
+    pub compatible: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct TunnelStatusSnapshot {
     pub running: bool,
     pub configured_bin_path: String,
     pub resolved_bin_path: Option<String>,
+    pub candidates: Vec<TunnelBinaryCandidate>,
     pub data_dir: String,
     pub allow_origin: String,
     pub auto_start: bool,
@@ -45,6 +55,8 @@ pub struct TunnelStatusSnapshot {
 struct TunnelRuntime {
     child: Option<Child>,
     handshake: Option<TunnelHandshake>,
+    cached_public_url: Option<String>,
+    cached_tunnel_state: Option<String>,
     last_error: Option<String>,
 }
 
@@ -64,6 +76,8 @@ impl TunnelSidecarManager {
             runtime: Mutex::new(TunnelRuntime {
                 child: None,
                 handshake: None,
+                cached_public_url: None,
+                cached_tunnel_state: None,
                 last_error: None,
             }),
             http,
@@ -83,57 +97,146 @@ impl TunnelSidecarManager {
         config_dir.join("tunnel-data")
     }
 
-    /// Resolve tunnel-gui executable path: configured path first, then auto-probe beside exe,
-    /// under config_dir, and in system PATH.
-    pub fn resolve_bin_path(configured: &str, config_dir: &Path) -> Option<PathBuf> {
+    /// Non-blocking snapshot of cached runtime status for Win32 tray menu rendering.
+    pub fn try_cached_tray_info(&self) -> (bool, Option<String>, Option<String>) {
+        if let Ok(rt) = self.runtime.try_lock() {
+            let running = rt.child.is_some() && rt.handshake.is_some();
+            return (
+                running,
+                rt.cached_public_url.clone(),
+                rt.cached_tunnel_state.clone(),
+            );
+        }
+        (false, None, None)
+    }
+
+    /// Discover all candidate tunnel-gui executables (supports versioned names like
+    /// `Tunnel-GUI-v1.2.0-Windows-amd64.exe`), marking versions < 1.2.0 as incompatible.
+    pub fn discover_binaries(configured: &str, config_dir: &Path) -> Vec<TunnelBinaryCandidate> {
+        let mut search_dirs: Vec<PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                search_dirs.push(dir.to_path_buf());
+                search_dirs.push(dir.join("bin"));
+            }
+        }
+        search_dirs.push(config_dir.to_path_buf());
+        search_dirs.push(config_dir.join("bin"));
+        if let Ok(cwd) = std::env::current_dir() {
+            search_dirs.push(cwd.clone());
+            search_dirs.push(cwd.join("bin"));
+        }
+        if let Ok(path_env) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_env) {
+                search_dirs.push(dir);
+            }
+        }
+
+        let mut seen = std::collections::HashSet::<String>::new();
+        let mut found: Vec<(Option<(u32, u32, u32)>, TunnelBinaryCandidate)> = Vec::new();
+
+        let mut push_path = |p: PathBuf| {
+            if !p.is_file() {
+                return;
+            }
+            let norm = dunce::canonicalize(&p).unwrap_or(p);
+            let key = norm.to_string_lossy().to_lowercase();
+            if !seen.insert(key) {
+                return;
+            }
+            let file_name = norm
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let ver = extract_semver_from_filename(&file_name);
+            let (compatible, reason) = match ver {
+                Some((maj, min, _)) if (maj, min) < (1, 2) => (
+                    false,
+                    Some("需 >= v1.2.0 才支持 Sidecar 边车模式".to_string()),
+                ),
+                _ => (true, None),
+            };
+            let version_str = ver.map(|(a, b, c)| format!("v{}.{}.{}", a, b, c));
+            found.push((
+                ver,
+                TunnelBinaryCandidate {
+                    path: norm.to_string_lossy().to_string(),
+                    file_name,
+                    version: version_str,
+                    compatible,
+                    reason,
+                },
+            ));
+        };
+
         let trimmed = configured.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
             if p.is_file() {
-                return Some(p);
-            }
-            if !p.is_absolute() {
-                let rel_cfg = config_dir.join(&p);
-                if rel_cfg.is_file() {
-                    return Some(rel_cfg);
-                }
+                push_path(p);
+            } else if !p.is_absolute() {
+                push_path(config_dir.join(&p));
                 if let Ok(exe) = std::env::current_exe() {
                     if let Some(dir) = exe.parent() {
-                        let rel_exe = dir.join(&p);
-                        if rel_exe.is_file() {
-                            return Some(rel_exe);
-                        }
+                        push_path(dir.join(&p));
                     }
                 }
             }
         }
 
-        let bin_name = if cfg!(target_os = "windows") {
-            "tunnel-gui.exe"
-        } else {
-            "tunnel-gui"
-        };
-
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                candidates.push(dir.join(bin_name));
-                candidates.push(dir.join("bin").join(bin_name));
-            }
-        }
-        candidates.push(config_dir.join(bin_name));
-        candidates.push(config_dir.join("bin").join(bin_name));
-        if let Ok(cwd) = std::env::current_dir() {
-            candidates.push(cwd.join(bin_name));
-            candidates.push(cwd.join("bin").join(bin_name));
-        }
-        if let Ok(path_env) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_env) {
-                candidates.push(dir.join(bin_name));
+        for dir in search_dirs {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let fname = match p.file_name().and_then(|s| s.to_str()) {
+                        Some(s) => s,
+                        None => continue,
+                    };
+                    if is_tunnel_gui_filename(fname) {
+                        push_path(p);
+                    }
+                }
             }
         }
 
-        candidates.into_iter().find(|p| p.is_file())
+        // Sort: compatible first, then highest SemVer descending, then filename
+        found.sort_by(|(va, ca), (vb, cb)| {
+            cb.compatible
+                .cmp(&ca.compatible)
+                .then_with(|| vb.cmp(va))
+                .then_with(|| ca.file_name.cmp(&cb.file_name))
+        });
+
+        found.into_iter().map(|(_, c)| c).collect()
+    }
+
+    /// Resolve tunnel-gui executable path: configured path first (must be compatible >= v1.2.0),
+    /// then newest compatible auto-discovered binary.
+    pub fn resolve_bin_path(configured: &str, config_dir: &Path) -> Option<PathBuf> {
+        let candidates = Self::discover_binaries(configured, config_dir);
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            let want = PathBuf::from(trimmed);
+            let want_canon = dunce::canonicalize(&want).unwrap_or(want);
+            let want_key = want_canon.to_string_lossy().to_lowercase();
+            if let Some(matched) = candidates
+                .iter()
+                .find(|c| c.path.to_lowercase() == want_key)
+            {
+                if matched.compatible {
+                    return Some(PathBuf::from(&matched.path));
+                }
+                return None;
+            }
+        }
+        candidates
+            .into_iter()
+            .find(|c| c.compatible)
+            .map(|c| PathBuf::from(c.path))
     }
 
     /// Extract local TCP port from `bind` string (e.g. `127.0.0.1:8787` -> `8787`).
@@ -168,8 +271,7 @@ impl TunnelSidecarManager {
 
         let bin_path = Self::resolve_bin_path(&cfg.bin_path, config_dir).ok_or_else(|| {
             anyhow!(
-                "未找到 tunnel-gui 可执行文件。请在设置中填写 tunnel-gui 路径，或将 tunnel-gui{} 放到程序同目录 / bin 目录中。",
-                if cfg!(target_os = "windows") { ".exe" } else { "" }
+                "未找到兼容的 tunnel-gui（需 >= v1.2.0）可执行文件。请在设置中填写或选择 Tunnel-GUI-v1.2.0+ 程序路径，或将其放到程序同目录 / bin 目录中。"
             )
         })?;
 
@@ -302,6 +404,7 @@ impl TunnelSidecarManager {
         config_dir: &Path,
         local_port: u16,
     ) -> TunnelStatusSnapshot {
+        let candidates = Self::discover_binaries(&cfg.bin_path, config_dir);
         let resolved_bin = Self::resolve_bin_path(&cfg.bin_path, config_dir)
             .map(|p| p.to_string_lossy().to_string());
         let data_dir = Self::resolve_data_dir(cfg, config_dir)
@@ -369,10 +472,17 @@ impl TunnelSidecarManager {
             }
         }
 
+        if running {
+            let mut rt = self.runtime.lock().await;
+            rt.cached_public_url = public_url.clone();
+            rt.cached_tunnel_state = tunnel_state.clone();
+        }
+
         TunnelStatusSnapshot {
             running,
             configured_bin_path: cfg.bin_path.clone(),
             resolved_bin_path: resolved_bin,
+            candidates,
             data_dir,
             allow_origin,
             auto_start: cfg.auto_start,
@@ -399,6 +509,8 @@ impl TunnelSidecarManager {
     pub async fn shutdown(&self) {
         let (child_opt, hs_opt) = {
             let mut rt = self.runtime.lock().await;
+            rt.cached_public_url = None;
+            rt.cached_tunnel_state = None;
             (rt.child.take(), rt.handshake.take())
         };
 
@@ -422,6 +534,40 @@ impl TunnelSidecarManager {
             tracing::info!("tunnel-gui sidecar stopped");
         }
     }
+}
+
+/// Match executable filenames such as `tunnel-gui.exe`, `Tunnel-GUI-v1.2.0-Windows-amd64.exe`,
+/// `tunnel-gui-1.3.0-darwin-arm64`, etc.
+pub fn is_tunnel_gui_filename(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    if cfg!(target_os = "windows") && !lower.ends_with(".exe") {
+        return false;
+    }
+    if lower.ends_with(".zip")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".dmg")
+        || lower.ends_with(".msi")
+        || lower.ends_with(".sha256")
+    {
+        return false;
+    }
+    lower == "tunnel-gui"
+        || lower == "tunnel-gui.exe"
+        || lower.starts_with("tunnel-gui-")
+        || lower.starts_with("tunnel-gui_")
+}
+
+/// Extract `(major, minor, patch)` from filenames like `Tunnel-GUI-v1.2.0-Windows-amd64.exe`.
+pub fn extract_semver_from_filename(file_name: &str) -> Option<(u32, u32, u32)> {
+    let re = regex::Regex::new(r"(?i)(?:^|[-_v])(\d+)\.(\d+)(?:\.(\d+))?(?:[-_.]|$)").ok()?;
+    let caps = re.captures(file_name)?;
+    let maj = caps.get(1)?.as_str().parse::<u32>().ok()?;
+    let min = caps.get(2)?.as_str().parse::<u32>().ok()?;
+    let pat = caps
+        .get(3)
+        .and_then(|m| m.as_str().parse::<u32>().ok())
+        .unwrap_or(0);
+    Some((maj, min, pat))
 }
 
 /// Parse a single stdout line into `TunnelHandshake` if it is a valid ready JSON object.

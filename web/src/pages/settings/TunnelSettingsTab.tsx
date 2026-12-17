@@ -5,6 +5,7 @@ import {
   Collapse,
   Empty,
   Input,
+  Select,
   Skeleton,
   Space,
   Switch,
@@ -27,10 +28,19 @@ import { apiFetch } from '../../api';
 import { StatusDot } from '../../components/ui';
 import { useResponsive } from '../../utils/responsive';
 
+export interface TunnelBinaryCandidate {
+  path: string;
+  file_name: string;
+  version?: string | null;
+  compatible: boolean;
+  reason?: string | null;
+}
+
 export interface TunnelStatusSnapshot {
   running: boolean;
   configured_bin_path: string;
   resolved_bin_path?: string | null;
+  candidates?: TunnelBinaryCandidate[];
   data_dir: string;
   allow_origin: string;
   auto_start: boolean;
@@ -319,6 +329,68 @@ export const TunnelSettingsTab: React.FC = () => {
 
       {status?.last_error && !status.running && (
         <Alert type="warning" showIcon message="上次启动异常" description={status.last_error} />
+      )}
+
+      {/* Multi-version binary picker when multiple tunnel-gui binaries are detected */}
+      {status?.candidates && status.candidates.length > 0 && (
+        <div
+          className="surface-subtle"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+          }}
+        >
+          <Space direction="vertical" size={2} style={{ minWidth: 200, flex: 1 }}>
+            <span className="text-13 fw-500 text-primary">
+              已自动检测到 {status.candidates.length} 个 Tunnel-GUI 程序（仅 v1.2.0 及以上可用）
+            </span>
+            <span className="text-12 text-secondary">
+              支持自动识别如 Tunnel-GUI-v1.2.0-Windows-amd64.exe 等版本化文件名；如有多个版本请直接选择：
+            </span>
+          </Space>
+          <Select
+            size="small"
+            style={{ width: isMobile ? '100%' : 340 }}
+            value={binPath || status.resolved_bin_path || undefined}
+            placeholder="选择兼容的 Tunnel-GUI (>= v1.2.0)"
+            onChange={(val) => {
+              setBinPath(val);
+              apiFetch<TunnelStatusSnapshot>('/api/admin/tunnel/config', {
+                method: 'PUT',
+                body: JSON.stringify({ bin_path: val }),
+              })
+                .then((snap) => {
+                  setStatus(snap);
+                  message.success('已切换所选 Tunnel-GUI 版本');
+                })
+                .catch((e: any) => message.error(e.message));
+            }}
+            options={status.candidates.map((c) => ({
+              value: c.path,
+              disabled: !c.compatible,
+              label: (
+                <Space size={6}>
+                  <span>{c.file_name}</span>
+                  {c.version && (
+                    <Tag
+                      color={c.compatible ? 'green' : 'red'}
+                      style={{ margin: 0, fontSize: 11 }}
+                    >
+                      {c.version}
+                    </Tag>
+                  )}
+                  {!c.compatible && (
+                    <span className="text-12 text-error">（需 &gt;= v1.2.0）</span>
+                  )}
+                </Space>
+              ),
+            }))}
+          />
+        </div>
       )}
 
       {/* Sidecar Configuration */}
