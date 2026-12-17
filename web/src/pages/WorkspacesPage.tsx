@@ -20,14 +20,18 @@ import {
 import type { MenuProps } from 'antd';
 import {
   AppstoreOutlined,
+  BookOutlined,
+  CheckSquareOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
   FolderOutlined,
+  LinkOutlined,
   MoreOutlined,
   PlusOutlined,
+  SafetyCertificateOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
 import {
@@ -329,6 +333,10 @@ export const WorkspacesPage: React.FC = () => {
           t.allowed_workspaces.includes(folderName))
     );
 
+  const totalRwCount = list.filter((w) => w.permission === 'RW').length;
+  const totalOpenTasks = Object.values(openTaskCounts).reduce((a, b) => a + b, 0);
+  const totalSkills = Object.values(skillCounts).reduce((a, b) => a + b, 0);
+
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <PageHeader
@@ -336,7 +344,7 @@ export const WorkspacesPage: React.FC = () => {
         description={
           isMobile
             ? '管理允许 AI 访问的本机目录与读写权限。'
-            : '选择允许 AI 访问的本机目录，或切换为任务模式跨项目管理待办看板。'
+            : '管理允许 AI 访问的本机代码仓库，或一键切换为跨项目任务看板。'
         }
         extra={
           <Space size={10} wrap>
@@ -351,8 +359,8 @@ export const WorkspacesPage: React.FC = () => {
                   } catch {}
                 }}
                 options={[
-                  { label: '列表模式', value: 'list', icon: <UnorderedListOutlined /> },
-                  { label: '任务模式', value: 'kanban', icon: <AppstoreOutlined /> },
+                  { label: '项目卡片', value: 'list', icon: <UnorderedListOutlined /> },
+                  { label: '任务看板', value: 'kanban', icon: <AppstoreOutlined /> },
                 ]}
               />
             )}
@@ -363,6 +371,78 @@ export const WorkspacesPage: React.FC = () => {
         }
       />
 
+      {!isMobile && list.length > 0 && viewMode === 'list' && (
+        <div className="ws-kpi-strip">
+          <div className="ws-kpi-item">
+            <div>
+              <div className="text-12 text-secondary">已授权项目</div>
+              <div className="text-24 fw-600 text-primary" style={{ marginTop: 2 }}>
+                {list.length}
+              </div>
+            </div>
+            <div
+              className="ws-kpi-icon"
+              style={{ background: 'var(--color-primary-bg)', color: 'var(--color-primary)' }}
+            >
+              <FolderOutlined />
+            </div>
+          </div>
+
+          <div className="ws-kpi-item">
+            <div>
+              <div className="text-12 text-secondary">可修改项目 (RW)</div>
+              <div className="text-24 fw-600 text-primary" style={{ marginTop: 2 }}>
+                {totalRwCount}
+              </div>
+            </div>
+            <div
+              className="ws-kpi-icon"
+              style={{ background: 'var(--color-success-bg)', color: 'var(--color-success)' }}
+            >
+              <SafetyCertificateOutlined />
+            </div>
+          </div>
+
+          <div
+            className="ws-kpi-item clickable"
+            onClick={() => {
+              setViewMode('kanban');
+              try {
+                localStorage.setItem(VIEW_MODE_KEY, 'kanban');
+              } catch {}
+            }}
+          >
+            <div>
+              <div className="text-12 text-secondary">进行中 / 待办任务</div>
+              <div className="text-24 fw-600 text-primary" style={{ marginTop: 2 }}>
+                {totalOpenTasks}
+              </div>
+            </div>
+            <div
+              className="ws-kpi-icon"
+              style={{ background: 'rgba(114, 46, 209, 0.12)', color: '#722ed1' }}
+            >
+              <CheckSquareOutlined />
+            </div>
+          </div>
+
+          <div className="ws-kpi-item">
+            <div>
+              <div className="text-12 text-secondary">项目级 Skills</div>
+              <div className="text-24 fw-600 text-primary" style={{ marginTop: 2 }}>
+                {totalSkills}
+              </div>
+            </div>
+            <div
+              className="ws-kpi-icon"
+              style={{ background: 'var(--color-warning-bg)', color: 'var(--color-warning)' }}
+            >
+              <BookOutlined />
+            </div>
+          </div>
+        </div>
+      )}
+
       {!isMobile && viewMode === 'kanban' ? (
         <ProjectKanbanBoard
           workspaces={list}
@@ -372,11 +452,12 @@ export const WorkspacesPage: React.FC = () => {
             setDetailFolder(ws);
           }}
         />
-      ) : (
+      ) : loading && list.length === 0 ? (
         <Card>
-        {loading && list.length === 0 ? (
           <Skeleton active paragraph={{ rows: 5 }} />
-        ) : list.length === 0 ? (
+        </Card>
+      ) : list.length === 0 ? (
+        <Card>
           <EmptyState
             icon={<FolderOutlined />}
             title="还没有添加项目文件夹"
@@ -387,8 +468,9 @@ export const WorkspacesPage: React.FC = () => {
               </Button>
             }
           />
-        ) : isMobile ? (
-          <div className="mobile-ws-card-list">
+        </Card>
+      ) : isMobile ? (
+        <div className="mobile-ws-card-list">
             {list.map((rec) => {
               const sm = snapMeta[rec.name];
               const latest = sm?.latest || auditLatest[rec.name];
@@ -515,179 +597,174 @@ export const WorkspacesPage: React.FC = () => {
             })}
           </div>
         ) : (
-          <Table
-            rowKey="name"
-            size="small"
-            dataSource={list}
-            pagination={false}
-            scroll={{ x: 'max-content' }}
-            onRow={(rec) => ({
-              className: 'clickable-row',
-              onClick: () => {
-                setDetailTab('overview');
-                setDetailFolder(rec);
-              },
-            })}
-            columns={[
-              {
-                title: '名称 / 路径',
-                dataIndex: 'name',
-                render: (name: string, rec) => (
-                  <div>
-                    <Space size={6} wrap>
-                      <span className="text-14 fw-600 text-primary">{name}</span>
-                      {(openTaskCounts[name] ?? 0) > 0 && (
-                        <Tag
-                          color="blue"
-                          style={{ margin: 0, fontSize: 11, cursor: 'pointer' }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDetailTab('tasks');
-                            setDetailFolder(rec);
-                          }}
-                        >
-                          {openTaskCounts[name]} 个待办
-                        </Tag>
-                      )}
-                      {(skillCounts[name] ?? 0) > 0 && (
-                        <Tag
-                          color="purple"
-                          style={{ margin: 0, fontSize: 11, cursor: 'pointer' }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDetailTab('skills');
-                            setDetailFolder(rec);
-                          }}
-                        >
-                          {skillCounts[name]} 个 Skill
-                        </Tag>
-                      )}
+          <div className="pc-ws-grid">
+            {list.map((rec) => {
+              const sm = snapMeta[rec.name];
+              const latest = sm?.latest || auditLatest[rec.name];
+              const conns = getConnsForFolder(rec.name);
+              const openCnt = openTaskCounts[rec.name] ?? 0;
+              const skCnt = skillCounts[rec.name] ?? 0;
+              const isRw = rec.permission === 'RW';
+              const items: MenuProps['items'] = [
+                {
+                  key: 'edit',
+                  icon: <EditOutlined />,
+                  label: '编辑信息',
+                  onClick: () => openEditModal(rec),
+                },
+                {
+                  key: 'ignore',
+                  icon: <FileTextOutlined />,
+                  label: '对 AI 隐藏的文件',
+                  onClick: () => openIgnoreEditor(rec.name),
+                },
+                {
+                  key: 'prompt',
+                  icon: <CopyOutlined />,
+                  label: '复制给 AI 的提示语',
+                  onClick: () => {
+                    const aliasText = rec.aliases?.length
+                      ? `（别名：${rec.aliases.join(' / ')}）`
+                      : '';
+                    navigator.clipboard?.writeText(
+                      `请在项目文件夹「${rec.name}」${aliasText}中帮我处理以下任务：`
+                    );
+                    message.success('已复制提示语');
+                  },
+                },
+                { type: 'divider' },
+                {
+                  key: 'delete',
+                  label: (
+                    <Popconfirm
+                      title={`删除「${rec.name}」？删除后 AI 将无法访问此目录（不会删除本机文件）。`}
+                      okText="删除，AI 将无法访问"
+                      okButtonProps={{ danger: true }}
+                      cancelText="取消"
+                      onConfirm={() => handleDelete(rec.name)}
+                    >
+                      <span className="text-error">
+                        <DeleteOutlined /> 移除文件夹
+                      </span>
+                    </Popconfirm>
+                  ),
+                },
+              ];
+              return (
+                <div
+                  key={rec.name}
+                  className="pc-ws-card"
+                  onClick={() => {
+                    setDetailTab('overview');
+                    setDetailFolder(rec);
+                  }}
+                >
+                  <div className="pc-ws-card-head">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
+                      <div className={`pc-ws-avatar${isRw ? '' : ' ro'}`}>
+                        <FolderOutlined />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <Space size={6} wrap>
+                          <span className="text-15 fw-600 text-primary" style={{ fontSize: 15 }}>
+                            {rec.name}
+                          </span>
+                          {rec.aliases?.slice(0, 2).map((al) => (
+                            <Tag key={al} style={{ margin: 0, fontSize: 11 }}>
+                              {al}
+                            </Tag>
+                          ))}
+                        </Space>
+                        {rec.description && (
+                          <div
+                            className="text-12 text-secondary"
+                            style={{
+                              marginTop: 2,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              maxWidth: 210,
+                            }}
+                          >
+                            {rec.description}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <Space size={6} onClick={(e) => e.stopPropagation()}>
+                      <Tooltip title={isRw ? '当前可修改，点击切换为只读' : '当前只读，点击允许 AI 修改'}>
+                        <Switch
+                          size="small"
+                          checked={isRw}
+                          onChange={(checked) => handleTogglePerm(rec, checked)}
+                        />
+                      </Tooltip>
+                      <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
+                        <Button size="small" type="text" icon={<MoreOutlined />} />
+                      </Dropdown>
                     </Space>
-                    <div className="font-mono text-12 text-secondary">{rec.path}</div>
                   </div>
-                ),
-              },
-              {
-                title: '权限',
-                dataIndex: 'permission',
-                width: 150,
-                render: (perm: 'RO' | 'RW', rec) => (
-                  <Space size={8} onClick={(e) => e.stopPropagation()}>
-                    <Switch
-                      size="small"
-                      checked={perm === 'RW'}
-                      onChange={(checked) => handleTogglePerm(rec, checked)}
-                    />
-                    <span className="text-12 text-secondary">
-                      {perm === 'RW' ? '可修改' : '只读'}
-                    </span>
-                  </Space>
-                ),
-              },
-              {
-                title: '谁能访问',
-                width: 130,
-                render: (_, rec) => {
-                  const conns = getConnsForFolder(rec.name);
-                  if (conns.length === 0) {
-                    return <span className="text-12 text-tertiary">暂无连接</span>;
-                  }
-                  return (
-                    <Tooltip title={conns.map((c) => c.name).join('、')}>
-                      <Tag
-                        color="geekblue"
-                        style={{ cursor: 'pointer' }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          navigate('connections', { conn: conns[0].name });
+
+                  <Tooltip title={`点击复制路径：${rec.path}`}>
+                    <div
+                      className="pc-ws-path"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigator.clipboard?.writeText(rec.path);
+                        message.success('已复制目录路径');
+                      }}
+                    >
+                      {rec.path}
+                    </div>
+                  </Tooltip>
+
+                  <div className="pc-ws-card-foot">
+                    <Space size={6} wrap onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className={`pc-ws-pill-btn${openCnt > 0 ? ' highlight-blue' : ''}`}
+                        onClick={() => {
+                          setDetailTab('tasks');
+                          setDetailFolder(rec);
                         }}
                       >
-                        {conns.length} 个连接
-                      </Tag>
-                    </Tooltip>
-                  );
-                },
-              },
-              {
-                title: '最近活动',
-                width: 210,
-                render: (_, rec) => {
-                  const sm = snapMeta[rec.name];
-                  const latest = sm?.latest || auditLatest[rec.name];
-                  if (!latest) return <span className="text-12 text-tertiary">暂无活动</span>;
-                  return (
-                    <Space size={4} className="text-12 text-secondary">
-                      <RelativeTime value={latest} />
-                      {sm?.count ? <span>修改 {sm.count} 个文件</span> : <span>有查看记录</span>}
-                    </Space>
-                  );
-                },
-              },
-              {
-                title: '',
-                width: 56,
-                align: 'right',
-                render: (_, rec) => {
-                  const items: MenuProps['items'] = [
-                    {
-                      key: 'edit',
-                      icon: <EditOutlined />,
-                      label: '编辑信息',
-                      onClick: () => openEditModal(rec),
-                    },
-                    {
-                      key: 'ignore',
-                      icon: <FileTextOutlined />,
-                      label: '对 AI 隐藏的文件',
-                      onClick: () => openIgnoreEditor(rec.name),
-                    },
-                    {
-                      key: 'prompt',
-                      icon: <CopyOutlined />,
-                      label: '复制给 AI 的提示语',
-                      onClick: () => {
-                        const aliasText = rec.aliases?.length
-                          ? `（别名：${rec.aliases.join(' / ')}）`
-                          : '';
-                        navigator.clipboard?.writeText(
-                          `请在项目文件夹「${rec.name}」${aliasText}中帮我处理以下任务：`
-                        );
-                        message.success('已复制提示语');
-                      },
-                    },
-                    { type: 'divider' },
-                    {
-                      key: 'delete',
-                      label: (
-                        <Popconfirm
-                          title={`删除「${rec.name}」？删除后 AI 将无法访问此目录（不会删除本机文件）。`}
-                          okText="删除，AI 将无法访问"
-                          okButtonProps={{ danger: true }}
-                          cancelText="取消"
-                          onConfirm={() => handleDelete(rec.name)}
-                        >
-                          <span className="text-error">
-                            <DeleteOutlined /> 移除文件夹
-                          </span>
-                        </Popconfirm>
-                      ),
-                    },
-                  ];
-                  return (
-                    <div onClick={(e) => e.stopPropagation()}>
-                      <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
-                        <Tooltip title="更多操作">
-                          <Button size="small" type="text" icon={<MoreOutlined />} />
+                        <CheckSquareOutlined />
+                        <span>{openCnt > 0 ? `${openCnt} 个待办` : '待办任务'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pc-ws-pill-btn"
+                        onClick={() => {
+                          setDetailTab('skills');
+                          setDetailFolder(rec);
+                        }}
+                      >
+                        <BookOutlined />
+                        <span>{skCnt > 0 ? `${skCnt} Skills` : 'Skills'}</span>
+                      </button>
+                      {conns.length > 0 && (
+                        <Tooltip title={conns.map((c) => c.name).join('、')}>
+                          <button
+                            type="button"
+                            className="pc-ws-pill-btn"
+                            onClick={() => navigate('connections', { conn: conns[0].name })}
+                          >
+                            <LinkOutlined />
+                            <span>{conns.length} 连接</span>
+                          </button>
                         </Tooltip>
-                      </Dropdown>
-                    </div>
-                  );
-                },
-              },
-            ]}
-          />
-        )}
-        </Card>
+                      )}
+                    </Space>
+
+                    <span className="text-12 text-tertiary">
+                      {latest ? <RelativeTime value={latest} /> : isRw ? '可修改' : '只读'}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
       )}
 
       <Modal

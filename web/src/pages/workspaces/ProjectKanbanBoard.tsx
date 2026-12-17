@@ -138,6 +138,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
   const [tasks, setTasks] = useState<KanbanTaskItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedWs, setSelectedWs] = useState<string>('all');
+  const [selectedPriority, setSelectedPriority] = useState<'all' | TaskPriority>('all');
   const [mobileStatus, setMobileStatus] = useState<TaskStatus>('todo');
   const [mobileGrouped, setMobileGrouped] = useState<boolean>(true);
   const [keyword, setKeyword] = useState('');
@@ -208,6 +209,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     const kw = keyword.trim().toLowerCase();
     return tasks.filter((t) => {
       if (selectedWs !== 'all' && t.workspace !== selectedWs) return false;
+      if (selectedPriority !== 'all' && t.priority !== selectedPriority) return false;
       if (!kw) return true;
       return (
         t.id.toLowerCase().includes(kw) ||
@@ -215,7 +217,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
         t.workspace.toLowerCase().includes(kw)
       );
     });
-  }, [tasks, selectedWs, keyword]);
+  }, [tasks, selectedWs, selectedPriority, keyword]);
 
   const groupedByStatus = useMemo(() => {
     const groups: Record<TaskStatus, KanbanTaskItem[]> = {
@@ -535,6 +537,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     const cardKey = `${item.workspace}:${item.id}`;
     const wsObj = wsMap[item.workspace];
     const isBusy = updatingKey === cardKey;
+    const isDone = item.status === 'done';
 
     const statusSubItems: MenuProps['items'] = [
       {
@@ -568,7 +571,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     return (
       <div
         key={cardKey}
-        className="task-card-v2"
+        className="kanban-card-v2"
         style={{ ['--task-prio-color' as any]: pMeta.stripeColor }}
       >
         <div
@@ -577,45 +580,67 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 6,
-            flexWrap: 'wrap',
           }}
         >
-          <Space size={4} wrap>
-            <Typography.Text code style={{ fontSize: 11, margin: 0 }}>
-              {item.id}
-            </Typography.Text>
-            <Tag
-              color={pMeta.color}
-              style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+          <Space size={6} align="center">
+            <span className="font-mono text-12 text-tertiary">{item.id}</span>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 11,
+                fontWeight: 500,
+                color: pMeta.stripeColor,
+              }}
             >
-              {pMeta.label}
-            </Tag>
-            <Tooltip title={`查看项目「${item.workspace}」`}>
-              <Tag
-                color="geekblue"
+              <span
                 style={{
-                  margin: 0,
-                  fontSize: 11,
-                  lineHeight: '18px',
-                  cursor: wsObj && onOpenWorkspace ? 'pointer' : 'default',
-                  maxWidth: 118,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: pMeta.stripeColor,
+                  display: 'inline-block',
                 }}
-                onClick={() => wsObj && onOpenWorkspace?.(wsObj)}
-              >
-                {item.workspace}
-              </Tag>
-            </Tooltip>
-          </Space>
-          {item.updated_at && (
-            <span className="text-12 text-tertiary" style={{ fontSize: 11 }}>
-              <RelativeTime value={item.updated_at} />
+              />
+              {pMeta.label}
             </span>
-          )}
+          </Space>
+
+          <div className="kanban-card-v2-actions" onClick={(e) => e.stopPropagation()}>
+            <Tooltip title="复制给 AI 执行指令">
+              <Button
+                size="small"
+                type="text"
+                icon={<CopyOutlined />}
+                onClick={() => copyPromptForAi(item)}
+              />
+            </Tooltip>
+            <Dropdown menu={{ items: statusSubItems }} trigger={['click']} placement="bottomRight">
+              <Button size="small" type="text" icon={<MoreOutlined />} />
+            </Dropdown>
+            <Popconfirm
+              title={`删除任务 ${item.id}？`}
+              description={`将删除 ${item.workspace} 中的 ${item.rel_path}，无法撤销。`}
+              okText="确认删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => handleDelete(item)}
+            >
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+            </Popconfirm>
+          </div>
         </div>
 
-        <div className="task-card-v2-title" onClick={() => openEditModal(item)}>
+        <div
+          className="kanban-card-v2-title"
+          style={
+            isDone
+              ? { textDecoration: 'line-through', color: 'var(--text-tertiary)' }
+              : undefined
+          }
+          onClick={() => openEditModal(item)}
+        >
           {item.title}
         </div>
 
@@ -631,76 +656,33 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           </div>
         )}
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 6,
-            paddingTop: 6,
-            borderTop: '1px solid var(--border-secondary)',
-          }}
-        >
-          {isMobile ? (
-            <Button
-              size="small"
-              type={step.primary ? 'primary' : 'default'}
-              ghost={step.primary}
-              icon={step.icon}
-              loading={isBusy}
-              style={{ borderRadius: 999, fontSize: 12 }}
-              onClick={() => handleQuickStatus(item, step.next)}
-            >
-              {step.label}
-            </Button>
-          ) : (
-            <Select
-              size="small"
-              value={item.status}
-              loading={isBusy}
-              style={{ width: 92 }}
-              onChange={(v) => handleQuickStatus(item, v as TaskStatus)}
-              options={COLUMNS.map((c) => ({
-                value: c.status,
-                label: c.label,
-              }))}
-            />
-          )}
-
-          <Space size={2}>
-            <Tooltip title="复制给 AI 执行指令">
-              <Button
-                size="small"
-                type="text"
-                icon={<CopyOutlined />}
-                onClick={() => copyPromptForAi(item)}
-              />
+        <div className="kanban-card-v2-foot">
+          <Space size={6} style={{ minWidth: 0 }}>
+            <Tooltip title={`打开项目「${item.workspace}」`}>
+              <span
+                className="mobile-task-row-ws"
+                style={{ cursor: wsObj && onOpenWorkspace ? 'pointer' : 'default' }}
+                onClick={() => wsObj && onOpenWorkspace?.(wsObj)}
+              >
+                {item.workspace}
+              </span>
             </Tooltip>
-            {isMobile ? (
-              <Dropdown menu={{ items: statusSubItems }} trigger={['click']} placement="bottomRight">
-                <Button size="small" type="text" icon={<MoreOutlined />} />
-              </Dropdown>
-            ) : (
-              <Tooltip title="查看 / 编辑任务">
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<EditOutlined />}
-                  onClick={() => openEditModal(item)}
-                />
-              </Tooltip>
+            {item.updated_at && (
+              <span className="text-12 text-tertiary" style={{ fontSize: 11 }}>
+                <RelativeTime value={item.updated_at} />
+              </span>
             )}
-            <Popconfirm
-              title={`删除任务 ${item.id}？`}
-              description={`将删除 ${item.workspace} 中的 ${item.rel_path}，无法撤销。`}
-              okText="确认删除"
-              cancelText="取消"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => handleDelete(item)}
-            >
-              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-            </Popconfirm>
           </Space>
+
+          <button
+            type="button"
+            className="kanban-next-btn"
+            disabled={isBusy}
+            onClick={() => handleQuickStatus(item, step.next)}
+          >
+            {step.icon}
+            <span>{step.label}</span>
+          </button>
         </div>
       </div>
     );
@@ -983,71 +965,75 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           </div>
         </div>
       ) : (
-        <Card size="small" styles={{ body: { padding: '12px 14px' } }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              flexWrap: 'wrap',
-            }}
-          >
-            <Space size={8} wrap>
-              <Button
-                size="small"
-                type={selectedWs === 'all' ? 'primary' : 'default'}
-                onClick={() => setSelectedWs('all')}
-              >
-                全部项目 ({totalOpen})
-              </Button>
-              {workspaces.map((w) => {
-                const openCnt = openCountsByWs[w.name] || 0;
-                const active = selectedWs === w.name;
-                return (
-                  <Button
-                    key={w.name}
-                    size="small"
-                    type={active ? 'primary' : 'default'}
-                    icon={<FolderOutlined />}
-                    onClick={() => setSelectedWs(w.name)}
-                  >
-                    {w.name}
-                    {openCnt > 0 ? ` (${openCnt})` : ''}
-                  </Button>
-                );
-              })}
-            </Space>
-
-            <Space size={8} wrap>
-              <Input
-                size="small"
-                allowClear
-                prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-                placeholder="搜索任务标题或编号"
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                style={{ width: 190 }}
-              />
-              <Button
-                size="small"
-                icon={<ReloadOutlined />}
-                loading={loading}
-                onClick={loadAllTasks}
-              >
-                刷新
-              </Button>
-              <Button
-                size="small"
-                type="primary"
-                icon={<PlusOutlined />}
-                onClick={() => openCreateModal('todo')}
-              >
-                新建任务
-              </Button>
-            </Space>
+        <div className="kanban-toolbar">
+          <div className="kanban-filter-pills">
+            <button
+              type="button"
+              className={`kanban-filter-pill${selectedWs === 'all' ? ' active' : ''}`}
+              onClick={() => setSelectedWs('all')}
+            >
+              <span>全部项目</span>
+              <span className="kanban-filter-pill-cnt">{totalOpen}</span>
+            </button>
+            {workspaces.map((w) => {
+              const openCnt = openCountsByWs[w.name] || 0;
+              const active = selectedWs === w.name;
+              return (
+                <button
+                  key={w.name}
+                  type="button"
+                  className={`kanban-filter-pill${active ? ' active' : ''}`}
+                  onClick={() => setSelectedWs(w.name)}
+                >
+                  <FolderOutlined style={{ fontSize: 12 }} />
+                  <span>{w.name}</span>
+                  {openCnt > 0 && <span className="kanban-filter-pill-cnt">{openCnt}</span>}
+                </button>
+              );
+            })}
           </div>
-        </Card>
+
+          <Space size={8} wrap>
+            <Select
+              size="small"
+              value={selectedPriority}
+              style={{ width: 108 }}
+              onChange={(v) => setSelectedPriority(v as 'all' | TaskPriority)}
+              options={[
+                { value: 'all', label: '全部优先级' },
+                { value: 'urgent', label: '紧急' },
+                { value: 'high', label: '高优先级' },
+                { value: 'medium', label: '中优先级' },
+                { value: 'low', label: '低优先级' },
+              ]}
+            />
+            <Input
+              size="small"
+              allowClear
+              prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+              placeholder="搜索任务..."
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              style={{ width: 180, borderRadius: 999 }}
+            />
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={loading}
+              onClick={loadAllTasks}
+            >
+              刷新
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => openCreateModal('todo')}
+            >
+              新建任务
+            </Button>
+          </Space>
+        </div>
       )}
 
       {loading && tasks.length === 0 ? (
@@ -1117,45 +1103,19 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           {COLUMNS.map((col) => {
             const colTasks = groupedByStatus[col.status];
             return (
-              <div
-                key={col.status}
-                className="kanban-board-col"
-                style={{
-                  background: 'var(--bg-subtle)',
-                  border: '1px solid var(--border-secondary)',
-                  borderRadius: 10,
-                  padding: 10,
-                  minHeight: 340,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
+              <div key={col.status} className="kanban-col-v2">
                 <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '2px 4px 6px',
-                    borderBottom: '1px solid var(--border-secondary)',
-                  }}
-                >
+                  className="kanban-col-v2-accent"
+                  style={{ background: col.dotColor }}
+                />
+                <div className="kanban-col-v2-head">
                   <Space size={8}>
                     <span
                       className="mobile-status-dot"
                       style={{ background: col.dotColor }}
                     />
                     <span className="text-13 fw-600 text-primary">{col.label}</span>
-                    <Badge
-                      count={colTasks.length}
-                      showZero
-                      style={{
-                        backgroundColor: 'var(--bg-elevated)',
-                        color: 'var(--text-secondary)',
-                        boxShadow: 'none',
-                        border: '1px solid var(--border-secondary)',
-                      }}
-                    />
+                    <span className="kanban-col-v2-count">{colTasks.length}</span>
                   </Space>
                   {col.status === 'todo' && (
                     <Tooltip title="快速新建待办任务">
@@ -1169,16 +1129,13 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
                   )}
                 </div>
 
-                {colTasks.length === 0 ? (
-                  <div
-                    className="text-12 text-tertiary"
-                    style={{ textAlign: 'center', padding: '28px 8px' }}
-                  >
-                    暂无任务
-                  </div>
-                ) : (
-                  colTasks.map(renderTaskCard)
-                )}
+                <div className="kanban-col-v2-body">
+                  {colTasks.length === 0 ? (
+                    <div className="kanban-col-v2-empty">暂无任务</div>
+                  ) : (
+                    colTasks.map(renderTaskCard)
+                  )}
+                </div>
               </div>
             );
           })}
