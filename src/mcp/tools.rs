@@ -1348,11 +1348,19 @@ async fn tool_worktree_list(state: &Arc<AppState>, args: &JsonObject) -> Result<
     let base_ws = ws.split_once('@').map(|(b, _)| b).unwrap_or(ws);
     let cfg = state.config.read().await;
     let resolved = resolve_workspace_path(&cfg, base_ws, ".", false)?;
-    let (is_git_repo, worktrees) = crate::worktree::list_worktrees(&resolved.abs_path)?;
+    let report = crate::worktree::inspect_workspace_concurrency(&resolved.abs_path)?;
     Ok(serde_json::to_string_pretty(&json!({
         "workspace": resolved.workspace_name,
-        "is_git_repo": is_git_repo,
-        "worktrees": worktrees,
+        "is_git_repo": report.is_git_repo,
+        "main_branch": report.main_branch,
+        "main_dirty": report.main_dirty,
+        "main_dirty_files": report.main_dirty_files,
+        "main_in_merge_or_rebase": report.main_in_merge_or_rebase,
+        "active_in_progress_tasks": report.active_in_progress_tasks,
+        "stale_in_progress_tasks": report.stale_in_progress_tasks,
+        "recommended_mode": report.recommended_mode,
+        "reason": report.reason,
+        "worktrees": report.worktrees,
     }))?)
 }
 

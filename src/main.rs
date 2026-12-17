@@ -802,7 +802,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 46);
+        assert_eq!(tools.len(), 47);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),
@@ -1825,6 +1825,88 @@ mod tests {
         assert!(!wt_path.exists());
         let (_, list_after) = crate::worktree::list_worktrees(&repo).unwrap();
         assert_eq!(list_after.len(), 1);
+    }
+
+    #[test]
+    fn test_worktree_finish_safe_merge_dirty_guard_and_conflict_abort() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("demo_finish");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .status()
+                .expect("git");
+            assert!(st.success(), "git {:?} failed", args);
+        };
+        git(&repo, &["init"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        std::fs::write(repo.join("app.txt"), "line1\n").unwrap();
+        std::fs::write(repo.join(".env"), "SECRET=123\n").unwrap();
+        git(&repo, &["add", "app.txt"]);
+        git(&repo, &["commit", "-m", "init"]);
+
+        // 1. Clean concurrency report -> recommends main_workspace (ignoring untracked .env? wait .env is untracked so main_dirty=true; add .gitignore)
+        std::fs::write(repo.join(".gitignore"), ".env\n").unwrap();
+        git(&repo, &["add", ".gitignore"]);
+        git(&repo, &["commit", "-m", "ignore env"]);
+        let r0 = crate::worktree::inspect_workspace_concurrency(&repo).unwrap();
+        assert_eq!(r0.recommended_mode, "main_workspace");
+
+        // 2. Create worktree & verify idempotent reuse
+        let (wt1, b1) = crate::worktree::create_task_worktree(&repo, "demo", "T-010", None, None).unwrap();
+        let (wt1_again, b1_again) =
+            crate::worktree::create_task_worktree(&repo, "demo", "T-010", None, None).unwrap();
+        assert_eq!(wt1, wt1_again);
+        assert_eq!(b1, b1_again);
+
+        // 3. Edit inside worktree, dirty main -> finish_task_worktree defers cleanly without touching main
+        std::fs::write(wt1.join("feature.txt"), "hello feature\n").unwrap();
+        std::fs::write(repo.join("app.txt"), "dirty main\n").unwrap();
+        let res_dirty =
+            crate::worktree::finish_task_worktree(&repo, "demo", "T-010", Some("feat: T-010"), true)
+                .unwrap();
+        assert_eq!(res_dirty.status, "deferred_main_dirty");
+        assert!(res_dirty.committed_in_worktree);
+        assert!(!res_dirty.merged);
+        assert!(wt1.exists());
+
+        // 4. Clean main -> retry finish_task_worktree -> merges & removes worktree + branch
+        git(&repo, &["checkout", "--", "app.txt"]);
+        let res_ok =
+            crate::worktree::finish_task_worktree(&repo, "demo", "T-010", None, true).unwrap();
+        assert_eq!(res_ok.status, "merged_and_cleaned");
+        assert!(res_ok.merged);
+        assert!(res_ok.cleaned);
+        assert!(!wt1.exists());
+        assert!(repo.join("feature.txt").is_file());
+        // .env must NOT have been committed
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["ls-files", ".env"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).trim().is_empty());
+
+        // 5. Conflict scenario -> auto-aborts merge, keeps main clean and preserves task branch
+        let (wt2, _b2) = crate::worktree::create_task_worktree(&repo, "demo", "T-011", None, None).unwrap();
+        std::fs::write(wt2.join("app.txt"), "from task branch\n").unwrap();
+        std::fs::write(repo.join("app.txt"), "from main branch\n").unwrap();
+        git(&repo, &["add", "app.txt"]);
+        git(&repo, &["commit", "-m", "main edit"]);
+
+        let res_conflict =
+            crate::worktree::finish_task_worktree(&repo, "demo", "T-011", Some("task edit"), true)
+                .unwrap();
+        assert_eq!(res_conflict.status, "conflict_aborted");
+        assert!(!res_conflict.merged);
+        assert!(wt2.exists());
+        // Main must still be clean (merge aborted cleanly)
+        let r_after = crate::worktree::inspect_workspace_concurrency(&repo).unwrap();
+        assert!(!r_after.main_dirty);
+        assert!(!r_after.main_in_merge_or_rebase);
     }
 
     #[test]
