@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Descriptions,
+  Drawer,
   Empty,
   Input,
   Modal,
@@ -25,6 +26,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { useResponsive } from '../../utils/responsive';
 import { PromptLibraryPicker, appendPromptToBody } from './PromptLibraryPicker';
 
 export type TaskStatus = 'todo' | 'in_progress' | 'in_review' | 'blocked' | 'done';
@@ -103,6 +105,7 @@ export interface ProjectTasksTabProps {
 }
 
 export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName, onChanged }) => {
+  const { isMobile } = useResponsive();
   const [tasks, setTasks] = useState<ProjectTaskSummary[]>([]);
   const [isGitRepo, setIsGitRepo] = useState(false);
   const [liveWorktrees, setLiveWorktrees] = useState<Record<string, WorktreeInfo>>({});
@@ -646,108 +649,218 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
         )}
       </Modal>
 
-      <Modal
-        open={modalOpen}
-        title={editingId ? `编辑任务 ${editingId}` : `新建项目任务 — ${workspaceName}`}
-        width={720}
-        onCancel={() => setModalOpen(false)}
-        footer={
-          <Space>
-            <Button onClick={() => setModalOpen(false)}>取消</Button>
-            <Button type="primary" loading={saving} onClick={handleSaveModal}>
-              保存为 Markdown
-            </Button>
-          </Space>
-        }
-      >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              任务标题
+      {isMobile ? (
+        <Drawer
+          open={modalOpen}
+          placement="bottom"
+          height="86vh"
+          closable={false}
+          rootClassName="mobile-sheet-drawer"
+          onClose={() => setModalOpen(false)}
+          styles={{
+            body: { padding: '10px 16px 20px', display: 'flex', flexDirection: 'column' },
+            footer: { padding: '10px 16px calc(10px + env(safe-area-inset-bottom, 0px))' },
+          }}
+          footer={
+            <div style={{ display: 'flex', gap: 10 }}>
+              <Button style={{ flex: 1 }} onClick={() => setModalOpen(false)}>
+                取消
+              </Button>
+              <Button type="primary" style={{ flex: 2 }} loading={saving} onClick={handleSaveModal}>
+                保存为 Markdown
+              </Button>
             </div>
-            <Input
-              value={formTitle}
-              onChange={(e) => setFormTitle(e.target.value)}
-              placeholder="例如：给登录接口增加 IP 限流"
-            />
+          }
+        >
+          <div className="mobile-sheet-handle" />
+          <div className="text-16 fw-600 text-primary" style={{ marginBottom: 12 }}>
+            {editingId ? `编辑任务 ${editingId}` : `新建项目任务 — ${workspaceName}`}
           </div>
-
-          <Space size={12} wrap style={{ width: '100%' }}>
-            {editingId && (
+          <div style={{ flex: 1, overflowY: 'auto' }}>
+            <Space direction="vertical" size={12} style={{ width: '100%' }}>
               <div>
                 <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                  状态
+                  任务标题
+                </div>
+                <Input
+                  size="large"
+                  value={formTitle}
+                  onChange={(e) => setFormTitle(e.target.value)}
+                  placeholder="例如：给登录接口增加 IP 限流"
+                />
+              </div>
+
+              <Space size={12} wrap style={{ width: '100%' }}>
+                {editingId && (
+                  <div>
+                    <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                      状态
+                    </div>
+                    <Select
+                      value={formStatus}
+                      style={{ width: 120 }}
+                      onChange={(v) => setFormStatus(v as TaskStatus)}
+                      options={(Object.keys(STATUS_META) as TaskStatus[]).map((st) => ({
+                        value: st,
+                        label: STATUS_META[st].label,
+                      }))}
+                    />
+                  </div>
+                )}
+                <div>
+                  <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                    优先级
+                  </div>
+                  <Select
+                    value={formPriority}
+                    style={{ width: 110 }}
+                    onChange={(v) => setFormPriority(v as TaskPriority)}
+                    options={(Object.keys(PRIORITY_META) as TaskPriority[]).map((p) => ({
+                      value: p,
+                      label: PRIORITY_META[p].label,
+                    }))}
+                  />
+                </div>
+              </Space>
+
+              <div>
+                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                  需求说明（Markdown，验收标准可留空由 AI 自动判断）
+                </div>
+                <PromptLibraryPicker
+                  onInsert={(tpl) => {
+                    setFormBody((prev) => appendPromptToBody(prev, tpl));
+                    message.success(`已追加提示词「${tpl.title}」`);
+                  }}
+                />
+                <Input.TextArea
+                  rows={6}
+                  value={formBody}
+                  onChange={(e) => setFormBody(e.target.value)}
+                  placeholder={TASK_BODY_PLACEHOLDER}
+                  style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 14 }}
+                />
+              </div>
+
+              {editingId && (
+                <div>
+                  <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                    追加进展备注（可选）
+                  </div>
+                  <Input
+                    value={formNote}
+                    onChange={(e) => setFormNote(e.target.value)}
+                    placeholder="例如：已验收通过，准备合并"
+                  />
+                </div>
+              )}
+            </Space>
+          </div>
+        </Drawer>
+      ) : (
+        <Modal
+          open={modalOpen}
+          title={editingId ? `编辑任务 ${editingId}` : `新建项目任务 — ${workspaceName}`}
+          width={720}
+          onCancel={() => setModalOpen(false)}
+          footer={
+            <Space>
+              <Button onClick={() => setModalOpen(false)}>取消</Button>
+              <Button type="primary" loading={saving} onClick={handleSaveModal}>
+                保存为 Markdown
+              </Button>
+            </Space>
+          }
+        >
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <div>
+              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                任务标题
+              </div>
+              <Input
+                value={formTitle}
+                onChange={(e) => setFormTitle(e.target.value)}
+                placeholder="例如：给登录接口增加 IP 限流"
+              />
+            </div>
+
+            <Space size={12} wrap style={{ width: '100%' }}>
+              {editingId && (
+                <div>
+                  <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                    状态
+                  </div>
+                  <Select
+                    value={formStatus}
+                    style={{ width: 120 }}
+                    onChange={(v) => setFormStatus(v as TaskStatus)}
+                    options={(Object.keys(STATUS_META) as TaskStatus[]).map((st) => ({
+                      value: st,
+                      label: STATUS_META[st].label,
+                    }))}
+                  />
+                </div>
+              )}
+              <div>
+                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                  优先级
                 </div>
                 <Select
-                  value={formStatus}
-                  style={{ width: 120 }}
-                  onChange={(v) => setFormStatus(v as TaskStatus)}
-                  options={(Object.keys(STATUS_META) as TaskStatus[]).map((st) => ({
-                    value: st,
-                    label: STATUS_META[st].label,
+                  value={formPriority}
+                  style={{ width: 110 }}
+                  onChange={(v) => setFormPriority(v as TaskPriority)}
+                  options={(Object.keys(PRIORITY_META) as TaskPriority[]).map((p) => ({
+                    value: p,
+                    label: PRIORITY_META[p].label,
                   }))}
                 />
               </div>
+              <div style={{ flex: 1, minWidth: 200 }}>
+                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                  多 Agent 隔离分支（可选，单 Agent 默认无需分支）
+                </div>
+                <Input
+                  value={formBranch}
+                  onChange={(e) => setFormBranch(e.target.value)}
+                  placeholder="留空则直接在当前分支执行"
+                />
+              </div>
+            </Space>
+
+            <div>
+              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                需求说明（Markdown，验收标准可留空由 AI 自动判断）
+              </div>
+              <PromptLibraryPicker
+                onInsert={(tpl) => {
+                  setFormBody((prev) => appendPromptToBody(prev, tpl));
+                  message.success(`已追加提示词「${tpl.title}」`);
+                }}
+              />
+              <Input.TextArea
+                rows={9}
+                value={formBody}
+                onChange={(e) => setFormBody(e.target.value)}
+                placeholder={TASK_BODY_PLACEHOLDER}
+                style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
+              />
+            </div>
+
+            {editingId && (
+              <div>
+                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                  追加一条进展备注（可选，保存时自动带时间戳写入「## 进展记录」）
+                </div>
+                <Input
+                  value={formNote}
+                  onChange={(e) => setFormNote(e.target.value)}
+                  placeholder="例如：已验收通过，准备合并"
+                />
+              </div>
             )}
-            <div>
-              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                优先级
-              </div>
-              <Select
-                value={formPriority}
-                style={{ width: 110 }}
-                onChange={(v) => setFormPriority(v as TaskPriority)}
-                options={(Object.keys(PRIORITY_META) as TaskPriority[]).map((p) => ({
-                  value: p,
-                  label: PRIORITY_META[p].label,
-                }))}
-              />
-            </div>
-            <div style={{ flex: 1, minWidth: 200 }}>
-              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                多 Agent 隔离分支（可选，单 Agent 默认无需分支）
-              </div>
-              <Input
-                value={formBranch}
-                onChange={(e) => setFormBranch(e.target.value)}
-                placeholder="留空则直接在当前分支执行"
-              />
-            </div>
           </Space>
-
-          <div>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              需求说明（Markdown，验收标准可留空由 AI 自动判断）
-            </div>
-            <PromptLibraryPicker
-              onInsert={(tpl) => {
-                setFormBody((prev) => appendPromptToBody(prev, tpl));
-                message.success(`已追加提示词「${tpl.title}」`);
-              }}
-            />
-            <Input.TextArea
-              rows={9}
-              value={formBody}
-              onChange={(e) => setFormBody(e.target.value)}
-              placeholder={TASK_BODY_PLACEHOLDER}
-              style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
-            />
-          </div>
-
-          {editingId && (
-            <div>
-              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                追加一条进展备注（可选，保存时自动带时间戳写入「## 进展记录」）
-              </div>
-              <Input
-                value={formNote}
-                onChange={(e) => setFormNote(e.target.value)}
-                placeholder="例如：已验收通过，准备合并"
-              />
-            </div>
-          )}
-        </Space>
-      </Modal>
+        </Modal>
+      )}
     </Space>
   );
 };

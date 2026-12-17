@@ -3,11 +3,12 @@ import {
   Badge,
   Button,
   Card,
+  Drawer,
+  Dropdown,
   Empty,
   Input,
   Modal,
   Popconfirm,
-  Segmented,
   Select,
   Skeleton,
   Space,
@@ -16,13 +17,19 @@ import {
   Typography,
   message,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import {
+  ArrowRightOutlined,
   BranchesOutlined,
+  CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   FolderOutlined,
+  MoreOutlined,
+  PlayCircleOutlined,
   PlusOutlined,
+  RedoOutlined,
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
@@ -57,11 +64,14 @@ const COLUMNS: Array<{
   { status: 'done', label: '已完成', dotColor: '#52c41a', tagColor: 'success' },
 ];
 
-const PRIORITY_META: Record<TaskPriority, { label: string; color: string }> = {
-  urgent: { label: '紧急', color: 'red' },
-  high: { label: '高', color: 'orange' },
-  medium: { label: '中', color: 'blue' },
-  low: { label: '低', color: 'default' },
+const PRIORITY_META: Record<
+  TaskPriority,
+  { label: string; color: string; stripeColor: string }
+> = {
+  urgent: { label: '紧急', color: 'red', stripeColor: '#ef4444' },
+  high: { label: '高', color: 'orange', stripeColor: '#f59e0b' },
+  medium: { label: '中', color: 'blue', stripeColor: '#3b82f6' },
+  low: { label: '低', color: 'default', stripeColor: '#9ca3af' },
 };
 
 const STATUS_LABELS: Record<TaskStatus, string> = {
@@ -70,6 +80,41 @@ const STATUS_LABELS: Record<TaskStatus, string> = {
   in_review: '待验收',
   blocked: '阻塞',
   done: '已完成',
+};
+
+/** One-tap next-step workflow transition (Linear / Todoist inspired) */
+const NEXT_STEP: Record<
+  TaskStatus,
+  { next: TaskStatus; label: string; icon: React.ReactNode; primary?: boolean }
+> = {
+  todo: {
+    next: 'in_progress',
+    label: '开始执行',
+    icon: <PlayCircleOutlined />,
+    primary: true,
+  },
+  in_progress: {
+    next: 'in_review',
+    label: '提交验收',
+    icon: <ArrowRightOutlined />,
+    primary: true,
+  },
+  in_review: {
+    next: 'done',
+    label: '通过完成',
+    icon: <CheckOutlined />,
+    primary: true,
+  },
+  blocked: {
+    next: 'in_progress',
+    label: '恢复进行',
+    icon: <PlayCircleOutlined />,
+  },
+  done: {
+    next: 'todo',
+    label: '重新打开',
+    icon: <RedoOutlined />,
+  },
 };
 
 const TASK_BODY_PLACEHOLDER = `描述需要实现的功能或修复的问题即可（可选）。
@@ -333,6 +378,360 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     message.success(`已复制 ${item.workspace} / ${item.id} 的 AI 执行指令`);
   };
 
+  const renderTaskCard = (item: KanbanTaskItem) => {
+    const pMeta = PRIORITY_META[item.priority] || PRIORITY_META.medium;
+    const step = NEXT_STEP[item.status] || NEXT_STEP.todo;
+    const cardKey = `${item.workspace}:${item.id}`;
+    const wsObj = wsMap[item.workspace];
+    const isBusy = updatingKey === cardKey;
+
+    const statusSubItems: MenuProps['items'] = [
+      {
+        key: 'edit',
+        icon: <EditOutlined />,
+        label: '查看 / 编辑详情',
+        onClick: () => openEditModal(item),
+      },
+      {
+        key: 'copy',
+        icon: <CopyOutlined />,
+        label: '复制给 AI 执行指令',
+        onClick: () => copyPromptForAi(item),
+      },
+      { type: 'divider' },
+      ...COLUMNS.filter((c) => c.status !== item.status).map((c) => ({
+        key: `move-${c.status}`,
+        label: (
+          <Space size={6}>
+            <span
+              className="mobile-status-dot"
+              style={{ background: c.dotColor, display: 'inline-block' }}
+            />
+            <span>移至「{c.label}」</span>
+          </Space>
+        ),
+        onClick: () => handleQuickStatus(item, c.status),
+      })),
+    ];
+
+    return (
+      <div
+        key={cardKey}
+        className="task-card-v2"
+        style={{ ['--task-prio-color' as any]: pMeta.stripeColor }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            flexWrap: 'wrap',
+          }}
+        >
+          <Space size={4} wrap>
+            <Typography.Text code style={{ fontSize: 11, margin: 0 }}>
+              {item.id}
+            </Typography.Text>
+            <Tag
+              color={pMeta.color}
+              style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+            >
+              {pMeta.label}
+            </Tag>
+            <Tooltip title={`查看项目「${item.workspace}」`}>
+              <Tag
+                color="geekblue"
+                style={{
+                  margin: 0,
+                  fontSize: 11,
+                  lineHeight: '18px',
+                  cursor: wsObj && onOpenWorkspace ? 'pointer' : 'default',
+                  maxWidth: 118,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+                onClick={() => wsObj && onOpenWorkspace?.(wsObj)}
+              >
+                {item.workspace}
+              </Tag>
+            </Tooltip>
+          </Space>
+          {item.updated_at && (
+            <span className="text-12 text-tertiary" style={{ fontSize: 11 }}>
+              <RelativeTime value={item.updated_at} />
+            </span>
+          )}
+        </div>
+
+        <div className="task-card-v2-title" onClick={() => openEditModal(item)}>
+          {item.title}
+        </div>
+
+        {(item.branch || item.worktree_path) && (
+          <div>
+            <Tag
+              color="cyan"
+              icon={<BranchesOutlined />}
+              style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+            >
+              {item.branch || 'worktree'}
+            </Tag>
+          </div>
+        )}
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            paddingTop: 6,
+            borderTop: '1px solid var(--border-secondary)',
+          }}
+        >
+          {isMobile ? (
+            <Button
+              size="small"
+              type={step.primary ? 'primary' : 'default'}
+              ghost={step.primary}
+              icon={step.icon}
+              loading={isBusy}
+              style={{ borderRadius: 999, fontSize: 12 }}
+              onClick={() => handleQuickStatus(item, step.next)}
+            >
+              {step.label}
+            </Button>
+          ) : (
+            <Select
+              size="small"
+              value={item.status}
+              loading={isBusy}
+              style={{ width: 92 }}
+              onChange={(v) => handleQuickStatus(item, v as TaskStatus)}
+              options={COLUMNS.map((c) => ({
+                value: c.status,
+                label: c.label,
+              }))}
+            />
+          )}
+
+          <Space size={2}>
+            <Tooltip title="复制给 AI 执行指令">
+              <Button
+                size="small"
+                type="text"
+                icon={<CopyOutlined />}
+                onClick={() => copyPromptForAi(item)}
+              />
+            </Tooltip>
+            {isMobile ? (
+              <Dropdown menu={{ items: statusSubItems }} trigger={['click']} placement="bottomRight">
+                <Button size="small" type="text" icon={<MoreOutlined />} />
+              </Dropdown>
+            ) : (
+              <Tooltip title="查看 / 编辑任务">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<EditOutlined />}
+                  onClick={() => openEditModal(item)}
+                />
+              </Tooltip>
+            )}
+            <Popconfirm
+              title={`删除任务 ${item.id}？`}
+              description={`将删除 ${item.workspace} 中的 ${item.rel_path}，无法撤销。`}
+              okText="确认删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => handleDelete(item)}
+            >
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+            </Popconfirm>
+          </Space>
+        </div>
+      </div>
+    );
+  };
+
+  const taskFormContent = (
+    <Space direction="vertical" size={14} style={{ width: '100%' }}>
+      {!editingTask && (
+        <div>
+          <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
+            所属项目
+          </div>
+          {isMobile ? (
+            <div className="mobile-hscroll-strip">
+              {workspaces.map((w) => (
+                <button
+                  key={w.name}
+                  type="button"
+                  className={`mobile-pill${formWorkspace === w.name ? ' active' : ''}`}
+                  onClick={() => setFormWorkspace(w.name)}
+                >
+                  <FolderOutlined />
+                  <span>{w.name}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <Select
+              value={formWorkspace}
+              style={{ width: '100%' }}
+              onChange={(v) => setFormWorkspace(v)}
+              options={workspaces.map((w) => ({
+                value: w.name,
+                label: `${w.name} (${w.permission === 'RW' ? '可修改' : '只读'})`,
+              }))}
+            />
+          )}
+        </div>
+      )}
+
+      <div>
+        <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+          任务标题
+        </div>
+        <Input
+          size={isMobile ? 'large' : 'middle'}
+          value={formTitle}
+          onChange={(e) => setFormTitle(e.target.value)}
+          placeholder="输入要完成的事情，例如：优化登录页加载速度"
+        />
+      </div>
+
+      {isMobile ? (
+        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <div>
+            <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
+              优先级
+            </div>
+            <div className="mobile-hscroll-strip">
+              {(Object.keys(PRIORITY_META) as TaskPriority[]).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={`mobile-pill${formPriority === p ? ' active' : ''}`}
+                  onClick={() => setFormPriority(p)}
+                >
+                  <span
+                    className="mobile-status-dot"
+                    style={{ background: PRIORITY_META[p].stripeColor }}
+                  />
+                  <span>{PRIORITY_META[p].label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {editingTask && (
+            <div>
+              <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
+                状态
+              </div>
+              <div className="mobile-hscroll-strip">
+                {COLUMNS.map((c) => (
+                  <button
+                    key={c.status}
+                    type="button"
+                    className={`mobile-pill${formStatus === c.status ? ' active' : ''}`}
+                    onClick={() => setFormStatus(c.status)}
+                  >
+                    <span
+                      className="mobile-status-dot"
+                      style={{ background: c.dotColor }}
+                    />
+                    <span>{c.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </Space>
+      ) : (
+        <Space size={12} wrap style={{ width: '100%' }}>
+          {editingTask && (
+            <div>
+              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                状态
+              </div>
+              <Select
+                value={formStatus}
+                style={{ width: 120 }}
+                onChange={(v) => setFormStatus(v as TaskStatus)}
+                options={COLUMNS.map((c) => ({
+                  value: c.status,
+                  label: c.label,
+                }))}
+              />
+            </div>
+          )}
+          <div>
+            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+              优先级
+            </div>
+            <Select
+              value={formPriority}
+              style={{ width: 110 }}
+              onChange={(v) => setFormPriority(v as TaskPriority)}
+              options={(Object.keys(PRIORITY_META) as TaskPriority[]).map((p) => ({
+                value: p,
+                label: PRIORITY_META[p].label,
+              }))}
+            />
+          </div>
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+              多 Agent 隔离分支（可选，单 Agent 默认无需分支）
+            </div>
+            <Input
+              value={formBranch}
+              onChange={(e) => setFormBranch(e.target.value)}
+              placeholder="留空则直接在当前分支执行"
+            />
+          </div>
+        </Space>
+      )}
+
+      <div>
+        <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+          需求说明（Markdown，验收标准可留空由 AI 自动判断）
+        </div>
+        <PromptLibraryPicker
+          onInsert={(tpl) => {
+            setFormBody((prev) => appendPromptToBody(prev, tpl));
+            message.success(`已追加提示词「${tpl.title}」`);
+          }}
+        />
+        <Input.TextArea
+          rows={isMobile ? 6 : 8}
+          value={formBody}
+          onChange={(e) => setFormBody(e.target.value)}
+          placeholder={TASK_BODY_PLACEHOLDER}
+          style={{
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: isMobile ? 14 : 12,
+          }}
+        />
+      </div>
+
+      {editingTask && (
+        <div>
+          <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+            追加一条进展备注（可选，保存时自动带时间戳写入「## 进展记录」）
+          </div>
+          <Input
+            value={formNote}
+            onChange={(e) => setFormNote(e.target.value)}
+            placeholder="例如：已验收通过，准备合并"
+          />
+        </div>
+      )}
+    </Space>
+  );
+
   if (workspaces.length === 0) {
     return (
       <Card>
@@ -344,135 +743,209 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     );
   }
 
+  const totalOpen = tasks.filter((t) => t.status !== 'done').length;
+
   return (
-    <Space direction="vertical" size={14} style={{ width: '100%' }}>
-      <Card size="small" styles={{ body: { padding: '12px 14px' } }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            flexWrap: 'wrap',
-          }}
-        >
-          <Space size={8} wrap>
-            <Button
-              size="small"
-              type={selectedWs === 'all' ? 'primary' : 'default'}
+    <Space direction="vertical" size={isMobile ? 10 : 14} style={{ width: '100%' }}>
+      {isMobile ? (
+        <div className="mobile-task-sticky-bar">
+          {/* Project horizontal pill strip */}
+          <div className="mobile-hscroll-strip" aria-label="按项目筛选">
+            <button
+              type="button"
+              className={`mobile-pill${selectedWs === 'all' ? ' active' : ''}`}
               onClick={() => setSelectedWs('all')}
             >
-              全部项目 ({tasks.filter((t) => t.status !== 'done').length})
-            </Button>
+              <span>全部项目</span>
+              <span className="mobile-pill-count">{totalOpen}</span>
+            </button>
             {workspaces.map((w) => {
-              const openCnt = openCountsByWs[w.name] || 0;
-              const active = selectedWs === w.name;
+              const cnt = openCountsByWs[w.name] || 0;
               return (
-                <Button
+                <button
                   key={w.name}
-                  size="small"
-                  type={active ? 'primary' : 'default'}
-                  icon={<FolderOutlined />}
+                  type="button"
+                  className={`mobile-pill${selectedWs === w.name ? ' active' : ''}`}
                   onClick={() => setSelectedWs(w.name)}
                 >
-                  {w.name}
-                  {openCnt > 0 ? ` (${openCnt})` : ''}
-                </Button>
+                  <FolderOutlined />
+                  <span>{w.name}</span>
+                  {cnt > 0 && <span className="mobile-pill-count">{cnt}</span>}
+                </button>
               );
             })}
-          </Space>
+          </div>
 
-          <Space size={8} wrap>
+          {/* Status horizontal pill strip (never wraps or clips on 375px screens) */}
+          <div className="mobile-hscroll-strip" aria-label="按状态切换">
+            {COLUMNS.map((c) => {
+              const count = groupedByStatus[c.status].length;
+              const active = mobileStatus === c.status;
+              return (
+                <button
+                  key={c.status}
+                  type="button"
+                  className={`mobile-pill${active ? ' active' : ''}`}
+                  onClick={() => setMobileStatus(c.status)}
+                >
+                  <span
+                    className="mobile-status-dot"
+                    style={{ background: active ? '#ffffff' : c.dotColor }}
+                  />
+                  <span>{c.label}</span>
+                  <span className="mobile-pill-count">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Compact search + refresh row */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Input
               size="small"
               allowClear
               prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-              placeholder="搜索任务标题或编号"
+              placeholder="搜索任务标题或编号..."
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              style={{ width: 190 }}
+              style={{ flex: 1, borderRadius: 999 }}
             />
             <Button
               size="small"
+              shape="circle"
               icon={<ReloadOutlined />}
               loading={loading}
               onClick={loadAllTasks}
-            >
-              刷新
-            </Button>
-            <Button
-              size="small"
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => openCreateModal('todo')}
-            >
-              新建任务
-            </Button>
-          </Space>
+            />
+          </div>
         </div>
-      </Card>
+      ) : (
+        <Card size="small" styles={{ body: { padding: '12px 14px' } }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <Space size={8} wrap>
+              <Button
+                size="small"
+                type={selectedWs === 'all' ? 'primary' : 'default'}
+                onClick={() => setSelectedWs('all')}
+              >
+                全部项目 ({totalOpen})
+              </Button>
+              {workspaces.map((w) => {
+                const openCnt = openCountsByWs[w.name] || 0;
+                const active = selectedWs === w.name;
+                return (
+                  <Button
+                    key={w.name}
+                    size="small"
+                    type={active ? 'primary' : 'default'}
+                    icon={<FolderOutlined />}
+                    onClick={() => setSelectedWs(w.name)}
+                  >
+                    {w.name}
+                    {openCnt > 0 ? ` (${openCnt})` : ''}
+                  </Button>
+                );
+              })}
+            </Space>
+
+            <Space size={8} wrap>
+              <Input
+                size="small"
+                allowClear
+                prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+                placeholder="搜索任务标题或编号"
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                style={{ width: 190 }}
+              />
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={loading}
+                onClick={loadAllTasks}
+              >
+                刷新
+              </Button>
+              <Button
+                size="small"
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => openCreateModal('todo')}
+              >
+                新建任务
+              </Button>
+            </Space>
+          </div>
+        </Card>
+      )}
 
       {loading && tasks.length === 0 ? (
         <Card>
           <Skeleton active paragraph={{ rows: 5 }} />
         </Card>
-      ) : (
-        <>
-          {isMobile && (
-            <Segmented
-              block
-              size="small"
-              value={mobileStatus}
-              onChange={(v) => setMobileStatus(v as TaskStatus)}
-              options={COLUMNS.map((c) => ({
-                value: c.status,
-                label: `${c.label} ${groupedByStatus[c.status].length}`,
-              }))}
-            />
+      ) : isMobile ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 28 }}>
+          {groupedByStatus[mobileStatus].length === 0 ? (
+            <Card>
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={`「${STATUS_LABELS[mobileStatus]}」下暂无任务`}
+              >
+                {mobileStatus === 'todo' && (
+                  <Button
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    onClick={() => openCreateModal('todo')}
+                  >
+                    新建待办任务
+                  </Button>
+                )}
+              </Empty>
+            </Card>
+          ) : (
+            groupedByStatus[mobileStatus].map(renderTaskCard)
           )}
-          <div
-            className={isMobile ? undefined : 'kanban-board-grid'}
-            style={
-              isMobile
-                ? { display: 'flex', flexDirection: 'column', gap: 10 }
-                : undefined
-            }
-          >
-            {(isMobile ? COLUMNS.filter((c) => c.status === mobileStatus) : COLUMNS).map((col) => {
-              const colTasks = groupedByStatus[col.status];
-              return (
-                <div
-                  key={col.status}
-                  className="kanban-board-col"
-                  style={{
-                    background: 'var(--bg-subtle)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 10,
-                    padding: 10,
-                    minHeight: isMobile ? 220 : 340,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
+        </div>
+      ) : (
+        <div className="kanban-board-grid">
+          {COLUMNS.map((col) => {
+            const colTasks = groupedByStatus[col.status];
+            return (
+              <div
+                key={col.status}
+                className="kanban-board-col"
+                style={{
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border-secondary)',
+                  borderRadius: 10,
+                  padding: 10,
+                  minHeight: 340,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
                 <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     padding: '2px 4px 6px',
-                    borderBottom: '1px solid var(--border-subtle)',
+                    borderBottom: '1px solid var(--border-secondary)',
                   }}
                 >
                   <Space size={8}>
                     <span
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: '50%',
-                        background: col.dotColor,
-                        display: 'inline-block',
-                      }}
+                      className="mobile-status-dot"
+                      style={{ background: col.dotColor }}
                     />
                     <span className="text-13 fw-600 text-primary">{col.label}</span>
                     <Badge
@@ -482,7 +955,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
                         backgroundColor: 'var(--bg-elevated)',
                         color: 'var(--text-secondary)',
                         boxShadow: 'none',
-                        border: '1px solid var(--border-subtle)',
+                        border: '1px solid var(--border-secondary)',
                       }}
                     />
                   </Space>
@@ -501,306 +974,110 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
                 {colTasks.length === 0 ? (
                   <div
                     className="text-12 text-tertiary"
-                    style={{
-                      textAlign: 'center',
-                      padding: '28px 8px',
-                    }}
+                    style={{ textAlign: 'center', padding: '28px 8px' }}
                   >
                     暂无任务
                   </div>
                 ) : (
-                  colTasks.map((item) => {
-                    const pMeta = PRIORITY_META[item.priority] || PRIORITY_META.medium;
-                    const cardKey = `${item.workspace}:${item.id}`;
-                    const wsObj = wsMap[item.workspace];
-                    return (
-                      <div
-                        key={cardKey}
-                        style={{
-                          background: 'var(--bg-elevated)',
-                          border: '1px solid var(--border-subtle)',
-                          borderRadius: 8,
-                          padding: '10px 10px 8px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 8,
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 4,
-                            flexWrap: 'wrap',
-                          }}
-                        >
-                          <Space size={4} wrap>
-                            <Typography.Text
-                              code
-                              style={{ fontSize: 11, margin: 0 }}
-                            >
-                              {item.id}
-                            </Typography.Text>
-                            <Tag
-                              color={pMeta.color}
-                              style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
-                            >
-                              {pMeta.label}
-                            </Tag>
-                          </Space>
-                          <Tooltip title={`点击查看项目「${item.workspace}」详情`}>
-                            <Tag
-                              color="geekblue"
-                              style={{
-                                margin: 0,
-                                fontSize: 11,
-                                lineHeight: '18px',
-                                cursor: wsObj && onOpenWorkspace ? 'pointer' : 'default',
-                                maxWidth: 110,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                              }}
-                              onClick={() => wsObj && onOpenWorkspace?.(wsObj)}
-                            >
-                              {item.workspace}
-                            </Tag>
-                          </Tooltip>
-                        </div>
-
-                        <div
-                          className="text-13 fw-600 text-primary"
-                          style={{
-                            cursor: 'pointer',
-                            lineHeight: 1.4,
-                            wordBreak: 'break-word',
-                          }}
-                          onClick={() => openEditModal(item)}
-                        >
-                          {item.title}
-                        </div>
-
-                        {(item.branch || item.worktree_path || item.updated_at) && (
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: 6,
-                              flexWrap: 'wrap',
-                            }}
-                          >
-                            {item.branch || item.worktree_path ? (
-                              <Tag
-                                color="cyan"
-                                icon={<BranchesOutlined />}
-                                style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
-                              >
-                                {item.branch || 'worktree'}
-                              </Tag>
-                            ) : (
-                              <span />
-                            )}
-                            {item.updated_at && (
-                              <span className="text-12 text-tertiary">
-                                <RelativeTime value={item.updated_at} />
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 4,
-                            paddingTop: 6,
-                            borderTop: '1px solid var(--border-subtle)',
-                          }}
-                        >
-                          <Select
-                            size="small"
-                            value={item.status}
-                            loading={updatingKey === cardKey}
-                            style={{ width: 92 }}
-                            onChange={(v) => handleQuickStatus(item, v as TaskStatus)}
-                            options={COLUMNS.map((c) => ({
-                              value: c.status,
-                              label: c.label,
-                            }))}
-                          />
-                          <Space size={2}>
-                            <Tooltip title="复制给 AI 执行的指令">
-                              <Button
-                                size="small"
-                                type="text"
-                                icon={<CopyOutlined />}
-                                onClick={() => copyPromptForAi(item)}
-                              />
-                            </Tooltip>
-                            <Tooltip title="查看 / 编辑任务">
-                              <Button
-                                size="small"
-                                type="text"
-                                icon={<EditOutlined />}
-                                onClick={() => openEditModal(item)}
-                              />
-                            </Tooltip>
-                            <Popconfirm
-                              title={`删除任务 ${item.id}？`}
-                              description={`将删除 ${item.workspace} 中的 ${item.rel_path}，无法撤销。`}
-                              okText="确认删除"
-                              cancelText="取消"
-                              okButtonProps={{ danger: true }}
-                              onConfirm={() => handleDelete(item)}
-                            >
-                              <Button
-                                size="small"
-                                type="text"
-                                danger
-                                icon={<DeleteOutlined />}
-                              />
-                            </Popconfirm>
-                          </Space>
-                        </div>
-                      </div>
-                    );
-                  })
+                  colTasks.map(renderTaskCard)
                 )}
               </div>
-              );
-            })}
-          </div>
-        </>
+            );
+          })}
+        </div>
       )}
 
-      <Modal
-        open={modalOpen}
-        title={
-          editingTask
-            ? `编辑任务 ${editingTask.id} — ${editingTask.workspace}`
-            : '新建项目任务'
-        }
-        width={680}
-        onCancel={() => setModalOpen(false)}
-        footer={
-          <Space>
-            <Button onClick={() => setModalOpen(false)}>取消</Button>
-            <Button type="primary" loading={saving} onClick={handleSaveModal}>
-              保存为 Markdown
-            </Button>
-          </Space>
-        }
-      >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          {!editingTask && (
-            <div>
-              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                所属项目
-              </div>
-              <Select
-                value={formWorkspace}
-                style={{ width: '100%' }}
-                onChange={(v) => setFormWorkspace(v)}
-                options={workspaces.map((w) => ({
-                  value: w.name,
-                  label: `${w.name} (${w.permission === 'RW' ? '可修改' : '只读'})`,
-                }))}
-              />
-            </div>
-          )}
+      {/* Mobile Floating Action Button (Things 3 / Todoist Style) */}
+      {isMobile && (
+        <button
+          type="button"
+          className="mobile-task-fab"
+          aria-label="新建任务"
+          onClick={() => openCreateModal('todo')}
+        >
+          <PlusOutlined />
+        </button>
+      )}
 
-          <div>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              任务标题
+      {/* Bottom Sheet on Phone, Modal on iPad/Desktop */}
+      {isMobile ? (
+        <Drawer
+          open={modalOpen}
+          placement="bottom"
+          height="88vh"
+          closable={false}
+          rootClassName="mobile-sheet-drawer"
+          onClose={() => setModalOpen(false)}
+          styles={{
+            body: {
+              padding: '10px 16px 20px',
+              display: 'flex',
+              flexDirection: 'column',
+            },
+            footer: {
+              padding: '10px 16px calc(10px + env(safe-area-inset-bottom, 0px))',
+            },
+          }}
+          footer={
+            <div style={{ display: 'flex', gap: 10 }}>
+              <Button style={{ flex: 1 }} onClick={() => setModalOpen(false)}>
+                取消
+              </Button>
+              <Button
+                type="primary"
+                style={{ flex: 2 }}
+                loading={saving}
+                onClick={handleSaveModal}
+              >
+                {editingTask ? '保存修改' : '创建任务'}
+              </Button>
             </div>
-            <Input
-              value={formTitle}
-              onChange={(e) => setFormTitle(e.target.value)}
-              placeholder="例如：给登录接口增加 IP 限流"
-            />
-          </div>
-
-          <Space size={12} wrap style={{ width: '100%' }}>
+          }
+        >
+          <div className="mobile-sheet-handle" />
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 12,
+            }}
+          >
+            <span className="text-16 fw-600 text-primary">
+              {editingTask
+                ? `编辑任务 ${editingTask.id}`
+                : '新建项目任务'}
+            </span>
             {editingTask && (
-              <div>
-                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                  状态
-                </div>
-                <Select
-                  value={formStatus}
-                  style={{ width: 120 }}
-                  onChange={(v) => setFormStatus(v as TaskStatus)}
-                  options={COLUMNS.map((c) => ({
-                    value: c.status,
-                    label: c.label,
-                  }))}
-                />
-              </div>
+              <Tag color="geekblue" style={{ margin: 0 }}>
+                {editingTask.workspace}
+              </Tag>
             )}
-            <div>
-              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                优先级
-              </div>
-              <Select
-                value={formPriority}
-                style={{ width: 110 }}
-                onChange={(v) => setFormPriority(v as TaskPriority)}
-                options={(Object.keys(PRIORITY_META) as TaskPriority[]).map((p) => ({
-                  value: p,
-                  label: PRIORITY_META[p].label,
-                }))}
-              />
-            </div>
-            <div style={{ flex: 1, minWidth: 200 }}>
-              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                多 Agent 隔离分支（可选，单 Agent 默认无需分支）
-              </div>
-              <Input
-                value={formBranch}
-                onChange={(e) => setFormBranch(e.target.value)}
-                placeholder="留空则直接在当前分支执行"
-              />
-            </div>
-          </Space>
-
-          <div>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              需求说明（Markdown，验收标准可留空由 AI 自动判断）
-            </div>
-            <PromptLibraryPicker
-              onInsert={(tpl) => {
-                setFormBody((prev) => appendPromptToBody(prev, tpl));
-                message.success(`已追加提示词「${tpl.title}」`);
-              }}
-            />
-            <Input.TextArea
-              rows={8}
-              value={formBody}
-              onChange={(e) => setFormBody(e.target.value)}
-              placeholder={TASK_BODY_PLACEHOLDER}
-              style={{
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                fontSize: 12,
-              }}
-            />
           </div>
-
-          {editingTask && (
-            <div>
-              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                追加一条进展备注（可选，保存时自动带时间戳写入「## 进展记录」）
-              </div>
-              <Input
-                value={formNote}
-                onChange={(e) => setFormNote(e.target.value)}
-                placeholder="例如：已验收通过，准备合并"
-              />
-            </div>
-          )}
-        </Space>
-      </Modal>
+          <div style={{ flex: 1, overflowY: 'auto' }}>{taskFormContent}</div>
+        </Drawer>
+      ) : (
+        <Modal
+          open={modalOpen}
+          title={
+            editingTask
+              ? `编辑任务 ${editingTask.id} — ${editingTask.workspace}`
+              : '新建项目任务'
+          }
+          width={680}
+          onCancel={() => setModalOpen(false)}
+          footer={
+            <Space>
+              <Button onClick={() => setModalOpen(false)}>取消</Button>
+              <Button type="primary" loading={saving} onClick={handleSaveModal}>
+                保存为 Markdown
+              </Button>
+            </Space>
+          }
+        >
+          {taskFormContent}
+        </Modal>
+      )}
     </Space>
   );
 };

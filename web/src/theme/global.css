@@ -861,7 +861,7 @@ body {
 /* Kanban Board Smooth Horizontal Scroll on iPad/Desktop */
 .kanban-board-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(230px, 1fr));
+  grid-template-columns: repeat(5, minmax(238px, 1fr));
   gap: 12px;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
@@ -872,6 +872,175 @@ body {
 
 .kanban-board-col {
   scroll-snap-align: start;
+}
+
+/* Linear / Todoist Inspired Task Card */
+.task-card-v2 {
+  position: relative;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-secondary);
+  border-radius: 10px;
+  padding: 10px 11px 9px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 150ms ease, transform 120ms ease, box-shadow 150ms ease;
+  overflow: hidden;
+}
+
+.task-card-v2::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3.5px;
+  background: var(--task-prio-color, #3b82f6);
+}
+
+.task-card-v2:hover {
+  border-color: var(--color-primary);
+}
+
+.task-card-v2:active {
+  transform: scale(0.992);
+}
+
+.task-card-v2-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.42;
+  cursor: pointer;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Horizontal Scrollable Pill Strip (No Scrollbar) */
+.mobile-hscroll-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 2px 1px;
+}
+
+.mobile-hscroll-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-container);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: all 150ms ease;
+  white-space: nowrap;
+}
+
+.mobile-pill.active {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.mobile-pill-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.mobile-pill.active .mobile-pill-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.mobile-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* Mobile Floating Action Button (Things 3 / Todoist Style) */
+.mobile-task-fab {
+  position: fixed;
+  right: 18px;
+  bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  z-index: 45;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: none;
+  background: var(--color-primary);
+  color: #ffffff;
+  font-size: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 24px rgba(79, 70, 229, 0.38);
+  cursor: pointer;
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+
+.mobile-task-fab:active {
+  transform: scale(0.92);
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28);
+}
+
+/* Mobile Bottom Sheet Drawer */
+.mobile-sheet-drawer .ant-drawer-content {
+  border-top-left-radius: 18px;
+  border-top-right-radius: 18px;
+  overflow: hidden;
+}
+
+.mobile-sheet-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-primary);
+  margin: 0 auto 10px;
+}
+
+/* Sticky Mobile Task Sub-Header */
+.mobile-task-sticky-bar {
+  position: sticky;
+  top: 52px;
+  z-index: 15;
+  background: color-mix(in srgb, var(--bg-layout) 94%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  margin: -4px -12px 0;
+  padding: 6px 12px 10px;
+  border-bottom: 1px solid var(--border-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* iPad Kanban Column Width & Snap */
+@media (min-width: 768px) and (max-width: 1180px) {
+  .kanban-board-grid {
+    grid-template-columns: repeat(5, minmax(268px, 1fr));
+    scroll-snap-type: x mandatory;
+  }
 }
 
 /* Mobile Workspace Card List */
