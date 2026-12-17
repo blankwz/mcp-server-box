@@ -59,6 +59,8 @@ function getTimeHHMM(iso: string): string {
 export interface ActivityTimelineProps {
   entries: TimelineEntry[];
   loading: boolean;
+  hasActiveFilters?: boolean;
+  onResetFilters?: () => void;
   onSelectAudit: (record: AuditRecord) => void;
   onOpenDiff: (snapshotId: number) => void;
   onUndoSingle: (snapshotId: number, relPath: string) => Promise<void>;
@@ -69,6 +71,8 @@ export interface ActivityTimelineProps {
 export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
   entries,
   loading,
+  hasActiveFilters = false,
+  onResetFilters,
   onSelectAudit,
   onOpenDiff,
   onUndoSingle,
@@ -155,6 +159,19 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
   }
 
   if (entries.length === 0) {
+    if (hasActiveFilters) {
+      return (
+        <EmptyState
+          title="当前筛选条件下没有匹配记录"
+          description="尝试放宽时间范围、清空搜索词或重置筛选条件。"
+          action={
+            onResetFilters ? (
+              <Button onClick={onResetFilters}>重置筛选</Button>
+            ) : undefined
+          }
+        />
+      );
+    }
     return (
       <EmptyState
         title="AI 还没有做过任何事"

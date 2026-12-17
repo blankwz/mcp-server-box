@@ -5,6 +5,7 @@ import {
   Dropdown,
   Input,
   Modal,
+  Pagination,
   Radio,
   Segmented,
   Select,
@@ -14,12 +15,14 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
+  CloseCircleOutlined,
   DeleteOutlined,
   DownloadOutlined,
   MessageOutlined,
   MoreOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
+  SearchOutlined,
   StopOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
@@ -40,7 +43,8 @@ import { AuditDetailDrawer } from './audit/AuditDetailDrawer';
 import { SnapshotDiffDrawer } from './audit/SnapshotDiffDrawer';
 
 type ChipFilter = 'all' | 'write' | 'blocked' | 'exec' | 'undoable';
-type TimeRange = '' | '1h' | '24h' | '7d';
+type TimeRange = '' | '1h' | '24h' | '7d' | '30d';
+type StatusFilter = '' | 'ok' | 'blocked' | 'error';
 
 const CHIPS: { key: ChipFilter; label: string }[] = [
   { key: 'all', label: '全部' },
@@ -69,35 +73,87 @@ export const AuditPage: React.FC = () => {
   });
   const [connFilter, setConnFilter] = useState<string>(params.conn || '');
   const [folderFilter, setFolderFilter] = useState<string>(params.folder || '');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(
+    params.outcome === 'ok' || params.outcome === 'blocked' || params.outcome === 'error'
+      ? params.outcome
+      : ''
+  );
   const [timeRange, setTimeRange] = useState<TimeRange>((params.time as TimeRange) || '');
+  const [keywordInput, setKeywordInput] = useState<string>(params.q || '');
+  const [keyword, setKeyword] = useState<string>(params.q || '');
+  const [page, setPage] = useState<number>(() => {
+    const parsed = Number(params.page);
+    return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
+  });
+  const [pageSize, setPageSize] = useState<number>(20);
+  const [pendingLiveAudits, setPendingLiveAudits] = useState<AuditRecord[]>([]);
 
   const [detailAudit, setDetailAudit] = useState<AuditRecord | null>(null);
   const [diffOpen, setDiffOpen] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffData, setDiffData] = useState<SnapshotDiffResponse | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const pageRef = useRef<number>(page);
+  const listCardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    pageRef.current = page;
+  }, [page]);
+
+  // 300ms debounce for keyword search
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setKeyword(keywordInput.trim());
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [keywordInput]);
+
+  useEffect(() => {
+    if (params.tab === 'conversations' || params.tab === 'activity') {
+      setViewTab(params.tab);
+    }
     const f = params.filter || params.status;
     if (f === 'write' || f === 'blocked' || f === 'exec' || f === 'undoable' || f === 'all') {
       setChip(f);
     }
     if (params.conn !== undefined) setConnFilter(params.conn || '');
     if (params.folder !== undefined) setFolderFilter(params.folder || '');
+    if (params.outcome !== undefined) {
+      setStatusFilter((params.outcome as StatusFilter) || '');
+    }
     if (params.time !== undefined) setTimeRange((params.time as TimeRange) || '');
-  }, [params.filter, params.status, params.conn, params.folder, params.time]);
+    if (params.q !== undefined) {
+      setKeywordInput(params.q || '');
+      setKeyword(params.q || '');
+    }
+    if (params.page !== undefined) {
+      const parsed = Number(params.page);
+      setPage(Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1);
+    }
+  }, [params.tab, params.filter, params.status, params.conn, params.folder, params.outcome, params.time, params.q, params.page]);
 
   const syncUrlParams = (next: {
+    tab?: 'activity' | 'conversations';
     filter?: ChipFilter;
     conn?: string;
     folder?: string;
+    outcome?: StatusFilter;
     time?: TimeRange;
+    q?: string;
+    page?: number;
   }) => {
+    const nextTab = next.tab ?? viewTab;
+    const nextFilter = next.filter ?? chip;
+    const nextPage = next.page ?? 1;
     navigate('activity', {
-      filter: (next.filter ?? chip) === 'all' ? undefined : (next.filter ?? chip),
+      tab: nextTab === 'conversations' ? 'conversations' : undefined,
+      filter: nextFilter === 'all' ? undefined : nextFilter,
       conn: (next.conn ?? connFilter) || undefined,
       folder: (next.folder ?? folderFilter) || undefined,
+      outcome: (next.outcome ?? statusFilter) || undefined,
       time: (next.time ?? timeRange) || undefined,
+      q: (next.q ?? keyword) || undefined,
+      page: nextPage > 1 ? String(nextPage) : undefined,
     });
   };
 
@@ -105,13 +161,14 @@ export const AuditPage: React.FC = () => {
     setLoading(true);
     try {
       const [aData, sData, pData] = await Promise.all([
-        apiFetch<AuditRecord[]>('/api/admin/audits?limit=200'),
-        apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=250'),
+        apiFetch<AuditRecord[]>('/api/admin/audits?limit=500'),
+        apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=500'),
         apiFetch<ManagedProcess[]>('/api/admin/processes').catch(() => [] as ManagedProcess[]),
       ]);
       setAudits(aData);
       setSnapshots(sData);
       setProcs(pData);
+      setPendingLiveAudits([]);
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -135,7 +192,11 @@ export const AuditPage: React.FC = () => {
       ws.onmessage = (evt) => {
         try {
           const rec: AuditRecord = JSON.parse(evt.data);
-          setAudits((prev) => [rec, ...prev].slice(0, 300));
+          if (pageRef.current > 1) {
+            setPendingLiveAudits((prev) => [rec, ...prev].slice(0, 100));
+          } else {
+            setAudits((prev) => [rec, ...prev].slice(0, 500));
+          }
         } catch {
           // ignore
         }
@@ -173,74 +234,186 @@ export const AuditPage: React.FC = () => {
         ? 24 * 3600 * 1000
         : timeRange === '7d'
           ? 7 * 24 * 3600 * 1000
-          : 0;
+          : timeRange === '30d'
+            ? 30 * 24 * 3600 * 1000
+            : 0;
 
-  const timelineEntries = useMemo<TimelineEntry[]>(() => {
+  const isRealBlocked = (a: AuditRecord) => {
+    const isProbe =
+      a.status === 'challenge' ||
+      (a.tool_name === 'mcp_http_auth' &&
+        (a.error_message || '').includes('missing Bearer token'));
+    return a.status === 'blocked' && !isProbe;
+  };
+
+  // Faceted base items (after conn/folder/time/status/keyword, before chip) for accurate chip counts
+  const { timelineEntries, chipCounts, totalUnfilteredCount } = useMemo(() => {
     const now = Date.now();
+    const kw = keyword.trim().toLowerCase();
     const inTimeRange = (ts: string) => {
       if (maxAgeMs <= 0) return true;
       const ms = new Date(ts).getTime();
       return Number.isNaN(ms) || now - ms <= maxAgeMs;
     };
 
+    const matchesSnapKw = (items: SnapshotItem[]) => {
+      if (!kw) return true;
+      return items.some(
+        (s) =>
+          s.rel_path.toLowerCase().includes(kw) ||
+          s.workspace.toLowerCase().includes(kw) ||
+          s.token_name.toLowerCase().includes(kw) ||
+          (s.operation || '').toLowerCase().includes(kw)
+      );
+    };
+
+    const matchesAuditKw = (a: AuditRecord) => {
+      if (!kw) return true;
+      return (
+        a.tool_name.toLowerCase().includes(kw) ||
+        (a.token_name || '').toLowerCase().includes(kw) ||
+        (a.workspace || '').toLowerCase().includes(kw) ||
+        (a.args_summary || '').toLowerCase().includes(kw) ||
+        (a.error_message || '').toLowerCase().includes(kw)
+      );
+    };
+
     const batchMap = new Map<string, SnapshotItem[]>();
+    const undoableBatchMap = new Map<string, SnapshotItem[]>();
     for (const s of snapshots) {
       if (connFilter && s.token_name !== connFilter) continue;
       if (folderFilter && s.workspace !== folderFilter) continue;
       if (!inTimeRange(s.timestamp)) continue;
-      if (chip === 'undoable' && s.rolled_back) continue;
       const arr = batchMap.get(s.batch_id) || [];
       arr.push(s);
       batchMap.set(s.batch_id, arr);
+      if (!s.rolled_back) {
+        const uArr = undoableBatchMap.get(s.batch_id) || [];
+        uArr.push(s);
+        undoableBatchMap.set(s.batch_id, uArr);
+      }
     }
 
-    const snapEntries: TimelineEntry[] = Array.from(batchMap.entries()).map(([batchId, items]) => ({
-      kind: 'snapshot_batch',
-      key: `snap:${batchId}`,
-      timestamp: items[0].timestamp,
-      batchId,
-      tokenName: items[0].token_name,
-      workspace: items[0].workspace,
-      items,
-    }));
+    const toSnapEntries = (map: Map<string, SnapshotItem[]>): TimelineEntry[] =>
+      Array.from(map.entries())
+        .filter(([, items]) => matchesSnapKw(items))
+        .map(([batchId, items]) => ({
+          kind: 'snapshot_batch',
+          key: `snap:${batchId}`,
+          timestamp: items[0].timestamp,
+          batchId,
+          tokenName: items[0].token_name,
+          workspace: items[0].workspace,
+          items,
+        }));
 
-    if (chip === 'undoable') {
-      return snapEntries.sort(
-        (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-      );
-    }
+    const allSnapEntries = statusFilter && statusFilter !== 'ok' ? [] : toSnapEntries(batchMap);
+    const undoableSnapEntries = statusFilter && statusFilter !== 'ok' ? [] : toSnapEntries(undoableBatchMap);
 
-    const auditEntries: TimelineEntry[] = audits
-      .filter((a) => {
-        if (connFilter && a.token_name !== connFilter) return false;
-        if (folderFilter && (a.workspace || '') !== folderFilter) return false;
-        if (!inTimeRange(a.timestamp)) return false;
-        const cat = TOOL_VERB_MAP[a.tool_name]?.category || 'system';
-        if (chip === 'blocked') {
-          const isProbe =
-            a.status === 'challenge' ||
-            (a.tool_name === 'mcp_http_auth' &&
-              (a.error_message || '').includes('missing Bearer token'));
-          return a.status === 'blocked' && !isProbe;
-        }
-        if (chip === 'write') return cat === 'write';
-        if (chip === 'exec') return cat === 'exec';
-        return true;
-      })
-      .map((rec) => ({
+    const baseAudits = audits.filter((a) => {
+      if (connFilter && a.token_name !== connFilter) return false;
+      if (folderFilter && (a.workspace || '') !== folderFilter) return false;
+      if (!inTimeRange(a.timestamp)) return false;
+      if (!matchesAuditKw(a)) return false;
+      if (statusFilter === 'ok' && a.status !== 'ok') return false;
+      if (statusFilter === 'blocked' && !isRealBlocked(a)) return false;
+      if (statusFilter === 'error' && a.status !== 'error') return false;
+      return true;
+    });
+
+    const writeAudits = baseAudits.filter((a) => (TOOL_VERB_MAP[a.tool_name]?.category || 'system') === 'write');
+    const blockedAudits = baseAudits.filter((a) => isRealBlocked(a));
+    const execAudits = baseAudits.filter((a) => (TOOL_VERB_MAP[a.tool_name]?.category || 'system') === 'exec');
+
+    const counts: Record<ChipFilter, number> = {
+      all: allSnapEntries.length + baseAudits.length,
+      write: allSnapEntries.length + writeAudits.length,
+      blocked: blockedAudits.length,
+      exec: execAudits.length,
+      undoable: undoableSnapEntries.length,
+    };
+
+    const toAuditEntries = (list: AuditRecord[]): TimelineEntry[] =>
+      list.map((rec) => ({
         kind: 'audit',
         key: `audit:${rec.id}`,
         timestamp: rec.timestamp,
         record: rec,
       }));
 
-    const combined =
-      chip === 'all' || chip === 'write' ? [...snapEntries, ...auditEntries] : auditEntries;
+    let combined: TimelineEntry[];
+    if (chip === 'undoable') {
+      combined = undoableSnapEntries;
+    } else if (chip === 'write') {
+      combined = [...allSnapEntries, ...toAuditEntries(writeAudits)];
+    } else if (chip === 'blocked') {
+      combined = toAuditEntries(blockedAudits);
+    } else if (chip === 'exec') {
+      combined = toAuditEntries(execAudits);
+    } else {
+      combined = [...allSnapEntries, ...toAuditEntries(baseAudits)];
+    }
 
-    return combined.sort(
-      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-    );
-  }, [audits, snapshots, chip, connFilter, folderFilter, maxAgeMs]);
+    combined.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+    return {
+      timelineEntries: combined,
+      chipCounts: counts,
+      totalUnfilteredCount: audits.length + new Set(snapshots.map((s) => s.batch_id)).size,
+    };
+  }, [audits, snapshots, chip, connFilter, folderFilter, statusFilter, maxAgeMs, keyword]);
+
+  const hasActiveFilters =
+    chip !== 'all' ||
+    Boolean(connFilter) ||
+    Boolean(folderFilter) ||
+    Boolean(statusFilter) ||
+    Boolean(timeRange) ||
+    Boolean(keyword);
+
+  const totalPages = Math.max(1, Math.ceil(timelineEntries.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [page, totalPages]);
+
+  const pagedEntries = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return timelineEntries.slice(start, start + pageSize);
+  }, [timelineEntries, safePage, pageSize]);
+
+  const handleResetFilters = () => {
+    setChip('all');
+    setConnFilter('');
+    setFolderFilter('');
+    setStatusFilter('');
+    setTimeRange('');
+    setKeywordInput('');
+    setKeyword('');
+    setPage(1);
+    syncUrlParams({
+      filter: 'all',
+      conn: '',
+      folder: '',
+      outcome: '',
+      time: '',
+      q: '',
+      page: 1,
+    });
+  };
+
+  const handleFlushLiveAudits = () => {
+    if (pendingLiveAudits.length > 0) {
+      setAudits((prev) => [...pendingLiveAudits, ...prev].slice(0, 500));
+      setPendingLiveAudits([]);
+    }
+    setPage(1);
+    syncUrlParams({ page: 1 });
+    listCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const runningProcs = useMemo(() => procs.filter((p) => p.status === 'running'), [procs]);
 
@@ -409,7 +582,11 @@ export const AuditPage: React.FC = () => {
             <Segmented
               size="small"
               value={viewTab}
-              onChange={(v) => setViewTab(v as 'activity' | 'conversations')}
+              onChange={(v) => {
+                const next = v as 'activity' | 'conversations';
+                setViewTab(next);
+                syncUrlParams({ tab: next, page: 1 });
+              }}
               options={[
                 { label: '工具活动', value: 'activity', icon: <UnorderedListOutlined /> },
                 { label: '远端对话', value: 'conversations', icon: <MessageOutlined /> },
@@ -476,84 +653,189 @@ export const AuditPage: React.FC = () => {
         </Card>
       )}
 
+      <div ref={listCardRef}>
       <Card>
-        <div className="filter-bar">
-          <div className="chip-group">
-            {CHIPS.map((c) => (
-              <button
-                key={c.key}
-                type="button"
-                className={`chip-btn ${chip === c.key ? 'chip-btn-active' : ''}`}
-                onClick={() => {
-                  setChip(c.key);
-                  syncUrlParams({ filter: c.key });
-                }}
-              >
-                {c.label}
-              </button>
-            ))}
+        <div className="audit-filter-stack">
+          {/* Row 1: Quick Category Chips (with live counts) + Keyword Search */}
+          <div className="filter-bar" style={{ marginBottom: 0 }}>
+            <div className="chip-group" role="tablist" aria-label="活动分类筛选">
+              {CHIPS.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={chip === c.key}
+                  className={`chip-btn ${chip === c.key ? 'chip-btn-active' : ''}`}
+                  onClick={() => {
+                    setChip(c.key);
+                    setPage(1);
+                    syncUrlParams({ filter: c.key, page: 1 });
+                  }}
+                >
+                  <span>{c.label}</span>
+                  <span className="chip-btn-count">{chipCounts[c.key]}</span>
+                </button>
+              ))}
+            </div>
+
+            <Input
+              allowClear
+              prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+              placeholder="搜索文件名、工具名、命令或报错..."
+              value={keywordInput}
+              onChange={(e) => {
+                setKeywordInput(e.target.value);
+                setPage(1);
+              }}
+              onPressEnter={() => {
+                setKeyword(keywordInput.trim());
+                setPage(1);
+                syncUrlParams({ q: keywordInput.trim(), page: 1 });
+              }}
+              style={{ width: 280, maxWidth: '100%', borderRadius: 9999 }}
+            />
           </div>
 
-          <Space size={8} wrap>
-            <Select
-              size="small"
-              value={connFilter}
-              onChange={(v) => {
-                setConnFilter(v || '');
-                syncUrlParams({ conn: v || '' });
-              }}
-              style={{ width: 140 }}
-              placeholder="全部连接"
-              allowClear
-              options={[
-                { value: '', label: '全部连接' },
-                ...connections.map((c) => ({ value: c, label: c })),
-              ]}
-            />
-            <Select
-              size="small"
-              value={folderFilter}
-              onChange={(v) => {
-                setFolderFilter(v || '');
-                syncUrlParams({ folder: v || '' });
-              }}
-              style={{ width: 140 }}
-              placeholder="全部文件夹"
-              allowClear
-              options={[
-                { value: '', label: '全部文件夹' },
-                ...folders.map((f) => ({ value: f, label: f })),
-              ]}
-            />
-            <Select
-              size="small"
-              value={timeRange}
-              onChange={(v) => {
-                const next = (v || '') as TimeRange;
-                setTimeRange(next);
-                syncUrlParams({ time: next });
-              }}
-              style={{ width: 110 }}
-              options={[
-                { value: '', label: '全部时间' },
-                { value: '1h', label: '近 1 小时' },
-                { value: '24h', label: '近 24 小时' },
-                { value: '7d', label: '近 7 天' },
-              ]}
-            />
-          </Space>
+          {/* Row 2: Faceted Filters + Result Count & Reset */}
+          <div className="filter-bar" style={{ marginBottom: 0 }}>
+            <Space size={8} wrap>
+              <Select
+                showSearch
+                allowClear
+                value={connFilter || undefined}
+                onChange={(v) => {
+                  const next = v || '';
+                  setConnFilter(next);
+                  setPage(1);
+                  syncUrlParams({ conn: next, page: 1 });
+                }}
+                style={{ width: 150 }}
+                placeholder="全部连接"
+                options={connections.map((c) => ({ value: c, label: c }))}
+              />
+              <Select
+                showSearch
+                allowClear
+                value={folderFilter || undefined}
+                onChange={(v) => {
+                  const next = v || '';
+                  setFolderFilter(next);
+                  setPage(1);
+                  syncUrlParams({ folder: next, page: 1 });
+                }}
+                style={{ width: 160 }}
+                placeholder="全部项目文件夹"
+                options={folders.map((f) => ({ value: f, label: f }))}
+              />
+              <Select
+                allowClear
+                value={statusFilter || undefined}
+                onChange={(v) => {
+                  const next = (v || '') as StatusFilter;
+                  setStatusFilter(next);
+                  setPage(1);
+                  syncUrlParams({ outcome: next, page: 1 });
+                }}
+                style={{ width: 120 }}
+                placeholder="全部状态"
+                options={[
+                  { value: 'ok', label: '执行成功' },
+                  { value: 'blocked', label: '已被拦下' },
+                  { value: 'error', label: '执行报错' },
+                ]}
+              />
+              <Select
+                allowClear
+                value={timeRange || undefined}
+                onChange={(v) => {
+                  const next = (v || '') as TimeRange;
+                  setTimeRange(next);
+                  setPage(1);
+                  syncUrlParams({ time: next, page: 1 });
+                }}
+                style={{ width: 125 }}
+                placeholder="全部时间"
+                options={[
+                  { value: '1h', label: '近 1 小时' },
+                  { value: '24h', label: '近 24 小时' },
+                  { value: '7d', label: '近 7 天' },
+                  { value: '30d', label: '近 30 天' },
+                ]}
+              />
+              {hasActiveFilters && (
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<CloseCircleOutlined />}
+                  onClick={handleResetFilters}
+                  style={{ color: 'var(--color-primary)' }}
+                >
+                  重置筛选
+                </Button>
+              )}
+            </Space>
+
+            <span className="text-12 text-secondary">
+              {hasActiveFilters
+                ? `筛选命中 ${timelineEntries.length} 条（共 ${totalUnfilteredCount} 条）`
+                : `共 ${timelineEntries.length} 条记录`}
+            </span>
+          </div>
         </div>
 
+        {pendingLiveAudits.length > 0 && (
+          <div className="audit-live-banner">
+            <span className="text-13 text-primary">
+              收到 <strong>{pendingLiveAudits.length}</strong> 条新活动（为避免打断浏览已暂存）
+            </span>
+            <Button type="link" size="small" onClick={handleFlushLiveAudits} style={{ padding: 0 }}>
+              回到第 1 页查看 →
+            </Button>
+          </div>
+        )}
+
         <ActivityTimeline
-          entries={timelineEntries}
+          entries={pagedEntries}
           loading={loading}
+          hasActiveFilters={hasActiveFilters}
+          onResetFilters={handleResetFilters}
           onSelectAudit={setDetailAudit}
           onOpenDiff={handleOpenDiff}
           onUndoSingle={handleUndoSingle}
           onUndoBatch={handleUndoBatch}
           onRefresh={loadAll}
         />
+
+        {timelineEntries.length > 0 && (
+          <div className="audit-pagination-bar">
+            <Pagination
+              current={safePage}
+              pageSize={pageSize}
+              total={timelineEntries.length}
+              pageSizeOptions={['20', '50', '100']}
+              showSizeChanger
+              showQuickJumper={timelineEntries.length > pageSize * 3}
+              showTotal={(total, range) => `第 ${range[0]}-${range[1]} 条 / 共 ${total} 条`}
+              onChange={(nextPage, nextSize) => {
+                if (nextSize !== pageSize) {
+                  setPageSize(nextSize);
+                  setPage(1);
+                  syncUrlParams({ page: 1 });
+                } else {
+                  setPage(nextPage);
+                  syncUrlParams({ page: nextPage });
+                }
+                if (nextPage === 1 && pendingLiveAudits.length > 0) {
+                  setAudits((prev) => [...pendingLiveAudits, ...prev].slice(0, 500));
+                  setPendingLiveAudits([]);
+                }
+                listCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+            />
+          </div>
+        )}
       </Card>
+      </div>
         </>
       )}
 

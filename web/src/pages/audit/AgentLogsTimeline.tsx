@@ -3,6 +3,7 @@ import {
   Button,
   Empty,
   Input,
+  Pagination,
   Popconfirm,
   Select,
   Skeleton,
@@ -13,6 +14,7 @@ import {
   message,
 } from 'antd';
 import {
+  CloseCircleOutlined,
   CopyOutlined,
   DeleteOutlined,
   DownOutlined,
@@ -23,7 +25,7 @@ import {
   UpOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { apiFetch } from '../../api';
+import { WorkspaceItem, apiFetch } from '../../api';
 import { RelativeTime } from '../../components/ui';
 
 export interface AgentConversationItem {
@@ -74,16 +76,38 @@ function formatTimeHM(iso: string): string {
 
 export const AgentLogsTimeline: React.FC<AgentLogsTimelineProps> = ({ workspace }) => {
   const [logs, setLogs] = useState<AgentConversationItem[]>([]);
+  const [allWorkspaces, setAllWorkspaces] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
   const [wsFilter, setWsFilter] = useState<string>(workspace || '');
+  const [dirFilter, setDirFilter] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(10);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
+
+  // Debounce keyword search (300ms)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setKeyword(keywordInput.trim());
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [keywordInput]);
+
+  // Fetch full workspace list once so dropdown never shrinks when filtered
+  useEffect(() => {
+    if (workspace) return;
+    apiFetch<WorkspaceItem[]>('/api/admin/workspaces')
+      .then((list) => setAllWorkspaces((list || []).map((w) => w.name).sort()))
+      .catch(() => {});
+  }, [workspace]);
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
     try {
       const qs = new URLSearchParams();
-      qs.set('limit', '200');
+      qs.set('limit', '500');
       const targetWs = workspace || wsFilter;
       if (targetWs) qs.set('workspace', targetWs);
       if (keyword.trim()) qs.set('q', keyword.trim());
@@ -103,19 +127,22 @@ export const AgentLogsTimeline: React.FC<AgentLogsTimelineProps> = ({ workspace 
   }, [loadLogs]);
 
   const workspaceOptions = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(allWorkspaces);
     for (const item of logs) {
       if (item.workspace) set.add(item.workspace);
     }
     return Array.from(set).sort();
-  }, [logs]);
+  }, [allWorkspaces, logs]);
 
   // Group paired user_input + agent_output by session_key while preserving newest-first timeline order
-  const dayGroups = useMemo(() => {
+  const allTurns = useMemo(() => {
+    const filteredLogs = dirFilter
+      ? logs.filter((l) => l.direction === dirFilter)
+      : logs;
     const turns: TurnGroup[] = [];
     const bySession = new Map<string, TurnGroup>();
 
-    for (const item of logs) {
+    for (const item of filteredLogs) {
       const sessKey = item.session_key?.trim()
         ? `${item.workspace}::${item.session_key.trim()}`
         : '';
@@ -139,10 +166,22 @@ export const AgentLogsTimeline: React.FC<AgentLogsTimelineProps> = ({ workspace 
     for (const t of turns) {
       t.entries.sort((a, b) => a.id - b.id);
     }
+    return turns;
+  }, [logs, dirFilter]);
 
+  const totalPages = Math.max(1, Math.ceil(allTurns.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  const dayGroups = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    const pagedTurns = allTurns.slice(start, start + pageSize);
     const byDay: Array<{ day: string; turns: TurnGroup[] }> = [];
     const dayMap = new Map<string, TurnGroup[]>();
-    for (const t of turns) {
+    for (const t of pagedTurns) {
       const day = formatDayLabel(t.timestamp);
       if (!dayMap.has(day)) {
         const arr: TurnGroup[] = [];
@@ -152,7 +191,17 @@ export const AgentLogsTimeline: React.FC<AgentLogsTimelineProps> = ({ workspace 
       dayMap.get(day)!.push(t);
     }
     return byDay;
-  }, [logs]);
+  }, [allTurns, safePage, pageSize]);
+
+  const hasActiveFilters = Boolean(keyword) || Boolean(!workspace && wsFilter) || Boolean(dirFilter);
+
+  const handleResetFilters = () => {
+    setKeywordInput('');
+    setKeyword('');
+    if (!workspace) setWsFilter('');
+    setDirFilter('');
+    setPage(1);
+  };
 
   const toggleExpand = (id: number) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -178,7 +227,7 @@ export const AgentLogsTimeline: React.FC<AgentLogsTimelineProps> = ({ workspace 
     }
     if (dir === 'agent_output') {
       return (
-        <Tag color="purple" icon={<RobotOutlined />} style={{ margin: 0, fontSize: 11 }}>
+        <Tag color="default" icon={<RobotOutlined />} style={{ margin: 0, fontSize: 11 }}>
           AI 回复
         </Tag>
       );
@@ -203,31 +252,62 @@ export const AgentLogsTimeline: React.FC<AgentLogsTimelineProps> = ({ workspace 
       >
         <Space size={8} wrap style={{ flex: 1, minWidth: 200 }}>
           <Input
-            size="small"
             allowClear
             prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
             placeholder="搜索需求内容、AI 回复或来源..."
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            onPressEnter={loadLogs}
-            style={{ width: 240, maxWidth: '100%' }}
+            value={keywordInput}
+            onChange={(e) => setKeywordInput(e.target.value)}
+            onPressEnter={() => {
+              setKeyword(keywordInput.trim());
+              setPage(1);
+            }}
+            style={{ width: 260, maxWidth: '100%', borderRadius: 9999 }}
           />
           {!workspace && workspaceOptions.length > 0 && (
             <Select
-              size="small"
+              showSearch
               allowClear
               placeholder="全部项目"
               value={wsFilter || undefined}
-              onChange={(v) => setWsFilter(v || '')}
-              style={{ width: 150 }}
+              onChange={(v) => {
+                setWsFilter(v || '');
+                setPage(1);
+              }}
+              style={{ width: 160 }}
               options={workspaceOptions.map((w) => ({ value: w, label: w }))}
             />
+          )}
+          <Select
+            allowClear
+            placeholder="全部类型"
+            value={dirFilter || undefined}
+            onChange={(v) => {
+              setDirFilter(v || '');
+              setPage(1);
+            }}
+            style={{ width: 120 }}
+            options={[
+              { value: 'user_input', label: '用户需求' },
+              { value: 'agent_output', label: 'AI 回复' },
+              { value: 'note', label: '纪要' },
+            ]}
+          />
+          {hasActiveFilters && (
+            <Button
+              type="text"
+              size="small"
+              icon={<CloseCircleOutlined />}
+              onClick={handleResetFilters}
+              style={{ color: 'var(--color-primary)' }}
+            >
+              重置筛选
+            </Button>
           )}
         </Space>
 
         <Space size={8}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            共 {logs.length} 条归档
+            共 {allTurns.length} 轮对话（{logs.length} 条归档）
           </Typography.Text>
           <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={loadLogs}>
             刷新
@@ -241,15 +321,24 @@ export const AgentLogsTimeline: React.FC<AgentLogsTimelineProps> = ({ workspace 
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={
-            <Space direction="vertical" size={4}>
-              <span className="text-13 fw-500 text-primary">暂无「远端对话」归档记录</span>
-              <span className="text-12 text-secondary">
-                当 Gemini / Claude / Cursor 等远端 Agent 收到直接需求时，会自动通过{' '}
-                <code>agent_log</code> 将完整用户输入与最终回复永久归档到本机时间线。
-              </span>
-            </Space>
+            hasActiveFilters ? (
+              <Space direction="vertical" size={4}>
+                <span className="text-13 fw-600 text-primary">当前筛选条件下没有匹配的对话</span>
+                <span className="text-12 text-secondary">试试清空关键词或切换项目筛选。</span>
+              </Space>
+            ) : (
+              <Space direction="vertical" size={4}>
+                <span className="text-13 fw-600 text-primary">暂无「远端对话」归档记录</span>
+                <span className="text-12 text-secondary">
+                  当 Gemini / Claude / Cursor 等远端 Agent 收到直接需求时，会自动通过{' '}
+                  <code>agent_log</code> 将完整用户输入与最终回复永久归档到本机时间线。
+                </span>
+              </Space>
+            )
           }
-        />
+        >
+          {hasActiveFilters && <Button onClick={handleResetFilters}>重置筛选</Button>}
+        </Empty>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           {dayGroups.map((group) => (
@@ -418,6 +507,27 @@ export const AgentLogsTimeline: React.FC<AgentLogsTimelineProps> = ({ workspace 
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {allTurns.length > pageSize && (
+        <div className="audit-pagination-bar">
+          <Pagination
+            current={safePage}
+            pageSize={pageSize}
+            total={allTurns.length}
+            pageSizeOptions={['10', '20', '50']}
+            showSizeChanger
+            showTotal={(total, range) => `第 ${range[0]}-${range[1]} 轮 / 共 ${total} 轮`}
+            onChange={(nextPage, nextSize) => {
+              if (nextSize !== pageSize) {
+                setPageSize(nextSize);
+                setPage(1);
+              } else {
+                setPage(nextPage);
+              }
+            }}
+          />
         </div>
       )}
     </Space>
