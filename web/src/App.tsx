@@ -730,7 +730,7 @@ export default function App() {
                     <span
                       style={{
                         fontSize: 12,
-                        fontWeight: 500,
+                        fontWeight: 600,
                         color: status?.tunnel?.running ? '#15803d' : 'var(--text-secondary)',
                       }}
                     >

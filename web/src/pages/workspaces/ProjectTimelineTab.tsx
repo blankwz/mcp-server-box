@@ -315,20 +315,20 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
 
             const iconBg =
               item.kind === 'task'
-                ? '#eef2ff'
+                ? 'var(--color-primary-bg)'
                 : item.kind === 'unknown_task'
-                  ? '#fff7ed'
+                  ? 'var(--color-warning-bg)'
                   : item.direction === 'user_input'
-                    ? '#e0f2fe'
-                    : '#f3e8ff';
+                    ? 'var(--color-primary-bg)'
+                    : 'var(--bg-subtle)';
             const iconColor =
               item.kind === 'task'
-                ? '#4f46e5'
+                ? 'var(--color-primary)'
                 : item.kind === 'unknown_task'
-                  ? '#ea580c'
+                  ? 'var(--color-warning)'
                   : item.direction === 'user_input'
-                    ? '#0284c7'
-                    : '#7c3aed';
+                    ? 'var(--color-primary)'
+                    : 'var(--text-primary)';
 
             return (
               <div

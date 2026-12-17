@@ -47,14 +47,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       <div className="login-brand">
         <div>
           <Space size={10} align="center">
-            <div className="console-sider-logo">◆</div>
-            <span className="text-16 fw-600">mcp-server-box</span>
+            <div
+              className="console-sider-logo"
+              style={{ background: '#ffffff', color: '#000000' }}
+            >
+              ◆
+            </div>
+            <span
+              className="text-16 fw-600"
+              style={{ color: '#ffffff', fontFamily: 'var(--font-display)' }}
+            >
+              mcp-server-box
+            </span>
             {version && (
               <Tag
-                color="geekblue"
                 style={{
                   marginInlineEnd: 0,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  background: 'rgba(41, 151, 255, 0.16)',
+                  color: '#2997ff',
+                  fontFamily: 'var(--font-mono)',
                   fontSize: 12,
                   fontWeight: 600,
                 }}
@@ -63,20 +74,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </Tag>
             )}
           </Space>
-          <div style={{ marginTop: 48 }}>
-            <div className="text-24 fw-600" style={{ marginBottom: 12 }}>
+          <div style={{ marginTop: 64 }}>
+            <div
+              style={{
+                fontFamily: 'var(--font-display)',
+                fontSize: 40,
+                fontWeight: 600,
+                lineHeight: 1.1,
+                letterSpacing: '-0.28px',
+                color: '#ffffff',
+                marginBottom: 16,
+              }}
+            >
               开发者安全受控 HTTP MCP 控制台
             </div>
-            <div className="text-14" style={{ opacity: 0.72, maxWidth: 420 }}>
+            <div
+              style={{
+                fontSize: 17,
+                lineHeight: 1.47,
+                letterSpacing: '-0.374px',
+                color: '#cccccc',
+                maxWidth: 440,
+              }}
+            >
               为本地与远程 AI 客户端提供可控的工作空间访问、策略治理与全量操作审计。
             </div>
           </div>
 
-          <div style={{ marginTop: 32, display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ marginTop: 40, display: 'flex', flexDirection: 'column', gap: 16 }}>
             {BRAND_POINTS.map((point) => (
               <div key={point} style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-                <CheckCircleOutlined style={{ marginTop: 3, opacity: 0.85 }} />
-                <span className="text-13" style={{ opacity: 0.85 }}>
+                <CheckCircleOutlined style={{ marginTop: 4, color: '#2997ff' }} />
+                <span style={{ fontSize: 14, lineHeight: 1.43, color: '#cccccc' }}>
                   {point}
                 </span>
               </div>
@@ -84,7 +113,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         </div>
 
-        <div className="text-12" style={{ opacity: 0.55 }}>
+        <div className="text-12" style={{ color: '#7a7a7a' }}>
           <Space size={8}>
             <SafetyCertificateOutlined />
             <span>本地优先 · 零外部依赖 · 凭证隔离</span>
