@@ -249,7 +249,32 @@ export const TunnelSettingsTab: React.FC = () => {
           </div>
         </Space>
 
-        <Space size={8} wrap>
+        <Space size={10} wrap>
+          <Tooltip title="开启后，每次启动 mcp-server-box 时自动拉起边车并启动已配置的穿透隧道">
+            <Space size={6}>
+              <span className="text-12 text-secondary">随 Box 自启</span>
+              <Switch
+                size="small"
+                checked={autoStart}
+                onChange={(checked) => {
+                  setAutoStart(checked);
+                  apiFetch<TunnelStatusSnapshot>('/api/admin/tunnel/config', {
+                    method: 'PUT',
+                    body: JSON.stringify({ auto_start: checked }),
+                  })
+                    .then((snap) => {
+                      setStatus(snap);
+                      message.success(
+                        checked
+                          ? '已开启：下次启动 mcp-server-box 时将自动启动已有穿透配置'
+                          : '已关闭随 Box 自动启动穿透'
+                      );
+                    })
+                    .catch((e: any) => message.error(e.message));
+                }}
+              />
+            </Space>
+          </Tooltip>
           <Button
             size="small"
             icon={<ReloadOutlined />}

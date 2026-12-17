@@ -337,6 +337,7 @@ async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let cfg = state.config.read().await;
     let procs = state.proc_pool.list_processes().await;
     let running_procs = procs.iter().filter(|p| p.status == "running").count();
+    let (tunnel_running, tunnel_public_url, tunnel_state) = state.tunnel.try_cached_tray_info();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "bind": cfg.server.bind,
@@ -347,6 +348,12 @@ async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "workspace_count": cfg.workspaces.len(),
         "active_token_count": cfg.tokens.iter().filter(|t| !t.revoked).count(),
         "running_processes": running_procs,
+        "tunnel": {
+            "running": tunnel_running,
+            "auto_start": cfg.tunnel.auto_start,
+            "public_url": tunnel_public_url,
+            "tunnel_state": tunnel_state,
+        }
     }))
 }
 

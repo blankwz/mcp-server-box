@@ -288,6 +288,40 @@ async fn cmd_stdio(config_path: PathBuf, policy: String) -> Result<()> {
     Ok(())
 }
 
+/// Keep at most one (most recently created, preferring non-revoked) token for each `oauth:*` name.
+fn deduplicate_oauth_tokens(tokens: &mut Vec<config::TokenConfig>) {
+    let mut best_by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (idx, t) in tokens.iter().enumerate() {
+        if !t.name.starts_with("oauth:") {
+            continue;
+        }
+        match best_by_name.get(&t.name).copied() {
+            None => {
+                best_by_name.insert(t.name.clone(), idx);
+            }
+            Some(prev_idx) => {
+                let prev = &tokens[prev_idx];
+                let better = (!t.revoked && prev.revoked)
+                    || (t.revoked == prev.revoked && t.created_at >= prev.created_at);
+                if better {
+                    best_by_name.insert(t.name.clone(), idx);
+                }
+            }
+        }
+    }
+    let keep_indices: std::collections::HashSet<usize> = best_by_name.values().copied().collect();
+    let mut i = 0;
+    tokens.retain(|t| {
+        let cur = i;
+        i += 1;
+        if !t.name.starts_with("oauth:") {
+            true
+        } else {
+            keep_indices.contains(&cur)
+        }
+    });
+}
+
 fn cmd_init(config_path: PathBuf, workspace: Option<PathBuf>, force: bool) -> Result<()> {
     if config_path.exists() && !force {
         anyhow::bail!(
@@ -333,6 +367,56 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
     let db_path = cfg.resolve_db_path(&config_path);
     let database = Arc::new(db::Database::open(&db_path)?);
     let state = state::AppState::new(config_path, cfg, database);
+
+    // One-time startup hygiene:
+    // 1. Deduplicate any previously accumulated `oauth:*` tokens (keep newest active per client name).
+    {
+        let mut changed = false;
+        {
+            let mut cfg = state.config.write().await;
+            let before = cfg.tokens.len();
+            deduplicate_oauth_tokens(&mut cfg.tokens);
+            if cfg.tokens.len() != before {
+                changed = true;
+                tracing::info!(
+                    removed = before - cfg.tokens.len(),
+                    "Cleaned up duplicate oauth:* tokens on startup"
+                );
+            }
+        }
+        if changed {
+            let _ = state.persist_config().await;
+        }
+    }
+
+    // 2. Backfill historical remote agent conversations into workspace Tasks so past sessions
+    //    also appear on the Tasks board with review status.
+    {
+        if let Ok(mut logs) = state.db.list_agent_conversations(None, None, 300) {
+            // Replay oldest-first so user_input creates task and agent_output advances it to in_review
+            logs.reverse();
+            let cfg = state.config.read().await;
+            for rec in &logs {
+                if rec.workspace.trim().is_empty() || rec.session_key.trim().is_empty() {
+                    continue;
+                }
+                if let Some(ws) = cfg
+                    .find_workspace(&rec.workspace)
+                    .filter(|w| matches!(w.permission, config::WorkspacePermission::Rw))
+                {
+                    let root = PathBuf::from(&ws.path);
+                    let _ = tasks::upsert_remote_agent_task(
+                        &root,
+                        &rec.source_agent,
+                        &rec.session_key,
+                        &rec.direction,
+                        &rec.summary,
+                        &rec.content,
+                    );
+                }
+            }
+        }
+    }
 
     let mcp_service = mcp::build_mcp_service(Arc::clone(&state));
     let mcp_router = Router::new()
@@ -428,6 +512,12 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             {
                 tracing::warn!(error = %e, "Auto-start tunnel-gui sidecar failed");
             }
+        }
+        // Keep cached tunnel public_url / state fresh every 15s for top bar, dashboard, and tray menu
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            ticker.tick().await;
+            state_tunnel_init.tunnel.refresh_live_cache().await;
         }
     });
 

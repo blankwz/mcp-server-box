@@ -12,9 +12,12 @@ import {
 import {
   CheckSquareOutlined,
   DiffOutlined,
+  DownOutlined,
   FileTextOutlined,
   MessageOutlined,
+  QuestionCircleOutlined,
   ReloadOutlined,
+  RightOutlined,
   RobotOutlined,
   SearchOutlined,
   UserOutlined,
@@ -36,19 +39,19 @@ interface AgentLogRecord {
   content: string;
 }
 
-type TimelineFilter = 'all' | 'task' | 'conversation' | 'snapshot';
+type TimelineFilter = 'all' | 'task' | 'conversation';
 
 interface TimelineEntry {
   key: string;
-  kind: 'task' | 'conversation' | 'snapshot';
+  kind: 'task' | 'unknown_task' | 'conversation';
   timestamp: string;
   title: string;
   subtitle?: string;
   content?: string;
   tags: Array<{ label: string; color?: string }>;
-  snapshotId?: number;
   taskId?: string;
   direction?: string;
+  snapshots?: SnapshotItem[];
 }
 
 const TASK_STATUS_LABEL: Record<string, { label: string; color: string }> = {
@@ -91,15 +94,15 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
         apiFetch<ProjectTasksResp>(
           `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks`
         ).catch(() => ({ workspace: workspaceName, dir: '', tasks: [] })),
-        apiFetch<{ items: AgentLogRecord[] }>(
-          `/api/admin/agent-logs?workspace=${encodeURIComponent(workspaceName)}&limit=100`
-        ).catch(() => ({ items: [] })),
+        apiFetch<{ logs: AgentLogRecord[] }>(
+          `/api/admin/agent-logs?workspace=${encodeURIComponent(workspaceName)}&limit=200`
+        ).catch(() => ({ logs: [] })),
         apiFetch<SnapshotItem[]>(
-          `/api/admin/snapshots?workspace=${encodeURIComponent(workspaceName)}&limit=100`
+          `/api/admin/snapshots?workspace=${encodeURIComponent(workspaceName)}&limit=200`
         ).catch(() => [] as SnapshotItem[]),
       ]);
       setTasks(tasksResp.tasks || []);
-      setLogs(logsResp.items || []);
+      setLogs(logsResp.logs || []);
       setSnapshots(snapsResp || []);
     } catch (e: any) {
       message.error(`加载项目时间线失败：${e.message}`);
@@ -112,10 +115,28 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
     loadAll();
   }, [loadAll]);
 
+  // Group file snapshots by known task_id; anything unbound/unrecognized goes into "未知任务"
+  const { snapsByTask, unknownSnaps } = useMemo(() => {
+    const taskIdSet = new Set(tasks.map((t) => t.id));
+    const byTask: Record<string, SnapshotItem[]> = {};
+    const unbound: SnapshotItem[] = [];
+    for (const s of snapshots) {
+      const tid = (s.task_id || '').trim();
+      if (tid && taskIdSet.has(tid)) {
+        if (!byTask[tid]) byTask[tid] = [];
+        byTask[tid].push(s);
+      } else {
+        unbound.push(s);
+      }
+    }
+    return { snapsByTask: byTask, unknownSnaps: unbound };
+  }, [tasks, snapshots]);
+
   const entries = useMemo<TimelineEntry[]>(() => {
     const out: TimelineEntry[] = [];
 
     for (const t of tasks) {
+      const taskSnaps = snapsByTask[t.id] || [];
       const st = TASK_STATUS_LABEL[t.status] || { label: t.status, color: 'default' };
       const tags: Array<{ label: string; color?: string }> = [
         { label: t.id, color: 'default' },
@@ -130,6 +151,9 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
           color: t.checklist_done === t.checklist_total ? 'success' : 'processing',
         });
       }
+      if (taskSnaps.length > 0) {
+        tags.push({ label: `改动 ${taskSnaps.length} 次`, color: 'cyan' });
+      }
       out.push({
         key: `task-${t.id}`,
         kind: 'task',
@@ -138,6 +162,23 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
         subtitle: t.rel_path,
         tags,
         taskId: t.id,
+        snapshots: taskSnaps,
+      });
+    }
+
+    if (unknownSnaps.length > 0) {
+      const latestTs = unknownSnaps[0]?.timestamp || '';
+      out.push({
+        key: 'task-unknown-unbound',
+        kind: 'unknown_task',
+        timestamp: latestTs,
+        title: '未知任务（未归属的文件改动）',
+        subtitle: `包含 ${unknownSnaps.length} 条未绑定到具体任务的文件改动记录`,
+        tags: [
+          { label: '未知任务', color: 'default' },
+          { label: `改动 ${unknownSnaps.length} 次`, color: 'orange' },
+        ],
+        snapshots: unknownSnaps,
       });
     }
 
@@ -171,53 +212,38 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
       });
     }
 
-    for (const s of snapshots) {
-      const op = OP_META[s.operation] || { label: s.operation, color: 'default' };
-      const tags: Array<{ label: string; color?: string }> = [
-        { label: op.label, color: op.color },
-      ];
-      if (s.task_id) {
-        tags.push({ label: `任务 ${s.task_id}`, color: 'purple' });
-      }
-      if (s.rolled_back) {
-        tags.push({ label: '已撤销', color: 'default' });
-      }
-      out.push({
-        key: `snap-${s.id}`,
-        kind: 'snapshot',
-        timestamp: s.timestamp,
-        title: s.rel_path,
-        subtitle: `操作方：${s.token_name}`,
-        tags,
-        snapshotId: s.id,
-        taskId: s.task_id || undefined,
-      });
-    }
-
     out.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
     return out;
-  }, [tasks, logs, snapshots]);
+  }, [tasks, logs, snapsByTask, unknownSnaps]);
 
   const counts = useMemo(
     () => ({
       all: entries.length,
-      task: tasks.length,
+      task: tasks.length + (unknownSnaps.length > 0 ? 1 : 0),
       conversation: logs.length,
-      snapshot: snapshots.length,
     }),
-    [entries.length, tasks.length, logs.length, snapshots.length]
+    [entries.length, tasks.length, unknownSnaps.length, logs.length]
   );
 
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     return entries.filter((item) => {
-      if (filterKind !== 'all' && item.kind !== filterKind) return false;
+      if (filterKind === 'task' && item.kind !== 'task' && item.kind !== 'unknown_task') {
+        return false;
+      }
+      if (filterKind === 'conversation' && item.kind !== 'conversation') {
+        return false;
+      }
       if (!kw) return true;
+      const snapMatch = (item.snapshots || []).some((s) =>
+        s.rel_path.toLowerCase().includes(kw)
+      );
       return (
         item.title.toLowerCase().includes(kw) ||
         (item.subtitle || '').toLowerCase().includes(kw) ||
         (item.content || '').toLowerCase().includes(kw) ||
-        (item.taskId || '').toLowerCase().includes(kw)
+        (item.taskId || '').toLowerCase().includes(kw) ||
+        snapMatch
       );
     });
   }, [entries, filterKind, keyword]);
@@ -235,22 +261,19 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
     }
   };
 
+  const toggleExpand = (key: string) => {
+    setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
   const filterButtons: Array<{ key: TimelineFilter; label: string; count: number }> = [
     { key: 'all', label: '全部', count: counts.all },
-    { key: 'task', label: '任务', count: counts.task },
+    { key: 'task', label: '任务与改动', count: counts.task },
     { key: 'conversation', label: '远端对话', count: counts.conversation },
-    { key: 'snapshot', label: '文件改动', count: counts.snapshot },
   ];
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-          gap: 6,
-        }}
-      >
+      <div className="mobile-status-grid-3">
         {filterButtons.map((btn) => (
           <button
             key={btn.key}
@@ -269,7 +292,7 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
           size="small"
           allowClear
           prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-          placeholder="搜索任务、对话内容或文件路径..."
+          placeholder="搜索任务、对话内容或修改过的文件..."
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           style={{ flex: 1 }}
@@ -287,22 +310,25 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {filtered.map((item) => {
             const expanded = Boolean(expandedKeys[item.key]);
+            const isTaskLike = item.kind === 'task' || item.kind === 'unknown_task';
+            const snaps = item.snapshots || [];
+
             const iconBg =
               item.kind === 'task'
                 ? '#eef2ff'
-                : item.kind === 'conversation'
-                  ? item.direction === 'user_input'
+                : item.kind === 'unknown_task'
+                  ? '#fff7ed'
+                  : item.direction === 'user_input'
                     ? '#e0f2fe'
-                    : '#f3e8ff'
-                  : '#ecfeff';
+                    : '#f3e8ff';
             const iconColor =
               item.kind === 'task'
                 ? '#4f46e5'
-                : item.kind === 'conversation'
-                  ? item.direction === 'user_input'
+                : item.kind === 'unknown_task'
+                  ? '#ea580c'
+                  : item.direction === 'user_input'
                     ? '#0284c7'
-                    : '#7c3aed'
-                  : '#0891b2';
+                    : '#7c3aed';
 
             return (
               <div
@@ -334,16 +360,14 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
                 >
                   {item.kind === 'task' ? (
                     <CheckSquareOutlined />
-                  ) : item.kind === 'conversation' ? (
-                    item.direction === 'user_input' ? (
-                      <UserOutlined />
-                    ) : item.direction === 'agent_output' ? (
-                      <RobotOutlined />
-                    ) : (
-                      <MessageOutlined />
-                    )
+                  ) : item.kind === 'unknown_task' ? (
+                    <QuestionCircleOutlined />
+                  ) : item.direction === 'user_input' ? (
+                    <UserOutlined />
+                  ) : item.direction === 'agent_output' ? (
+                    <RobotOutlined />
                   ) : (
-                    <FileTextOutlined />
+                    <MessageOutlined />
                   )}
                 </div>
 
@@ -355,7 +379,9 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
                       justifyContent: 'space-between',
                       gap: 8,
                       flexWrap: 'wrap',
+                      cursor: isTaskLike ? 'pointer' : 'default',
                     }}
+                    onClick={() => isTaskLike && toggleExpand(item.key)}
                   >
                     <Space size={4} wrap>
                       {item.tags.map((t, idx) => (
@@ -364,9 +390,16 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
                         </Tag>
                       ))}
                     </Space>
-                    <span className="text-12 text-tertiary">
-                      <RelativeTime value={item.timestamp} />
-                    </span>
+                    <Space size={6}>
+                      <span className="text-12 text-tertiary">
+                        <RelativeTime value={item.timestamp} />
+                      </span>
+                      {isTaskLike && (
+                        <span className="text-12 text-secondary">
+                          {expanded ? <DownOutlined /> : <RightOutlined />}
+                        </span>
+                      )}
+                    </Space>
                   </div>
 
                   <div
@@ -376,17 +409,72 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
                       fontSize: 13.5,
                       color: 'var(--text-primary)',
                       wordBreak: 'break-word',
+                      cursor: isTaskLike ? 'pointer' : 'default',
                     }}
+                    onClick={() => isTaskLike && toggleExpand(item.key)}
                   >
                     {item.title}
                   </div>
 
                   {item.subtitle && (
                     <div
-                      className="text-12 text-secondary font-mono"
+                      className="text-12 text-secondary"
                       style={{ marginTop: 2, wordBreak: 'break-all' }}
                     >
                       {item.subtitle}
+                    </div>
+                  )}
+
+                  {isTaskLike && expanded && (
+                    <div style={{ marginTop: 10 }}>
+                      {snaps.length === 0 ? (
+                        <div className="text-12 text-tertiary">
+                          该任务暂无关联的文件改动记录。
+                        </div>
+                      ) : (
+                        <div className="task-snap-list">
+                          {snaps.map((s) => {
+                            const op = OP_META[s.operation] || {
+                              label: s.operation,
+                              color: 'default',
+                            };
+                            return (
+                              <div key={s.id} className="task-snap-row">
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <Space size={6} wrap>
+                                    <Tag color={op.color} style={{ margin: 0, fontSize: 11 }}>
+                                      {op.label}
+                                    </Tag>
+                                    <span
+                                      className="font-mono text-12"
+                                      style={{
+                                        wordBreak: 'break-all',
+                                        color: 'var(--text-primary)',
+                                      }}
+                                    >
+                                      <FileTextOutlined
+                                        style={{ marginRight: 4, color: 'var(--text-tertiary)' }}
+                                      />
+                                      {s.rel_path}
+                                    </span>
+                                  </Space>
+                                  <div className="text-11 text-tertiary" style={{ marginTop: 2 }}>
+                                    <RelativeTime value={s.timestamp} />
+                                    {s.rolled_back ? ' · 已撤销' : ''}
+                                  </div>
+                                </div>
+                                <Button
+                                  size="small"
+                                  icon={<DiffOutlined />}
+                                  onClick={() => handleOpenDiff(s.id)}
+                                >
+                                  Diff
+                                </Button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -412,28 +500,11 @@ export const ProjectTimelineTab: React.FC<ProjectTimelineTabProps> = ({ workspac
                           type="link"
                           size="small"
                           style={{ padding: 0, height: 'auto', marginTop: 4 }}
-                          onClick={() =>
-                            setExpandedKeys((prev) => ({
-                              ...prev,
-                              [item.key]: !prev[item.key],
-                            }))
-                          }
+                          onClick={() => toggleExpand(item.key)}
                         >
                           {expanded ? '收起全文' : '展开全文'}
                         </Button>
                       )}
-                    </div>
-                  )}
-
-                  {item.snapshotId && (
-                    <div style={{ marginTop: 6 }}>
-                      <Button
-                        size="small"
-                        icon={<DiffOutlined />}
-                        onClick={() => handleOpenDiff(item.snapshotId!)}
-                      >
-                        查看改动 Diff
-                      </Button>
                     </div>
                   )}
                 </div>

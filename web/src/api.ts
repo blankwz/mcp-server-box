@@ -43,6 +43,12 @@ export interface ServerStatus {
   workspace_count: number;
   active_token_count: number;
   running_processes: number;
+  tunnel?: {
+    running: boolean;
+    auto_start: boolean;
+    public_url?: string | null;
+    tunnel_state?: string | null;
+  };
 }
 
 export interface SystemSettings {

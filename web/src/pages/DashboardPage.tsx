@@ -7,6 +7,7 @@ import {
   CopyOutlined,
   EditOutlined,
   EyeOutlined,
+  GlobalOutlined,
   PlayCircleOutlined,
   StopOutlined,
   WarningOutlined,
@@ -229,6 +230,43 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus }) => {
                   onClick={handleCopyUrl}
                 />
               </Tooltip>
+              <span className="text-tertiary">·</span>
+              {status?.tunnel?.running ? (
+                <Space size={4}>
+                  <GlobalOutlined style={{ color: '#16a34a' }} />
+                  <span className="text-12 fw-500" style={{ color: '#15803d' }}>
+                    {status.tunnel.public_url ? '公网穿透已连接' : '内网穿透运行中'}
+                  </span>
+                  {status.tunnel.public_url && (
+                    <>
+                      <code className="font-mono text-12 text-primary">
+                        {status.tunnel.public_url}
+                      </code>
+                      <Tooltip title="复制公网地址">
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() => {
+                            navigator.clipboard?.writeText(status.tunnel!.public_url!);
+                            message.success('已复制公网访问地址');
+                          }}
+                        />
+                      </Tooltip>
+                    </>
+                  )}
+                </Space>
+              ) : (
+                <Button
+                  type="link"
+                  size="small"
+                  icon={<GlobalOutlined />}
+                  style={{ padding: 0, height: 'auto', fontSize: 12, color: 'var(--text-secondary)' }}
+                  onClick={() => navigate('settings', { tab: 'tunnel' })}
+                >
+                  内网穿透未启动
+                </Button>
+              )}
             </Space>
             <Space size={8}>
               <Button size="small" icon={<CompassOutlined />} onClick={() => navigate('home', { wizard: '1' })}>

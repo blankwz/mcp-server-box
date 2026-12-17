@@ -693,6 +693,55 @@ export default function App() {
             </Space>
 
             <Space size={isMobile ? 6 : 10} align="center">
+              {!isMobile && (
+                <Tooltip
+                  title={
+                    status?.tunnel?.running
+                      ? status.tunnel.public_url
+                        ? `内网穿透已连接：${status.tunnel.public_url}（点击前往管理）`
+                        : '内网穿透边车运行中（点击前往管理）'
+                      : '内网穿透未启动（点击前往设置）'
+                  }
+                >
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={
+                      <GlobalOutlined
+                        style={{
+                          color: status?.tunnel?.running ? '#16a34a' : 'var(--text-tertiary)',
+                        }}
+                      />
+                    }
+                    onClick={() => navigate('settings', { tab: 'tunnel' })}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      background: status?.tunnel?.running
+                        ? 'rgba(22, 163, 74, 0.08)'
+                        : 'var(--bg-subtle)',
+                      borderRadius: 999,
+                      paddingInline: 10,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 500,
+                        color: status?.tunnel?.running ? '#15803d' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {status?.tunnel?.running
+                        ? status.tunnel.public_url
+                          ? '穿透已连接'
+                          : '穿透运行中'
+                        : '穿透未启动'}
+                    </span>
+                  </Button>
+                </Tooltip>
+              )}
+
               <Tooltip
                 title={
                   status?.kill_switch

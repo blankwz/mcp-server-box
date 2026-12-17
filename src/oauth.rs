@@ -174,10 +174,39 @@ async fn dynamic_client_register(
     State(state): State<Arc<AppState>>,
     Json(req): Json<DcrRequest>,
 ) -> impl IntoResponse {
-    let client_id = generate_secret("mcp_cid_", 12);
+    let client_name = req
+        .client_name
+        .unwrap_or_else(|| "dynamic-mcp-client".to_string());
     let auth_method = req
         .token_endpoint_auth_method
         .unwrap_or_else(|| "client_secret_post".to_string());
+
+    // Deduplicate: if an OAuth client with the same name and redirect_uris already exists, reuse it
+    // instead of creating duplicate entries on every reconnect.
+    {
+        let cfg = state.config.read().await;
+        if let Some(existing) = cfg
+            .oauth_clients
+            .iter()
+            .find(|c| c.name == client_name && c.redirect_uris == req.redirect_uris)
+        {
+            let mut resp = json!({
+                "client_id": existing.client_id,
+                "client_id_issued_at": existing.created_at.timestamp(),
+                "redirect_uris": existing.redirect_uris,
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": auth_method,
+            });
+            if let Some(sec) = &existing.client_secret {
+                resp["client_secret"] = json!(sec);
+                resp["client_secret_expires_at"] = json!(0);
+            }
+            return (StatusCode::OK, Json(resp)).into_response();
+        }
+    }
+
+    let client_id = generate_secret("mcp_cid_", 12);
     let is_public = auth_method == "none";
     let plain_secret = if is_public {
         None
@@ -187,9 +216,7 @@ async fn dynamic_client_register(
 
     let entry = OAuthClientConfig {
         client_id: client_id.clone(),
-        name: req
-            .client_name
-            .unwrap_or_else(|| "dynamic-mcp-client".to_string()),
+        name: client_name,
         client_secret_hash: plain_secret.as_deref().map(sha256_hex),
         client_secret_prefix: plain_secret
             .as_deref()
@@ -744,6 +771,9 @@ async fn token_endpoint(
 
     {
         let mut cfg = state.config.write().await;
+        // Replace any previous oauth token with the same client name so refreshing / re-authorizing
+        // never accumulates duplicate `oauth:<client.name>` entries in the Connections page.
+        cfg.tokens.retain(|t| t.name != token_entry.name);
         cfg.tokens.push(token_entry);
     }
     let _ = state.persist_config().await;

@@ -387,6 +387,33 @@ impl TunnelSidecarManager {
             );
         }
 
+        // When auto_start is enabled, also trigger POST /api/v1/tunnels/start so existing
+        // configured tunnels come online automatically without manual clicks.
+        if cfg.auto_start {
+            let start_url = format!("{}/tunnels/start", handshake.api_base.trim_end_matches('/'));
+            match self
+                .http
+                .post(&start_url)
+                .bearer_auth(&handshake.token)
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    tracing::info!("Auto-started configured tunnels via tunnel-gui sidecar");
+                }
+                Ok(resp) => {
+                    tracing::debug!(
+                        status = %resp.status(),
+                        "POST /api/v1/tunnels/start returned non-2xx (may have no configured tunnel yet)"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "Auto-start tunnels request failed (non-fatal)");
+                }
+            }
+        }
+
         {
             let mut rt = self.runtime.lock().await;
             rt.child = Some(child);
@@ -395,6 +422,57 @@ impl TunnelSidecarManager {
         }
 
         Ok(self.status(cfg, config_dir, local_port).await)
+    }
+
+    /// Lightweight background poll to keep cached public_url & tunnel_state fresh for header/home/tray.
+    pub async fn refresh_live_cache(&self) {
+        let hs = {
+            let mut rt = self.runtime.lock().await;
+            if let Some(child) = rt.child.as_mut() {
+                match child.try_wait() {
+                    Ok(None) => rt.handshake.clone(),
+                    _ => {
+                        rt.child = None;
+                        rt.handshake = None;
+                        rt.cached_public_url = None;
+                        rt.cached_tunnel_state = None;
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        };
+        let Some(info) = hs else {
+            return;
+        };
+        let status_url = format!("{}/status", info.api_base.trim_end_matches('/'));
+        if let Ok(resp) = self
+            .http
+            .get(&status_url)
+            .bearer_auth(&info.token)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    let public_url = val
+                        .get("publicUrl")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let tunnel_state = val
+                        .get("state")
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
+                    let mut rt = self.runtime.lock().await;
+                    rt.cached_public_url = public_url;
+                    rt.cached_tunnel_state = tunnel_state;
+                }
+            }
+        }
     }
 
     /// Query current sidecar process & live tunnel status from `/api/v1/status`.
