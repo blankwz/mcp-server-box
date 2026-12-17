@@ -2099,6 +2099,41 @@ mod tests {
         assert_eq!(t2.status, "in_review");
         assert!(t2.body.contains("## AI 交付回复"));
         assert!(t2.body.contains("已隐藏移动端内网穿透"));
+
+        // 5. Idempotency: replaying the same agent_output must NOT duplicate body,
+        //    and a human-accepted `done` task must NEVER be reverted to `in_review`.
+        let t2_dup = crate::tasks::upsert_remote_agent_task(
+            ws_root,
+            "Gemini 网页版",
+            "sess-001",
+            "agent_output",
+            "已完成",
+            "已隐藏移动端内网穿透并完成布局适配。",
+        )
+        .unwrap()
+        .expect("idempotent replay");
+        assert_eq!(t2_dup.body, t2.body);
+
+        let _done = crate::tasks::update_workspace_task(
+            ws_root,
+            &t1.id,
+            crate::tasks::TaskUpdatePatch {
+                status: Some("done".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let after_replay = crate::tasks::upsert_remote_agent_task(
+            ws_root,
+            "Gemini 网页版",
+            "sess-001",
+            "agent_output",
+            "已完成",
+            "另一段回复内容",
+        )
+        .unwrap()
+        .expect("done task preserved");
+        assert_eq!(after_replay.status, "done");
     }
 
     #[test]

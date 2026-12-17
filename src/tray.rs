@@ -363,6 +363,14 @@ mod win_tray {
     }
 
     #[repr(C)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
     struct MSG {
         hwnd: HWND,
         message: u32,
@@ -464,6 +472,11 @@ mod win_tray {
         fn EmptyClipboard() -> i32;
         fn SetClipboardData(u_format: u32, h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
         fn CloseClipboard() -> i32;
+        fn GetClientRect(h_wnd: HWND, lp_rect: *mut RECT) -> i32;
+        fn GetForegroundWindow() -> HWND;
+        fn GetWindowThreadProcessId(h_wnd: HWND, lpdw_process_id: *mut u32) -> u32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        fn BringWindowToTop(h_wnd: HWND) -> i32;
     }
 
     #[link(name = "gdi32")]
@@ -500,6 +513,8 @@ mod win_tray {
         fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut std::ffi::c_void;
         fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
         fn GlobalUnlock(h_mem: *mut std::ffi::c_void) -> i32;
+        fn GlobalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn GetCurrentThreadId() -> u32;
     }
 
     static TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -563,13 +578,19 @@ mod win_tray {
             return false;
         }
         let dst = GlobalLock(h_mem) as *mut u16;
+        let mut ok = false;
         if !dst.is_null() {
             std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
             GlobalUnlock(h_mem);
-            SetClipboardData(CF_UNICODETEXT, h_mem);
+            if !SetClipboardData(CF_UNICODETEXT, h_mem).is_null() {
+                ok = true;
+            }
+        }
+        if !ok {
+            GlobalFree(h_mem);
         }
         CloseClipboard();
-        true
+        ok
     }
 
     unsafe fn get_window_text_string(hwnd: HWND) -> String {
@@ -729,8 +750,8 @@ mod win_tray {
         };
         RegisterClassW(&wc);
 
-        let w = 520;
-        let h = 400;
+        let w = 540;
+        let h = 430;
         let sx = GetSystemMetrics(SM_CXSCREEN);
         let sy = GetSystemMetrics(SM_CYSCREEN);
         let x = ((sx - w) / 2).max(40);
@@ -754,6 +775,24 @@ mod win_tray {
         if hwnd.is_null() {
             return null_mut();
         }
+
+        // Compute dynamic client area so controls never clip at 125% / 150% DPI scaling
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: w - 16,
+            bottom: h - 40,
+        };
+        GetClientRect(hwnd, &mut rc);
+        let cw = (rc.right - rc.left).max(360);
+        let ch = (rc.bottom - rc.top).max(260);
+        let pad = 12;
+        let inner_w = cw - pad * 2;
+        let edit_h = 30;
+        let hint_h = 22;
+        let list_y = pad + edit_h + 8;
+        let list_h = (ch - list_y - hint_h - pad - 6).max(120);
+        let hint_y = list_y + list_h + 6;
 
         let font_name = to_wide("Microsoft YaHei UI");
         let hfont = CreateFontW(
@@ -780,10 +819,10 @@ mod win_tray {
             edit_cls.as_ptr(),
             empty_w.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
-            12,
-            10,
-            480,
-            28,
+            pad,
+            pad,
+            inner_w,
+            edit_h,
             hwnd,
             ID_PICKER_EDIT as HMENU,
             h_instance,
@@ -796,10 +835,10 @@ mod win_tray {
             list_cls.as_ptr(),
             empty_w.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-            12,
-            46,
-            480,
-            274,
+            pad,
+            list_y,
+            inner_w,
+            list_h,
             hwnd,
             ID_PICKER_LIST as HMENU,
             h_instance,
@@ -813,10 +852,10 @@ mod win_tray {
             static_cls.as_ptr(),
             hint_txt.as_ptr(),
             WS_CHILD | WS_VISIBLE,
-            12,
-            328,
-            480,
-            22,
+            pad,
+            hint_y,
+            inner_w,
+            hint_h,
             hwnd,
             ID_PICKER_HINT as HMENU,
             h_instance,
@@ -863,13 +902,27 @@ mod win_tray {
 
         let sx = GetSystemMetrics(SM_CXSCREEN);
         let sy = GetSystemMetrics(SM_CYSCREEN);
-        let x = ((sx - 520) / 2).max(40);
-        let y = ((sy - 400) / 3).max(40);
-        SetWindowPos(hwnd, (-1isize) as HWND /* HWND_TOPMOST */, x, y, 520, 400, 0x0040 /* SWP_SHOWWINDOW */);
+        let x = ((sx - 540) / 2).max(40);
+        let y = ((sy - 430) / 3).max(40);
+        SetWindowPos(hwnd, (-1isize) as HWND /* HWND_TOPMOST */, x, y, 540, 430, 0x0040 /* SWP_SHOWWINDOW */);
         ShowWindow(hwnd, SW_SHOW);
+
+        // Reliably bring to foreground & focus search box even when triggered from Web UI HTTP endpoint
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, null_mut())
+        } else {
+            0
+        };
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
         if !edit_hwnd.is_null() {
             SetFocus(edit_hwnd);
+        }
+        if attached {
+            AttachThreadInput(cur_tid, fg_tid, 0);
         }
     }
 

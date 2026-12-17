@@ -1,34 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Skeleton, Space, message } from 'antd';
-import { PoliciesOverview, PolicyProfile, TokenItem, WorkspaceItem, apiFetch } from '../api';
+import { WorkspaceItem, apiFetch } from '../api';
 import { PageHeader } from '../components/ui';
+import { useNavigation } from '../utils/navigation';
 import { useResponsive } from '../utils/responsive';
-import { FolderDetailDrawer } from './workspaces/FolderDetailDrawer';
 import { ProjectKanbanBoard } from './workspaces/ProjectKanbanBoard';
 
 export const TasksPage: React.FC = () => {
   const { isMobile } = useResponsive();
+  const { navigate } = useNavigation();
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
-  const [tokens, setTokens] = useState<TokenItem[]>([]);
-  const [policies, setPolicies] = useState<PolicyProfile[]>([]);
   const [loading, setLoading] = useState(true);
-  const [detailFolder, setDetailFolder] = useState<WorkspaceItem | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [wsList, tokList, polOverview] = await Promise.all([
-        apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
-        apiFetch<TokenItem[]>('/api/admin/tokens').catch(() => [] as TokenItem[]),
-        apiFetch<PoliciesOverview>('/api/admin/policies').catch(() => ({
-          policies: [] as PolicyProfile[],
-          max_output_bytes: 32768,
-          shell_timeout_secs: 30,
-        })),
-      ]);
+      const wsList = await apiFetch<WorkspaceItem[]>('/api/admin/workspaces');
       setWorkspaces(wsList);
-      setTokens(tokList);
-      setPolicies(polOverview.policies);
     } catch (e: any) {
       message.error(e.message);
     } finally {
@@ -55,18 +43,9 @@ export const TasksPage: React.FC = () => {
         <ProjectKanbanBoard
           workspaces={workspaces}
           onTasksChanged={load}
-          onOpenWorkspace={(ws) => setDetailFolder(ws)}
+          onOpenWorkspace={(ws) => navigate('folders', { folder: ws.name, tab: 'tasks' })}
         />
       )}
-
-      <FolderDetailDrawer
-        folder={detailFolder}
-        initialTab="tasks"
-        connections={tokens}
-        policies={policies}
-        onClose={() => setDetailFolder(null)}
-        onUpdated={load}
-      />
     </Space>
   );
 };

@@ -486,6 +486,7 @@ impl Database {
         Ok(())
     }
 
+    #[allow(dead_code)]
     #[allow(clippy::too_many_arguments)]
     pub fn insert_snapshot(
         &self,

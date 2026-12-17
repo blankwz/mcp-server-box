@@ -563,14 +563,20 @@ pub fn upsert_remote_agent_task(
         "agent_output" => {
             if let Some(id) = existing_id {
                 let mut task = get_workspace_task(workspace_root, &id)?;
+                let clean_reply = content.trim();
+                // Idempotency guard: never revert a human-accepted `done` task back to `in_review`,
+                // and never append duplicate replies when historical logs are replayed on startup.
+                if task.status == "done" || (!clean_reply.is_empty() && task.body.contains(clean_reply)) {
+                    return Ok(Some(task));
+                }
                 task.status = "in_review".to_string();
                 task.updated_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
                 let trimmed = task.body.trim_end();
-                let reply_section = format!("## AI 交付回复\n\n{}\n", content.trim());
+                let reply_section = format!("## AI 交付回复\n\n{}\n", clean_reply);
                 if !trimmed.contains("## AI 交付回复") {
                     task.body = format!("{}\n\n{}", trimmed, reply_section);
                 } else {
-                    task.body = format!("{}\n\n---\n\n{}", trimmed, content.trim());
+                    task.body = format!("{}\n\n---\n\n{}", trimmed, clean_reply);
                 }
                 let path = task_file_path(workspace_root, &task.id)?;
                 std::fs::write(&path, render_task_markdown(&task))?;
