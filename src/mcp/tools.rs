@@ -1178,6 +1178,30 @@ async fn tool_agent_log(
         content,
     )?;
 
+    // Also mirror remote agent requests into the workspace's Tasks board so ad-hoc remote
+    // conversations have status & human review workflow (in_progress -> in_review -> done).
+    let mut linked_task_id: Option<String> = None;
+    if !canonical_ws.is_empty() {
+        let ws_root_rw = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(&canonical_ws)
+                .filter(|w| matches!(w.permission, crate::config::WorkspacePermission::Rw))
+                .map(|w| std::path::PathBuf::from(&w.path))
+        };
+        if let Some(root) = ws_root_rw {
+            if let Ok(Some(task)) = crate::tasks::upsert_remote_agent_task(
+                &root,
+                &source_agent,
+                &session_key,
+                direction,
+                &summary,
+                content,
+            ) {
+                linked_task_id = Some(task.id);
+            }
+        }
+    }
+
     Ok(serde_json::to_string_pretty(&json!({
         "saved": true,
         "id": rec.id,
@@ -1186,7 +1210,30 @@ async fn tool_agent_log(
         "direction": rec.direction,
         "session_key": rec.session_key,
         "summary": rec.summary,
+        "task_id": linked_task_id,
     }))?)
+}
+
+/// Infer the active task ID for automatic file-change attribution.
+/// Prefers explicit `workspace@T-xxx` worktree suffix; otherwise falls back to the
+/// most recently updated `in_progress` task in the workspace.
+async fn infer_active_task_id(state: &Arc<AppState>, raw_ws: &str, canonical_ws: &str) -> String {
+    if let Some((_, suffix)) = raw_ws.split_once('@') {
+        let trimmed = suffix.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let root = {
+        let cfg = state.config.read().await;
+        cfg.find_workspace(canonical_ws)
+            .map(|w| std::path::PathBuf::from(&w.path))
+    };
+    if let Some(root) = root {
+        crate::tasks::find_active_in_progress_task_id(&root).unwrap_or_default()
+    } else {
+        String::new()
+    }
 }
 
 async fn tool_task_list(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
@@ -2002,7 +2049,8 @@ async fn tool_fs_patch(
 
     // Snapshot original once before writing
     let batch_id = uuid::Uuid::new_v4().to_string();
-    let snap_id = state.db.insert_snapshot(
+    let task_id = infer_active_task_id(state, ws, &resolved.workspace_name).await;
+    let snap_id = state.db.insert_snapshot_with_task(
         &batch_id,
         token_name,
         &resolved.workspace_name,
@@ -2011,6 +2059,7 @@ async fn tool_fs_patch(
         "patch",
         true,
         Some(original.as_bytes()),
+        &task_id,
     )?;
 
     tokio::fs::write(&resolved.abs_path, &updated).await?;
@@ -2061,7 +2110,8 @@ async fn tool_fs_write(
     };
 
     let batch_id = uuid::Uuid::new_v4().to_string();
-    let snap_id = state.db.insert_snapshot(
+    let task_id = infer_active_task_id(state, ws, &resolved.workspace_name).await;
+    let snap_id = state.db.insert_snapshot_with_task(
         &batch_id,
         token_name,
         &resolved.workspace_name,
@@ -2070,6 +2120,7 @@ async fn tool_fs_write(
         "write",
         existed,
         original_bytes.as_deref(),
+        &task_id,
     )?;
 
     if let Some(parent) = resolved.abs_path.parent() {
@@ -2129,10 +2180,11 @@ async fn tool_fs_move(
     }
 
     let batch_id = uuid::Uuid::new_v4().to_string();
+    let task_id = infer_active_task_id(state, ws, &src.workspace_name).await;
     let mut snap_ids = Vec::new();
     if src.abs_path.is_file() {
         let bytes = tokio::fs::read(&src.abs_path).await?;
-        let id = state.db.insert_snapshot(
+        let id = state.db.insert_snapshot_with_task(
             &batch_id,
             token_name,
             &src.workspace_name,
@@ -2141,12 +2193,13 @@ async fn tool_fs_move(
             "move_src",
             true,
             Some(&bytes),
+            &task_id,
         )?;
         snap_ids.push(id);
     }
     if dst.abs_path.is_file() {
         let bytes = tokio::fs::read(&dst.abs_path).await?;
-        let id = state.db.insert_snapshot(
+        let id = state.db.insert_snapshot_with_task(
             &batch_id,
             token_name,
             &dst.workspace_name,
@@ -2155,6 +2208,7 @@ async fn tool_fs_move(
             "move_dst",
             true,
             Some(&bytes),
+            &task_id,
         )?;
         snap_ids.push(id);
     }
@@ -2192,7 +2246,8 @@ async fn tool_fs_delete(
 
     let original_bytes = tokio::fs::read(&resolved.abs_path).await?;
     let batch_id = uuid::Uuid::new_v4().to_string();
-    let snap_id = state.db.insert_snapshot(
+    let task_id = infer_active_task_id(state, ws, &resolved.workspace_name).await;
+    let snap_id = state.db.insert_snapshot_with_task(
         &batch_id,
         token_name,
         &resolved.workspace_name,
@@ -2201,6 +2256,7 @@ async fn tool_fs_delete(
         "delete",
         true,
         Some(&original_bytes),
+        &task_id,
     )?;
 
     tokio::fs::remove_file(&resolved.abs_path).await?;
@@ -3546,7 +3602,8 @@ async fn tool_fs_apply_edits(
             continue;
         }
         let (ws_name, rel_path) = meta_by_path.get(p).unwrap();
-        let snap_id = state.db.insert_snapshot(
+        let task_id = infer_active_task_id(state, &ws, ws_name).await;
+        let snap_id = state.db.insert_snapshot_with_task(
             &batch_id,
             token_name,
             ws_name,
@@ -3555,6 +3612,7 @@ async fn tool_fs_apply_edits(
             "patch",
             true,
             Some(orig.as_bytes()),
+            &task_id,
         )?;
         snap_ids.push(snap_id);
         if let Err(e) = tokio::fs::write(p, next.as_bytes()).await {

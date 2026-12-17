@@ -18,6 +18,10 @@ pub struct ProjectTaskSummary {
     #[serde(default)]
     pub worktree_path: String,
     #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub session_key: String,
+    #[serde(default)]
     pub checklist_total: usize,
     #[serde(default)]
     pub checklist_done: usize,
@@ -54,6 +58,10 @@ pub struct ProjectTask {
     pub branch: String,
     #[serde(default)]
     pub worktree_path: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub session_key: String,
     pub created_at: String,
     pub updated_at: String,
     pub rel_path: String,
@@ -173,6 +181,8 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
     let mut priority = "medium".to_string();
     let mut branch = String::new();
     let mut worktree_path = String::new();
+    let mut source = String::new();
+    let mut session_key = String::new();
     let mut created_at = String::new();
     let mut updated_at = String::new();
     let mut body = normalized.clone();
@@ -209,6 +219,8 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
                         }
                         "branch" => branch = val,
                         "worktree_path" => worktree_path = val,
+                        "source" => source = val,
+                        "session_key" => session_key = val,
                         "created_at" => created_at = val,
                         "updated_at" => updated_at = val,
                         _ => {}
@@ -225,6 +237,8 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
         priority,
         branch,
         worktree_path,
+        source,
+        session_key,
         created_at,
         updated_at,
         rel_path,
@@ -245,6 +259,12 @@ fn render_task_markdown(task: &ProjectTask) -> String {
             "worktree_path: {}\n",
             quote_yaml(&task.worktree_path)
         ));
+    }
+    if !task.source.is_empty() {
+        out.push_str(&format!("source: {}\n", quote_yaml(&task.source)));
+    }
+    if !task.session_key.is_empty() {
+        out.push_str(&format!("session_key: {}\n", quote_yaml(&task.session_key)));
     }
     out.push_str(&format!("created_at: {}\n", task.created_at));
     out.push_str(&format!("updated_at: {}\n", task.updated_at));
@@ -305,6 +325,8 @@ pub fn list_workspace_tasks(
             priority: task.priority,
             branch: task.branch,
             worktree_path: task.worktree_path,
+            source: task.source,
+            session_key: task.session_key,
             checklist_total,
             checklist_done,
             created_at: task.created_at,
@@ -389,6 +411,8 @@ pub fn create_workspace_task(
         priority: norm_priority,
         branch: branch.unwrap_or("").trim().to_string(),
         worktree_path: String::new(),
+        source: String::new(),
+        session_key: String::new(),
         created_at: now.clone(),
         updated_at: now,
         rel_path: format!("{}/{}.md", TASKS_REL_DIR, id),
@@ -474,4 +498,97 @@ pub fn delete_workspace_task(workspace_root: &Path, task_id: &str) -> Result<()>
     }
     std::fs::remove_file(&path)?;
     Ok(())
+}
+
+/// Automatically create or advance a project task when a remote agent archives a direct user
+/// conversation via `agent_log`, so ad-hoc remote requests also appear in the Tasks board and
+/// go through human review (`in_progress` -> `in_review` -> `done`).
+pub fn upsert_remote_agent_task(
+    workspace_root: &Path,
+    source_agent: &str,
+    session_key: &str,
+    direction: &str,
+    summary: &str,
+    content: &str,
+) -> Result<Option<ProjectTask>> {
+    let clean_session = session_key.trim();
+    let clean_source = if source_agent.trim().is_empty() {
+        "远端 Agent"
+    } else {
+        source_agent.trim()
+    };
+
+    let existing_id = if !clean_session.is_empty() {
+        list_workspace_tasks(workspace_root, None)?
+            .into_iter()
+            .find(|t| t.session_key == clean_session)
+            .map(|t| t.id)
+    } else {
+        None
+    };
+
+    match direction {
+        "user_input" => {
+            if let Some(id) = existing_id {
+                return Ok(Some(get_workspace_task(workspace_root, &id)?));
+            }
+            let dir = tasks_dir(workspace_root);
+            std::fs::create_dir_all(&dir)?;
+            let id = next_task_id(&dir);
+            let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            let title = if summary.trim().is_empty() {
+                "远端 Agent 需求".to_string()
+            } else {
+                summary.trim().to_string()
+            };
+            let body = format!("## 需求说明（来自 {}）\n\n{}\n", clean_source, content.trim());
+            let task = ProjectTask {
+                id: id.clone(),
+                title,
+                status: "in_progress".to_string(),
+                priority: "medium".to_string(),
+                branch: String::new(),
+                worktree_path: String::new(),
+                source: clean_source.to_string(),
+                session_key: clean_session.to_string(),
+                created_at: now.clone(),
+                updated_at: now,
+                rel_path: format!("{}/{}.md", TASKS_REL_DIR, id),
+                body,
+            };
+            let path = dir.join(format!("{}.md", id));
+            std::fs::write(&path, render_task_markdown(&task))?;
+            Ok(Some(task))
+        }
+        "agent_output" => {
+            if let Some(id) = existing_id {
+                let mut task = get_workspace_task(workspace_root, &id)?;
+                task.status = "in_review".to_string();
+                task.updated_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                let trimmed = task.body.trim_end();
+                let reply_section = format!("## AI 交付回复\n\n{}\n", content.trim());
+                if !trimmed.contains("## AI 交付回复") {
+                    task.body = format!("{}\n\n{}", trimmed, reply_section);
+                } else {
+                    task.body = format!("{}\n\n---\n\n{}", trimmed, content.trim());
+                }
+                let path = task_file_path(workspace_root, &task.id)?;
+                std::fs::write(&path, render_task_markdown(&task))?;
+                Ok(Some(task))
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Find the currently active (`in_progress`) task ID in a workspace for automatic file-change attribution.
+pub fn find_active_in_progress_task_id(workspace_root: &Path) -> Option<String> {
+    let mut in_prog = list_workspace_tasks(workspace_root, Some("in_progress")).ok()?;
+    if in_prog.is_empty() {
+        return None;
+    }
+    in_prog.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Some(in_prog[0].id.clone())
 }

@@ -1943,4 +1943,71 @@ mod tests {
         let body = "## 拆解子任务\n- [x] 子任务1\n- [ ] 子任务2\n- [X] 子任务3\n";
         assert_eq!(crate::tasks::count_markdown_checklist(body), (3, 2));
     }
+
+    #[test]
+    fn test_remote_agent_task_and_snapshot_attribution() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_root = dir.path();
+
+        // 1. user_input creates an in_progress remote task with source + session_key
+        let t1 = crate::tasks::upsert_remote_agent_task(
+            ws_root,
+            "Gemini 网页版",
+            "sess-001",
+            "user_input",
+            "优化移动端设置页",
+            "请隐藏移动端内网穿透并优化布局",
+        )
+        .unwrap()
+        .expect("task created");
+        assert_eq!(t1.status, "in_progress");
+        assert_eq!(t1.source, "Gemini 网页版");
+        assert_eq!(t1.session_key, "sess-001");
+
+        // 2. Active in_progress task lookup finds t1
+        assert_eq!(
+            crate::tasks::find_active_in_progress_task_id(ws_root),
+            Some(t1.id.clone())
+        );
+
+        // 3. Snapshot attribution binds file changes to t1.id
+        let db_path = dir.path().join("test_attr.db");
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let snap_id = db
+            .insert_snapshot_with_task(
+                "batch-1",
+                "tok:gemini",
+                "mcp_server_box",
+                "web/src/pages/SettingsPage.tsx",
+                "G:\\repo\\web\\src\\pages\\SettingsPage.tsx",
+                "patch",
+                true,
+                Some(b"old"),
+                &t1.id,
+            )
+            .unwrap();
+        assert!(snap_id > 0);
+        let task_snaps = db
+            .list_snapshots_for_task("mcp_server_box", &t1.id, 50)
+            .unwrap();
+        assert_eq!(task_snaps.len(), 1);
+        assert_eq!(task_snaps[0].task_id, t1.id);
+        assert_eq!(task_snaps[0].rel_path, "web/src/pages/SettingsPage.tsx");
+
+        // 4. agent_output advances the task to in_review and appends reply
+        let t2 = crate::tasks::upsert_remote_agent_task(
+            ws_root,
+            "Gemini 网页版",
+            "sess-001",
+            "agent_output",
+            "已完成",
+            "已隐藏移动端内网穿透并完成布局适配。",
+        )
+        .unwrap()
+        .expect("task updated");
+        assert_eq!(t2.id, t1.id);
+        assert_eq!(t2.status, "in_review");
+        assert!(t2.body.contains("## AI 交付回复"));
+        assert!(t2.body.contains("已隐藏移动端内网穿透"));
+    }
 }

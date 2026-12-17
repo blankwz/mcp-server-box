@@ -16,7 +16,7 @@ export interface SnapshotDiffDrawerProps {
   loading: boolean;
   data: SnapshotDiffResponse | null;
   onClose: () => void;
-  onRollback: (id: number) => void;
+  onRollback?: (id: number) => void;
 }
 
 export const SnapshotDiffDrawer: React.FC<SnapshotDiffDrawerProps> = ({
@@ -33,7 +33,7 @@ export const SnapshotDiffDrawer: React.FC<SnapshotDiffDrawerProps> = ({
       onClose={onClose}
       width={720}
       extra={
-        data && (
+        data && onRollback && (
           <Popconfirm
             title={`确认将 ${data.summary.rel_path} 回滚到操作前状态？`}
             onConfirm={() => onRollback(data.summary.id)}

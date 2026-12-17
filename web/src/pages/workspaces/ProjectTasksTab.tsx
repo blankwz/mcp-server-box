@@ -22,11 +22,15 @@ import {
   DeleteOutlined,
   DiffOutlined,
   EditOutlined,
+  FileTextOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RobotOutlined,
 } from '@ant-design/icons';
-import { apiFetch } from '../../api';
+import { SnapshotDiffResponse, SnapshotItem, apiFetch } from '../../api';
+import { RelativeTime } from '../../components/ui';
 import { useResponsive } from '../../utils/responsive';
+import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
 import { PromptLibraryPicker, appendPromptToBody } from './PromptLibraryPicker';
 
 export type TaskStatus = 'todo' | 'in_progress' | 'in_review' | 'blocked' | 'done';
@@ -39,6 +43,8 @@ export interface ProjectTaskSummary {
   priority: TaskPriority;
   branch: string;
   worktree_path?: string;
+  source?: string;
+  session_key?: string;
   checklist_total?: number;
   checklist_done?: number;
   created_at: string;
@@ -129,6 +135,12 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
   const [formNote, setFormNote] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const [taskSnapshots, setTaskSnapshots] = useState<SnapshotItem[]>([]);
+  const [taskSnapsLoading, setTaskSnapsLoading] = useState(false);
+  const [snapDiffOpen, setSnapDiffOpen] = useState(false);
+  const [snapDiffLoading, setSnapDiffLoading] = useState(false);
+  const [snapDiffData, setSnapDiffData] = useState<SnapshotDiffResponse | null>(null);
+
   const loadTasks = useCallback(async () => {
     setLoading(true);
     try {
@@ -183,14 +195,22 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
     setFormBranch('');
     setFormBody('');
     setFormNote('');
+    setTaskSnapshots([]);
     setModalOpen(true);
   };
 
   const openEditModal = async (item: ProjectTaskSummary) => {
     try {
-      const resp = await apiFetch<{ task: ProjectTask }>(
-        `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks/${encodeURIComponent(item.id)}`
-      );
+      setTaskSnapsLoading(true);
+      setTaskSnapshots([]);
+      const [resp, snapsResp] = await Promise.all([
+        apiFetch<{ task: ProjectTask }>(
+          `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks/${encodeURIComponent(item.id)}`
+        ),
+        apiFetch<{ snapshots: SnapshotItem[] }>(
+          `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks/${encodeURIComponent(item.id)}/snapshots`
+        ).catch(() => ({ snapshots: [] as SnapshotItem[] })),
+      ]);
       const t = resp.task;
       setEditingId(t.id);
       setFormTitle(t.title);
@@ -198,10 +218,13 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
       setFormPriority(t.priority);
       setFormBranch(t.branch || '');
       setFormBody(t.body || '');
+      setTaskSnapshots(snapsResp.snapshots || []);
       setFormNote('');
       setModalOpen(true);
     } catch (e: any) {
       message.error(`读取任务详情失败：${e.message}`);
+    } finally {
+      setTaskSnapsLoading(false);
     }
   };
 
@@ -372,21 +395,45 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
         </Space>
       </div>
 
-      {tasks.length > 0 && (
-        <Segmented
-          size="small"
-          value={filterStatus}
-          onChange={(v) => setFilterStatus(v as 'all' | TaskStatus)}
-          options={[
-            { label: `全部 (${counts.all})`, value: 'all' },
-            { label: `待办 (${counts.todo})`, value: 'todo' },
-            { label: `进行中 (${counts.in_progress})`, value: 'in_progress' },
-            { label: `待验收 (${counts.in_review})`, value: 'in_review' },
-            { label: `阻塞 (${counts.blocked})`, value: 'blocked' },
-            { label: `已完成 (${counts.done})`, value: 'done' },
-          ]}
-        />
-      )}
+      {tasks.length > 0 &&
+        (isMobile ? (
+          <div className="mobile-status-grid-3">
+            {(
+              [
+                { value: 'all', label: '全部', cnt: counts.all },
+                { value: 'todo', label: '待办', cnt: counts.todo },
+                { value: 'in_progress', label: '进行中', cnt: counts.in_progress },
+                { value: 'in_review', label: '待验收', cnt: counts.in_review },
+                { value: 'blocked', label: '阻塞', cnt: counts.blocked },
+                { value: 'done', label: '已完成', cnt: counts.done },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`mobile-grid-btn inline${filterStatus === opt.value ? ' active' : ''}`}
+                onClick={() => setFilterStatus(opt.value)}
+              >
+                <span>{opt.label}</span>
+                <span className="mobile-grid-btn-cnt">{opt.cnt}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <Segmented
+            size="small"
+            value={filterStatus}
+            onChange={(v) => setFilterStatus(v as 'all' | TaskStatus)}
+            options={[
+              { label: `全部 (${counts.all})`, value: 'all' },
+              { label: `待办 (${counts.todo})`, value: 'todo' },
+              { label: `进行中 (${counts.in_progress})`, value: 'in_progress' },
+              { label: `待验收 (${counts.in_review})`, value: 'in_review' },
+              { label: `阻塞 (${counts.blocked})`, value: 'blocked' },
+              { label: `已完成 (${counts.done})`, value: 'done' },
+            ]}
+          />
+        ))}
 
       {loading && tasks.length === 0 ? (
         <Skeleton active paragraph={{ rows: 3 }} />
@@ -434,6 +481,15 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
                     >
                       {PRIORITY_META[item.priority]?.label ?? item.priority}
                     </Tag>
+                    {item.source && (
+                      <Tag
+                        color="purple"
+                        icon={<RobotOutlined />}
+                        style={{ margin: 0, fontSize: 11 }}
+                      >
+                        {item.source}
+                      </Tag>
+                    )}
                     <Typography.Text
                       strong
                       delete={item.status === 'done'}
@@ -756,6 +812,60 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
                   />
                 </div>
               )}
+
+              {editingId && (
+                <div>
+                  <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
+                    <FileTextOutlined style={{ marginRight: 4 }} />
+                    关联文件改动（{taskSnapshots.length}）
+                  </div>
+                  {taskSnapsLoading ? (
+                    <Skeleton active paragraph={{ rows: 2 }} title={false} />
+                  ) : taskSnapshots.length === 0 ? (
+                    <div className="text-12 text-tertiary">暂无归属到此任务的文件改动。</div>
+                  ) : (
+                    <div className="task-snap-list">
+                      {taskSnapshots.map((s) => (
+                        <div key={s.id} className="task-snap-row">
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <Space size={6} wrap>
+                              <Tag color={s.operation === 'delete' ? 'red' : 'cyan'} style={{ margin: 0, fontSize: 11 }}>
+                                {s.operation}
+                              </Tag>
+                              <span className="font-mono text-12" style={{ wordBreak: 'break-all' }}>
+                                {s.rel_path}
+                              </span>
+                            </Space>
+                            <div className="text-11 text-tertiary" style={{ marginTop: 2 }}>
+                              <RelativeTime value={s.timestamp} />
+                            </div>
+                          </div>
+                          <Button
+                            size="small"
+                            icon={<DiffOutlined />}
+                            onClick={async () => {
+                              setSnapDiffOpen(true);
+                              setSnapDiffLoading(true);
+                              setSnapDiffData(null);
+                              try {
+                                setSnapDiffData(
+                                  await apiFetch<SnapshotDiffResponse>(`/api/admin/snapshots/${s.id}/diff`)
+                                );
+                              } catch (e: any) {
+                                message.error(e.message);
+                              } finally {
+                                setSnapDiffLoading(false);
+                              }
+                            }}
+                          >
+                            Diff
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </Space>
           </div>
         </Drawer>
@@ -860,9 +970,72 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
                 />
               </div>
             )}
+
+            {editingId && (
+              <div>
+                <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
+                  <FileTextOutlined style={{ marginRight: 4 }} />
+                  关联文件改动（{taskSnapshots.length}）
+                </div>
+                {taskSnapsLoading ? (
+                  <Skeleton active paragraph={{ rows: 2 }} title={false} />
+                ) : taskSnapshots.length === 0 ? (
+                  <div className="text-12 text-tertiary">
+                    暂无归属到此任务的文件改动（任务处于进行中时，AI 的文件写入/修改会自动绑定）。
+                  </div>
+                ) : (
+                  <div className="task-snap-list">
+                    {taskSnapshots.map((s) => (
+                      <div key={s.id} className="task-snap-row">
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <Space size={6} wrap>
+                            <Tag color={s.operation === 'delete' ? 'red' : 'cyan'} style={{ margin: 0, fontSize: 11 }}>
+                              {s.operation}
+                            </Tag>
+                            <span className="font-mono text-12" style={{ wordBreak: 'break-all' }}>
+                              {s.rel_path}
+                            </span>
+                          </Space>
+                          <div className="text-11 text-tertiary" style={{ marginTop: 2 }}>
+                            <RelativeTime value={s.timestamp} />
+                          </div>
+                        </div>
+                        <Button
+                          size="small"
+                          icon={<DiffOutlined />}
+                          onClick={async () => {
+                            setSnapDiffOpen(true);
+                            setSnapDiffLoading(true);
+                            setSnapDiffData(null);
+                            try {
+                              setSnapDiffData(
+                                await apiFetch<SnapshotDiffResponse>(`/api/admin/snapshots/${s.id}/diff`)
+                              );
+                            } catch (e: any) {
+                              message.error(e.message);
+                            } finally {
+                              setSnapDiffLoading(false);
+                            }
+                          }}
+                        >
+                          Diff
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </Space>
         </Modal>
       )}
+
+      <SnapshotDiffDrawer
+        open={snapDiffOpen}
+        loading={snapDiffLoading}
+        data={snapDiffData}
+        onClose={() => setSnapDiffOpen(false)}
+      />
     </Space>
   );
 };

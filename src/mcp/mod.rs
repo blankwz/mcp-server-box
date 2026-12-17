@@ -89,8 +89,49 @@ impl ServerHandler for McpBoxHandler {
             if let Some(title) = cfg.server.mcp_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 info.server_info.title = Some(title.to_string());
             }
-            if let Some(icon_url) = cfg.server.mcp_icon_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                info.server_info.icons = Some(vec![Icon::new(icon_url)]);
+            let mut icons: Vec<Icon> = Vec::new();
+            let public_origin = self
+                .state
+                .last_public_origin
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .or_else(|| self.state.tunnel.try_cached_tray_info().1);
+
+            if let Some(icon_url) = cfg
+                .server
+                .mcp_icon_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if icon_url.starts_with("http://") || icon_url.starts_with("https://") {
+                    let mime = infer_icon_mime(icon_url);
+                    let mut ic = Icon::new(icon_url);
+                    ic.mime_type = Some(mime.to_string());
+                    ic.sizes = Some(vec!["128x128".to_string()]);
+                    icons.push(ic);
+                } else if let Some((mime, _)) = crate::web::decode_data_uri_icon(icon_url) {
+                    // Prefer public HTTPS `/mcp-icon` first for cloud clients (e.g. Gemini) that reject `data:` URIs
+                    if let Some(ref origin) = public_origin {
+                        let mut ic = Icon::new(format!("{}/mcp-icon", origin.trim_end_matches('/')));
+                        ic.mime_type = Some(mime.clone());
+                        ic.sizes = Some(vec!["128x128".to_string()]);
+                        icons.push(ic);
+                    }
+                    let mut data_ic = Icon::new(icon_url);
+                    data_ic.mime_type = Some(mime);
+                    data_ic.sizes = Some(vec!["128x128".to_string()]);
+                    icons.push(data_ic);
+                }
+            } else if let Some(ref origin) = public_origin {
+                let mut ic = Icon::new(format!("{}/mcp-icon", origin.trim_end_matches('/')));
+                ic.mime_type = Some("image/svg+xml".to_string());
+                ic.sizes = Some(vec!["64x64".to_string()]);
+                icons.push(ic);
+            }
+            if !icons.is_empty() {
+                info.server_info.icons = Some(icons);
             }
             if !cfg.workspaces.is_empty() {
                 instructions.push_str("\n\nConfigured workspaces:");
@@ -531,6 +572,42 @@ impl ServerHandler for McpBoxHandler {
     }
 }
 
+fn infer_icon_mime(url: &str) -> &'static str {
+    let lower = url.to_ascii_lowercase();
+    let path = lower.split('?').next().unwrap_or(&lower);
+    if path.ends_with(".svg") {
+        "image/svg+xml"
+    } else if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if path.ends_with(".webp") {
+        "image/webp"
+    } else if path.ends_with(".ico") {
+        "image/x-icon"
+    } else {
+        "image/png"
+    }
+}
+
+fn infer_public_origin_from_headers(headers: &http::HeaderMap) -> Option<String> {
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(http::header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').next().unwrap_or("").trim())
+        .filter(|s| !s.is_empty())?;
+    let host_only = host.split(':').next().unwrap_or(host);
+    let is_local = host_only.eq_ignore_ascii_case("localhost")
+        || host_only == "127.0.0.1"
+        || host_only == "::1";
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').next().unwrap_or("").trim().to_ascii_lowercase())
+        .filter(|s| s == "http" || s == "https")
+        .unwrap_or_else(|| if is_local { "http".to_string() } else { "https".to_string() });
+    Some(format!("{}://{}", scheme, host))
+}
+
 fn summarize_args(args: &rmcp::model::JsonObject) -> String {
     let raw = serde_json::to_string(args).unwrap_or_else(|_| "{}".to_string());
     if raw.len() <= 240 {
@@ -583,6 +660,11 @@ pub async fn mcp_auth_middleware(
         .unwrap_or_else(|| "127.0.0.1".to_string());
     let client_ip = extract_client_ip(req.headers(), &peer_ip);
     let route_info = extract_request_route_info(req.headers(), &peer_ip);
+    if let Some(origin) = infer_public_origin_from_headers(req.headers()) {
+        if let Ok(mut guard) = state.last_public_origin.lock() {
+            *guard = Some(origin);
+        }
+    }
 
     let bearer = req
         .headers()

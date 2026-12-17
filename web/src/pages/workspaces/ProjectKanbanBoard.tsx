@@ -25,20 +25,24 @@ import {
   CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
+  DiffOutlined,
   EditOutlined,
   ExclamationOutlined,
+  FileTextOutlined,
   FolderOutlined,
   MoreOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   RedoOutlined,
   ReloadOutlined,
+  RobotOutlined,
   SearchOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
-import { WorkspaceItem, apiFetch } from '../../api';
+import { SnapshotDiffResponse, SnapshotItem, WorkspaceItem, apiFetch } from '../../api';
 import { RelativeTime } from '../../components/ui';
 import { useResponsive } from '../../utils/responsive';
+import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
 import { PromptLibraryPicker, appendPromptToBody } from './PromptLibraryPicker';
 import type {
   ProjectTask,
@@ -140,6 +144,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
   const [loading, setLoading] = useState(true);
   const [selectedWs, setSelectedWs] = useState<string>('all');
   const [selectedPriority, setSelectedPriority] = useState<'all' | TaskPriority>('all');
+  const [selectedSource, setSelectedSource] = useState<'all' | 'manual' | 'remote'>('all');
   const [showDone, setShowDone] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SHOW_DONE_KEY) === 'true';
@@ -162,6 +167,12 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
   const [formBody, setFormBody] = useState('');
   const [formNote, setFormNote] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const [taskSnapshots, setTaskSnapshots] = useState<SnapshotItem[]>([]);
+  const [taskSnapsLoading, setTaskSnapsLoading] = useState(false);
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffData, setDiffData] = useState<SnapshotDiffResponse | null>(null);
 
   const wsMap = useMemo(() => {
     const map: Record<string, WorkspaceItem> = {};
@@ -218,14 +229,17 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     return tasks.filter((t) => {
       if (selectedWs !== 'all' && t.workspace !== selectedWs) return false;
       if (selectedPriority !== 'all' && t.priority !== selectedPriority) return false;
+      if (selectedSource === 'remote' && !t.source) return false;
+      if (selectedSource === 'manual' && t.source) return false;
       if (!kw) return true;
       return (
         t.id.toLowerCase().includes(kw) ||
         t.title.toLowerCase().includes(kw) ||
-        t.workspace.toLowerCase().includes(kw)
+        t.workspace.toLowerCase().includes(kw) ||
+        (t.source || '').toLowerCase().includes(kw)
       );
     });
-  }, [tasks, selectedWs, selectedPriority, keyword]);
+  }, [tasks, selectedWs, selectedPriority, selectedSource, keyword]);
 
   const groupedByStatus = useMemo(() => {
     const groups: Record<TaskStatus, KanbanTaskItem[]> = {
@@ -268,14 +282,22 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     setFormBranch('');
     setFormBody('');
     setFormNote('');
+    setTaskSnapshots([]);
     setModalOpen(true);
   };
 
   const openEditModal = async (item: KanbanTaskItem) => {
     try {
-      const resp = await apiFetch<{ task: ProjectTask }>(
-        `/api/admin/workspaces/${encodeURIComponent(item.workspace)}/tasks/${encodeURIComponent(item.id)}`
-      );
+      setTaskSnapsLoading(true);
+      setTaskSnapshots([]);
+      const [resp, snapsResp] = await Promise.all([
+        apiFetch<{ task: ProjectTask }>(
+          `/api/admin/workspaces/${encodeURIComponent(item.workspace)}/tasks/${encodeURIComponent(item.id)}`
+        ),
+        apiFetch<{ snapshots: SnapshotItem[] }>(
+          `/api/admin/workspaces/${encodeURIComponent(item.workspace)}/tasks/${encodeURIComponent(item.id)}/snapshots`
+        ).catch(() => ({ snapshots: [] as SnapshotItem[] })),
+      ]);
       const t = resp.task;
       setEditingTask({ workspace: item.workspace, id: t.id });
       setFormWorkspace(item.workspace);
@@ -285,9 +307,25 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
       setFormBranch(t.branch || '');
       setFormBody(t.body || '');
       setFormNote('');
+      setTaskSnapshots(snapsResp.snapshots || []);
       setModalOpen(true);
     } catch (e: any) {
       message.error(`读取任务详情失败：${e.message}`);
+    } finally {
+      setTaskSnapsLoading(false);
+    }
+  };
+
+  const handleOpenSnapshotDiff = async (id: number) => {
+    setDiffOpen(true);
+    setDiffLoading(true);
+    setDiffData(null);
+    try {
+      setDiffData(await apiFetch<SnapshotDiffResponse>(`/api/admin/snapshots/${id}/diff`));
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setDiffLoading(false);
     }
   };
 
@@ -501,6 +539,20 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
             {showProjectTag && (
               <span className="mobile-task-row-ws">{item.workspace}</span>
             )}
+            {item.source && (
+              <span
+                style={{
+                  fontSize: 11,
+                  color: '#7c3aed',
+                  background: '#f3e8ff',
+                  padding: '0 6px',
+                  borderRadius: 999,
+                  fontWeight: 500,
+                }}
+              >
+                🤖 {item.source}
+              </span>
+            )}
             {(item.checklist_total ?? 0) > 0 && (
               <span
                 style={{
@@ -674,27 +726,40 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           {item.title}
         </div>
 
-        {!isDone && ((item.checklist_total ?? 0) > 0 || item.branch || item.worktree_path) && (
-          <Space size={6} wrap>
-            {(item.checklist_total ?? 0) > 0 && (
-              <Tag
-                color={item.checklist_done === item.checklist_total ? 'success' : 'processing'}
-                style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
-              >
-                子任务 {item.checklist_done ?? 0}/{item.checklist_total}
-              </Tag>
-            )}
-            {(item.branch || item.worktree_path) && (
-              <Tag
-                color="cyan"
-                icon={<BranchesOutlined />}
-                style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
-              >
-                {item.branch || 'worktree'}
-              </Tag>
-            )}
-          </Space>
-        )}
+        {!isDone &&
+          (Boolean(item.source) ||
+            (item.checklist_total ?? 0) > 0 ||
+            item.branch ||
+            item.worktree_path) && (
+            <Space size={6} wrap>
+              {item.source && (
+                <Tag
+                  color="purple"
+                  icon={<RobotOutlined />}
+                  style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+                >
+                  {item.source}
+                </Tag>
+              )}
+              {(item.checklist_total ?? 0) > 0 && (
+                <Tag
+                  color={item.checklist_done === item.checklist_total ? 'success' : 'processing'}
+                  style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+                >
+                  子任务 {item.checklist_done ?? 0}/{item.checklist_total}
+                </Tag>
+              )}
+              {(item.branch || item.worktree_path) && (
+                <Tag
+                  color="cyan"
+                  icon={<BranchesOutlined />}
+                  style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+                >
+                  {item.branch || 'worktree'}
+                </Tag>
+              )}
+            </Space>
+          )}
 
         <div className="kanban-card-v2-foot">
           <Tooltip title={`打开项目「${item.workspace}」`}>
@@ -731,31 +796,18 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
             所属项目
           </div>
-          {isMobile ? (
-            <div className="mobile-hscroll-strip">
-              {workspaces.map((w) => (
-                <button
-                  key={w.name}
-                  type="button"
-                  className={`mobile-pill${formWorkspace === w.name ? ' active' : ''}`}
-                  onClick={() => setFormWorkspace(w.name)}
-                >
-                  <FolderOutlined />
-                  <span>{w.name}</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <Select
-              value={formWorkspace}
-              style={{ width: '100%' }}
-              onChange={(v) => setFormWorkspace(v)}
-              options={workspaces.map((w) => ({
-                value: w.name,
-                label: `${w.name} (${w.permission === 'RW' ? '可修改' : '只读'})`,
-              }))}
-            />
-          )}
+          <Select
+            size={isMobile ? 'large' : 'middle'}
+            showSearch
+            optionFilterProp="label"
+            value={formWorkspace}
+            style={{ width: '100%' }}
+            onChange={(v) => setFormWorkspace(v)}
+            options={workspaces.map((w) => ({
+              value: w.name,
+              label: `${w.name} (${w.permission === 'RW' ? '可修改' : '只读'})`,
+            }))}
+          />
         </div>
       )}
 
@@ -777,21 +829,24 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
             <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
               优先级
             </div>
-            <div className="mobile-hscroll-strip">
-              {(Object.keys(PRIORITY_META) as TaskPriority[]).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  className={`mobile-pill${formPriority === p ? ' active' : ''}`}
-                  onClick={() => setFormPriority(p)}
-                >
-                  <span
-                    className="mobile-status-dot"
-                    style={{ background: PRIORITY_META[p].stripeColor }}
-                  />
-                  <span>{PRIORITY_META[p].label}</span>
-                </button>
-              ))}
+            <div className="mobile-prio-grid">
+              {(Object.keys(PRIORITY_META) as TaskPriority[]).map((p) => {
+                const active = formPriority === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    className={`mobile-grid-btn inline${active ? ' active' : ''}`}
+                    onClick={() => setFormPriority(p)}
+                  >
+                    <span
+                      className="mobile-status-dot"
+                      style={{ background: active ? '#fff' : PRIORITY_META[p].stripeColor }}
+                    />
+                    <span>{PRIORITY_META[p].label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -800,21 +855,24 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
               <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
                 状态
               </div>
-              <div className="mobile-hscroll-strip">
-                {COLUMNS.map((c) => (
-                  <button
-                    key={c.status}
-                    type="button"
-                    className={`mobile-pill${formStatus === c.status ? ' active' : ''}`}
-                    onClick={() => setFormStatus(c.status)}
-                  >
-                    <span
-                      className="mobile-status-dot"
-                      style={{ background: c.dotColor }}
-                    />
-                    <span>{c.label}</span>
-                  </button>
-                ))}
+              <div className="mobile-status-grid">
+                {COLUMNS.map((c) => {
+                  const active = formStatus === c.status;
+                  return (
+                    <button
+                      key={c.status}
+                      type="button"
+                      className={`mobile-grid-btn${active ? ' active' : ''}`}
+                      onClick={() => setFormStatus(c.status)}
+                    >
+                      <span
+                        className="mobile-status-dot"
+                        style={{ background: active ? '#fff' : c.dotColor }}
+                      />
+                      <span>{c.label.replace('已完成', '完成').replace('进行中', '进行').replace('待验收', '验收')}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -898,6 +956,72 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           />
         </div>
       )}
+
+      {editingTask && (
+        <div>
+          <div
+            className="text-12 text-secondary"
+            style={{
+              marginBottom: 6,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <span>
+              <FileTextOutlined style={{ marginRight: 4 }} />
+              关联文件改动（{taskSnapshots.length}）
+            </span>
+          </div>
+          {taskSnapsLoading ? (
+            <Skeleton active paragraph={{ rows: 2 }} title={false} />
+          ) : taskSnapshots.length === 0 ? (
+            <div className="text-12 text-tertiary">
+              暂无归属到此任务的文件改动（任务处于进行中时，AI 的文件写入/修改会自动绑定）。
+            </div>
+          ) : (
+            <div className="task-snap-list">
+              {taskSnapshots.map((s) => (
+                <div key={s.id} className="task-snap-row">
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <Space size={6} wrap>
+                      <Tag
+                        color={
+                          s.operation === 'delete'
+                            ? 'red'
+                            : s.operation === 'write'
+                              ? 'blue'
+                              : 'cyan'
+                        }
+                        style={{ margin: 0, fontSize: 11 }}
+                      >
+                        {s.operation}
+                      </Tag>
+                      <span
+                        className="font-mono text-12"
+                        style={{ wordBreak: 'break-all', color: 'var(--text-primary)' }}
+                      >
+                        {s.rel_path}
+                      </span>
+                    </Space>
+                    <div className="text-11 text-tertiary" style={{ marginTop: 2 }}>
+                      <RelativeTime value={s.timestamp} />
+                      {s.rolled_back ? ' · 已撤销' : ''}
+                    </div>
+                  </div>
+                  <Button
+                    size="small"
+                    icon={<DiffOutlined />}
+                    onClick={() => handleOpenSnapshotDiff(s.id)}
+                  >
+                    Diff
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </Space>
   );
 
@@ -918,51 +1042,67 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     <Space direction="vertical" size={isMobile ? 10 : 14} style={{ width: '100%' }}>
       {isMobile ? (
         <div className="mobile-task-sticky-bar">
-          {/* Project horizontal pill strip */}
-          <div className="mobile-hscroll-strip" aria-label="按项目筛选">
-            <button
-              type="button"
-              className={`mobile-pill${selectedWs === 'all' ? ' active' : ''}`}
-              onClick={() => setSelectedWs('all')}
-            >
-              <span>全部项目</span>
-              <span className="mobile-pill-count">{totalOpen}</span>
-            </button>
-            {workspaces.map((w) => {
-              const cnt = openCountsByWs[w.name] || 0;
-              return (
-                <button
-                  key={w.name}
-                  type="button"
-                  className={`mobile-pill${selectedWs === w.name ? ' active' : ''}`}
-                  onClick={() => setSelectedWs(w.name)}
-                >
-                  <FolderOutlined />
-                  <span>{w.name}</span>
-                  {cnt > 0 && <span className="mobile-pill-count">{cnt}</span>}
-                </button>
-              );
-            })}
+          {/* Project + Source dropdown row (no horizontal clipping) */}
+          <div style={{ display: 'flex', gap: 8, width: '100%' }}>
+            <Select
+              size="middle"
+              showSearch
+              optionFilterProp="label"
+              value={selectedWs}
+              onChange={(v) => setSelectedWs(v)}
+              style={{ flex: 1, minWidth: 0 }}
+              options={[
+                { value: 'all', label: `全部项目 (${totalOpen})` },
+                ...workspaces.map((w) => {
+                  const cnt = openCountsByWs[w.name] || 0;
+                  return {
+                    value: w.name,
+                    label: cnt > 0 ? `${w.name} (${cnt})` : w.name,
+                  };
+                }),
+              ]}
+            />
+            <Select
+              size="middle"
+              value={selectedSource}
+              onChange={(v) => setSelectedSource(v as 'all' | 'manual' | 'remote')}
+              style={{ width: 106, flexShrink: 0 }}
+              options={[
+                { value: 'all', label: '全部来源' },
+                { value: 'manual', label: '手动任务' },
+                { value: 'remote', label: '远端 Agent' },
+              ]}
+            />
           </div>
 
-          {/* Status horizontal pill strip (never wraps or clips on 375px screens) */}
-          <div className="mobile-hscroll-strip" aria-label="按状态切换">
+          {/* 5-column equal-width status grid (zero horizontal scrolling) */}
+          <div className="mobile-status-grid" aria-label="按状态切换">
             {COLUMNS.map((c) => {
               const count = groupedByStatus[c.status].length;
               const active = mobileStatus === c.status;
+              const shortLabel =
+                c.status === 'in_progress'
+                  ? '进行'
+                  : c.status === 'in_review'
+                    ? '验收'
+                    : c.status === 'done'
+                      ? '完成'
+                      : c.label;
               return (
                 <button
                   key={c.status}
                   type="button"
-                  className={`mobile-pill${active ? ' active' : ''}`}
+                  className={`mobile-grid-btn${active ? ' active' : ''}`}
                   onClick={() => setMobileStatus(c.status)}
                 >
-                  <span
-                    className="mobile-status-dot"
-                    style={{ background: active ? '#ffffff' : c.dotColor }}
-                  />
-                  <span>{c.label}</span>
-                  <span className="mobile-pill-count">{count}</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <span
+                      className="mobile-status-dot"
+                      style={{ background: active ? '#ffffff' : c.dotColor }}
+                    />
+                    <span>{shortLabel}</span>
+                  </span>
+                  <span className="mobile-grid-btn-cnt">{count}</span>
                 </button>
               );
             })}
@@ -1048,6 +1188,17 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
                 <span className="kanban-filter-pill-cnt">{groupedByStatus.done.length}</span>
               </button>
             </Tooltip>
+            <Select
+              size="small"
+              value={selectedSource}
+              style={{ width: 108 }}
+              onChange={(v) => setSelectedSource(v as 'all' | 'manual' | 'remote')}
+              options={[
+                { value: 'all', label: '全部来源' },
+                { value: 'manual', label: '手动任务' },
+                { value: 'remote', label: '远端 Agent' },
+              ]}
+            />
             <Select
               size="small"
               value={selectedPriority}
@@ -1297,6 +1448,13 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           {taskFormContent}
         </Modal>
       )}
+
+      <SnapshotDiffDrawer
+        open={diffOpen}
+        loading={diffLoading}
+        data={diffData}
+        onClose={() => setDiffOpen(false)}
+      />
     </Space>
   );
 };

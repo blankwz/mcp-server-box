@@ -51,6 +51,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
                 .delete(delete_workspace_task_api),
         )
         .route(
+            "/api/admin/workspaces/{name}/tasks/{task_id}/snapshots",
+            get(list_task_snapshots_api),
+        )
+        .route(
             "/api/admin/workspaces/{name}/worktrees",
             get(list_workspace_worktrees_api),
         )
@@ -2565,6 +2569,26 @@ async fn delete_workspace_task_api(
         Ok(()) => Json(json!({ "ok": true, "deleted": task_id })).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_task_snapshots_api(
+    State(state): State<Arc<AppState>>,
+    Path((name, task_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let ws_name = {
+        let cfg = state.config.read().await;
+        cfg.find_workspace(&name)
+            .map(|w| w.name.clone())
+            .unwrap_or(name)
+    };
+    match state.db.list_snapshots_for_task(&ws_name, &task_id, 100) {
+        Ok(items) => Json(json!({ "workspace": ws_name, "task_id": task_id, "snapshots": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),

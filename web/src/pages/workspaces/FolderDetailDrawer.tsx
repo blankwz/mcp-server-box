@@ -19,9 +19,9 @@ import {
 import {
   BookOutlined,
   CheckSquareOutlined,
+  ClockCircleOutlined,
   EyeOutlined,
   FolderOutlined,
-  MessageOutlined,
   ReloadOutlined,
   RollbackOutlined,
 } from '@ant-design/icons';
@@ -36,11 +36,11 @@ import {
 import { EffectiveAccess, RelativeTime, StatusDot } from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
 import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
-import { AgentLogsTimeline } from '../audit/AgentLogsTimeline';
 import type { HostSkillItem, SkillsOverviewResp } from '../tools/SkillsSection';
 import { ProjectTasksTab } from './ProjectTasksTab';
+import { ProjectTimelineTab } from './ProjectTimelineTab';
 
-export type FolderDrawerTab = 'overview' | 'tasks' | 'conversations' | 'skills';
+export type FolderDrawerTab = 'overview' | 'tasks' | 'timeline' | 'conversations' | 'skills';
 
 export interface FolderDetailDrawerProps {
   folder: WorkspaceItem | null;
@@ -110,7 +110,7 @@ export const FolderDetailDrawer: React.FC<FolderDetailDrawerProps> = ({
 
   useEffect(() => {
     if (folder) {
-      setActiveTab(initialTab);
+      setActiveTab(initialTab === 'conversations' ? 'timeline' : initialTab);
       loadSnaps(folder.name);
       loadSkills();
     }
@@ -359,14 +359,14 @@ export const FolderDetailDrawer: React.FC<FolderDetailDrawerProps> = ({
                 ),
               },
               {
-                key: 'conversations',
+                key: 'timeline',
                 label: (
                   <Space size={6}>
-                    <MessageOutlined />
-                    <span>远端对话</span>
+                    <ClockCircleOutlined />
+                    <span>时间线</span>
                   </Space>
                 ),
-                children: <AgentLogsTimeline workspace={folder.name} />,
+                children: <ProjectTimelineTab workspaceName={folder.name} />,
               },
               {
                 key: 'skills',

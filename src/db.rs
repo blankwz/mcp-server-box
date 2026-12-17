@@ -39,11 +39,13 @@ CREATE TABLE IF NOT EXISTS file_snapshots (
     operation     TEXT    NOT NULL, -- "write" | "patch" | "delete"
     existed       INTEGER NOT NULL, -- 1 if file existed before op, 0 if newly created
     original_blob BLOB,
-    rolled_back   INTEGER NOT NULL DEFAULT 0
+    rolled_back   INTEGER NOT NULL DEFAULT 0,
+    task_id       TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_file_snapshots_timestamp ON file_snapshots(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_file_snapshots_batch_id  ON file_snapshots(batch_id);
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_task_id   ON file_snapshots(task_id);
 
 CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
     token_hash         TEXT PRIMARY KEY,
@@ -104,6 +106,8 @@ pub struct SnapshotSummary {
     pub existed: bool,
     pub size_bytes: usize,
     pub rolled_back: bool,
+    #[serde(default)]
+    pub task_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +191,26 @@ impl Database {
             if !cols.iter().any(|c| c == "forward_via") {
                 conn.execute(
                     "ALTER TABLE audit_logs ADD COLUMN forward_via TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+        }
+        let snap_table_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_snapshots')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if snap_table_exists {
+            let mut stmt = conn.prepare("PRAGMA table_info(file_snapshots)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .collect();
+            if !cols.iter().any(|c| c == "task_id") {
+                conn.execute(
+                    "ALTER TABLE file_snapshots ADD COLUMN task_id TEXT NOT NULL DEFAULT ''",
                     [],
                 )?;
             }
@@ -474,11 +498,37 @@ impl Database {
         existed: bool,
         original_blob: Option<&[u8]>,
     ) -> Result<i64> {
+        self.insert_snapshot_with_task(
+            batch_id,
+            token_name,
+            workspace,
+            rel_path,
+            abs_path,
+            operation,
+            existed,
+            original_blob,
+            "",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_snapshot_with_task(
+        &self,
+        batch_id: &str,
+        token_name: &str,
+        workspace: &str,
+        rel_path: &str,
+        abs_path: &str,
+        operation: &str,
+        existed: bool,
+        original_blob: Option<&[u8]>,
+        task_id: &str,
+    ) -> Result<i64> {
         let timestamp = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO file_snapshots (batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, original_blob, rolled_back)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
+            "INSERT INTO file_snapshots (batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, original_blob, rolled_back, task_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
             params![
                 batch_id,
                 timestamp,
@@ -488,10 +538,49 @@ impl Database {
                 abs_path,
                 operation,
                 if existed { 1 } else { 0 },
-                original_blob
+                original_blob,
+                task_id
             ],
         )?;
         Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_snapshots_for_task(
+        &self,
+        workspace: &str,
+        task_id: &str,
+        limit: i64,
+    ) -> Result<Vec<SnapshotSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let limit = limit.clamp(1, 200);
+        let mut stmt = conn.prepare(
+            "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, COALESCE(LENGTH(original_blob), 0), rolled_back, task_id
+             FROM file_snapshots
+             WHERE workspace = ?1 AND task_id = ?2
+             ORDER BY id DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![workspace, task_id, limit], |row| {
+            Ok(SnapshotSummary {
+                id: row.get(0)?,
+                batch_id: row.get(1)?,
+                timestamp: row.get(2)?,
+                token_name: row.get(3)?,
+                workspace: row.get(4)?,
+                rel_path: row.get(5)?,
+                abs_path: row.get(6)?,
+                operation: row.get(7)?,
+                existed: row.get::<_, i64>(8)? != 0,
+                size_bytes: row.get::<_, i64>(9)? as usize,
+                rolled_back: row.get::<_, i64>(10)? != 0,
+                task_id: row.get(11)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 
     pub fn list_snapshots(
@@ -513,11 +602,11 @@ impl Database {
             _ => -1,
         };
         let mut stmt = conn.prepare(
-            "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, COALESCE(LENGTH(original_blob), 0), rolled_back
+            "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, COALESCE(LENGTH(original_blob), 0), rolled_back, task_id
              FROM file_snapshots
              WHERE (?1 = '' OR workspace = ?1)
                AND (?2 = '' OR operation = ?2)
-               AND (rel_path LIKE ?3 OR token_name LIKE ?3 OR batch_id LIKE ?3)
+               AND (rel_path LIKE ?3 OR token_name LIKE ?3 OR batch_id LIKE ?3 OR task_id LIKE ?3)
                AND (?4 = -1 OR rolled_back = ?4)
              ORDER BY id DESC
              LIMIT ?5",
@@ -535,6 +624,7 @@ impl Database {
                 existed: row.get::<_, i64>(8)? != 0,
                 size_bytes: row.get::<_, i64>(9)? as usize,
                 rolled_back: row.get::<_, i64>(10)? != 0,
+                task_id: row.get(11)?,
             })
         })?;
         let mut out = Vec::new();
@@ -560,7 +650,7 @@ impl Database {
     pub fn get_snapshot(&self, id: i64) -> Result<Option<SnapshotFull>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, original_blob, rolled_back
+            "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, original_blob, rolled_back, task_id
              FROM file_snapshots WHERE id = ?1",
         )?;
         let mut rows = stmt.query_map(params![id], |row| {
@@ -579,6 +669,7 @@ impl Database {
                     existed: row.get::<_, i64>(8)? != 0,
                     size_bytes,
                     rolled_back: row.get::<_, i64>(10)? != 0,
+                    task_id: row.get(11)?,
                 },
                 original_blob: blob,
             })

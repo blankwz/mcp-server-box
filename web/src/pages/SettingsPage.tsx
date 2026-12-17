@@ -12,7 +12,6 @@ import {
   Skeleton,
   Space,
   Switch,
-  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -52,7 +51,8 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
   const { params, navigate } = useNavigation();
   const { isMobile } = useResponsive();
   const [mobileShowAdv, setMobileShowAdv] = useMobileAdvancedNav();
-  const activeTab = params.tab || (isMobile ? 'mobile_security' : 'tunnel');
+  const rawTab = params.tab || (isMobile ? 'mobile_security' : 'tunnel');
+  const activeTab = isMobile && rawTab === 'tunnel' ? 'mobile_security' : rawTab;
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -379,10 +379,10 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                             MCP 预览
                           </Tag>
                         </div>
-                        <div className="text-12 text-secondary" style={{ marginTop: 2 }}>
+                        <div className="text-12 text-secondary" style={{ marginTop: 2, wordBreak: 'break-word' }}>
                           协议标识 <code className="font-mono">mcp-server-box</code> · 动态图标端点{' '}
                           <code className="font-mono">/mcp-icon</code> 与{' '}
-                          <code className="font-mono">/favicon.ico</code>
+                          <code className="font-mono">/favicon.ico</code>（通过公网 HTTPS 自动下发给 Gemini 等云端 MCP 客户端）
                         </div>
                       </div>
                     </div>
@@ -798,6 +798,7 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                       <Button
                         type="primary"
                         danger
+                        block={isMobile}
                         htmlType="submit"
                         icon={<DeleteOutlined />}
                         loading={purging}
@@ -809,20 +810,42 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                 ),
               },
             ];
+          const visibleTabItems = isMobile
+            ? tabItems.filter((item) => item.key !== 'tunnel')
+            : tabItems;
+          const currentItem =
+            visibleTabItems.find((i) => i.key === activeTab) || visibleTabItems[0];
+
           if (isMobile) {
+            const mobileLabels: Record<string, string> = {
+              mobile_security: '移动端',
+              mcp_identity: 'MCP 图标',
+              account: '账号密码',
+              network: '服务地址',
+              about: '关于系统',
+              purge: '清理记录',
+            };
             return (
-              <Card>
-                <Tabs
-                  tabPosition="top"
-                  size="small"
-                  activeKey={activeTab}
-                  onChange={(k) => navigate('settings', { tab: k })}
-                  items={tabItems}
-                />
-              </Card>
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                <div className="mobile-status-grid-3" aria-label="系统设置分组">
+                  {visibleTabItems.map((item) => {
+                    const active = item.key === currentItem.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className={`mobile-grid-btn inline${active ? ' active' : ''}`}
+                        onClick={() => navigate('settings', { tab: item.key })}
+                      >
+                        <span>{mobileLabels[item.key] || item.key}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <Card>{currentItem.children}</Card>
+              </Space>
             );
           }
-          const currentItem = tabItems.find((i) => i.key === activeTab) || tabItems[1];
           return <Card>{currentItem.children}</Card>;
         })()
       )}

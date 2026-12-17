@@ -41,6 +41,7 @@ pub struct AppState {
     pub default_client: Option<AuthenticatedClient>,
     pub started_at: DateTime<Utc>,
     pub active_bind: String,
+    pub last_public_origin: StdMutex<Option<String>>,
 }
 
 impl AppState {
@@ -74,6 +75,7 @@ impl AppState {
             default_client,
             started_at: Utc::now(),
             active_bind,
+            last_public_origin: StdMutex::new(None),
         })
     }
 

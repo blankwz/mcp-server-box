@@ -202,6 +202,7 @@ export interface SnapshotItem {
   existed: boolean;
   size_bytes: number;
   rolled_back: boolean;
+  task_id?: string;
 }
 
 export interface DiffLine {
