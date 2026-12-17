@@ -54,6 +54,22 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
     replaced_at        TEXT,
     replaced_by_hash   TEXT
 );
+
+CREATE TABLE IF NOT EXISTS agent_conversations (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp    TEXT    NOT NULL,
+    workspace    TEXT    NOT NULL DEFAULT '',
+    source_agent TEXT    NOT NULL DEFAULT '',
+    token_name   TEXT    NOT NULL DEFAULT '',
+    session_key  TEXT    NOT NULL DEFAULT '',
+    direction    TEXT    NOT NULL, -- "user_input" | "agent_output" | "note"
+    summary      TEXT    NOT NULL DEFAULT '',
+    content      TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_conv_timestamp ON agent_conversations(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_conv_workspace ON agent_conversations(workspace);
+CREATE INDEX IF NOT EXISTS idx_agent_conv_session   ON agent_conversations(session_key);
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +110,19 @@ pub struct SnapshotSummary {
 pub struct SnapshotFull {
     pub summary: SnapshotSummary,
     pub original_blob: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentConversationRecord {
+    pub id: i64,
+    pub timestamp: String,
+    pub workspace: String,
+    pub source_agent: String,
+    pub token_name: String,
+    pub session_key: String,
+    pub direction: String,
+    pub summary: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone)]
@@ -567,5 +596,107 @@ impl Database {
             params![id],
         )?;
         Ok(())
+    }
+
+    pub fn insert_agent_conversation(
+        &self,
+        workspace: &str,
+        source_agent: &str,
+        token_name: &str,
+        session_key: &str,
+        direction: &str,
+        summary: &str,
+        content: &str,
+    ) -> Result<AgentConversationRecord> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO agent_conversations
+                (timestamp, workspace, source_agent, token_name, session_key, direction, summary, content)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                now,
+                workspace,
+                source_agent,
+                token_name,
+                session_key,
+                direction,
+                summary,
+                content
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(AgentConversationRecord {
+            id,
+            timestamp: now,
+            workspace: workspace.to_string(),
+            source_agent: source_agent.to_string(),
+            token_name: token_name.to_string(),
+            session_key: session_key.to_string(),
+            direction: direction.to_string(),
+            summary: summary.to_string(),
+            content: content.to_string(),
+        })
+    }
+
+    pub fn list_agent_conversations(
+        &self,
+        workspace: Option<&str>,
+        keyword: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AgentConversationRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from(
+            "SELECT id, timestamp, workspace, source_agent, token_name, session_key, direction, summary, content
+             FROM agent_conversations WHERE 1=1",
+        );
+        let mut bind_vals: Vec<String> = Vec::new();
+        if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            bind_vals.push(ws.to_string());
+            sql.push_str(&format!(" AND workspace = ?{}", bind_vals.len()));
+        }
+        if let Some(kw) = keyword.map(str::trim).filter(|s| !s.is_empty()) {
+            let like = format!("%{}%", kw);
+            bind_vals.push(like.clone());
+            let p1 = bind_vals.len();
+            bind_vals.push(like.clone());
+            let p2 = bind_vals.len();
+            bind_vals.push(like);
+            let p3 = bind_vals.len();
+            sql.push_str(&format!(
+                " AND (summary LIKE ?{} OR content LIKE ?{} OR source_agent LIKE ?{})",
+                p1, p2, p3
+            ));
+        }
+        let lim = limit.clamp(1, 500) as i64;
+        sql.push_str(&format!(" ORDER BY id DESC LIMIT {}", lim));
+
+        let mut stmt = conn.prepare(&sql)?;
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            bind_vals.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt.query_map(params_refs.as_slice(), |row| {
+            Ok(AgentConversationRecord {
+                id: row.get(0)?,
+                timestamp: row.get(1)?,
+                workspace: row.get(2)?,
+                source_agent: row.get(3)?,
+                token_name: row.get(4)?,
+                session_key: row.get(5)?,
+                direction: row.get(6)?,
+                summary: row.get(7)?,
+                content: row.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_agent_conversation(&self, id: i64) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute("DELETE FROM agent_conversations WHERE id = ?1", params![id])?;
+        Ok(affected > 0)
     }
 }

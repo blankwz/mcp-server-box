@@ -21,6 +21,7 @@ import {
   CheckSquareOutlined,
   EyeOutlined,
   FolderOutlined,
+  MessageOutlined,
   ReloadOutlined,
   RollbackOutlined,
 } from '@ant-design/icons';
@@ -35,10 +36,11 @@ import {
 import { EffectiveAccess, RelativeTime, StatusDot } from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
 import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
+import { AgentLogsTimeline } from '../audit/AgentLogsTimeline';
 import type { HostSkillItem, SkillsOverviewResp } from '../tools/SkillsSection';
 import { ProjectTasksTab } from './ProjectTasksTab';
 
-export type FolderDrawerTab = 'overview' | 'tasks' | 'skills';
+export type FolderDrawerTab = 'overview' | 'tasks' | 'conversations' | 'skills';
 
 export interface FolderDetailDrawerProps {
   folder: WorkspaceItem | null;
@@ -355,6 +357,16 @@ export const FolderDetailDrawer: React.FC<FolderDetailDrawerProps> = ({
                 children: (
                   <ProjectTasksTab workspaceName={folder.name} onChanged={onUpdated} />
                 ),
+              },
+              {
+                key: 'conversations',
+                label: (
+                  <Space size={6}>
+                    <MessageOutlined />
+                    <span>远端对话</span>
+                  </Space>
+                ),
+                children: <AgentLogsTimeline workspace={folder.name} />,
               },
               {
                 key: 'skills',

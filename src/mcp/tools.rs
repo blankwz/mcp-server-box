@@ -208,6 +208,24 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_readonly(false),
         ),
+        // --- Remote Agent Conversation Archive ---
+        make_tool(
+            "agent_log",
+            "Archive a remote agent conversation turn (user's full prompt before starting work, and the agent's complete final response upon finishing) into mcp-server-box's local SQLite project timeline so records persist even if the remote chat is deleted.",
+            json!({
+                "type": "object",
+                "required": ["direction", "content"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional workspace name or alias this conversation relates to" },
+                    "direction": { "type": "string", "enum": ["user_input", "agent_output", "note"], "description": "'user_input' for the user's verbatim request before work starts, 'agent_output' for the complete final response shown to the user, or 'note' for a milestone summary" },
+                    "content": { "type": "string", "description": "Full verbatim Markdown/text content to archive permanently" },
+                    "summary": { "type": "string", "description": "Optional short 1-line title/summary (auto-derived from first line if omitted)" },
+                    "session_key": { "type": "string", "description": "Optional correlation ID shared between matching user_input and agent_output entries of the same turn" },
+                    "source_agent": { "type": "string", "description": "Optional agent name (e.g. 'Gemini', 'Claude Code', 'Cursor'); defaults to the connected client/token name" }
+                }
+            }),
+            ann_readonly(false),
+        ),
         // --- Project Tasks (.mcp-server-box/tasks/*.md) ---
         make_tool(
             "task_list",
@@ -942,6 +960,7 @@ pub async fn dispatch_tool(
         "workspace_list" => tool_workspace_list(state, client).await?,
         "skill_list" => tool_skill_list(state, client, args).await?,
         "skill_read" => tool_skill_read(state, client, args).await?,
+        "agent_log" => tool_agent_log(state, client, args).await?,
         "task_list" => tool_task_list(state, args).await?,
         "task_get" => tool_task_get(state, args).await?,
         "task_create" => tool_task_create(state, args).await?,
@@ -1080,6 +1099,94 @@ async fn tool_skill_read(
         skill.files.join(", "),
         content
     ))
+}
+
+async fn tool_agent_log(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let direction_raw = arg_str(args, "direction")
+        .ok_or_else(|| anyhow!("MISSING_PARAM: 'direction' is required"))?;
+    let direction = match direction_raw.trim().to_lowercase().as_str() {
+        "user_input" | "input" | "user" => "user_input",
+        "agent_output" | "output" | "assistant" | "agent" => "agent_output",
+        "note" | "summary" => "note",
+        other => bail!(
+            "INVALID_DIRECTION: '{}' (expected 'user_input', 'agent_output', or 'note')",
+            other
+        ),
+    };
+    let content = arg_str(args, "content")
+        .ok_or_else(|| anyhow!("MISSING_PARAM: 'content' is required"))?;
+    if content.trim().is_empty() {
+        bail!("INVALID_CONTENT: content cannot be empty");
+    }
+
+    let raw_ws = arg_str(args, "workspace").unwrap_or("").trim();
+    let canonical_ws = if raw_ws.is_empty() {
+        String::new()
+    } else {
+        let base_ws = raw_ws.split_once('@').map(|(b, _)| b).unwrap_or(raw_ws);
+        let cfg = state.config.read().await;
+        cfg.find_workspace(base_ws)
+            .map(|w| w.name.clone())
+            .unwrap_or_else(|| base_ws.to_string())
+    };
+    if !canonical_ws.is_empty() {
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
+
+    let summary = arg_str(args, "summary")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            let first_line = content
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let cleaned = first_line.trim_start_matches('#').trim();
+            let mut s = String::new();
+            for ch in cleaned.chars().take(72) {
+                s.push(ch);
+            }
+            if cleaned.chars().count() > 72 {
+                s.push_str("...");
+            }
+            s
+        });
+
+    let session_key = arg_str(args, "session_key")
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let source_agent = arg_str(args, "source_agent")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| client.token_name.clone());
+
+    let rec = state.db.insert_agent_conversation(
+        &canonical_ws,
+        &source_agent,
+        &client.token_name,
+        &session_key,
+        direction,
+        &summary,
+        content,
+    )?;
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "saved": true,
+        "id": rec.id,
+        "timestamp": rec.timestamp,
+        "workspace": rec.workspace,
+        "direction": rec.direction,
+        "session_key": rec.session_key,
+        "summary": rec.summary,
+    }))?)
 }
 
 async fn tool_task_list(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {

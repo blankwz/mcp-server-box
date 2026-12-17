@@ -712,7 +712,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 45);
+        assert_eq!(tools.len(), 46);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),
@@ -1818,5 +1818,64 @@ mod tests {
                 .await
                 .unwrap();
         assert!(!changed_again);
+    }
+
+    #[test]
+    fn test_agent_conversation_logs_crud_and_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(&dir.path().join("test.db")).unwrap();
+
+        let u = db
+            .insert_agent_conversation(
+                "mcp_server_box",
+                "Gemini 网页版",
+                "oauth:Gemini",
+                "turn-001",
+                "user_input",
+                "增加 mcp 对话日志",
+                "请帮我增加 mcp 对话日志，支持时间线展示",
+            )
+            .unwrap();
+        let a = db
+            .insert_agent_conversation(
+                "mcp_server_box",
+                "Gemini 网页版",
+                "oauth:Gemini",
+                "turn-001",
+                "agent_output",
+                "已完成对话日志功能",
+                "已新增 agent_log 工具与时间线视图",
+            )
+            .unwrap();
+        let _other = db
+            .insert_agent_conversation(
+                "ssafe",
+                "Claude Code",
+                "tok:claude",
+                "turn-002",
+                "user_input",
+                "检查规则",
+                "检查全部 22 条安全规则",
+            )
+            .unwrap();
+
+        let box_logs = db
+            .list_agent_conversations(Some("mcp_server_box"), None, 50)
+            .unwrap();
+        assert_eq!(box_logs.len(), 2);
+        assert_eq!(box_logs[0].id, a.id);
+        assert_eq!(box_logs[1].id, u.id);
+
+        let kw_logs = db
+            .list_agent_conversations(None, Some("安全规则"), 50)
+            .unwrap();
+        assert_eq!(kw_logs.len(), 1);
+        assert_eq!(kw_logs[0].workspace, "ssafe");
+
+        assert!(db.delete_agent_conversation(u.id).unwrap());
+        let after = db
+            .list_agent_conversations(Some("mcp_server_box"), None, 50)
+            .unwrap();
+        assert_eq!(after.len(), 1);
     }
 }

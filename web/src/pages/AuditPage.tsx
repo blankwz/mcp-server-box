@@ -6,6 +6,7 @@ import {
   Input,
   Modal,
   Radio,
+  Segmented,
   Select,
   Space,
   Tooltip,
@@ -15,10 +16,12 @@ import type { MenuProps } from 'antd';
 import {
   DeleteOutlined,
   DownloadOutlined,
+  MessageOutlined,
   MoreOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
   StopOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import {
   AuditRecord,
@@ -32,6 +35,7 @@ import { PageHeader, RelativeTime, StatusDot } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { TOOL_VERB_MAP } from '../utils/terminology';
 import { ActivityTimeline, TimelineEntry } from './audit/ActivityTimeline';
+import { AgentLogsTimeline } from './audit/AgentLogsTimeline';
 import { AuditDetailDrawer } from './audit/AuditDetailDrawer';
 import { SnapshotDiffDrawer } from './audit/SnapshotDiffDrawer';
 
@@ -55,6 +59,9 @@ export const AuditPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
 
+  const [viewTab, setViewTab] = useState<'activity' | 'conversations'>(() =>
+    params.tab === 'conversations' ? 'conversations' : 'activity'
+  );
   const [chip, setChip] = useState<ChipFilter>(() => {
     const f = params.filter || params.status;
     if (f === 'write' || f === 'blocked' || f === 'exec' || f === 'undoable') return f;
@@ -398,7 +405,16 @@ export const AuditPage: React.FC = () => {
           </Space>
         }
         extra={
-          <Space size={6}>
+          <Space size={8} wrap>
+            <Segmented
+              size="small"
+              value={viewTab}
+              onChange={(v) => setViewTab(v as 'activity' | 'conversations')}
+              options={[
+                { label: '工具活动', value: 'activity', icon: <UnorderedListOutlined /> },
+                { label: '远端对话', value: 'conversations', icon: <MessageOutlined /> },
+              ]}
+            />
             <Tooltip title="立即刷新">
               <Button icon={<ReloadOutlined />} loading={loading} onClick={loadAll} />
             </Tooltip>
@@ -410,6 +426,13 @@ export const AuditPage: React.FC = () => {
           </Space>
         }
       />
+
+      {viewTab === 'conversations' ? (
+        <Card>
+          <AgentLogsTimeline />
+        </Card>
+      ) : (
+        <>
 
       {runningProcs.length > 0 && (
         <Card
@@ -531,6 +554,8 @@ export const AuditPage: React.FC = () => {
           onRefresh={loadAll}
         />
       </Card>
+        </>
+      )}
 
       <AuditDetailDrawer record={detailAudit} onClose={() => setDetailAudit(null)} />
 

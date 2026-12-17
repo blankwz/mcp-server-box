@@ -79,7 +79,10 @@ impl ServerHandler for McpBoxHandler {
              When asked to pick up or check project tasks, call `task_list` -> `task_get`, update status to `in_progress` via `task_update` when starting, \
              and update status to `in_review` (or `blocked` if stuck) with a concise `progress_note` upon finishing. \
              Single-agent tasks default to working directly in the main workspace without creating a Git branch or worktree; only create an isolated Git worktree (`worktree_create`, then pass `workspace: \"<workspace>@<task_id>\"`) when running multi-agent parallel tasks or explicitly requested. \
-             Acceptance criteria are optional in task files: if the user did not provide them, automatically determine reasonable acceptance criteria and self-test before marking `in_review`.",
+             Acceptance criteria are optional in task files: if the user did not provide them, automatically determine reasonable acceptance criteria and self-test before marking `in_review`.\n\
+             Remote Agent Conversation Archive (`agent_log`): For ad-hoc user requests initiated directly in chat (not triggered from an existing task file), \
+             BEFORE starting substantive work call `agent_log` with `direction: \"user_input\"`, `workspace`, a shared `session_key`, and the user's full verbatim prompt in `content`; \
+             and RIGHT BEFORE sending your final answer, call `agent_log` with `direction: \"agent_output\"`, the same `workspace` & `session_key`, and the complete response shown to the user so the host keeps a permanent project timeline even if the remote chat is deleted.",
         );
         if let Ok(cfg) = self.state.config.try_read() {
             if let Some(title) = cfg.server.mcp_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {

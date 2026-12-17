@@ -83,6 +83,8 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/fs/browse", get(browse_fs))
         .route("/api/admin/audits", get(list_audits))
         .route("/api/admin/audits/purge", post(purge_audits))
+        .route("/api/admin/agent-logs", get(list_agent_logs_api))
+        .route("/api/admin/agent-logs/{id}", delete(delete_agent_log_api))
         .route("/api/admin/settings", get(get_settings))
         .route("/api/admin/account", put(update_account))
         .route("/api/admin/network", put(update_network))
@@ -2871,4 +2873,47 @@ async fn stop_tunnel_api(State(state): State<Arc<AppState>>) -> impl IntoRespons
     let local_port = crate::tunnel::TunnelSidecarManager::parse_bind_port(&bind);
     let snap = state.tunnel.status(&tunnel_cfg, &cfg_dir, local_port).await;
     Json(snap).into_response()
+}
+
+#[derive(Deserialize)]
+struct AgentLogsQuery {
+    workspace: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_agent_logs_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AgentLogsQuery>,
+) -> impl IntoResponse {
+    match state
+        .db
+        .list_agent_conversations(q.workspace.as_deref(), q.q.as_deref(), q.limit.unwrap_or(200))
+    {
+        Ok(items) => Json(json!({ "logs": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_agent_log_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.db.delete_agent_conversation(id) {
+        Ok(true) => Json(json!({ "ok": true, "deleted": id })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "记录不存在" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
