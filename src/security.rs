@@ -453,7 +453,9 @@ pub fn check_dangerous_command(command: &str, custom_blocked: &[String]) -> Resu
         ("rm -rf", "recursive forced deletion"),
         ("rm -fr", "recursive forced deletion"),
         ("rmdir /s", "recursive directory deletion"),
+        ("rd /s", "recursive directory deletion"),
         ("del /f", "forced file deletion"),
+        ("del /q", "quiet batch file deletion"),
         ("remove-item", "PowerShell destructive Remove-Item"),
         ("format ", "disk formatting"),
         ("diskpart", "disk partitioning"),
@@ -593,6 +595,195 @@ pub fn validate_command_with_denylist(
 /// Validate command against policy whitelist and built-in dangerous command guard.
 pub fn validate_command_whitelist(command: &str, whitelist: &[String]) -> Result<()> {
     validate_command_with_denylist(command, whitelist, &[])
+}
+
+/// Static pre-check for local script files executed via an interpreter
+/// (`python`, `python3`, `py`, `node`, `pwsh`, `powershell`, `bash`, `sh`, `cmd`).
+/// Reads up to 256 KiB of any referenced script file before spawning the process and
+/// blocks destructive file deletion / wipe / shell-escape patterns.
+pub fn check_script_file_safety(
+    workspace_root: &Path,
+    command: &str,
+    explicit_args: Option<&[String]>,
+) -> Result<()> {
+    use std::io::Read;
+    const MAX_SCAN_BYTES: u64 = 256 * 1024;
+
+    let (exe_token, arg_tokens): (String, Vec<String>) = match explicit_args {
+        Some(args) => (
+            command.trim().trim_matches(|c| c == '"' || c == '\'').to_string(),
+            args.iter()
+                .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+                .collect(),
+        ),
+        None => {
+            let mut parts = command.trim().split_whitespace();
+            let first = match parts.next() {
+                Some(tok) => tok.trim_matches(|c| c == '"' || c == '\'').to_string(),
+                None => return Ok(()),
+            };
+            let rest = parts
+                .map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())
+                .collect();
+            (first, rest)
+        }
+    };
+
+    let exe_name = Path::new(&exe_token)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&exe_token)
+        .to_ascii_lowercase();
+    let exe_name = exe_name.trim_end_matches(".exe");
+
+    const INTERPRETERS: &[&str] = &[
+        "python",
+        "python3",
+        "py",
+        "node",
+        "pwsh",
+        "powershell",
+        "bash",
+        "sh",
+        "cmd",
+    ];
+    if !INTERPRETERS.contains(&exe_name) {
+        return Ok(());
+    }
+
+    // Direct destructive deletion / wipe patterns inside script files
+    const SCRIPT_DIRECT_DENY: &[(&str, &str)] = &[
+        ("shutil.rmtree", "recursive directory deletion (shutil.rmtree)"),
+        (".rmtree(", "recursive directory deletion (.rmtree)"),
+        ("fs.rmsync", "recursive/forced file deletion (fs.rmSync)"),
+        ("fs.rmdirsync", "directory deletion (fs.rmdirSync)"),
+        ("fs.promises.rm", "file/dir deletion (fs.promises.rm)"),
+        ("fs.promises.unlink", "file deletion (fs.promises.unlink)"),
+        ("fs.unlinksync", "file deletion (fs.unlinkSync)"),
+        ("rimraf", "recursive deletion (rimraf)"),
+        ("os.remove(", "file deletion (os.remove)"),
+        ("os.unlink(", "file deletion (os.unlink)"),
+        (".unlink(", "file deletion (.unlink)"),
+        ("remove-item", "PowerShell destructive Remove-Item"),
+        ("del /f", "forced file deletion (del /f)"),
+        ("del /q", "quiet batch file deletion (del /q)"),
+        ("rd /s", "recursive directory deletion (rd /s)"),
+        ("rmdir /s", "recursive directory deletion (rmdir /s)"),
+        ("rm -rf", "recursive forced deletion (rm -rf)"),
+        ("rm -fr", "recursive forced deletion (rm -fr)"),
+        ("diskpart", "disk partitioning"),
+        ("cipher /w", "disk wipe"),
+        ("reg delete", "Windows registry deletion"),
+    ];
+
+    const SHELL_ESCAPE_PRIMITIVES: &[&str] = &[
+        "os.system(",
+        "os.popen(",
+        "subprocess.",
+        "child_process",
+        "execsync(",
+        "spawnsync(",
+    ];
+
+    const DESTRUCTIVE_SHELL_KEYWORDS: &[&str] = &[
+        "rm -",
+        "rmdir",
+        "del ",
+        "erase ",
+        "remove-item",
+        "unlink",
+        "rmtree",
+        "diskpart",
+        "cipher",
+        "format ",
+        "reg delete",
+        "shutdown",
+        "schtasks",
+    ];
+
+    const SCRIPT_EXTS: &[&str] = &[
+        "py", "js", "mjs", "cjs", "ts", "ps1", "sh", "bash", "bat", "cmd",
+    ];
+
+    let mut skip_next = false;
+    let mut checked_positional = false;
+
+    for tok in &arg_tokens {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let lower_tok = tok.to_ascii_lowercase();
+        if matches!(
+            lower_tok.as_str(),
+            "-c" | "-e" | "-m" | "-command" | "/c" | "/k"
+        ) {
+            skip_next = true;
+            continue;
+        }
+        if tok.is_empty() || tok.starts_with('-') || tok.starts_with('/') {
+            continue;
+        }
+
+        let p = Path::new(tok);
+        let has_script_ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| SCRIPT_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+            .unwrap_or(false);
+
+        if !has_script_ext && checked_positional {
+            continue;
+        }
+        checked_positional = true;
+
+        let candidate = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            workspace_root.join(p)
+        };
+        if !candidate.is_file() {
+            continue;
+        }
+
+        let file = match std::fs::File::open(&candidate) {
+            Ok(f) => f,
+            Err(_) => continue,
+        };
+        let mut buf = Vec::new();
+        if file.take(MAX_SCAN_BYTES).read_to_end(&mut buf).is_err() {
+            continue;
+        }
+        let content_lower = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+
+        for (pat, reason) in SCRIPT_DIRECT_DENY {
+            if content_lower.contains(pat) {
+                bail!(
+                    "SCRIPT_STATIC_PRECHECK_BLOCKED: script '{}' matched static safety rule '{}' ({})",
+                    tok,
+                    pat,
+                    reason
+                );
+            }
+        }
+
+        if SHELL_ESCAPE_PRIMITIVES
+            .iter()
+            .any(|prim| content_lower.contains(prim))
+        {
+            for kw in DESTRUCTIVE_SHELL_KEYWORDS {
+                if content_lower.contains(kw) {
+                    bail!(
+                        "SCRIPT_STATIC_PRECHECK_BLOCKED: script '{}' combines subprocess/shell execution with destructive keyword '{}'",
+                        tok,
+                        kw
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Strip ANSI CSI/OSC color & cursor escape sequences from terminal/command output.

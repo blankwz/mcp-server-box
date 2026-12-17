@@ -2698,6 +2698,11 @@ async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
             &cfg.security.blocked_command_patterns,
         )?;
         let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
+        crate::security::check_script_file_safety(
+            &resolved.abs_path,
+            command,
+            explicit_args.as_deref(),
+        )?;
         let hold = resolve_shell_hold_secs(arg_u64(args, "timeout_secs"), cfg.security.smart_hold_secs);
         (resolved, hold)
     };
@@ -2752,7 +2757,9 @@ async fn tool_proc_start(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
             &policy.proc_whitelist,
             &cfg.security.blocked_command_patterns,
         )?;
-        resolve_workspace_path(&cfg, ws, ".", false)?
+        let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
+        crate::security::check_script_file_safety(&resolved.abs_path, command, None)?;
+        resolved
     };
 
     let info = state

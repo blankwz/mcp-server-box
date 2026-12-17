@@ -2165,4 +2165,52 @@ mod tests {
         let single = "1、只做一件事\n";
         assert!(!crate::tasks::auto_split_subtasks_in_body(single).contains("## 拆解子任务"));
     }
+
+    #[test]
+    fn test_script_file_static_precheck() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+
+        // 1. Block Python script containing shutil.rmtree / os.remove
+        let bad_py = ws.join("clean.py");
+        std::fs::write(&bad_py, "import shutil\nshutil.rmtree('data')\n").unwrap();
+        let err = crate::security::check_script_file_safety(ws, "python clean.py", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("SCRIPT_STATIC_PRECHECK_BLOCKED"), "got: {err}");
+
+        let bad_py2 = ws.join("del_one.py");
+        std::fs::write(&bad_py2, "import os\nos.remove('a.txt')\n").unwrap();
+        assert!(
+            crate::security::check_script_file_safety(
+                ws,
+                "python3",
+                Some(&["del_one.py".to_string()])
+            )
+            .is_err()
+        );
+
+        // 2. Block JS script containing fs.rmSync
+        let bad_js = ws.join("wipe.js");
+        std::fs::write(&bad_js, "const fs = require('fs');\nfs.rmSync('./dist', { recursive: true });\n").unwrap();
+        assert!(crate::security::check_script_file_safety(ws, "node wipe.js", None).is_err());
+
+        // 3. Block subprocess + destructive keyword
+        let bad_sub = ws.join("run_rm.py");
+        std::fs::write(&bad_sub, "import subprocess\nsubprocess.run('rm -rf /tmp/x', shell=True)\n").unwrap();
+        assert!(crate::security::check_script_file_safety(ws, "python run_rm.py", None).is_err());
+
+        // 4. Allow benign Python & JS scripts
+        let ok_py = ws.join("hello.py");
+        std::fs::write(&ok_py, "# format the greeting\nprint('hello world')\n").unwrap();
+        assert!(crate::security::check_script_file_safety(ws, "python hello.py", None).is_ok());
+
+        let ok_js = ws.join("build.js");
+        std::fs::write(&ok_js, "console.log('build ok');\n").unwrap();
+        assert!(crate::security::check_script_file_safety(ws, "node", Some(&["build.js".to_string()])).is_ok());
+
+        // 5. HARD_DENY_PATTERNS blocks rd /s and del /q
+        assert!(crate::security::check_dangerous_command("cmd /c rd /s /q build", &[]).is_err());
+        assert!(crate::security::check_dangerous_command("cmd /c del /q *.log", &[]).is_err());
+    }
 }
