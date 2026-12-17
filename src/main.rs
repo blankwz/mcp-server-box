@@ -400,18 +400,31 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 if rec.workspace.trim().is_empty() || rec.session_key.trim().is_empty() {
                     continue;
                 }
+                let parsed_mode = tasks::AgentTaskMode::parse_opt(Some(&rec.task_mode))
+                    .unwrap_or(tasks::AgentTaskMode::Auto);
+                if parsed_mode == tasks::AgentTaskMode::LogOnly {
+                    continue;
+                }
                 if let Some(ws) = cfg
                     .find_workspace(&rec.workspace)
                     .filter(|w| matches!(w.permission, config::WorkspacePermission::Rw))
                 {
                     let root = PathBuf::from(&ws.path);
-                    let _ = tasks::upsert_remote_agent_task(
+                    let explicit_tid = if rec.task_id.trim().is_empty() {
+                        None
+                    } else {
+                        Some(rec.task_id.as_str())
+                    };
+                    let _ = tasks::upsert_remote_agent_task_with_mode(
                         &root,
                         &rec.source_agent,
                         &rec.session_key,
                         &rec.direction,
                         &rec.summary,
                         &rec.content,
+                        &rec.content,
+                        parsed_mode,
+                        explicit_tid,
                     );
                 }
             }
@@ -2216,6 +2229,138 @@ mod tests {
         .unwrap()
         .expect("done task preserved");
         assert_eq!(after_replay.status, "done");
+    }
+
+    #[test]
+    fn test_remote_agent_task_three_tier_routing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_root = dir.path();
+
+        // 1. Explicit log_only must NEVER create a task
+        let out_log = crate::tasks::upsert_remote_agent_task_with_mode(
+            ws_root,
+            "Gemini",
+            "sess-log-1",
+            "user_input",
+            "查一下日志",
+            "帮我看下最新日志",
+            "帮我看下最新日志",
+            crate::tasks::AgentTaskMode::LogOnly,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out_log.applied_mode, "log_only");
+        assert!(out_log.task.is_none());
+        assert!(crate::tasks::list_workspace_tasks(ws_root, None)
+            .unwrap()
+            .is_empty());
+
+        // 2. Auto fallback skips pure packaging one-liners ("@McpHome 可以，发布包")
+        let out_pkg = crate::tasks::upsert_remote_agent_task_with_mode(
+            ws_root,
+            "Gemini",
+            "sess-pkg-1",
+            "user_input",
+            "发布包",
+            "### 原用户的话\n\n@McpHome 可以，发布包\n\n### AI 复述理解\n\n构建 release 包",
+            "@McpHome 可以，发布包",
+            crate::tasks::AgentTaskMode::Auto,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out_pkg.applied_mode, "log_only");
+        assert!(out_pkg.task.is_none());
+
+        // 3. Auto fallback skips orphan short continuation ("继续") when no active task exists
+        let out_orphan = crate::tasks::upsert_remote_agent_task_with_mode(
+            ws_root,
+            "Gemini",
+            "sess-cont-0",
+            "user_input",
+            "继续",
+            "继续",
+            "继续",
+            crate::tasks::AgentTaskMode::Auto,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out_orphan.applied_mode, "log_only");
+        assert!(out_orphan.task.is_none());
+
+        // 4. Substantive request creates a new task (T-001) and agent_output moves it to in_review
+        let out_new = crate::tasks::upsert_remote_agent_task_with_mode(
+            ws_root,
+            "Gemini",
+            "sess-feat-1",
+            "user_input",
+            "移除待办任务分支按钮",
+            "1. 移除待办任务里的分支按钮 2. 优化任务同步逻辑",
+            "1. 移除待办任务里的分支按钮 2. 优化任务同步逻辑",
+            crate::tasks::AgentTaskMode::NewTask,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out_new.applied_mode, "new_task");
+        let t1 = out_new.task.expect("T-001 created");
+        assert_eq!(t1.status, "in_progress");
+
+        let out_rev = crate::tasks::upsert_remote_agent_task_with_mode(
+            ws_root,
+            "Gemini",
+            "sess-feat-1",
+            "agent_output",
+            "给出方案",
+            "已移除按钮并提出三档分流方案，请确认。",
+            "已移除按钮并提出三档分流方案，请确认。",
+            crate::tasks::AgentTaskMode::NewTask,
+            Some(&t1.id),
+        )
+        .unwrap();
+        assert_eq!(out_rev.task.as_ref().unwrap().status, "in_review");
+
+        // 5. Short continuation ("继续") with a DIFFERENT session_key auto-merges into active T-001
+        //    and moves it back from in_review -> in_progress without creating T-002!
+        let out_cont = crate::tasks::upsert_remote_agent_task_with_mode(
+            ws_root,
+            "Gemini",
+            "sess-cont-2",
+            "user_input",
+            "继续",
+            "继续",
+            "继续",
+            crate::tasks::AgentTaskMode::Auto,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out_cont.applied_mode, "continue_task");
+        let merged = out_cont.task.expect("merged into T-001");
+        assert_eq!(merged.id, t1.id);
+        assert_eq!(merged.status, "in_progress");
+        assert!(merged.body.contains("### 续聊补充"));
+        assert_eq!(
+            crate::tasks::list_workspace_tasks(ws_root, None)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 6. agent_output with explicit_task_id advances T-001 back to in_review
+        let out_done = crate::tasks::upsert_remote_agent_task_with_mode(
+            ws_root,
+            "Gemini",
+            "sess-cont-2",
+            "agent_output",
+            "升级完成",
+            "已完成三档分流升级。",
+            "已完成三档分流升级。",
+            crate::tasks::AgentTaskMode::ContinueTask,
+            Some(&t1.id),
+        )
+        .unwrap();
+        let final_t = out_done.task.expect("T-001 updated");
+        assert_eq!(final_t.id, t1.id);
+        assert_eq!(final_t.status, "in_review");
+        assert!(final_t.body.contains("已完成三档分流升级"));
     }
 
     #[test]

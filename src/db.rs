@@ -66,7 +66,9 @@ CREATE TABLE IF NOT EXISTS agent_conversations (
     session_key  TEXT    NOT NULL DEFAULT '',
     direction    TEXT    NOT NULL, -- "user_input" | "agent_output" | "note"
     summary      TEXT    NOT NULL DEFAULT '',
-    content      TEXT    NOT NULL
+    content      TEXT    NOT NULL,
+    task_mode    TEXT    NOT NULL DEFAULT 'auto',
+    task_id      TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_conv_timestamp ON agent_conversations(timestamp DESC);
@@ -127,6 +129,10 @@ pub struct AgentConversationRecord {
     pub direction: String,
     pub summary: String,
     pub content: String,
+    #[serde(default)]
+    pub task_mode: String,
+    #[serde(default)]
+    pub task_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +217,32 @@ impl Database {
             if !cols.iter().any(|c| c == "task_id") {
                 conn.execute(
                     "ALTER TABLE file_snapshots ADD COLUMN task_id TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+        }
+        let conv_table_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_conversations')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if conv_table_exists {
+            let mut stmt = conn.prepare("PRAGMA table_info(agent_conversations)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .collect();
+            if !cols.iter().any(|c| c == "task_mode") {
+                conn.execute(
+                    "ALTER TABLE agent_conversations ADD COLUMN task_mode TEXT NOT NULL DEFAULT 'auto'",
+                    [],
+                )?;
+            }
+            if !cols.iter().any(|c| c == "task_id") {
+                conn.execute(
+                    "ALTER TABLE agent_conversations ADD COLUMN task_id TEXT NOT NULL DEFAULT ''",
                     [],
                 )?;
             }
@@ -690,6 +722,7 @@ impl Database {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_agent_conversation(
         &self,
         workspace: &str,
@@ -700,12 +733,38 @@ impl Database {
         summary: &str,
         content: &str,
     ) -> Result<AgentConversationRecord> {
+        self.insert_agent_conversation_with_task(
+            workspace,
+            source_agent,
+            token_name,
+            session_key,
+            direction,
+            summary,
+            content,
+            "auto",
+            "",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_agent_conversation_with_task(
+        &self,
+        workspace: &str,
+        source_agent: &str,
+        token_name: &str,
+        session_key: &str,
+        direction: &str,
+        summary: &str,
+        content: &str,
+        task_mode: &str,
+        task_id: &str,
+    ) -> Result<AgentConversationRecord> {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO agent_conversations
-                (timestamp, workspace, source_agent, token_name, session_key, direction, summary, content)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (timestamp, workspace, source_agent, token_name, session_key, direction, summary, content, task_mode, task_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 now,
                 workspace,
@@ -714,7 +773,9 @@ impl Database {
                 session_key,
                 direction,
                 summary,
-                content
+                content,
+                task_mode,
+                task_id
             ],
         )?;
         let id = conn.last_insert_rowid();
@@ -728,7 +789,33 @@ impl Database {
             direction: direction.to_string(),
             summary: summary.to_string(),
             content: content.to_string(),
+            task_mode: task_mode.to_string(),
+            task_id: task_id.to_string(),
         })
+    }
+
+    /// Look up the latest `(task_mode, task_id)` recorded for a given `(workspace, session_key)`.
+    pub fn find_session_task_link(
+        &self,
+        workspace: &str,
+        session_key: &str,
+    ) -> Result<Option<(String, String)>> {
+        if session_key.trim().is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT task_mode, task_id FROM agent_conversations
+             WHERE workspace = ?1 AND session_key = ?2
+             ORDER BY id DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![workspace, session_key])?;
+        if let Some(row) = rows.next()? {
+            let mode: String = row.get(0)?;
+            let tid: String = row.get(1)?;
+            return Ok(Some((mode, tid)));
+        }
+        Ok(None)
     }
 
     pub fn list_agent_conversations(
@@ -739,7 +826,7 @@ impl Database {
     ) -> Result<Vec<AgentConversationRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut sql = String::from(
-            "SELECT id, timestamp, workspace, source_agent, token_name, session_key, direction, summary, content
+            "SELECT id, timestamp, workspace, source_agent, token_name, session_key, direction, summary, content, task_mode, task_id
              FROM agent_conversations WHERE 1=1",
         );
         let mut bind_vals: Vec<String> = Vec::new();
@@ -777,6 +864,8 @@ impl Database {
                 direction: row.get(6)?,
                 summary: row.get(7)?,
                 content: row.get(8)?,
+                task_mode: row.get(9)?,
+                task_id: row.get(10)?,
             })
         })?;
         let mut out = Vec::new();

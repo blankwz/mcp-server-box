@@ -115,7 +115,6 @@ export interface ProjectTasksTabProps {
 export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName, onChanged }) => {
   const { isMobile } = useResponsive();
   const [tasks, setTasks] = useState<ProjectTaskSummary[]>([]);
-  const [isGitRepo, setIsGitRepo] = useState(false);
   const [liveWorktrees, setLiveWorktrees] = useState<Record<string, WorktreeInfo>>({});
   const [loading, setLoading] = useState(false);
   const [filterStatus, setFilterStatus] = useState<'all' | TaskStatus>('all');
@@ -153,7 +152,6 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
         ).catch(() => ({ workspace: workspaceName, is_git_repo: false, worktrees: [] })),
       ]);
       setTasks(tasksResp.tasks || []);
-      setIsGitRepo(Boolean(wtResp.is_git_repo));
       const wtMap: Record<string, WorktreeInfo> = {};
       for (const w of wtResp.worktrees || []) {
         if (w.task_id) {
@@ -305,26 +303,6 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
       onChanged?.();
     } catch (e: any) {
       message.error(`删除失败：${e.message}`);
-    }
-  };
-
-  const handleCreateWorktree = async (item: ProjectTaskSummary) => {
-    setWtBusyId(item.id);
-    try {
-      const resp = await apiFetch<{ branch: string; worktree_workspace: string }>(
-        `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/tasks/${encodeURIComponent(item.id)}/worktree`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ branch: item.branch || undefined }),
-        }
-      );
-      message.success(`已创建隔离 Worktree（分支 ${resp.branch}，工作区 ${resp.worktree_workspace}）`);
-      await loadTasks();
-      onChanged?.();
-    } catch (e: any) {
-      message.error(`创建 Worktree 失败：${e.message}`);
-    } finally {
-      setWtBusyId(null);
     }
   };
 
@@ -531,17 +509,6 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
                       label: STATUS_META[st].label,
                     }))}
                   />
-                  {isGitRepo && !hasWt && (
-                    <Tooltip title="为此任务创建独立 Git Worktree 隔离目录">
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<BranchesOutlined />}
-                        loading={wtBusyId === item.id}
-                        onClick={() => handleCreateWorktree(item)}
-                      />
-                    </Tooltip>
-                  )}
                   {hasWt && (
                     <Tooltip title="查看 Worktree 变更与清理">
                       <Button

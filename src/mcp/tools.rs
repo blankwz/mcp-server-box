@@ -223,7 +223,9 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "questions": { "type": "string", "description": "Optional clarifying or probing questions asked to the user before starting work" },
                     "summary": { "type": "string", "description": "Optional short 1-line title/summary (auto-derived from first line if omitted)" },
                     "session_key": { "type": "string", "description": "Optional correlation ID shared between matching user_input and agent_output entries of the same turn" },
-                    "source_agent": { "type": "string", "description": "Optional agent name (e.g. 'Gemini', 'Claude Code', 'Cursor'); defaults to the connected client/token name" }
+                    "source_agent": { "type": "string", "description": "Optional agent name (e.g. 'Gemini', 'Claude Code', 'Cursor'); defaults to the connected client/token name" },
+                    "task_mode": { "type": "string", "enum": ["auto", "new_task", "continue_task", "log_only"], "description": "How this turn syncs to the project Tasks/Review board (conversations are ALWAYS archived in full): 'new_task' for code/doc/config changes needing review, 'continue_task' to merge follow-ups (e.g. '继续', '按方案改') into an existing active task, 'log_only' for packaging/builds/read-only queries/Q&A that should not enter review, or 'auto' (default) for server-side fallback" },
+                    "task_id": { "type": "string", "description": "Optional existing task ID (e.g. 'T-029') to attach this turn to when task_mode is 'continue_task'" }
                 }
             }),
             ann_readonly(false),
@@ -1202,19 +1204,40 @@ async fn tool_agent_log(
         content.to_string()
     };
 
-    let rec = state.db.insert_agent_conversation(
-        &canonical_ws,
-        &source_agent,
-        &client.token_name,
-        &session_key,
-        direction,
-        &summary,
-        &archived_content,
-    )?;
+    let mut requested_task_mode = crate::tasks::AgentTaskMode::parse_opt(arg_str(args, "task_mode"))?;
+    let mut explicit_task_id = arg_str(args, "task_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
 
-    // Also mirror remote agent requests into the workspace's Tasks board so ad-hoc remote
-    // conversations have status & human review workflow (in_progress -> in_review -> done).
+    // On `agent_output`, if the caller didn't repeat `task_mode` / `task_id`, inherit the
+    // resolved link from the matching `user_input` row in SQLite so `log_only` stays skipped
+    // and cross-session `continue_task` merges update the exact original task.
+    if direction == "agent_output" && !canonical_ws.is_empty() && !session_key.is_empty() {
+        if let Ok(Some((prev_mode, prev_tid))) =
+            state.db.find_session_task_link(&canonical_ws, &session_key)
+        {
+            if arg_str(args, "task_mode").is_none() {
+                if let Ok(parsed) = crate::tasks::AgentTaskMode::parse_opt(Some(&prev_mode)) {
+                    requested_task_mode = parsed;
+                }
+            }
+            if explicit_task_id.is_none() && !prev_tid.is_empty() {
+                explicit_task_id = Some(prev_tid);
+            }
+        }
+    }
+
+    // Mirror remote agent requests into the workspace's Tasks board according to 3-tier routing
+    // (`new_task` | `continue_task` | `log_only` | `auto`), while ALWAYS archiving the full
+    // conversation in SQLite below.
     let mut linked_task_id: Option<String> = None;
+    let mut applied_task_mode = match requested_task_mode {
+        crate::tasks::AgentTaskMode::LogOnly => "log_only",
+        crate::tasks::AgentTaskMode::ContinueTask => "continue_task",
+        crate::tasks::AgentTaskMode::NewTask => "new_task",
+        crate::tasks::AgentTaskMode::Auto => "auto",
+    };
     if !canonical_ws.is_empty() {
         let ws_root_rw = {
             let cfg = state.config.read().await;
@@ -1223,18 +1246,34 @@ async fn tool_agent_log(
                 .map(|w| std::path::PathBuf::from(&w.path))
         };
         if let Some(root) = ws_root_rw {
-            if let Ok(Some(task)) = crate::tasks::upsert_remote_agent_task(
+            if let Ok(outcome) = crate::tasks::upsert_remote_agent_task_with_mode(
                 &root,
                 &source_agent,
                 &session_key,
                 direction,
                 &summary,
                 &archived_content,
+                content,
+                requested_task_mode,
+                explicit_task_id.as_deref(),
             ) {
-                linked_task_id = Some(task.id);
+                applied_task_mode = outcome.applied_mode;
+                linked_task_id = outcome.task.map(|t| t.id);
             }
         }
     }
+
+    let rec = state.db.insert_agent_conversation_with_task(
+        &canonical_ws,
+        &source_agent,
+        &client.token_name,
+        &session_key,
+        direction,
+        &summary,
+        &archived_content,
+        applied_task_mode,
+        linked_task_id.as_deref().unwrap_or(""),
+    )?;
 
     Ok(serde_json::to_string_pretty(&json!({
         "saved": true,
@@ -1244,6 +1283,7 @@ async fn tool_agent_log(
         "direction": rec.direction,
         "session_key": rec.session_key,
         "summary": rec.summary,
+        "task_mode": applied_task_mode,
         "task_id": linked_task_id,
     }))?)
 }

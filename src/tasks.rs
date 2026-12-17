@@ -1,5 +1,5 @@
 use anyhow::{anyhow, bail, Result};
-use chrono::Utc;
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -551,25 +551,243 @@ pub fn delete_workspace_task(workspace_root: &Path, task_id: &str) -> Result<()>
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTaskMode {
+    /// Server-side fallback: reuse session/explicit task, auto-merge short continuations,
+    /// skip pure packaging/build one-liners, and create a task for substantive requests.
+    Auto,
+    /// Explicitly create a new reviewable project task (or update if session_key already exists).
+    NewTask,
+    /// Explicitly merge into an existing task (explicit task_id, matching session_key, or recent active task).
+    ContinueTask,
+    /// Archive in remote conversation timeline only; never create or modify a project task.
+    LogOnly,
+}
+
+impl AgentTaskMode {
+    pub fn parse_opt(raw: Option<&str>) -> Result<Self> {
+        match raw.map(str::trim).unwrap_or("").to_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "new_task" | "new" | "task" => Ok(Self::NewTask),
+            "continue_task" | "continue" | "merge" => Ok(Self::ContinueTask),
+            "log_only" | "log" | "none" | "skip" => Ok(Self::LogOnly),
+            other => bail!(
+                "INVALID_TASK_MODE: '{}' (expected 'auto', 'new_task', 'continue_task', or 'log_only')",
+                other
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentTaskSyncOutcome {
+    pub applied_mode: &'static str,
+    pub task: Option<ProjectTask>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoInputKind {
+    NewTask,
+    ShortContinuation,
+    LogOnly,
+}
+
+/// Extract the original user prompt if `content` was wrapped with `### 原用户的话`.
+fn extract_raw_user_text(content: &str) -> &str {
+    let trimmed = content.trim();
+    if let Some(rest) = trimmed.strip_prefix("### 原用户的话") {
+        let body = rest.trim_start();
+        if let Some(idx) = body.find("\n\n### ") {
+            return body[..idx].trim();
+        }
+        return body.trim();
+    }
+    trimmed
+}
+
+/// Strip leading `@Mention` tokens and surrounding punctuation/whitespace for lightweight intent classification.
+fn normalize_prompt_for_classify(raw: &str) -> String {
+    let mut s = raw.trim();
+    while s.starts_with('@') {
+        if let Some(ws_idx) = s.find(char::is_whitespace) {
+            s = s[ws_idx..].trim_start();
+        } else {
+            s = "";
+            break;
+        }
+    }
+    s.trim_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ',' | '.' | '!' | '?' | ';' | ':' | '，' | '。' | '！' | '？' | '；' | '：' | '、' | '~'
+            )
+    })
+    .to_lowercase()
+}
+
+fn classify_auto_user_input(raw_content: &str) -> AutoInputKind {
+    let cleaned = normalize_prompt_for_classify(extract_raw_user_text(raw_content));
+    if cleaned.is_empty() {
+        return AutoInputKind::LogOnly;
+    }
+    let char_len = cleaned.chars().count();
+
+    // 1. Pure build / package / release one-liners (without code-change / bug-fix intent) -> log_only
+    let has_packaging_kw = [
+        "打包",
+        "发布包",
+        "发包",
+        "打个包",
+        "重新打",
+        "打release",
+        "编译一下",
+        "build release",
+    ]
+    .iter()
+    .any(|kw| cleaned.contains(kw));
+    let has_dev_change_kw = [
+        "修复", "修改", "新增", "添加", "优化", "重构", "删除", "移除", "排查", "诊断", "设计",
+        "实现", "报错", "失败", "bug", "fix", "feature", "refactor", "改一下", "调整",
+    ]
+    .iter()
+    .any(|kw| cleaned.contains(kw));
+    if char_len <= 40 && has_packaging_kw && !has_dev_change_kw {
+        return AutoInputKind::LogOnly;
+    }
+
+    // 2. Very short continuation / confirmation phrases -> attach to recent active task (or log_only if none)
+    const SHORT_CONTINUATIONS: &[&str] = &[
+        "继续",
+        "继续吧",
+        "继续做",
+        "接着",
+        "接着做",
+        "接着来",
+        "好的",
+        "好",
+        "好吧",
+        "可以",
+        "可以的",
+        "行",
+        "行吧",
+        "嗯",
+        "嗯嗯",
+        "ok",
+        "okay",
+        "yes",
+        "yep",
+        "sure",
+        "go",
+        "go on",
+        "continue",
+        "proceed",
+        "开始",
+        "开始吧",
+        "动手",
+        "动手吧",
+        "改吧",
+        "做吧",
+        "升级吧",
+        "你来升级吧",
+        "按这个来",
+        "按方案来",
+        "就这么办",
+        "没问题",
+        "同意",
+        "确认",
+        "再来一次",
+        "重试",
+    ];
+    if char_len <= 14 && SHORT_CONTINUATIONS.contains(&cleaned.as_str()) {
+        return AutoInputKind::ShortContinuation;
+    }
+
+    AutoInputKind::NewTask
+}
+
+/// Find the most recently updated active (`in_progress` or `in_review`) task within `max_age_hours`.
+pub fn find_recent_active_task_id(workspace_root: &Path, max_age_hours: i64) -> Option<String> {
+    let mut tasks = list_workspace_tasks(workspace_root, None).ok()?;
+    let cutoff = Utc::now() - Duration::hours(max_age_hours.max(1));
+    tasks.retain(|t| {
+        if t.status != "in_progress" && t.status != "in_review" {
+            return false;
+        }
+        DateTime::parse_from_rfc3339(&t.updated_at)
+            .map(|dt| dt.with_timezone(&Utc) >= cutoff)
+            .unwrap_or(true)
+    });
+    tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    tasks.into_iter().next().map(|t| t.id)
+}
+
+fn append_user_continuation_to_task(
+    workspace_root: &Path,
+    task_id: &str,
+    clean_source: &str,
+    archived_content: &str,
+    allow_reopen_done: bool,
+) -> Result<ProjectTask> {
+    let mut task = get_workspace_task(workspace_root, task_id)?;
+    let clean_text = archived_content.trim();
+    if clean_text.is_empty() || task.body.contains(clean_text) {
+        return Ok(task);
+    }
+    let trimmed = task.body.trim_end();
+    task.body = format!(
+        "{}\n\n### 续聊补充（来自 {}）\n\n{}\n",
+        trimmed, clean_source, clean_text
+    );
+    if task.status == "in_review"
+        || task.status == "blocked"
+        || (task.status == "done" && allow_reopen_done)
+    {
+        task.status = "in_progress".to_string();
+    }
+    task.updated_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let path = task_file_path(workspace_root, &task.id)?;
+    std::fs::write(&path, render_task_markdown(&task))?;
+    Ok(task)
+}
+
 /// Automatically create or advance a project task when a remote agent archives a direct user
-/// conversation via `agent_log`, so ad-hoc remote requests also appear in the Tasks board and
-/// go through human review (`in_progress` -> `in_review` -> `done`).
-pub fn upsert_remote_agent_task(
+/// conversation via `agent_log`, respecting 3-tier task routing (`new_task`, `continue_task`,
+/// `log_only`, plus `auto` server-side fallback).
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_remote_agent_task_with_mode(
     workspace_root: &Path,
     source_agent: &str,
     session_key: &str,
     direction: &str,
     summary: &str,
-    content: &str,
-) -> Result<Option<ProjectTask>> {
+    archived_content: &str,
+    raw_user_content: &str,
+    mode: AgentTaskMode,
+    explicit_task_id: Option<&str>,
+) -> Result<AgentTaskSyncOutcome> {
+    if mode == AgentTaskMode::LogOnly {
+        return Ok(AgentTaskSyncOutcome {
+            applied_mode: "log_only",
+            task: None,
+        });
+    }
+
     let clean_session = session_key.trim();
     let clean_source = if source_agent.trim().is_empty() {
         "远端 Agent"
     } else {
         source_agent.trim()
     };
+    let clean_explicit_id = explicit_task_id.map(str::trim).filter(|s| !s.is_empty());
 
-    let existing_id = if !clean_session.is_empty() {
+    let existing_id = if let Some(tid) = clean_explicit_id {
+        if get_workspace_task(workspace_root, tid).is_ok() {
+            Some(tid.to_string())
+        } else {
+            None
+        }
+    } else if !clean_session.is_empty() {
         list_workspace_tasks(workspace_root, None)?
             .into_iter()
             .find(|t| t.session_key == clean_session)
@@ -579,46 +797,138 @@ pub fn upsert_remote_agent_task(
     };
 
     match direction {
-        "user_input" => {
-            if let Some(id) = existing_id {
-                return Ok(Some(get_workspace_task(workspace_root, &id)?));
+        "user_input" => match mode {
+            AgentTaskMode::LogOnly => Ok(AgentTaskSyncOutcome {
+                applied_mode: "log_only",
+                task: None,
+            }),
+            AgentTaskMode::ContinueTask => {
+                let target_id = existing_id
+                    .or_else(|| find_recent_active_task_id(workspace_root, 24));
+                if let Some(id) = target_id {
+                    let task = append_user_continuation_to_task(
+                        workspace_root,
+                        &id,
+                        clean_source,
+                        archived_content,
+                        clean_explicit_id.is_some(),
+                    )?;
+                    Ok(AgentTaskSyncOutcome {
+                        applied_mode: "continue_task",
+                        task: Some(task),
+                    })
+                } else {
+                    Ok(AgentTaskSyncOutcome {
+                        applied_mode: "log_only",
+                        task: None,
+                    })
+                }
             }
-            let dir = tasks_dir(workspace_root);
-            std::fs::create_dir_all(&dir)?;
-            let id = next_task_id(&dir);
-            let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-            let title = if summary.trim().is_empty() {
-                "远端 Agent 需求".to_string()
-            } else {
-                summary.trim().to_string()
-            };
-            let body = format!("## 需求说明（来自 {}）\n\n{}\n", clean_source, content.trim());
-            let task = ProjectTask {
-                id: id.clone(),
-                title,
-                status: "in_progress".to_string(),
-                priority: "medium".to_string(),
-                branch: String::new(),
-                worktree_path: String::new(),
-                source: clean_source.to_string(),
-                session_key: clean_session.to_string(),
-                created_at: now.clone(),
-                updated_at: now,
-                rel_path: format!("{}/{}.md", TASKS_REL_DIR, id),
-                body,
-            };
-            let path = dir.join(format!("{}.md", id));
-            std::fs::write(&path, render_task_markdown(&task))?;
-            Ok(Some(task))
-        }
+            AgentTaskMode::NewTask => {
+                if let Some(id) = existing_id {
+                    let task = append_user_continuation_to_task(
+                        workspace_root,
+                        &id,
+                        clean_source,
+                        archived_content,
+                        false,
+                    )?;
+                    return Ok(AgentTaskSyncOutcome {
+                        applied_mode: "continue_task",
+                        task: Some(task),
+                    });
+                }
+                let task = create_remote_task_file(
+                    workspace_root,
+                    clean_source,
+                    clean_session,
+                    summary,
+                    archived_content,
+                )?;
+                Ok(AgentTaskSyncOutcome {
+                    applied_mode: "new_task",
+                    task: Some(task),
+                })
+            }
+            AgentTaskMode::Auto => {
+                if let Some(id) = existing_id {
+                    let task = append_user_continuation_to_task(
+                        workspace_root,
+                        &id,
+                        clean_source,
+                        archived_content,
+                        false,
+                    )?;
+                    return Ok(AgentTaskSyncOutcome {
+                        applied_mode: "continue_task",
+                        task: Some(task),
+                    });
+                }
+                match classify_auto_user_input(raw_user_content) {
+                    AutoInputKind::LogOnly => Ok(AgentTaskSyncOutcome {
+                        applied_mode: "log_only",
+                        task: None,
+                    }),
+                    AutoInputKind::ShortContinuation => {
+                        if let Some(id) = find_recent_active_task_id(workspace_root, 4) {
+                            let task = append_user_continuation_to_task(
+                                workspace_root,
+                                &id,
+                                clean_source,
+                                archived_content,
+                                false,
+                            )?;
+                            Ok(AgentTaskSyncOutcome {
+                                applied_mode: "continue_task",
+                                task: Some(task),
+                            })
+                        } else {
+                            Ok(AgentTaskSyncOutcome {
+                                applied_mode: "log_only",
+                                task: None,
+                            })
+                        }
+                    }
+                    AutoInputKind::NewTask => {
+                        let task = create_remote_task_file(
+                            workspace_root,
+                            clean_source,
+                            clean_session,
+                            summary,
+                            archived_content,
+                        )?;
+                        Ok(AgentTaskSyncOutcome {
+                            applied_mode: "new_task",
+                            task: Some(task),
+                        })
+                    }
+                }
+            }
+        },
         "agent_output" => {
-            if let Some(id) = existing_id {
+            let target_id = existing_id.or_else(|| {
+                if mode == AgentTaskMode::ContinueTask {
+                    find_recent_active_task_id(workspace_root, 24)
+                } else {
+                    None
+                }
+            });
+            if let Some(id) = target_id {
                 let mut task = get_workspace_task(workspace_root, &id)?;
-                let clean_reply = content.trim();
+                let clean_reply = archived_content.trim();
                 // Idempotency guard: never revert a human-accepted `done` task back to `in_review`,
                 // and never append duplicate replies when historical logs are replayed on startup.
-                if task.status == "done" || (!clean_reply.is_empty() && task.body.contains(clean_reply)) {
-                    return Ok(Some(task));
+                if task.status == "done"
+                    || (!clean_reply.is_empty() && task.body.contains(clean_reply))
+                {
+                    return Ok(AgentTaskSyncOutcome {
+                        applied_mode: if mode == AgentTaskMode::ContinueTask {
+                            "continue_task"
+                        } else {
+                            "new_task"
+                        },
+                        task: Some(task),
+                    });
                 }
                 task.status = "in_review".to_string();
                 task.updated_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
@@ -631,13 +941,85 @@ pub fn upsert_remote_agent_task(
                 }
                 let path = task_file_path(workspace_root, &task.id)?;
                 std::fs::write(&path, render_task_markdown(&task))?;
-                Ok(Some(task))
+                Ok(AgentTaskSyncOutcome {
+                    applied_mode: if mode == AgentTaskMode::ContinueTask {
+                        "continue_task"
+                    } else {
+                        "new_task"
+                    },
+                    task: Some(task),
+                })
             } else {
-                Ok(None)
+                Ok(AgentTaskSyncOutcome {
+                    applied_mode: "log_only",
+                    task: None,
+                })
             }
         }
-        _ => Ok(None),
+        _ => Ok(AgentTaskSyncOutcome {
+            applied_mode: "log_only",
+            task: None,
+        }),
     }
+}
+
+fn create_remote_task_file(
+    workspace_root: &Path,
+    clean_source: &str,
+    clean_session: &str,
+    summary: &str,
+    content: &str,
+) -> Result<ProjectTask> {
+    let dir = tasks_dir(workspace_root);
+    std::fs::create_dir_all(&dir)?;
+    let id = next_task_id(&dir);
+    let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let title = if summary.trim().is_empty() {
+        "远端 Agent 需求".to_string()
+    } else {
+        summary.trim().to_string()
+    };
+    let body = format!("## 需求说明（来自 {}）\n\n{}\n", clean_source, content.trim());
+    let task = ProjectTask {
+        id: id.clone(),
+        title,
+        status: "in_progress".to_string(),
+        priority: "medium".to_string(),
+        branch: String::new(),
+        worktree_path: String::new(),
+        source: clean_source.to_string(),
+        session_key: clean_session.to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        rel_path: format!("{}/{}.md", TASKS_REL_DIR, id),
+        body,
+    };
+    let path = dir.join(format!("{}.md", id));
+    std::fs::write(&path, render_task_markdown(&task))?;
+    Ok(task)
+}
+
+/// Backward-compatible wrapper using `AgentTaskMode::Auto`.
+pub fn upsert_remote_agent_task(
+    workspace_root: &Path,
+    source_agent: &str,
+    session_key: &str,
+    direction: &str,
+    summary: &str,
+    content: &str,
+) -> Result<Option<ProjectTask>> {
+    let outcome = upsert_remote_agent_task_with_mode(
+        workspace_root,
+        source_agent,
+        session_key,
+        direction,
+        summary,
+        content,
+        content,
+        AgentTaskMode::Auto,
+        None,
+    )?;
+    Ok(outcome.task)
 }
 
 /// Find the currently active (`in_progress`) task ID in a workspace for automatic file-change attribution.
