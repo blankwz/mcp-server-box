@@ -3,8 +3,10 @@ import {
   Avatar,
   Badge,
   Button,
+  Card,
   Drawer,
   Dropdown,
+  Empty,
   Layout,
   Menu,
   Space,
@@ -15,9 +17,11 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
+  CheckSquareOutlined,
   DesktopOutlined,
   FolderOutlined,
   HomeOutlined,
+  LockOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuOutlined,
@@ -37,6 +41,7 @@ import { useThemeMode } from './theme/ThemeContext';
 import { AuthScreen } from './components/AuthScreen';
 import { ConfirmDanger, PageHelp, StatusDot } from './components/ui';
 import { DashboardPage } from './pages/DashboardPage';
+import { TasksPage } from './pages/TasksPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { TokensPage } from './pages/TokensPage';
@@ -51,18 +56,21 @@ import {
   normalizePageKey,
   parseHash,
 } from './utils/navigation';
-import { useResponsive } from './utils/responsive';
+import { useMobileAdvancedNav, useResponsive } from './utils/responsive';
 
 const { Header, Sider, Content } = Layout;
 
 const PAGE_META: Record<PageKey, { title: string }> = {
   home: { title: '首页' },
+  tasks: { title: '任务' },
   connections: { title: '连接 AI' },
   folders: { title: '项目文件夹' },
   policies: { title: '权限方案' },
   activity: { title: '活动记录' },
   settings: { title: '系统设置' },
 };
+
+const MOBILE_ADVANCED_PAGES: Set<PageKey> = new Set(['connections', 'policies', 'activity']);
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean>(!!getAdminToken());
@@ -82,6 +90,7 @@ export default function App() {
   const [recentBlockedCount, setRecentBlockedCount] = useState<number>(0);
   const [loginLoading, setLoginLoading] = useState(false);
   const { isMobile } = useResponsive();
+  const [mobileShowAdv] = useMobileAdvancedNav();
   const [collapsed, setCollapsed] = useState<boolean>(
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );
@@ -426,18 +435,59 @@ export default function App() {
     },
   ];
 
+  const mobileDrawerMenuItems: MenuProps['items'] = [
+    { key: 'home', icon: <HomeOutlined />, label: '首页' },
+    { key: 'tasks', icon: <CheckSquareOutlined />, label: '任务' },
+    { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
+    ...(mobileShowAdv
+      ? [
+          { type: 'divider' as const },
+          { key: 'connections', icon: <ThunderboltOutlined />, label: '连接 AI' },
+          { key: 'policies', icon: <SafetyOutlined />, label: '权限方案' },
+          {
+            key: 'activity',
+            icon: <UnorderedListOutlined />,
+            label: (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  width: '100%',
+                }}
+              >
+                <span>活动记录</span>
+                {recentBlockedCount > 0 && <Badge count={recentBlockedCount} size="small" />}
+              </div>
+            ),
+          },
+        ]
+      : []),
+    { type: 'divider' },
+    { key: 'settings', icon: <SettingOutlined />, label: '系统设置' },
+  ];
+
   const mobileBottomTabs: Array<{
     key: PageKey;
     label: string;
     icon: React.ReactNode;
     badge?: number;
-  }> = [
-    { key: 'home', label: '首页', icon: <HomeOutlined /> },
-    { key: 'folders', label: '项目', icon: <FolderOutlined /> },
-    { key: 'connections', label: '连接', icon: <ThunderboltOutlined /> },
-    { key: 'policies', label: '权限', icon: <SafetyOutlined /> },
-    { key: 'activity', label: '记录', icon: <UnorderedListOutlined />, badge: recentBlockedCount },
-  ];
+  }> = mobileShowAdv
+    ? [
+        { key: 'home', label: '首页', icon: <HomeOutlined /> },
+        { key: 'tasks', label: '任务', icon: <CheckSquareOutlined /> },
+        { key: 'folders', label: '项目', icon: <FolderOutlined /> },
+        { key: 'connections', label: '连接', icon: <ThunderboltOutlined /> },
+        { key: 'activity', label: '记录', icon: <UnorderedListOutlined />, badge: recentBlockedCount },
+      ]
+    : [
+        { key: 'home', label: '首页', icon: <HomeOutlined /> },
+        { key: 'tasks', label: '任务', icon: <CheckSquareOutlined /> },
+        { key: 'folders', label: '项目', icon: <FolderOutlined /> },
+        { key: 'settings', label: '设置', icon: <SettingOutlined /> },
+      ];
+
+  const isMobilePageHidden = isMobile && !mobileShowAdv && MOBILE_ADVANCED_PAGES.has(page);
 
   return (
     <NavigationContext.Provider value={navCtxValue}>
@@ -647,27 +697,60 @@ export default function App() {
 
           <Content>
             <div className="console-content-inner">
-              {page === 'home' && (
-                <DashboardPage
-                  status={status}
-                  onRefreshStatus={loadStatus}
-                  onNavigate={(target) => navigate(target)}
-                />
-              )}
-              {page === 'folders' && <WorkspacesPage />}
-              {page === 'policies' && <ToolsPage />}
-              {page === 'connections' && <TokensPage />}
-              {page === 'activity' && <AuditPage />}
-              {page === 'settings' && (
-                <SettingsPage
-                  onRefreshStatus={loadStatus}
-                  onRequireRelogin={handleLogout}
-                />
+              {isMobilePageHidden ? (
+                <Card>
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description={
+                      <Space direction="vertical" size={4}>
+                        <span className="text-14 fw-600 text-primary">
+                          <LockOutlined style={{ marginRight: 6 }} />
+                          移动端安全模式已隐藏「{currentMeta.title}」
+                        </span>
+                        <span className="text-12 text-secondary">
+                          为降低在手机端误触敏感配置的风险，默认隐藏连接、权限与记录页面。如需查看可在「系统设置 → 移动端」中开启。
+                        </span>
+                      </Space>
+                    }
+                  >
+                    <Space>
+                      <Button onClick={() => navigate('tasks')}>返回任务</Button>
+                      <Button type="primary" onClick={() => navigate('settings')}>
+                        前往系统设置
+                      </Button>
+                    </Space>
+                  </Empty>
+                </Card>
+              ) : (
+                <>
+                  {page === 'home' && (
+                    <DashboardPage
+                      status={status}
+                      onRefreshStatus={loadStatus}
+                      onNavigate={(target) => navigate(target)}
+                    />
+                  )}
+                  {page === 'tasks' && <TasksPage />}
+                  {page === 'folders' && <WorkspacesPage />}
+                  {page === 'policies' && <ToolsPage />}
+                  {page === 'connections' && <TokensPage />}
+                  {page === 'activity' && <AuditPage />}
+                  {page === 'settings' && (
+                    <SettingsPage
+                      onRefreshStatus={loadStatus}
+                      onRequireRelogin={handleLogout}
+                    />
+                  )}
+                </>
               )}
             </div>
           </Content>
           {isMobile && (
-            <nav className="mobile-bottom-nav" aria-label="主导航">
+            <nav
+              className="mobile-bottom-nav"
+              aria-label="主导航"
+              style={{ ['--mobile-tab-cols' as any]: mobileBottomTabs.length }}
+            >
               {mobileBottomTabs.map((tab) => {
                 const active = page === tab.key;
                 return (
@@ -717,11 +800,7 @@ export default function App() {
               mode="inline"
               selectedKeys={[page]}
               onClick={(e) => navigate(e.key)}
-              items={[
-                ...navMenuItems,
-                { type: 'divider' },
-                { key: 'settings', icon: <SettingOutlined />, label: '系统设置' },
-              ]}
+              items={mobileDrawerMenuItems}
             />
           </div>
           <div className="console-sider-status" data-focus-id="global-write-switch">

@@ -11,6 +11,7 @@ import {
   Select,
   Skeleton,
   Space,
+  Switch,
   Tabs,
   Tag,
   Tooltip,
@@ -24,6 +25,7 @@ import {
   DeleteOutlined,
   InfoCircleOutlined,
   LockOutlined,
+  MobileOutlined,
   ReloadOutlined,
   SaveOutlined,
   UploadOutlined,
@@ -36,6 +38,7 @@ import {
   PRESET_MCP_ICONS,
   processUploadedIconFile,
 } from '../utils/mcpIcons';
+import { useMobileAdvancedNav, useResponsive } from '../utils/responsive';
 
 interface Props {
   onRequireRelogin: () => void;
@@ -43,6 +46,8 @@ interface Props {
 }
 
 export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatus }) => {
+  const { isMobile } = useResponsive();
+  const [mobileShowAdv, setMobileShowAdv] = useMobileAdvancedNav();
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -275,8 +280,52 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
       ) : (
         <Card>
           <Tabs
-            tabPosition="left"
+            tabPosition={isMobile ? 'top' : 'left'}
+            size={isMobile ? 'small' : 'middle'}
             items={[
+              {
+                key: 'mobile_security',
+                label: (
+                  <Space size={6}>
+                    <MobileOutlined />
+                    <span>移动端</span>
+                  </Space>
+                ),
+                children: (
+                  <Space direction="vertical" size={16} style={{ width: '100%', maxWidth: 560 }}>
+                    <div
+                      className="surface-subtle"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 14,
+                        padding: '14px 16px',
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="text-14 fw-600 text-primary">
+                          移动端显示高级管理菜单（连接、权限、记录）
+                        </div>
+                        <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+                          默认关闭，手机端仅保留「首页、任务、项目、设置」，避免外出或手机操作时误触 Token 凭据、权限方案与审计日志。开启后立即在底栏和侧滑菜单显示。
+                        </div>
+                      </div>
+                      <Switch
+                        checked={mobileShowAdv}
+                        onChange={(checked) => {
+                          setMobileShowAdv(checked);
+                          message.success(
+                            checked
+                              ? '已在移动端显示「连接、权限、记录」菜单'
+                              : '已在移动端隐藏「连接、权限、记录」菜单'
+                          );
+                        }}
+                      />
+                    </div>
+                  </Space>
+                ),
+              },
               {
                 key: 'mcp_identity',
                 label: (
@@ -350,6 +399,8 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap',
                           marginBottom: 10,
                         }}
                       >
@@ -387,7 +438,9 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                       <div
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))',
+                          gridTemplateColumns: isMobile
+                            ? 'repeat(auto-fill, minmax(96px, 1fr))'
+                            : 'repeat(auto-fill, minmax(140px, 1fr))',
                           gap: 10,
                         }}
                       >
@@ -615,7 +668,13 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                   </Space>
                 ),
                 children: settings && (
-                  <Descriptions size="small" bordered column={1} style={{ maxWidth: 560 }}>
+                  <Descriptions
+                    size="small"
+                    bordered
+                    column={1}
+                    layout={isMobile ? 'vertical' : 'horizontal'}
+                    style={{ maxWidth: 560 }}
+                  >
                     <Descriptions.Item label="操作系统 / 架构">
                       <Tag color="geekblue">
                         {settings.os} / {settings.arch}
@@ -671,8 +730,10 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                     >
                       <Form.Item name="scope" label="清理范围">
                         <Radio.Group>
-                          <Radio value="older_than_days">清理指定天数前的旧记录</Radio>
-                          <Radio value="all">清空全部活动记录</Radio>
+                          <Space direction={isMobile ? 'vertical' : 'horizontal'} size={8}>
+                            <Radio value="older_than_days">清理指定天数前的旧记录</Radio>
+                            <Radio value="all">清空全部活动记录</Radio>
+                          </Space>
                         </Radio.Group>
                       </Form.Item>
                       <Form.Item name="workspace" label="按项目文件夹定向清理（可选）">

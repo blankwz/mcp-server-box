@@ -19,12 +19,14 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
+  AppstoreOutlined,
   ArrowRightOutlined,
   BranchesOutlined,
   CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
+  ExclamationOutlined,
   FolderOutlined,
   MoreOutlined,
   PlayCircleOutlined,
@@ -32,6 +34,7 @@ import {
   RedoOutlined,
   ReloadOutlined,
   SearchOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch } from '../../api';
 import { RelativeTime } from '../../components/ui';
@@ -136,6 +139,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
   const [loading, setLoading] = useState(true);
   const [selectedWs, setSelectedWs] = useState<string>('all');
   const [mobileStatus, setMobileStatus] = useState<TaskStatus>('todo');
+  const [mobileGrouped, setMobileGrouped] = useState<boolean>(true);
   const [keyword, setKeyword] = useState('');
   const [updatingKey, setUpdatingKey] = useState<string | null>(null);
 
@@ -376,6 +380,153 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
     const prompt = `请使用 task_get 读取项目「${item.workspace}」的任务 ${item.id}（${item.title}），开始执行时先调用 task_update 将状态设为 in_progress；${wtPart}若任务未填写验收标准请自行制定合理标准并完成自测，完成后调用 task_update 将状态设为 in_review 并通过 progress_note 写明变更摘要与验证结果。`;
     navigator.clipboard?.writeText(prompt);
     message.success(`已复制 ${item.workspace} / ${item.id} 的 AI 执行指令`);
+  };
+
+  const renderMobileTaskRow = (item: KanbanTaskItem, showProjectTag: boolean) => {
+    const pMeta = PRIORITY_META[item.priority] || PRIORITY_META.medium;
+    const step = NEXT_STEP[item.status] || NEXT_STEP.todo;
+    const cardKey = `${item.workspace}:${item.id}`;
+    const isBusy = updatingKey === cardKey;
+    const isDone = item.status === 'done';
+
+    const rowMenuItems: MenuProps['items'] = [
+      {
+        key: 'edit',
+        icon: <EditOutlined />,
+        label: '查看 / 编辑详情',
+        onClick: () => openEditModal(item),
+      },
+      {
+        key: 'copy',
+        icon: <CopyOutlined />,
+        label: '复制给 AI 执行指令',
+        onClick: () => copyPromptForAi(item),
+      },
+      { type: 'divider' },
+      ...COLUMNS.filter((c) => c.status !== item.status).map((c) => ({
+        key: `move-${c.status}`,
+        label: (
+          <Space size={6}>
+            <span
+              className="mobile-status-dot"
+              style={{ background: c.dotColor, display: 'inline-block' }}
+            />
+            <span>移至「{c.label}」</span>
+          </Space>
+        ),
+        onClick: () => handleQuickStatus(item, c.status),
+      })),
+    ];
+
+    const ringStyle: React.CSSProperties =
+      item.status === 'done'
+        ? { background: '#22c55e', borderColor: '#22c55e', color: '#fff' }
+        : item.status === 'in_progress'
+          ? { background: 'rgba(22, 119, 255, 0.14)', borderColor: '#1677ff', color: '#1677ff' }
+          : item.status === 'in_review'
+            ? { background: 'rgba(114, 46, 209, 0.14)', borderColor: '#722ed1', color: '#722ed1' }
+            : item.status === 'blocked'
+              ? { background: 'rgba(239, 68, 68, 0.14)', borderColor: '#ef4444', color: '#ef4444' }
+              : { background: 'transparent', borderColor: pMeta.stripeColor, color: pMeta.stripeColor };
+
+    return (
+      <div key={cardKey} className="mobile-task-row">
+        <button
+          type="button"
+          className="mobile-status-ring"
+          style={ringStyle}
+          disabled={isBusy}
+          aria-label={step.label}
+          title={`点击：${step.label}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleQuickStatus(item, step.next);
+          }}
+        >
+          {item.status === 'done' ? (
+            <CheckOutlined style={{ fontSize: 12 }} />
+          ) : item.status === 'blocked' ? (
+            <ExclamationOutlined style={{ fontSize: 11 }} />
+          ) : item.status === 'in_progress' ? (
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: '#1677ff',
+                display: 'inline-block',
+              }}
+            />
+          ) : item.status === 'in_review' ? (
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: '#722ed1',
+                display: 'inline-block',
+              }}
+            />
+          ) : null}
+        </button>
+
+        <div className="mobile-task-row-main" onClick={() => openEditModal(item)}>
+          <div
+            className="mobile-task-row-title"
+            style={
+              isDone
+                ? { textDecoration: 'line-through', color: 'var(--text-tertiary)' }
+                : undefined
+            }
+          >
+            {item.title}
+          </div>
+          <div className="mobile-task-row-meta">
+            <span className="font-mono" style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+              {item.id}
+            </span>
+            <span style={{ color: pMeta.stripeColor, fontWeight: 500, fontSize: 11 }}>
+              {pMeta.label}优
+            </span>
+            {showProjectTag && (
+              <span className="mobile-task-row-ws">{item.workspace}</span>
+            )}
+            {(item.branch || item.worktree_path) && (
+              <span style={{ color: '#0891b2', fontSize: 11 }}>
+                <BranchesOutlined style={{ marginRight: 2 }} />
+                {item.branch || 'worktree'}
+              </span>
+            )}
+            {item.updated_at && (
+              <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>
+                <RelativeTime value={item.updated_at} />
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="mobile-task-row-actions" onClick={(e) => e.stopPropagation()}>
+          <Button
+            size="small"
+            type="text"
+            icon={<CopyOutlined />}
+            onClick={() => copyPromptForAi(item)}
+          />
+          <Dropdown menu={{ items: rowMenuItems }} trigger={['click']} placement="bottomRight">
+            <Button size="small" type="text" icon={<MoreOutlined />} />
+          </Dropdown>
+          <Popconfirm
+            title={`删除任务 ${item.id}？`}
+            okText="删除"
+            cancelText="取消"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => handleDelete(item)}
+          >
+            <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+          </Popconfirm>
+        </div>
+      </div>
+    );
   };
 
   const renderTaskCard = (item: KanbanTaskItem) => {
@@ -799,7 +950,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
             })}
           </div>
 
-          {/* Compact search + refresh row */}
+          {/* Compact search + group toggle + refresh row */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Input
               size="small"
@@ -810,6 +961,18 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
               onChange={(e) => setKeyword(e.target.value)}
               style={{ flex: 1, borderRadius: 999 }}
             />
+            {selectedWs === 'all' && (
+              <Tooltip title={mobileGrouped ? '切换为平铺列表' : '按项目分组显示'}>
+                <Button
+                  size="small"
+                  shape="circle"
+                  type={mobileGrouped ? 'primary' : 'default'}
+                  ghost={mobileGrouped}
+                  icon={mobileGrouped ? <AppstoreOutlined /> : <UnorderedListOutlined />}
+                  onClick={() => setMobileGrouped((g) => !g)}
+                />
+              </Tooltip>
+            )}
             <Button
               size="small"
               shape="circle"
@@ -892,7 +1055,7 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
           <Skeleton active paragraph={{ rows: 5 }} />
         </Card>
       ) : isMobile ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 28 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 32 }}>
           {groupedByStatus[mobileStatus].length === 0 ? (
             <Card>
               <Empty
@@ -910,8 +1073,43 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
                 )}
               </Empty>
             </Card>
+          ) : selectedWs === 'all' && mobileGrouped ? (
+            (() => {
+              const byProject = new Map<string, KanbanTaskItem[]>();
+              for (const t of groupedByStatus[mobileStatus]) {
+                const arr = byProject.get(t.workspace) || [];
+                arr.push(t);
+                byProject.set(t.workspace, arr);
+              }
+              return Array.from(byProject.entries()).map(([wsName, items]) => (
+                <div key={wsName} className="mobile-task-group">
+                  <div
+                    className="mobile-task-group-header"
+                    onClick={() => {
+                      const wsObj = wsMap[wsName];
+                      if (wsObj && onOpenWorkspace) onOpenWorkspace(wsObj);
+                    }}
+                  >
+                    <Space size={6}>
+                      <FolderOutlined style={{ color: 'var(--color-primary)', fontSize: 13 }} />
+                      <span className="text-13 fw-600 text-primary">{wsName}</span>
+                    </Space>
+                    <span className="text-12 text-tertiary">{items.length} 项</span>
+                  </div>
+                  <div className="mobile-task-group-body">
+                    {items.map((item) => renderMobileTaskRow(item, false))}
+                  </div>
+                </div>
+              ));
+            })()
           ) : (
-            groupedByStatus[mobileStatus].map(renderTaskCard)
+            <div className="mobile-task-group">
+              <div className="mobile-task-group-body">
+                {groupedByStatus[mobileStatus].map((item) =>
+                  renderMobileTaskRow(item, selectedWs === 'all')
+                )}
+              </div>
+            </div>
           )}
         </div>
       ) : (

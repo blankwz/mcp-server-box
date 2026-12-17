@@ -25,3 +25,41 @@ export function useResponsive(): ResponsiveState {
     isDesktop: width >= 1024,
   };
 }
+
+const MOBILE_ADV_NAV_KEY = 'mcp_box_mobile_show_advanced_nav';
+const MOBILE_ADV_NAV_EVENT = 'mcp-box-mobile-adv-nav-change';
+
+export function readMobileShowAdvancedNav(): boolean {
+  try {
+    return localStorage.getItem(MOBILE_ADV_NAV_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setMobileShowAdvancedNav(enabled: boolean) {
+  try {
+    localStorage.setItem(MOBILE_ADV_NAV_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // ignore
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(MOBILE_ADV_NAV_EVENT, { detail: enabled }));
+  }
+}
+
+export function useMobileAdvancedNav(): [boolean, (enabled: boolean) => void] {
+  const [enabled, setEnabled] = useState<boolean>(readMobileShowAdvancedNav);
+
+  useEffect(() => {
+    const onChange = () => setEnabled(readMobileShowAdvancedNav());
+    window.addEventListener(MOBILE_ADV_NAV_EVENT, onChange);
+    window.addEventListener('storage', onChange);
+    return () => {
+      window.removeEventListener(MOBILE_ADV_NAV_EVENT, onChange);
+      window.removeEventListener('storage', onChange);
+    };
+  }, []);
+
+  return [enabled, setMobileShowAdvancedNav];
+}

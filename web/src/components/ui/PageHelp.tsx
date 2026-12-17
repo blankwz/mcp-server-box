@@ -12,6 +12,14 @@ const HELP_CONTENT: Record<PageKey, { node: string; lines: string[] }> = {
       '有需要处理的拦截、过期连接或后台程序时，会自动提醒你。',
     ],
   },
+  tasks: {
+    node: '跨项目任务看板',
+    lines: [
+      '跨所有项目文件夹统一管理保存在 .mcp-server-box/tasks/ 下的 Markdown 任务。',
+      '手机端点击左侧状态圆环可一键推进状态，点击任务行可在底部抽屉查看详情或追加快捷提示词。',
+      '单 Agent 默认直接在主工作区执行，无需额外建分支。',
+    ],
+  },
   connections: {
     node: 'AI 所在电脑 → 连接',
     lines: [

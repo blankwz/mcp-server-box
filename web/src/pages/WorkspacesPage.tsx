@@ -333,23 +333,29 @@ export const WorkspacesPage: React.FC = () => {
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <PageHeader
         title="项目文件夹"
-        description="选择允许 AI 访问的本机目录，或切换为任务模式跨项目管理待办看板。"
+        description={
+          isMobile
+            ? '管理允许 AI 访问的本机目录与读写权限。'
+            : '选择允许 AI 访问的本机目录，或切换为任务模式跨项目管理待办看板。'
+        }
         extra={
           <Space size={10} wrap>
-            <Segmented
-              value={viewMode}
-              onChange={(val) => {
-                const next = val as 'list' | 'kanban';
-                setViewMode(next);
-                try {
-                  localStorage.setItem(VIEW_MODE_KEY, next);
-                } catch {}
-              }}
-              options={[
-                { label: '列表模式', value: 'list', icon: <UnorderedListOutlined /> },
-                { label: '任务模式', value: 'kanban', icon: <AppstoreOutlined /> },
-              ]}
-            />
+            {!isMobile && (
+              <Segmented
+                value={viewMode}
+                onChange={(val) => {
+                  const next = val as 'list' | 'kanban';
+                  setViewMode(next);
+                  try {
+                    localStorage.setItem(VIEW_MODE_KEY, next);
+                  } catch {}
+                }}
+                options={[
+                  { label: '列表模式', value: 'list', icon: <UnorderedListOutlined /> },
+                  { label: '任务模式', value: 'kanban', icon: <AppstoreOutlined /> },
+                ]}
+              />
+            )}
             <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
               添加文件夹
             </Button>
@@ -357,7 +363,7 @@ export const WorkspacesPage: React.FC = () => {
         }
       />
 
-      {viewMode === 'kanban' ? (
+      {!isMobile && viewMode === 'kanban' ? (
         <ProjectKanbanBoard
           workspaces={list}
           onTasksChanged={load}
