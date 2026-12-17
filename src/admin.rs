@@ -97,6 +97,14 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/tunnel/config", put(update_tunnel_config_api))
         .route("/api/admin/tunnel/start", post(start_tunnel_api))
         .route("/api/admin/tunnel/stop", post(stop_tunnel_api))
+        .route(
+            "/api/admin/quick-phrases",
+            get(get_quick_phrases_api).put(update_quick_phrases_api),
+        )
+        .route(
+            "/api/admin/quick-phrases/open-picker",
+            post(open_quick_phrase_picker_api),
+        )
         .route("/api/admin/export-agent-bundle", post(export_agent_bundle))
         .route("/api/admin/snapshots", get(list_snapshots))
         .route("/api/admin/snapshots/{id}/diff", get(snapshot_diff))
@@ -2947,4 +2955,41 @@ async fn delete_agent_log_api(
         )
             .into_response(),
     }
+}
+
+async fn get_quick_phrases_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let qp = state.config.read().await.quick_phrases.clone();
+    Json(qp).into_response()
+}
+
+async fn update_quick_phrases_api(
+    State(state): State<Arc<AppState>>,
+    Json(mut req): Json<crate::config::QuickPhrasesConfig>,
+) -> impl IntoResponse {
+    req.hotkey = req.hotkey.trim().to_string();
+    for item in &mut req.items {
+        if item.id.trim().is_empty() {
+            item.id = format!("qp_{}", uuid::Uuid::new_v4().simple());
+        }
+        item.label = item.label.trim().to_string();
+    }
+    req.items.retain(|i| !i.text.trim().is_empty());
+    {
+        let mut cfg = state.config.write().await;
+        cfg.quick_phrases = req.clone();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("保存常用短语失败: {}", e) })),
+        )
+            .into_response();
+    }
+    crate::tray::reload_quick_phrase_hotkey();
+    Json(req).into_response()
+}
+
+async fn open_quick_phrase_picker_api() -> impl IntoResponse {
+    crate::tray::open_quick_phrase_picker();
+    Json(json!({ "ok": true })).into_response()
 }

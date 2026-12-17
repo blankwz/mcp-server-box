@@ -2100,4 +2100,23 @@ mod tests {
         assert!(t2.body.contains("## AI 交付回复"));
         assert!(t2.body.contains("已隐藏移动端内网穿透"));
     }
+
+    #[test]
+    fn test_quick_phrases_hotkey_and_expansion() {
+        assert_eq!(crate::tray::parse_phrase_hotkey("Alt+Q"), Some((0x0001 | 0x4000, b'Q' as u32)));
+        assert_eq!(
+            crate::tray::parse_phrase_hotkey("Ctrl+Shift+P"),
+            Some((0x0002 | 0x0004 | 0x4000, b'P' as u32))
+        );
+        assert_eq!(crate::tray::parse_phrase_hotkey("Alt+Space"), Some((0x0001 | 0x4000, 0x20)));
+        assert_eq!(crate::tray::parse_phrase_hotkey(""), None);
+        assert_eq!(crate::tray::parse_phrase_hotkey("disabled"), None);
+
+        assert_eq!(crate::tray::expand_phrase_text("@McpHome", true), "@McpHome ");
+        assert_eq!(crate::tray::expand_phrase_text("@McpHome ", true), "@McpHome ");
+        assert_eq!(crate::tray::expand_phrase_text("@McpHome", false), "@McpHome");
+        let expanded = crate::tray::expand_phrase_text("日期 {{date}} {{time}}", true);
+        assert!(!expanded.contains("{{date}}"));
+        assert!(!expanded.contains("{{time}}"));
+    }
 }

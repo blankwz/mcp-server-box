@@ -21,6 +21,7 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   CheckCircleFilled,
+  CopyOutlined,
   DeleteOutlined,
   GlobalOutlined,
   InfoCircleOutlined,
@@ -41,6 +42,7 @@ import {
 import { useNavigation } from '../utils/navigation';
 import { useMobileAdvancedNav, useResponsive } from '../utils/responsive';
 import { TunnelSettingsTab } from './settings/TunnelSettingsTab';
+import { QuickPhrasesSettingsTab } from './settings/QuickPhrasesSettingsTab';
 
 interface Props {
   onRequireRelogin: () => void;
@@ -337,6 +339,16 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                   </Space>
                 ),
                 children: <TunnelSettingsTab />,
+              },
+              {
+                key: 'quick_phrases',
+                label: (
+                  <Space size={6}>
+                    <CopyOutlined />
+                    <span>常用短语</span>
+                  </Space>
+                ),
+                children: <QuickPhrasesSettingsTab />,
               },
               {
                 key: 'mcp_identity',
@@ -819,6 +831,7 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
           if (isMobile) {
             const mobileLabels: Record<string, string> = {
               mobile_security: '移动端',
+              quick_phrases: '常用短语',
               mcp_identity: 'MCP 图标',
               account: '账号密码',
               network: '服务地址',

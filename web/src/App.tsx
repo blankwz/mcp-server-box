@@ -21,6 +21,7 @@ import {
   AppstoreOutlined,
   ArrowLeftOutlined,
   CheckSquareOutlined,
+  CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
   FolderOutlined,
@@ -450,6 +451,7 @@ export default function App() {
 
   const settingsNavItems: MenuProps['items'] = [
     { key: 'tunnel', icon: <GlobalOutlined />, label: '内网穿透' },
+    { key: 'quick_phrases', icon: <CopyOutlined />, label: '常用短语' },
     { key: 'mcp_identity', icon: <AppstoreOutlined />, label: 'MCP 名称与图标' },
     { key: 'account', icon: <UserOutlined />, label: '账号与密码' },
     { key: 'network', icon: <ApiOutlined />, label: '服务地址' },

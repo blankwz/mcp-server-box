@@ -172,13 +172,72 @@ fn point_in_quad(
         || (c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0 && c4 <= 0.0)
 }
 
+/// Parse a human-readable global hotkey string such as `"Alt+Q"`, `"Ctrl+Shift+P"`, `"Ctrl+Alt+V"`,
+/// or `"Alt+Space"` into Win32 `(modifiers, vk_code)` suitable for `RegisterHotKey`.
+/// Returns `None` if empty, `"none"`, `"disabled"`, or invalid.
+pub fn parse_phrase_hotkey(spec: &str) -> Option<(u32, u32)> {
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_SHIFT: u32 = 0x0004;
+    const MOD_NOREPEAT: u32 = 0x4000;
+
+    let clean = spec.trim();
+    if clean.is_empty()
+        || clean.eq_ignore_ascii_case("none")
+        || clean.eq_ignore_ascii_case("disabled")
+    {
+        return None;
+    }
+
+    let mut mods: u32 = 0;
+    let mut vk: Option<u32> = None;
+    for part in clean.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        match part.to_ascii_lowercase().as_str() {
+            "alt" => mods |= MOD_ALT,
+            "ctrl" | "control" => mods |= MOD_CONTROL,
+            "shift" => mods |= MOD_SHIFT,
+            "space" => vk = Some(0x20),
+            other if other.len() == 1 => {
+                let b = other.as_bytes()[0];
+                if b.is_ascii_alphabetic() {
+                    vk = Some(b.to_ascii_uppercase() as u32);
+                } else if b.is_ascii_digit() {
+                    vk = Some(b as u32);
+                }
+            }
+            _ => {}
+        }
+    }
+    if mods == 0 {
+        return None;
+    }
+    vk.map(|k| (mods | MOD_NOREPEAT, k))
+}
+
+/// Expand dynamic `{{date}}` / `{{time}}` placeholders and optional trailing space for bare `@mention`.
+pub fn expand_phrase_text(raw: &str, append_space_for_mention: bool) -> String {
+    let now = chrono::Local::now();
+    let mut out = raw
+        .replace("{{date}}", &now.format("%Y-%m-%d").to_string())
+        .replace("{{time}}", &now.format("%H:%M").to_string());
+    if append_space_for_mention
+        && out.starts_with('@')
+        && !out.ends_with(char::is_whitespace)
+        && !out.chars().any(char::is_whitespace)
+    {
+        out.push(' ');
+    }
+    out
+}
+
 #[cfg(target_os = "windows")]
 mod win_tray {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::ptr::{null, null_mut};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use tokio::sync::oneshot;
 
     type HWND = *mut std::ffi::c_void;
@@ -193,10 +252,58 @@ mod win_tray {
 
     const WM_USER: u32 = 0x0400;
     const WM_TRAYICON: u32 = WM_USER + 1;
+    const WM_OPEN_PHRASE_PICKER: u32 = WM_USER + 10;
+    const WM_RELOAD_PHRASE_HOTKEY: u32 = WM_USER + 11;
     const WM_DESTROY: u32 = 0x0002;
+    const WM_ACTIVATE: u32 = 0x0006;
+    const WM_CLOSE: u32 = 0x0010;
+    const WM_SETFONT: u32 = 0x0030;
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_SYSKEYDOWN: u32 = 0x0104;
     const WM_COMMAND: u32 = 0x0111;
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_RBUTTONUP: u32 = 0x0205;
+    const WM_HOTKEY: u32 = 0x0312;
+
+    const HOTKEY_ID_PHRASES: i32 = 1;
+    const WA_INACTIVE: usize = 0;
+
+    const WS_OVERLAPPED: u32 = 0x00000000;
+    const WS_POPUP: u32 = 0x80000000;
+    const WS_CHILD: u32 = 0x40000000;
+    const WS_VISIBLE: u32 = 0x10000000;
+    const WS_VSCROLL: u32 = 0x00200000;
+    const WS_BORDER: u32 = 0x00800000;
+    const WS_CAPTION: u32 = 0x00C00000;
+    const WS_SYSMENU: u32 = 0x00080000;
+    const WS_EX_TOPMOST: u32 = 0x00000008;
+    const WS_EX_TOOLWINDOW: u32 = 0x00000080;
+    const ES_AUTOHSCROLL: u32 = 0x0080;
+    const LBS_NOTIFY: u32 = 0x0001;
+    const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
+
+    const EN_CHANGE: u32 = 0x0300;
+    const LBN_DBLCLK: u32 = 2;
+    const LB_ADDSTRING: u32 = 0x0180;
+    const LB_RESETCONTENT: u32 = 0x0184;
+    const LB_SETCURSEL: u32 = 0x0186;
+    const LB_GETCURSEL: u32 = 0x0188;
+    const LB_GETCOUNT: u32 = 0x018B;
+
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const COLOR_WINDOW: usize = 5;
+
+    const VK_RETURN: usize = 0x0D;
+    const VK_ESCAPE: usize = 0x1B;
+    const VK_UP: usize = 0x26;
+    const VK_DOWN: usize = 0x28;
+
+    const ID_PICKER_EDIT: usize = 2001;
+    const ID_PICKER_LIST: usize = 2002;
+    const ID_PICKER_HINT: usize = 2003;
 
     const NIM_ADD: u32 = 0x00000000;
     const NIM_MODIFY: u32 = 0x00000001;
@@ -232,6 +339,7 @@ mod win_tray {
     const CMD_TUNNEL_STOP: usize = 1010;
     const CMD_TUNNEL_START: usize = 1011;
     const CMD_TUNNEL_SETTINGS: usize = 1012;
+    const CMD_OPEN_PHRASES: usize = 1013;
     const CMD_EXIT: usize = 1003;
 
     #[repr(C)]
@@ -334,6 +442,48 @@ mod win_tray {
         fn ShowWindow(h_wnd: HWND, n_cmd_show: i32) -> i32;
         fn IsWindowVisible(h_wnd: HWND) -> i32;
         fn MessageBoxW(h_wnd: HWND, lp_text: *const u16, lp_caption: *const u16, u_type: u32) -> i32;
+        fn RegisterHotKey(h_wnd: HWND, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+        fn UnregisterHotKey(h_wnd: HWND, id: i32) -> i32;
+        fn PostMessageW(h_wnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> i32;
+        fn SendMessageW(h_wnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT;
+        fn SetFocus(h_wnd: HWND) -> HWND;
+        fn SetWindowTextW(h_wnd: HWND, lp_string: *const u16) -> i32;
+        fn GetWindowTextLengthW(h_wnd: HWND) -> i32;
+        fn GetWindowTextW(h_wnd: HWND, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn SetWindowPos(
+            h_wnd: HWND,
+            h_wnd_insert_after: HWND,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+        fn OpenClipboard(h_wnd_new_owner: HWND) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(u_format: u32, h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn CloseClipboard() -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateFontW(
+            c_height: i32,
+            c_width: i32,
+            c_escapement: i32,
+            c_orientation: i32,
+            c_weight: i32,
+            b_italic: u32,
+            b_underline: u32,
+            b_strike_out: u32,
+            i_char_set: u32,
+            i_out_precision: u32,
+            i_clip_precision: u32,
+            i_quality: u32,
+            i_pitch_and_family: u32,
+            psz_face_name: *const u16,
+        ) -> *mut std::ffi::c_void;
     }
 
     #[link(name = "shell32")]
@@ -347,6 +497,401 @@ mod win_tray {
         fn GetConsoleWindow() -> HWND;
         fn GetConsoleProcessList(lpdw_process_list: *mut u32, dw_process_count: u32) -> u32;
         fn FreeConsole() -> i32;
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut std::ffi::c_void;
+        fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn GlobalUnlock(h_mem: *mut std::ffi::c_void) -> i32;
+    }
+
+    static TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
+
+    struct PickerState {
+        hwnd: usize,
+        edit_hwnd: usize,
+        list_hwnd: usize,
+        all_items: Vec<crate::config::QuickPhraseItem>,
+        filtered_items: Vec<crate::config::QuickPhraseItem>,
+        append_space_for_mention: bool,
+    }
+
+    static PICKER_STATE: OnceLock<Mutex<PickerState>> = OnceLock::new();
+
+    fn picker_state() -> &'static Mutex<PickerState> {
+        PICKER_STATE.get_or_init(|| {
+            Mutex::new(PickerState {
+                hwnd: 0,
+                edit_hwnd: 0,
+                list_hwnd: 0,
+                all_items: Vec::new(),
+                filtered_items: Vec::new(),
+                append_space_for_mention: true,
+            })
+        })
+    }
+
+    pub fn post_open_picker() {
+        let h = TRAY_HWND.load(Ordering::SeqCst);
+        if h != 0 {
+            unsafe {
+                PostMessageW(h as HWND, WM_OPEN_PHRASE_PICKER, 0, 0);
+            }
+        }
+    }
+
+    pub fn post_reload_hotkey() {
+        let h = TRAY_HWND.load(Ordering::SeqCst);
+        if h != 0 {
+            unsafe {
+                PostMessageW(h as HWND, WM_RELOAD_PHRASE_HOTKEY, 0, 0);
+            }
+        }
+    }
+
+    /// Lossless UTF-16LE Unicode clipboard write via Win32 CF_UNICODETEXT.
+    unsafe fn copy_unicode_to_clipboard(text: &str) -> bool {
+        let wide: Vec<u16> = OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let bytes_len = wide.len() * std::mem::size_of::<u16>();
+        if OpenClipboard(null_mut()) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let h_mem = GlobalAlloc(GMEM_MOVEABLE, bytes_len);
+        if h_mem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let dst = GlobalLock(h_mem) as *mut u16;
+        if !dst.is_null() {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            GlobalUnlock(h_mem);
+            SetClipboardData(CF_UNICODETEXT, h_mem);
+        }
+        CloseClipboard();
+        true
+    }
+
+    unsafe fn get_window_text_string(hwnd: HWND) -> String {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len as usize) + 1];
+        let read = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if read <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..read as usize])
+    }
+
+    unsafe fn refresh_picker_listbox(query: &str) {
+        let q = query.trim().to_lowercase();
+        let (list_hwnd, rows): (HWND, Vec<String>) = {
+            let mut st = picker_state().lock().unwrap();
+            st.filtered_items = st
+                .all_items
+                .iter()
+                .filter(|item| {
+                    if q.is_empty() {
+                        return true;
+                    }
+                    item.text.to_lowercase().contains(&q)
+                        || item.label.to_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect();
+            let rows = st
+                .filtered_items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let star = if item.pinned { "★ " } else { "" };
+                    let single = item.text.replace(['\r', '\n'], " ");
+                    let lbl = if item.label.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("[{}] ", item.label.trim())
+                    };
+                    format!("{}. {}{}{}", i + 1, star, lbl, single)
+                })
+                .collect();
+            (st.list_hwnd as HWND, rows)
+        };
+        if list_hwnd.is_null() {
+            return;
+        }
+        SendMessageW(list_hwnd, LB_RESETCONTENT, 0, 0);
+        for row in rows {
+            let w = to_wide(&row);
+            SendMessageW(list_hwnd, LB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+        }
+        SendMessageW(list_hwnd, LB_SETCURSEL, 0, 0);
+    }
+
+    unsafe fn pick_and_copy_index(idx: usize) {
+        let (picker_hwnd, chosen_text) = {
+            let st = picker_state().lock().unwrap();
+            let chosen = st.filtered_items.get(idx).map(|item| {
+                super::expand_phrase_text(&item.text, st.append_space_for_mention)
+            });
+            (st.hwnd as HWND, chosen)
+        };
+        if let Some(text) = chosen_text {
+            copy_unicode_to_clipboard(&text);
+            if !picker_hwnd.is_null() {
+                ShowWindow(picker_hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    unsafe fn pick_and_copy_current() {
+        let list_hwnd = picker_state().lock().unwrap().list_hwnd as HWND;
+        if list_hwnd.is_null() {
+            return;
+        }
+        let sel = SendMessageW(list_hwnd, LB_GETCURSEL, 0, 0);
+        if sel >= 0 {
+            pick_and_copy_index(sel as usize);
+        }
+    }
+
+    unsafe fn move_picker_selection(delta: isize) {
+        let list_hwnd = picker_state().lock().unwrap().list_hwnd as HWND;
+        if list_hwnd.is_null() {
+            return;
+        }
+        let count = SendMessageW(list_hwnd, LB_GETCOUNT, 0, 0);
+        if count <= 0 {
+            return;
+        }
+        let cur = SendMessageW(list_hwnd, LB_GETCURSEL, 0, 0).max(0);
+        let next = (cur + delta).rem_euclid(count);
+        SendMessageW(list_hwnd, LB_SETCURSEL, next as WPARAM, 0);
+    }
+
+    unsafe extern "system" fn picker_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        w_param: WPARAM,
+        l_param: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_COMMAND => {
+                let id = w_param & 0xFFFF;
+                let code = ((w_param >> 16) & 0xFFFF) as u32;
+                if id == ID_PICKER_EDIT && code == EN_CHANGE {
+                    let edit_hwnd = picker_state().lock().unwrap().edit_hwnd as HWND;
+                    if !edit_hwnd.is_null() {
+                        let q = get_window_text_string(edit_hwnd);
+                        refresh_picker_listbox(&q);
+                    }
+                    return 0;
+                }
+                if id == ID_PICKER_LIST && code == LBN_DBLCLK {
+                    pick_and_copy_current();
+                    return 0;
+                }
+                0
+            }
+            WM_ACTIVATE => {
+                if (w_param & 0xFFFF) == WA_INACTIVE {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+                0
+            }
+            WM_CLOSE => {
+                ShowWindow(hwnd, SW_HIDE);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+        }
+    }
+
+    unsafe fn ensure_picker_window(h_instance: HINSTANCE) -> HWND {
+        let existing = picker_state().lock().unwrap().hwnd as HWND;
+        if !existing.is_null() {
+            return existing;
+        }
+
+        let class_name = to_wide("McpServerBoxPhrasePicker");
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfn_wnd_proc: Some(picker_wnd_proc),
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance,
+            h_icon: null_mut(),
+            h_cursor: null_mut(),
+            h_br_background: (COLOR_WINDOW + 1) as HBRUSH,
+            lpsz_menu_name: null(),
+            lpsz_class_name: class_name.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let w = 520;
+        let h = 400;
+        let sx = GetSystemMetrics(SM_CXSCREEN);
+        let sy = GetSystemMetrics(SM_CYSCREEN);
+        let x = ((sx - w) / 2).max(40);
+        let y = ((sy - h) / 3).max(40);
+
+        let title = to_wide("常用短语 — Enter 复制到剪贴板 · Alt+1~9 速选 · Esc 关闭");
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class_name.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_OVERLAPPED,
+            x,
+            y,
+            w,
+            h,
+            null_mut(),
+            null_mut(),
+            h_instance,
+            null_mut(),
+        );
+        if hwnd.is_null() {
+            return null_mut();
+        }
+
+        let font_name = to_wide("Microsoft YaHei UI");
+        let hfont = CreateFontW(
+            -15,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            font_name.as_ptr(),
+        );
+
+        let edit_cls = to_wide("EDIT");
+        let empty_w = to_wide("");
+        let edit_hwnd = CreateWindowExW(
+            0,
+            edit_cls.as_ptr(),
+            empty_w.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            12,
+            10,
+            480,
+            28,
+            hwnd,
+            ID_PICKER_EDIT as HMENU,
+            h_instance,
+            null_mut(),
+        );
+
+        let list_cls = to_wide("LISTBOX");
+        let list_hwnd = CreateWindowExW(
+            0,
+            list_cls.as_ptr(),
+            empty_w.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+            12,
+            46,
+            480,
+            274,
+            hwnd,
+            ID_PICKER_LIST as HMENU,
+            h_instance,
+            null_mut(),
+        );
+
+        let static_cls = to_wide("STATIC");
+        let hint_txt = to_wide("↑↓ 选择 · Enter 复制到剪贴板 · 1~9(空搜索)或 Alt+1~9 速选 · Esc 关闭");
+        let hint_hwnd = CreateWindowExW(
+            0,
+            static_cls.as_ptr(),
+            hint_txt.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            12,
+            328,
+            480,
+            22,
+            hwnd,
+            ID_PICKER_HINT as HMENU,
+            h_instance,
+            null_mut(),
+        );
+
+        if !hfont.is_null() {
+            SendMessageW(edit_hwnd, WM_SETFONT, hfont as WPARAM, 1);
+            SendMessageW(list_hwnd, WM_SETFONT, hfont as WPARAM, 1);
+            let small_font = CreateFontW(-12, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, font_name.as_ptr());
+            SendMessageW(hint_hwnd, WM_SETFONT, (if !small_font.is_null() { small_font } else { hfont }) as WPARAM, 1);
+        }
+
+        let mut st = picker_state().lock().unwrap();
+        st.hwnd = hwnd as usize;
+        st.edit_hwnd = edit_hwnd as usize;
+        st.list_hwnd = list_hwnd as usize;
+        hwnd
+    }
+
+    unsafe fn show_phrase_picker(h_instance: HINSTANCE) {
+        let hwnd = ensure_picker_window(h_instance);
+        if hwnd.is_null() {
+            return;
+        }
+        if let Some(ctx) = TRAY_CTX.get() {
+            let qp = if let Ok(cfg) = ctx.state.config.try_read() {
+                cfg.quick_phrases.clone()
+            } else {
+                ctx.rt.block_on(async { ctx.state.config.read().await.quick_phrases.clone() })
+            };
+            let mut sorted = qp.items;
+            sorted.sort_by(|a, b| b.pinned.cmp(&a.pinned));
+            let mut st = picker_state().lock().unwrap();
+            st.all_items = sorted;
+            st.append_space_for_mention = qp.append_space_for_mention;
+        }
+        let edit_hwnd = picker_state().lock().unwrap().edit_hwnd as HWND;
+        if !edit_hwnd.is_null() {
+            let empty = to_wide("");
+            SetWindowTextW(edit_hwnd, empty.as_ptr());
+        }
+        refresh_picker_listbox("");
+
+        let sx = GetSystemMetrics(SM_CXSCREEN);
+        let sy = GetSystemMetrics(SM_CYSCREEN);
+        let x = ((sx - 520) / 2).max(40);
+        let y = ((sy - 400) / 3).max(40);
+        SetWindowPos(hwnd, (-1isize) as HWND /* HWND_TOPMOST */, x, y, 520, 400, 0x0040 /* SWP_SHOWWINDOW */);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        if !edit_hwnd.is_null() {
+            SetFocus(edit_hwnd);
+        }
+    }
+
+    unsafe fn register_configured_hotkey(hwnd: HWND) {
+        UnregisterHotKey(hwnd, HOTKEY_ID_PHRASES);
+        let spec = TRAY_CTX
+            .get()
+            .map(|ctx| {
+                if let Ok(cfg) = ctx.state.config.try_read() {
+                    cfg.quick_phrases.hotkey.clone()
+                } else {
+                    ctx.rt.block_on(async { ctx.state.config.read().await.quick_phrases.hotkey.clone() })
+                }
+            })
+            .unwrap_or_else(|| "Alt+Q".to_string());
+        if let Some((mods, vk)) = super::parse_phrase_hotkey(&spec) {
+            if RegisterHotKey(hwnd, HOTKEY_ID_PHRASES, mods, vk) == 0 {
+                tracing::warn!(hotkey = %spec, "Failed to register global quick-phrase hotkey (may conflict with another app)");
+            } else {
+                tracing::info!(hotkey = %spec, "Registered global quick-phrase hotkey");
+            }
+        }
     }
 
     struct TrayContext {
@@ -531,7 +1076,18 @@ mod win_tray {
                         let open_ui = to_wide("打开 Web 管理控制台");
                         let open_dir = to_wide("打开配置所在目录");
                         let exit_txt = to_wide("退出 mcp-server-box");
+                        let hotkey_label = TRAY_CTX
+                            .get()
+                            .and_then(|ctx| ctx.state.config.try_read().ok().map(|c| c.quick_phrases.hotkey.clone()))
+                            .unwrap_or_else(|| "Alt+Q".to_string());
+                        let phrases_txt = to_wide(&if hotkey_label.trim().is_empty() {
+                            "常用短语浮窗".to_string()
+                        } else {
+                            format!("常用短语浮窗 ({})", hotkey_label.trim())
+                        });
                         AppendMenuW(menu, 0x0003 /* MF_DISABLED | MF_GRAYED */, 0, ver_txt.as_ptr());
+                        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                        AppendMenuW(menu, MF_STRING, CMD_OPEN_PHRASES, phrases_txt.as_ptr());
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         AppendMenuW(menu, MF_STRING, CMD_TOGGLE_KILL_SWITCH, kill_switch_txt.as_ptr());
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -714,6 +1270,10 @@ mod win_tray {
                             open_target(&format!("{}#/settings?tab=tunnel", ctx.ui_url));
                         }
                     }
+                    CMD_OPEN_PHRASES => {
+                        let h_inst = GetModuleHandleW(null());
+                        show_phrase_picker(h_inst);
+                    }
                     CMD_EXIT => {
                         DestroyWindow(hwnd);
                     }
@@ -721,7 +1281,25 @@ mod win_tray {
                 }
                 0
             }
+            WM_HOTKEY => {
+                if w_param == HOTKEY_ID_PHRASES as usize {
+                    let h_inst = GetModuleHandleW(null());
+                    show_phrase_picker(h_inst);
+                }
+                0
+            }
+            WM_OPEN_PHRASE_PICKER => {
+                let h_inst = GetModuleHandleW(null());
+                show_phrase_picker(h_inst);
+                0
+            }
+            WM_RELOAD_PHRASE_HOTKEY => {
+                register_configured_hotkey(hwnd);
+                0
+            }
             WM_DESTROY => {
+                UnregisterHotKey(hwnd, HOTKEY_ID_PHRASES);
+                TRAY_HWND.store(0, Ordering::SeqCst);
                 let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
                 nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
                 nid.h_wnd = hwnd;
@@ -798,6 +1376,8 @@ mod win_tray {
             if hwnd.is_null() {
                 return;
             }
+            TRAY_HWND.store(hwnd as usize, Ordering::SeqCst);
+            register_configured_hotkey(hwnd);
 
             let (icon, owned_icon) = create_custom_tray_hicon();
 
@@ -815,6 +1395,50 @@ mod win_tray {
 
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                // Intercept keyboard navigation for the floating quick-phrase picker window
+                let (p_hwnd, e_hwnd, l_hwnd) = {
+                    let st = picker_state().lock().unwrap();
+                    (st.hwnd as HWND, st.edit_hwnd as HWND, st.list_hwnd as HWND)
+                };
+                if !p_hwnd.is_null()
+                    && IsWindowVisible(p_hwnd) != 0
+                    && (msg.hwnd == p_hwnd || msg.hwnd == e_hwnd || msg.hwnd == l_hwnd)
+                {
+                    if msg.message == WM_KEYDOWN {
+                        match msg.w_param {
+                            VK_ESCAPE => {
+                                ShowWindow(p_hwnd, SW_HIDE);
+                                continue;
+                            }
+                            VK_DOWN => {
+                                move_picker_selection(1);
+                                continue;
+                            }
+                            VK_UP => {
+                                move_picker_selection(-1);
+                                continue;
+                            }
+                            VK_RETURN => {
+                                pick_and_copy_current();
+                                continue;
+                            }
+                            k @ 0x31..=0x39 => {
+                                // When search box is empty, pressing 1..9 directly copies item 1..9
+                                if !e_hwnd.is_null() && GetWindowTextLengthW(e_hwnd) == 0 {
+                                    pick_and_copy_index((k - 0x31) as usize);
+                                    continue;
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if msg.message == WM_SYSKEYDOWN {
+                        // Alt+1..9 copies item 1..9 anytime even with search text
+                        if (0x31..=0x39).contains(&msg.w_param) {
+                            pick_and_copy_index((msg.w_param - 0x31) as usize);
+                            continue;
+                        }
+                    }
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -879,4 +1503,14 @@ pub fn spawn_system_tray(
     {
         let _ = (ui_url, config_dir, state, shutdown_tx);
     }
+}
+
+pub fn open_quick_phrase_picker() {
+    #[cfg(target_os = "windows")]
+    win_tray::post_open_picker();
+}
+
+pub fn reload_quick_phrase_hotkey() {
+    #[cfg(target_os = "windows")]
+    win_tray::post_reload_hotkey();
 }

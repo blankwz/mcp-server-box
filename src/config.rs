@@ -28,6 +28,74 @@ pub struct AppConfig {
     /// Embedded tunnel-gui Sidecar configuration for public HTTPS access
     #[serde(default)]
     pub tunnel: TunnelConfig,
+    /// Built-in quick phrases with global hotkey & tray floating picker
+    #[serde(default)]
+    pub quick_phrases: QuickPhrasesConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickPhraseItem {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickPhrasesConfig {
+    /// Global Windows hotkey to summon the floating picker (e.g. "Alt+Q", "Alt+P", "Ctrl+Shift+P", or "" to disable)
+    #[serde(default = "default_phrase_hotkey")]
+    pub hotkey: String,
+    /// Automatically append a trailing space for bare `@mention` phrases (e.g. `@McpHome` -> `@McpHome `)
+    #[serde(default = "default_true")]
+    pub append_space_for_mention: bool,
+    #[serde(default = "default_quick_phrases")]
+    pub items: Vec<QuickPhraseItem>,
+}
+
+fn default_phrase_hotkey() -> String {
+    "Alt+Q".to_string()
+}
+
+fn default_quick_phrases() -> Vec<QuickPhraseItem> {
+    vec![
+        QuickPhraseItem {
+            id: "qp_1".to_string(),
+            text: "@McpHome ".to_string(),
+            label: "@McpHome".to_string(),
+            pinned: true,
+        },
+        QuickPhraseItem {
+            id: "qp_2".to_string(),
+            text: "@McpHome 继续刚才的任务".to_string(),
+            label: "续接".to_string(),
+            pinned: true,
+        },
+        QuickPhraseItem {
+            id: "qp_3".to_string(),
+            text: "@McpHome 检查当前状态并继续".to_string(),
+            label: "检查".to_string(),
+            pinned: false,
+        },
+        QuickPhraseItem {
+            id: "qp_4".to_string(),
+            text: "请用中文简洁回复，先给结论再列要点。".to_string(),
+            label: "风格".to_string(),
+            pinned: false,
+        },
+    ]
+}
+
+impl Default for QuickPhrasesConfig {
+    fn default() -> Self {
+        Self {
+            hotkey: default_phrase_hotkey(),
+            append_space_for_mention: true,
+            items: default_quick_phrases(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -815,6 +883,7 @@ impl AppConfig {
             skills: SkillsConfig::default(),
             upstreams: vec![],
             tunnel: TunnelConfig::default(),
+            quick_phrases: QuickPhrasesConfig::default(),
         }
     }
 
