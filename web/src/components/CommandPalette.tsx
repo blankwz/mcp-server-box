@@ -5,6 +5,7 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   CheckSquareOutlined,
+  CloudServerOutlined,
   CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
@@ -12,6 +13,7 @@ import {
   GlobalOutlined,
   HomeOutlined,
   InfoCircleOutlined,
+  MessageOutlined,
   MobileOutlined,
   MoonOutlined,
   SafetyOutlined,
@@ -70,6 +72,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
     const base: CommandItem[] = [
       { id: 'nav-home', group: '页面', label: '首页', hint: '全局总览', icon: <HomeOutlined />, action: go('home') },
       { id: 'nav-tasks', group: '页面', label: '项目任务', hint: '跨项目看板', keywords: 'kanban todo markdown task', icon: <CheckSquareOutlined />, action: go('tasks') },
+      { id: 'nav-sessions', group: '页面', label: '会话与用量', hint: 'MCP 会话与 Magpie Token/命中率', keywords: 'session token cache hit magpie usage', icon: <MessageOutlined />, action: go('sessions') },
       { id: 'nav-folders', group: '页面', label: '项目文件夹', hint: '工作空间与权限', keywords: 'workspace project', icon: <FolderOutlined />, action: go('folders') },
       { id: 'nav-connections', group: '页面', label: '连接 AI', hint: 'Token 与 OAuth', keywords: 'token oauth gemini claude cursor', icon: <ThunderboltOutlined />, action: go('connections') },
       { id: 'nav-policies', group: '页面', label: '权限方案', hint: '工具开关与命令白名单', keywords: 'policy tools skill mcp', icon: <SafetyOutlined />, action: go('policies') },
@@ -104,6 +107,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
 
     const settingsItems: CommandItem[] = [
       { id: 'set-tunnel', group: '系统设置', label: '内网穿透', icon: <GlobalOutlined />, action: go('settings', { tab: 'tunnel' }) },
+      { id: 'set-magpie', group: '系统设置', label: 'Magpie 网关', keywords: 'magpie model gateway llm', icon: <CloudServerOutlined />, action: go('settings', { tab: 'magpie' }) },
       { id: 'set-phrases', group: '系统设置', label: '常用短语', icon: <CopyOutlined />, action: go('settings', { tab: 'quick_phrases' }) },
       { id: 'set-identity', group: '系统设置', label: 'MCP 名称与图标', icon: <AppstoreOutlined />, action: go('settings', { tab: 'mcp_identity' }) },
       { id: 'set-account', group: '系统设置', label: '账号与密码', icon: <UserOutlined />, action: go('settings', { tab: 'account' }) },

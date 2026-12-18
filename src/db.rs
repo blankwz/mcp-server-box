@@ -1568,10 +1568,7 @@ impl Database {
     }
 
     pub fn get_mcp_session_detail(&self, session_key: &str) -> Result<Option<McpSessionDetail>> {
-        let sessions = self.list_mcp_sessions(None, None, None, true, "recent", 500)?;
-        let Some(summary) = sessions.into_iter().find(|s| s.session_key == session_key) else {
-            return Ok(None);
-        };
+        use std::collections::BTreeSet;
 
         let conn = self.conn.lock().unwrap();
         let mut conv_stmt = conn.prepare(
@@ -1629,6 +1626,119 @@ impl Database {
             .query_map(params![session_key], Self::row_to_call)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
+        if conversations.is_empty() && threads.is_empty() && calls.is_empty() {
+            return Ok(None);
+        }
+
+        let mut workspace = String::new();
+        let mut task_id = String::new();
+        let mut source_agent = String::new();
+        let mut title = String::new();
+        let mut first_at = String::new();
+        let mut last_at = String::new();
+        let mut models: BTreeSet<String> = BTreeSet::new();
+        let mut thread_ids: BTreeSet<String> = BTreeSet::new();
+        let mut totals = TokenTotals::default();
+
+        for th in &threads {
+            thread_ids.insert(th.id.clone());
+            if workspace.is_empty() && !th.workspace.is_empty() {
+                workspace = th.workspace.clone();
+            }
+            if task_id.is_empty() && !th.task_id.is_empty() {
+                task_id = th.task_id.clone();
+            }
+            if title.is_empty() && !th.title.trim().is_empty() {
+                title = th.title.trim().to_string();
+            }
+            if !th.model.is_empty() {
+                models.insert(th.model.clone());
+            }
+        }
+        for c in calls.iter().rev() {
+            if !c.thread_id.is_empty() {
+                thread_ids.insert(c.thread_id.clone());
+            }
+            if workspace.is_empty() && !c.workspace.is_empty() {
+                workspace = c.workspace.clone();
+            }
+            if task_id.is_empty() && !c.task_id.is_empty() {
+                task_id = c.task_id.clone();
+            }
+            if source_agent.is_empty() && !c.source_agent.is_empty() {
+                source_agent = c.source_agent.clone();
+            }
+            if title.is_empty() && !c.prompt_preview.trim().is_empty() {
+                title = c.prompt_preview.trim().to_string();
+            }
+            if !c.model.is_empty() {
+                models.insert(c.model.clone());
+            }
+            if first_at.is_empty() || c.timestamp < first_at {
+                first_at = c.timestamp.clone();
+            }
+            if last_at.is_empty() || c.timestamp > last_at {
+                last_at = c.timestamp.clone();
+            }
+            totals.add_call(
+                c.input_tokens,
+                c.output_tokens,
+                c.cache_read,
+                c.cache_write,
+                c.cache_write_1h,
+                c.reasoning_tokens,
+                c.cache_unknown,
+                c.cost_usd,
+                c.status != "ok",
+            );
+        }
+        for conv in &conversations {
+            if workspace.is_empty() && !conv.workspace.is_empty() {
+                workspace = conv.workspace.clone();
+            }
+            if task_id.is_empty() && !conv.task_id.is_empty() {
+                task_id = conv.task_id.clone();
+            }
+            if source_agent.is_empty() && !conv.source_agent.is_empty() {
+                source_agent = conv.source_agent.clone();
+            }
+            if conv.direction == "user_input" && title.is_empty() && !conv.summary.trim().is_empty()
+            {
+                title = conv.summary.trim().to_string();
+            }
+            if first_at.is_empty() || conv.timestamp < first_at {
+                first_at = conv.timestamp.clone();
+            }
+            if last_at.is_empty() || conv.timestamp > last_at {
+                last_at = conv.timestamp.clone();
+            }
+        }
+        if title.is_empty() {
+            title = if !workspace.is_empty() {
+                format!("{} ({})", workspace, session_key)
+            } else {
+                session_key.to_string()
+            };
+        }
+
+        let summary = McpSessionSummary {
+            session_key: session_key.to_string(),
+            title,
+            workspace,
+            task_id,
+            source_agent: if source_agent.is_empty() {
+                "MCP".to_string()
+            } else {
+                source_agent
+            },
+            thread_count: thread_ids.len() as u64,
+            conversation_count: conversations.len() as u64,
+            models: models.into_iter().collect(),
+            totals,
+            first_at,
+            last_at,
+        };
+
         Ok(Some(McpSessionDetail {
             summary,
             conversations,
@@ -1662,54 +1772,66 @@ impl Database {
     ) -> Result<UsageOverview> {
         use std::collections::{BTreeMap, BTreeSet};
 
-        let (calls, _) = self.list_orchestrator_calls(workspace, None, None, since_iso, 2000, 0)?;
         let mut totals = TokenTotals::default();
         let mut by_model_map: BTreeMap<String, (String, TokenTotals)> = BTreeMap::new();
         let mut daily_map: BTreeMap<String, TokenTotals> = BTreeMap::new();
         let mut thread_ids: BTreeSet<String> = BTreeSet::new();
 
-        for c in &calls {
-            let is_err = c.status != "ok";
-            totals.add_call(
-                c.input_tokens,
-                c.output_tokens,
-                c.cache_read,
-                c.cache_write,
-                c.cache_write_1h,
-                c.reasoning_tokens,
-                c.cache_unknown,
-                c.cost_usd,
-                is_err,
+        // Stream all matching orchestrator_calls without artificial 2000-row truncation
+        {
+            let conn = self.conn.lock().unwrap();
+            let mut sql = String::from(
+                "SELECT timestamp, thread_id, model, provider,
+                        input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, reasoning_tokens,
+                        cache_unknown, cost_usd, status
+                 FROM orchestrator_calls WHERE 1=1",
             );
-            if !c.thread_id.is_empty() {
-                thread_ids.insert(c.thread_id.clone());
+            let mut bind_vals: Vec<String> = Vec::new();
+            if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+                bind_vals.push(ws.to_string());
+                sql.push_str(&format!(" AND workspace = ?{}", bind_vals.len()));
             }
-            let entry = by_model_map
-                .entry(c.model.clone())
-                .or_insert_with(|| (c.provider.clone(), TokenTotals::default()));
-            entry.1.add_call(
-                c.input_tokens,
-                c.output_tokens,
-                c.cache_read,
-                c.cache_write,
-                c.cache_write_1h,
-                c.reasoning_tokens,
-                c.cache_unknown,
-                c.cost_usd,
-                is_err,
-            );
-            let day = c.timestamp.get(0..10).unwrap_or("unknown").to_string();
-            daily_map.entry(day).or_default().add_call(
-                c.input_tokens,
-                c.output_tokens,
-                c.cache_read,
-                c.cache_write,
-                c.cache_write_1h,
-                c.reasoning_tokens,
-                c.cache_unknown,
-                c.cost_usd,
-                is_err,
-            );
+            if let Some(since) = since_iso.map(str::trim).filter(|s| !s.is_empty()) {
+                bind_vals.push(since.to_string());
+                sql.push_str(&format!(" AND timestamp >= ?{}", bind_vals.len()));
+            }
+            let params_refs: Vec<&dyn rusqlite::ToSql> =
+                bind_vals.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_refs.as_slice(), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?.max(0) as u64,
+                    r.get::<_, i64>(5)?.max(0) as u64,
+                    r.get::<_, i64>(6)?.max(0) as u64,
+                    r.get::<_, i64>(7)?.max(0) as u64,
+                    r.get::<_, i64>(8)?.max(0) as u64,
+                    r.get::<_, i64>(9)?.max(0) as u64,
+                    r.get::<_, i64>(10)? != 0,
+                    r.get::<_, f64>(11)?,
+                    r.get::<_, String>(12)?,
+                ))
+            })?;
+            for r in rows {
+                let (ts, tid, model, provider, inp, out, cr, cw, cw1h, reas, cu, cost, status) = r?;
+                let is_err = status != "ok";
+                totals.add_call(inp, out, cr, cw, cw1h, reas, cu, cost, is_err);
+                if !tid.is_empty() {
+                    thread_ids.insert(tid);
+                }
+                let entry = by_model_map
+                    .entry(model)
+                    .or_insert_with(|| (provider, TokenTotals::default()));
+                entry.1.add_call(inp, out, cr, cw, cw1h, reas, cu, cost, is_err);
+                let day = ts.get(0..10).unwrap_or("unknown").to_string();
+                daily_map
+                    .entry(day)
+                    .or_default()
+                    .add_call(inp, out, cr, cw, cw1h, reas, cu, cost, is_err);
+            }
         }
 
         let mut by_model: Vec<ModelUsageRow> = by_model_map

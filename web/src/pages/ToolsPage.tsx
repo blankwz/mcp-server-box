@@ -59,6 +59,8 @@ const TOOL_GROUPS: ToolGroupDef[] = [
       { name: 'workspace_list' },
       { name: 'skill_list' },
       { name: 'skill_read' },
+      { name: 'model_list' },
+      { name: 'session_list' },
       { name: 'task_list' },
       { name: 'task_get' },
       { name: 'worktree_list' },
@@ -78,6 +80,7 @@ const TOOL_GROUPS: ToolGroupDef[] = [
     title: '修改代码',
     danger: true,
     tools: [
+      { name: 'model_ask', riskNote: '经本机 Magpie 网关调度其他模型执行子任务（消耗对应模型配额/费用，受白名单与会话熔断限制）' },
       { name: 'task_create', riskNote: '在项目 .mcp-server-box/tasks/ 目录下新建任务 Markdown 文件' },
       { name: 'task_update', riskNote: '更新项目任务状态、优先级或追加进展记录' },
       { name: 'worktree_create', riskNote: '在仓库外部创建独立 Git Worktree 目录与分支以隔离并行开发' },

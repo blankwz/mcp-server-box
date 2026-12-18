@@ -46,6 +46,7 @@ export const MagpieSettingsTab: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [hasApiKey, setHasApiKey] = useState(false);
+  const [clearApiKey, setClearApiKey] = useState(false);
   const [models, setModels] = useState<MagpieModelItem[]>([]);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -54,6 +55,7 @@ export const MagpieSettingsTab: React.FC = () => {
     try {
       const cfg = await apiFetch<MagpieConfigResponse>('/api/admin/magpie/config');
       setHasApiKey(cfg.has_api_key);
+      setClearApiKey(false);
       form.setFieldsValue({
         enabled: cfg.enabled,
         base_url: cfg.base_url || 'http://127.0.0.1:3425',
@@ -118,7 +120,8 @@ export const MagpieSettingsTab: React.FC = () => {
           body: JSON.stringify({
             enabled: !!vals.enabled,
             base_url: vals.base_url,
-            api_key: vals.api_key || undefined,
+            api_key: clearApiKey ? undefined : vals.api_key || undefined,
+            clear_api_key: clearApiKey,
             default_model: vals.default_model || '',
             allowed_models: vals.allowed_models || [],
             max_turns_per_session: Number(vals.max_turns_per_session || 40),
@@ -128,6 +131,7 @@ export const MagpieSettingsTab: React.FC = () => {
         }
       );
       setHasApiKey(res.has_api_key);
+      setClearApiKey(false);
       form.setFieldValue('api_key', '');
       message.success('Magpie 网关配置已保存');
     } catch (e: any) {
@@ -201,11 +205,26 @@ export const MagpieSettingsTab: React.FC = () => {
           label={
             <Space size={6}>
               <span>网关 API Key（可选）</span>
-              {hasApiKey && (
-                <Tag color="green" icon={<CheckCircleOutlined />}>
-                  已配置
-                </Tag>
+              {hasApiKey && !clearApiKey && (
+                <>
+                  <Tag color="green" icon={<CheckCircleOutlined />}>
+                    已配置
+                  </Tag>
+                  <Button
+                    type="link"
+                    size="small"
+                    danger
+                    style={{ padding: 0, height: 'auto' }}
+                    onClick={() => {
+                      setClearApiKey(true);
+                      form.setFieldValue('api_key', '');
+                    }}
+                  >
+                    清除已保存 Key
+                  </Button>
+                </>
               )}
+              {clearApiKey && <Tag color="orange">保存后将清除 Key</Tag>}
             </Space>
           }
           extra="本机默认网关通常无需 Key；如需鉴权请填写，留空保持原配置不变。"

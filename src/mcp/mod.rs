@@ -91,7 +91,8 @@ impl ServerHandler for McpBoxHandler {
              (1) `task_mode: \"new_task\"` for real code/config/doc modifications that produce deliverables needing human review; \
              (2) `task_mode: \"continue_task\"` (optionally with `task_id`) for follow-ups or short continuations (e.g. '继续', '按方案2改', '补边界处理') so they merge into the existing active task instead of spawning duplicate cards; \
              (3) `task_mode: \"log_only\"` for packaging/builds ('打包'/'发布包'), read-only log/status checks, or pure Q&A/discussion so they stay archived in the conversation timeline without polluting the Tasks/Review board. \
-             RIGHT BEFORE sending your final answer, call `agent_log` with `direction: \"agent_output\"`, the same `workspace` & `session_key`, and the complete response shown to the user so the host keeps a permanent project timeline even if the remote chat is deleted.",
+             RIGHT BEFORE sending your final answer, call `agent_log` with `direction: \"agent_output\"`, the same `workspace` & `session_key`, and the complete response shown to the user so the host keeps a permanent project timeline even if the remote chat is deleted.\n\
+             Multi-Model Orchestration via Local Magpie (`model_list`, `model_ask`, `session_list`): When delegating subtasks to other models through `model_ask`, ALWAYS reuse the returned `continuation_id` for follow-up turns on the same worker thread to preserve history and maximize Prompt Cache hits, share the parent `session_key` across worker threads of the same task, and pass local workspace paths via `files` instead of pasting large source code into `prompt`.",
         );
         if let Ok(cfg) = self.state.config.try_read() {
             if let Some(title) = cfg.server.mcp_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {

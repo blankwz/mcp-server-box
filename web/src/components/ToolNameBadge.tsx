@@ -74,8 +74,23 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '单次扫描最多 40 个文件，提取函数/结构体/类/接口/Markdown 标题精确行号',
     risk: 'readonly',
   },
+  model_list: {
+    label: '查询可用模型',
+    desc: '列出本机 Magpie 网关暴露的模型与路由组（含上下文窗口与单价）',
+    risk: 'readonly',
+  },
+  session_list: {
+    label: '查询 MCP 会话',
+    desc: '列出通过本 MCP 管理的会话与聚合 Token/缓存命中率统计',
+    risk: 'readonly',
+  },
 
   // 工作空间写入
+  model_ask: {
+    label: '调度其他模型',
+    desc: '经本机 Magpie 网关向其他模型派发子任务（支持 continuation_id 续接与本地文件附带），会产生模型调用配额/费用',
+    risk: 'write',
+  },
   task_create: {
     label: '新建项目任务',
     desc: '在项目 .mcp-server-box/tasks/ 目录下自动编号创建 T-NNN.md 任务文件',

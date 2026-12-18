@@ -1438,6 +1438,12 @@ async fn tool_model_ask(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let lock_key = continuation_id_arg
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("th_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    let thread_mutex = state.thread_lock(&lock_key);
+    let _thread_guard = thread_mutex.lock().await;
+
     let existing_thread = if let Some(cid) = continuation_id_arg {
         state.db.get_orchestrator_thread(cid)?
     } else {
@@ -1540,7 +1546,7 @@ async fn tool_model_ask(
     let thread_id = existing_thread
         .as_ref()
         .map(|t| t.id.clone())
-        .unwrap_or_else(|| format!("th_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        .unwrap_or_else(|| lock_key.clone());
 
     let magpie_session = existing_thread
         .as_ref()
@@ -1607,12 +1613,12 @@ async fn tool_model_ask(
     };
     messages.push(json!({ "role": "user", "content": user_content }));
 
-    // Best-effort fetch pricing from Magpie /v1/models for accurate cost_usd estimation
-    let pricing = crate::magpie::list_models(&magpie_cfg)
-        .await
-        .ok()
-        .and_then(|ms| ms.into_iter().find(|m| m.id == model))
-        .and_then(|m| m.pricing);
+    // Use 5-minute cached Magpie /v1/models list to avoid an extra HTTP round-trip per call
+    let cached_models = state.get_magpie_models_cached(&magpie_cfg).await;
+    let initial_pricing = cached_models
+        .iter()
+        .find(|m| m.id == model)
+        .and_then(|m| m.pricing.clone());
 
     let temperature = args.get("temperature").and_then(Value::as_f64);
     let max_tokens = args.get("max_tokens").and_then(Value::as_u64);
@@ -1620,6 +1626,7 @@ async fn tool_model_ask(
     let cancel_rx = state.magpie_cancel_tx.subscribe();
 
     let now_iso = chrono::Utc::now().to_rfc3339();
+    let call_started = std::time::Instant::now();
     let prompt_preview: String = prompt.chars().take(160).collect();
     let call_res = crate::magpie::chat_completion(
         &magpie_cfg,
@@ -1629,13 +1636,22 @@ async fn tool_model_ask(
         temperature,
         max_tokens,
         reasoning_effort,
-        pricing.as_ref(),
+        initial_pricing.as_ref(),
         cancel_rx,
     )
     .await;
 
     match call_res {
-        Ok(res) => {
+        Ok(mut res) => {
+            // Re-evaluate cost_usd using resolved_model pricing first (important for auto/* routing groups)
+            if let Some(resolved_pricing) = cached_models
+                .iter()
+                .find(|m| m.id == res.resolved_model)
+                .or_else(|| cached_models.iter().find(|m| m.id == model))
+                .and_then(|m| m.pricing.as_ref())
+            {
+                res.cost_usd = crate::magpie::estimate_cost_usd(&res.usage, Some(resolved_pricing));
+            }
             messages.push(json!({ "role": "assistant", "content": res.content }));
             let created_at = existing_thread
                 .as_ref()
@@ -1754,7 +1770,7 @@ async fn tool_model_ask(
                 reasoning_tokens: 0,
                 cache_unknown: true,
                 cost_usd: 0.0,
-                duration_ms: 0,
+                duration_ms: call_started.elapsed().as_millis() as i64,
                 status: status_str.to_string(),
                 error_message: Some(err_msg.clone()),
                 prompt_preview,

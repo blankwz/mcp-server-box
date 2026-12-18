@@ -501,6 +501,7 @@ export default function App() {
   const mobileDrawerMenuItems: MenuProps['items'] = [
     { key: 'home', icon: <HomeOutlined />, label: '首页' },
     { key: 'tasks', icon: <CheckSquareOutlined />, label: '任务' },
+    { key: 'sessions', icon: <MessageOutlined />, label: '会话与用量' },
     { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
     ...(mobileShowAdv
       ? [

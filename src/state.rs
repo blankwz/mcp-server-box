@@ -34,6 +34,9 @@ pub struct AppState {
     pub ui_cache: Arc<UiElementCache>,
     pub read_files: RwLock<HashSet<String>>,
     pub file_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
+    pub thread_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    pub magpie_models_cache:
+        AsyncMutex<Option<(DateTime<Utc>, String, Vec<crate::magpie::MagpieModelInfo>)>>,
     pub audit_tx: broadcast::Sender<AuditLogRecord>,
     pub magpie_cancel_tx: broadcast::Sender<()>,
     pub admin_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
@@ -70,6 +73,8 @@ impl AppState {
             ui_cache: Arc::new(UiElementCache::new()),
             read_files: RwLock::new(HashSet::new()),
             file_locks: StdMutex::new(HashMap::new()),
+            thread_locks: StdMutex::new(HashMap::new()),
+            magpie_models_cache: AsyncMutex::new(None),
             audit_tx,
             magpie_cancel_tx,
             admin_sessions: RwLock::new(HashMap::new()),
@@ -89,6 +94,49 @@ impl AppState {
         ));
         let mut map = self.file_locks.lock().unwrap();
         Arc::clone(map.entry(key).or_insert_with(|| Arc::new(AsyncMutex::new(()))))
+    }
+
+    /// Obtain an exclusive per-thread async mutex keyed by `continuation_id` to prevent concurrent
+    /// `model_ask` calls on the same worker thread from overwriting each other's message history.
+    pub fn thread_lock(&self, thread_id: &str) -> Arc<AsyncMutex<()>> {
+        let mut map = self.thread_locks.lock().unwrap();
+        Arc::clone(
+            map.entry(thread_id.to_string())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
+    }
+
+    /// Best-effort cached fetch of Magpie `/v1/models` (5-minute TTL per base_url) for pricing lookup.
+    pub async fn get_magpie_models_cached(
+        &self,
+        cfg: &crate::config::MagpieConfig,
+    ) -> Vec<crate::magpie::MagpieModelInfo> {
+        let now = Utc::now();
+        let base_key = cfg.base_url.trim().trim_end_matches('/').to_string();
+        {
+            let guard = self.magpie_models_cache.lock().await;
+            if let Some((fetched_at, cached_base, models)) = guard.as_ref() {
+                if *cached_base == base_key && (now - *fetched_at).num_seconds() < 300 {
+                    return models.clone();
+                }
+            }
+        }
+        let mut probe_cfg = cfg.clone();
+        probe_cfg.allowed_models.clear();
+        match crate::magpie::list_models(&probe_cfg).await {
+            Ok(models) => {
+                let mut guard = self.magpie_models_cache.lock().await;
+                *guard = Some((Utc::now(), base_key, models.clone()));
+                models
+            }
+            Err(_) => {
+                let guard = self.magpie_models_cache.lock().await;
+                guard
+                    .as_ref()
+                    .map(|(_, _, m)| m.clone())
+                    .unwrap_or_default()
+            }
+        }
     }
 
     /// Directory under state folder where full oversized command/search outputs are spooled.
