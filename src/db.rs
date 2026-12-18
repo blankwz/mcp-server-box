@@ -74,6 +74,58 @@ CREATE TABLE IF NOT EXISTS agent_conversations (
 CREATE INDEX IF NOT EXISTS idx_agent_conv_timestamp ON agent_conversations(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_conv_workspace ON agent_conversations(workspace);
 CREATE INDEX IF NOT EXISTS idx_agent_conv_session   ON agent_conversations(session_key);
+
+CREATE TABLE IF NOT EXISTS orchestrator_threads (
+    id             TEXT PRIMARY KEY,
+    session_key    TEXT    NOT NULL,
+    magpie_session TEXT    NOT NULL,
+    workspace      TEXT    NOT NULL DEFAULT '',
+    task_id        TEXT    NOT NULL DEFAULT '',
+    role           TEXT    NOT NULL DEFAULT 'worker',
+    model          TEXT    NOT NULL,
+    title          TEXT    NOT NULL DEFAULT '',
+    messages_json  TEXT    NOT NULL DEFAULT '[]',
+    turn_count     INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT    NOT NULL,
+    updated_at     TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_orch_threads_session   ON orchestrator_threads(session_key);
+CREATE INDEX IF NOT EXISTS idx_orch_threads_workspace ON orchestrator_threads(workspace);
+CREATE INDEX IF NOT EXISTS idx_orch_threads_updated   ON orchestrator_threads(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS orchestrator_calls (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp        TEXT    NOT NULL,
+    session_key      TEXT    NOT NULL,
+    thread_id        TEXT    NOT NULL,
+    magpie_session   TEXT    NOT NULL,
+    workspace        TEXT    NOT NULL DEFAULT '',
+    task_id          TEXT    NOT NULL DEFAULT '',
+    source_agent     TEXT    NOT NULL DEFAULT '',
+    role             TEXT    NOT NULL DEFAULT 'worker',
+    model            TEXT    NOT NULL,
+    provider         TEXT    NOT NULL DEFAULT '',
+    input_tokens     INTEGER NOT NULL DEFAULT 0,
+    output_tokens    INTEGER NOT NULL DEFAULT 0,
+    cache_read       INTEGER NOT NULL DEFAULT 0,
+    cache_write      INTEGER NOT NULL DEFAULT 0,
+    cache_write_1h   INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_unknown    INTEGER NOT NULL DEFAULT 0,
+    cost_usd         REAL    NOT NULL DEFAULT 0.0,
+    duration_ms      INTEGER NOT NULL DEFAULT 0,
+    status           TEXT    NOT NULL DEFAULT 'ok',
+    error_message    TEXT,
+    prompt_preview   TEXT    NOT NULL DEFAULT '',
+    response_preview TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_orch_calls_timestamp ON orchestrator_calls(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_orch_calls_session   ON orchestrator_calls(session_key);
+CREATE INDEX IF NOT EXISTS idx_orch_calls_thread    ON orchestrator_calls(thread_id);
+CREATE INDEX IF NOT EXISTS idx_orch_calls_workspace ON orchestrator_calls(workspace);
+CREATE INDEX IF NOT EXISTS idx_orch_calls_model     ON orchestrator_calls(model);
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +185,176 @@ pub struct AgentConversationRecord {
     pub task_mode: String,
     #[serde(default)]
     pub task_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrchestratorThreadRecord {
+    pub id: String,
+    pub session_key: String,
+    pub magpie_session: String,
+    pub workspace: String,
+    pub task_id: String,
+    pub role: String,
+    pub model: String,
+    pub title: String,
+    pub messages_json: String,
+    pub turn_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrchestratorCallRecord {
+    pub id: i64,
+    pub timestamp: String,
+    pub session_key: String,
+    pub thread_id: String,
+    pub magpie_session: String,
+    pub workspace: String,
+    pub task_id: String,
+    pub source_agent: String,
+    pub role: String,
+    pub model: String,
+    pub provider: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cache_write_1h: u64,
+    pub reasoning_tokens: u64,
+    pub cache_unknown: bool,
+    pub cost_usd: f64,
+    pub duration_ms: i64,
+    pub status: String,
+    pub error_message: Option<String>,
+    pub prompt_preview: String,
+    pub response_preview: String,
+    /// Magpie-aligned single-call cache hit rate (`None` when `cache_unknown` or prompt denominator is 0)
+    pub hit_rate: Option<f64>,
+    pub all_tokens: u64,
+    pub no_cache_tokens: u64,
+}
+
+/// Magpie-aligned exclusive-bucket token totals & cache hit rate.
+/// - `all_tokens = input + output + cache_read + cache_write`
+/// - `no_cache_tokens = input + output`
+/// - `hit_rate = cache_read / (input + cache_read + cache_write)` computed ONLY over calls with `cache_unknown == false`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TokenTotals {
+    pub calls: u64,
+    pub errors: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cache_write_1h: u64,
+    pub reasoning_tokens: u64,
+    pub all_tokens: u64,
+    pub no_cache_tokens: u64,
+    pub cache_covered_calls: u64,
+    pub cache_unknown_calls: u64,
+    pub hit_rate: Option<f64>,
+    pub cost_usd: f64,
+    #[serde(skip)]
+    hit_num: u64,
+    #[serde(skip)]
+    hit_den: u64,
+}
+
+impl TokenTotals {
+    pub fn add_call(
+        &mut self,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        cache_write_1h: u64,
+        reasoning: u64,
+        cache_unknown: bool,
+        cost_usd: f64,
+        is_error: bool,
+    ) {
+        self.calls += 1;
+        if is_error {
+            self.errors += 1;
+        }
+        self.input_tokens = self.input_tokens.saturating_add(input);
+        self.output_tokens = self.output_tokens.saturating_add(output);
+        self.cache_read = self.cache_read.saturating_add(cache_read);
+        self.cache_write = self.cache_write.saturating_add(cache_write);
+        self.cache_write_1h = self.cache_write_1h.saturating_add(cache_write_1h);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(reasoning);
+        self.all_tokens = self
+            .input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write);
+        self.no_cache_tokens = self.input_tokens.saturating_add(self.output_tokens);
+        self.cost_usd += cost_usd;
+        if cache_unknown {
+            self.cache_unknown_calls += 1;
+        } else {
+            let prompt_den = input.saturating_add(cache_read).saturating_add(cache_write);
+            if prompt_den > 0 {
+                self.cache_covered_calls += 1;
+                self.hit_num = self.hit_num.saturating_add(cache_read);
+                self.hit_den = self.hit_den.saturating_add(prompt_den);
+            } else {
+                self.cache_unknown_calls += 1;
+            }
+        }
+        self.hit_rate = if self.hit_den > 0 {
+            Some(self.hit_num as f64 / self.hit_den as f64)
+        } else {
+            None
+        };
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpSessionSummary {
+    pub session_key: String,
+    pub title: String,
+    pub workspace: String,
+    pub task_id: String,
+    pub source_agent: String,
+    pub thread_count: u64,
+    pub conversation_count: u64,
+    pub models: Vec<String>,
+    pub totals: TokenTotals,
+    pub first_at: String,
+    pub last_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpSessionDetail {
+    pub summary: McpSessionSummary,
+    pub conversations: Vec<AgentConversationRecord>,
+    pub threads: Vec<OrchestratorThreadRecord>,
+    pub calls: Vec<OrchestratorCallRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelUsageRow {
+    pub model: String,
+    pub provider: String,
+    pub totals: TokenTotals,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyUsageRow {
+    pub day: String,
+    pub totals: TokenTotals,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageOverview {
+    pub totals: TokenTotals,
+    pub session_count: u64,
+    pub thread_count: u64,
+    pub by_model: Vec<ModelUsageRow>,
+    pub top_sessions: Vec<McpSessionSummary>,
+    pub daily: Vec<DailyUsageRow>,
 }
 
 #[derive(Debug, Clone)]
@@ -879,5 +1101,656 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let affected = conn.execute("DELETE FROM agent_conversations WHERE id = ?1", params![id])?;
         Ok(affected > 0)
+    }
+
+    pub fn upsert_orchestrator_thread(&self, thread: &OrchestratorThreadRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO orchestrator_threads
+                (id, session_key, magpie_session, workspace, task_id, role, model, title, messages_json, turn_count, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(id) DO UPDATE SET
+                model = excluded.model,
+                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE orchestrator_threads.title END,
+                messages_json = excluded.messages_json,
+                turn_count = excluded.turn_count,
+                updated_at = excluded.updated_at",
+            params![
+                thread.id,
+                thread.session_key,
+                thread.magpie_session,
+                thread.workspace,
+                thread.task_id,
+                thread.role,
+                thread.model,
+                thread.title,
+                thread.messages_json,
+                thread.turn_count,
+                thread.created_at,
+                thread.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_orchestrator_thread(&self, thread_id: &str) -> Result<Option<OrchestratorThreadRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, session_key, magpie_session, workspace, task_id, role, model, title, messages_json, turn_count, created_at, updated_at
+             FROM orchestrator_threads WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![thread_id])?;
+        if let Some(row) = rows.next()? {
+            return Ok(Some(OrchestratorThreadRecord {
+                id: row.get(0)?,
+                session_key: row.get(1)?,
+                magpie_session: row.get(2)?,
+                workspace: row.get(3)?,
+                task_id: row.get(4)?,
+                role: row.get(5)?,
+                model: row.get(6)?,
+                title: row.get(7)?,
+                messages_json: row.get(8)?,
+                turn_count: row.get(9)?,
+                created_at: row.get(10)?,
+                updated_at: row.get(11)?,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub fn insert_orchestrator_call(&self, rec: &OrchestratorCallRecord) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO orchestrator_calls
+                (timestamp, session_key, thread_id, magpie_session, workspace, task_id, source_agent, role, model, provider,
+                 input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, reasoning_tokens,
+                 cache_unknown, cost_usd, duration_ms, status, error_message, prompt_preview, response_preview)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+            params![
+                rec.timestamp,
+                rec.session_key,
+                rec.thread_id,
+                rec.magpie_session,
+                rec.workspace,
+                rec.task_id,
+                rec.source_agent,
+                rec.role,
+                rec.model,
+                rec.provider,
+                rec.input_tokens as i64,
+                rec.output_tokens as i64,
+                rec.cache_read as i64,
+                rec.cache_write as i64,
+                rec.cache_write_1h as i64,
+                rec.reasoning_tokens as i64,
+                if rec.cache_unknown { 1i64 } else { 0i64 },
+                rec.cost_usd,
+                rec.duration_ms,
+                rec.status,
+                rec.error_message,
+                rec.prompt_preview,
+                rec.response_preview,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn get_session_budget_usage(&self, session_key: &str) -> Result<(u32, u64)> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(input_tokens + output_tokens + cache_read + cache_write), 0)
+             FROM orchestrator_calls
+             WHERE session_key = ?1",
+        )?;
+        let (calls, tokens): (i64, i64) = stmt.query_row(params![session_key], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok((calls.max(0) as u32, tokens.max(0) as u64))
+    }
+
+    fn row_to_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrchestratorCallRecord> {
+        let input = row.get::<_, i64>(11)?.max(0) as u64;
+        let output = row.get::<_, i64>(12)?.max(0) as u64;
+        let cache_read = row.get::<_, i64>(13)?.max(0) as u64;
+        let cache_write = row.get::<_, i64>(14)?.max(0) as u64;
+        let cache_write_1h = row.get::<_, i64>(15)?.max(0) as u64;
+        let reasoning = row.get::<_, i64>(16)?.max(0) as u64;
+        let cache_unknown = row.get::<_, i64>(17)? != 0;
+        let prompt_den = input.saturating_add(cache_read).saturating_add(cache_write);
+        let hit_rate = if !cache_unknown && prompt_den > 0 {
+            Some(cache_read as f64 / prompt_den as f64)
+        } else {
+            None
+        };
+        Ok(OrchestratorCallRecord {
+            id: row.get(0)?,
+            timestamp: row.get(1)?,
+            session_key: row.get(2)?,
+            thread_id: row.get(3)?,
+            magpie_session: row.get(4)?,
+            workspace: row.get(5)?,
+            task_id: row.get(6)?,
+            source_agent: row.get(7)?,
+            role: row.get(8)?,
+            model: row.get(9)?,
+            provider: row.get(10)?,
+            input_tokens: input,
+            output_tokens: output,
+            cache_read,
+            cache_write,
+            cache_write_1h,
+            reasoning_tokens: reasoning,
+            cache_unknown,
+            cost_usd: row.get(18)?,
+            duration_ms: row.get(19)?,
+            status: row.get(20)?,
+            error_message: row.get(21)?,
+            prompt_preview: row.get(22)?,
+            response_preview: row.get(23)?,
+            hit_rate,
+            all_tokens: input
+                .saturating_add(output)
+                .saturating_add(cache_read)
+                .saturating_add(cache_write),
+            no_cache_tokens: input.saturating_add(output),
+        })
+    }
+
+    pub fn list_orchestrator_calls(
+        &self,
+        workspace: Option<&str>,
+        model: Option<&str>,
+        session_key: Option<&str>,
+        since_iso: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<OrchestratorCallRecord>, usize)> {
+        let conn = self.conn.lock().unwrap();
+        let mut where_sql = String::from(" WHERE 1=1");
+        let mut bind_vals: Vec<String> = Vec::new();
+        if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            bind_vals.push(ws.to_string());
+            where_sql.push_str(&format!(" AND workspace = ?{}", bind_vals.len()));
+        }
+        if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            bind_vals.push(m.to_string());
+            where_sql.push_str(&format!(" AND model = ?{}", bind_vals.len()));
+        }
+        if let Some(sk) = session_key.map(str::trim).filter(|s| !s.is_empty()) {
+            bind_vals.push(sk.to_string());
+            where_sql.push_str(&format!(" AND session_key = ?{}", bind_vals.len()));
+        }
+        if let Some(since) = since_iso.map(str::trim).filter(|s| !s.is_empty()) {
+            bind_vals.push(since.to_string());
+            where_sql.push_str(&format!(" AND timestamp >= ?{}", bind_vals.len()));
+        }
+
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            bind_vals.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+
+        let count_sql = format!("SELECT COUNT(*) FROM orchestrator_calls{}", where_sql);
+        let total: i64 = conn.query_row(&count_sql, params_refs.as_slice(), |r| r.get(0))?;
+
+        let lim = limit.clamp(1, 2000) as i64;
+        let off = offset as i64;
+        let query_sql = format!(
+            "SELECT id, timestamp, session_key, thread_id, magpie_session, workspace, task_id, source_agent, role, model, provider,
+                    input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, reasoning_tokens,
+                    cache_unknown, cost_usd, duration_ms, status, error_message, prompt_preview, response_preview
+             FROM orchestrator_calls{} ORDER BY id DESC LIMIT {} OFFSET {}",
+            where_sql, lim, off
+        );
+        let mut stmt = conn.prepare(&query_sql)?;
+        let rows = stmt.query_map(params_refs.as_slice(), Self::row_to_call)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok((out, total.max(0) as usize))
+    }
+
+    pub fn list_mcp_sessions(
+        &self,
+        workspace: Option<&str>,
+        keyword: Option<&str>,
+        since_iso: Option<&str>,
+        with_cache: bool,
+        sort_by: &str,
+        limit: usize,
+    ) -> Result<Vec<McpSessionSummary>> {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let conn = self.conn.lock().unwrap();
+        let ws_filter = workspace.map(str::trim).filter(|s| !s.is_empty());
+        let since_filter = since_iso.map(str::trim).filter(|s| !s.is_empty());
+
+        struct Acc {
+            title: String,
+            workspace: String,
+            task_id: String,
+            source_agent: String,
+            thread_ids: BTreeSet<String>,
+            conversation_count: u64,
+            models: BTreeSet<String>,
+            totals: TokenTotals,
+            first_at: String,
+            last_at: String,
+        }
+        let mut map: BTreeMap<String, Acc> = BTreeMap::new();
+
+        fn touch<'a>(
+            map: &'a mut BTreeMap<String, Acc>,
+            sk: &str,
+            ts: &str,
+            ws: &str,
+            tid: &str,
+            agent: &str,
+        ) -> &'a mut Acc {
+            let entry = map.entry(sk.to_string()).or_insert_with(|| Acc {
+                title: String::new(),
+                workspace: ws.to_string(),
+                task_id: tid.to_string(),
+                source_agent: agent.to_string(),
+                thread_ids: BTreeSet::new(),
+                conversation_count: 0,
+                models: BTreeSet::new(),
+                totals: TokenTotals::default(),
+                first_at: ts.to_string(),
+                last_at: ts.to_string(),
+            });
+            if entry.workspace.is_empty() && !ws.is_empty() {
+                entry.workspace = ws.to_string();
+            }
+            if entry.task_id.is_empty() && !tid.is_empty() {
+                entry.task_id = tid.to_string();
+            }
+            if entry.source_agent.is_empty() && !agent.is_empty() {
+                entry.source_agent = agent.to_string();
+            }
+            if !ts.is_empty() {
+                if entry.first_at.is_empty() || ts < entry.first_at.as_str() {
+                    entry.first_at = ts.to_string();
+                }
+                if entry.last_at.is_empty() || ts > entry.last_at.as_str() {
+                    entry.last_at = ts.to_string();
+                }
+            }
+            entry
+        }
+
+        // 1. Fold orchestrator_calls (Magpie worker calls initiated via MCP)
+        {
+            let mut stmt = conn.prepare(
+                "SELECT session_key, thread_id, timestamp, workspace, task_id, source_agent, model,
+                        input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, reasoning_tokens,
+                        cache_unknown, cost_usd, status, prompt_preview
+                 FROM orchestrator_calls ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?.max(0) as u64,
+                    r.get::<_, i64>(8)?.max(0) as u64,
+                    r.get::<_, i64>(9)?.max(0) as u64,
+                    r.get::<_, i64>(10)?.max(0) as u64,
+                    r.get::<_, i64>(11)?.max(0) as u64,
+                    r.get::<_, i64>(12)?.max(0) as u64,
+                    r.get::<_, i64>(13)? != 0,
+                    r.get::<_, f64>(14)?,
+                    r.get::<_, String>(15)?,
+                    r.get::<_, String>(16)?,
+                ))
+            })?;
+            for r in rows {
+                let (sk, tid, ts, ws, task_id, agent, model, inp, out, cr, cw, cw1h, reas, cu, cost, status, preview) = r?;
+                if sk.trim().is_empty() {
+                    continue;
+                }
+                if let Some(wf) = ws_filter {
+                    if ws != wf {
+                        continue;
+                    }
+                }
+                if let Some(sf) = since_filter {
+                    if ts.as_str() < sf {
+                        continue;
+                    }
+                }
+                let acc = touch(&mut map, &sk, &ts, &ws, &task_id, &agent);
+                if !tid.is_empty() {
+                    acc.thread_ids.insert(tid);
+                }
+                if !model.is_empty() {
+                    acc.models.insert(model);
+                }
+                if acc.title.is_empty() && !preview.trim().is_empty() {
+                    acc.title = preview.trim().to_string();
+                }
+                acc.totals.add_call(
+                    inp,
+                    out,
+                    cr,
+                    cw,
+                    cw1h,
+                    reas,
+                    cu,
+                    cost,
+                    status != "ok",
+                );
+            }
+        }
+
+        // 2. Fold agent_conversations (remote MCP commander turns)
+        {
+            let mut stmt = conn.prepare(
+                "SELECT session_key, timestamp, workspace, task_id, source_agent, direction, summary
+                 FROM agent_conversations
+                 WHERE session_key != ''
+                 ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })?;
+            for r in rows {
+                let (sk, ts, ws, task_id, agent, dir, summary) = r?;
+                if let Some(wf) = ws_filter {
+                    if ws != wf {
+                        continue;
+                    }
+                }
+                if let Some(sf) = since_filter {
+                    if ts.as_str() < sf {
+                        continue;
+                    }
+                }
+                let acc = touch(&mut map, &sk, &ts, &ws, &task_id, &agent);
+                acc.conversation_count += 1;
+                if dir == "user_input" && !summary.trim().is_empty() && acc.title.is_empty() {
+                    acc.title = summary.trim().to_string();
+                }
+            }
+        }
+
+        let kw = keyword.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+        let mut out: Vec<McpSessionSummary> = map
+            .into_iter()
+            .filter_map(|(sk, acc)| {
+                let title = if !acc.title.is_empty() {
+                    acc.title
+                } else if !acc.workspace.is_empty() {
+                    format!("{} ({})", acc.workspace, sk)
+                } else {
+                    sk.clone()
+                };
+                if let Some(ref k) = kw {
+                    let hay = format!(
+                        "{} {} {} {} {}",
+                        sk,
+                        title,
+                        acc.workspace,
+                        acc.source_agent,
+                        acc.models.iter().cloned().collect::<Vec<_>>().join(" ")
+                    )
+                    .to_lowercase();
+                    if !hay.contains(k) {
+                        return None;
+                    }
+                }
+                Some(McpSessionSummary {
+                    session_key: sk,
+                    title,
+                    workspace: acc.workspace,
+                    task_id: acc.task_id,
+                    source_agent: if acc.source_agent.is_empty() {
+                        "MCP".to_string()
+                    } else {
+                        acc.source_agent
+                    },
+                    thread_count: acc.thread_ids.len() as u64,
+                    conversation_count: acc.conversation_count,
+                    models: acc.models.into_iter().collect(),
+                    totals: acc.totals,
+                    first_at: acc.first_at,
+                    last_at: acc.last_at,
+                })
+            })
+            .collect();
+
+        match sort_by {
+            "tokens" => out.sort_by(|a, b| {
+                let ta = if with_cache {
+                    a.totals.all_tokens
+                } else {
+                    a.totals.no_cache_tokens
+                };
+                let tb = if with_cache {
+                    b.totals.all_tokens
+                } else {
+                    b.totals.no_cache_tokens
+                };
+                tb.cmp(&ta).then_with(|| b.last_at.cmp(&a.last_at))
+            }),
+            "cost" => out.sort_by(|a, b| {
+                b.totals
+                    .cost_usd
+                    .partial_cmp(&a.totals.cost_usd)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.last_at.cmp(&a.last_at))
+            }),
+            "hit_rate" => out.sort_by(|a, b| {
+                let ha = a.totals.hit_rate.unwrap_or(-1.0);
+                let hb = b.totals.hit_rate.unwrap_or(-1.0);
+                hb.partial_cmp(&ha)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.last_at.cmp(&a.last_at))
+            }),
+            _ => out.sort_by(|a, b| b.last_at.cmp(&a.last_at)),
+        }
+
+        out.truncate(limit.clamp(1, 500));
+        Ok(out)
+    }
+
+    pub fn get_mcp_session_detail(&self, session_key: &str) -> Result<Option<McpSessionDetail>> {
+        let sessions = self.list_mcp_sessions(None, None, None, true, "recent", 500)?;
+        let Some(summary) = sessions.into_iter().find(|s| s.session_key == session_key) else {
+            return Ok(None);
+        };
+
+        let conn = self.conn.lock().unwrap();
+        let mut conv_stmt = conn.prepare(
+            "SELECT id, timestamp, workspace, source_agent, token_name, session_key, direction, summary, content, task_mode, task_id
+             FROM agent_conversations WHERE session_key = ?1 ORDER BY id ASC",
+        )?;
+        let conversations = conv_stmt
+            .query_map(params![session_key], |row| {
+                Ok(AgentConversationRecord {
+                    id: row.get(0)?,
+                    timestamp: row.get(1)?,
+                    workspace: row.get(2)?,
+                    source_agent: row.get(3)?,
+                    token_name: row.get(4)?,
+                    session_key: row.get(5)?,
+                    direction: row.get(6)?,
+                    summary: row.get(7)?,
+                    content: row.get(8)?,
+                    task_mode: row.get(9)?,
+                    task_id: row.get(10)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut th_stmt = conn.prepare(
+            "SELECT id, session_key, magpie_session, workspace, task_id, role, model, title, messages_json, turn_count, created_at, updated_at
+             FROM orchestrator_threads WHERE session_key = ?1 ORDER BY updated_at DESC",
+        )?;
+        let threads = th_stmt
+            .query_map(params![session_key], |row| {
+                Ok(OrchestratorThreadRecord {
+                    id: row.get(0)?,
+                    session_key: row.get(1)?,
+                    magpie_session: row.get(2)?,
+                    workspace: row.get(3)?,
+                    task_id: row.get(4)?,
+                    role: row.get(5)?,
+                    model: row.get(6)?,
+                    title: row.get(7)?,
+                    messages_json: row.get(8)?,
+                    turn_count: row.get(9)?,
+                    created_at: row.get(10)?,
+                    updated_at: row.get(11)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut call_stmt = conn.prepare(
+            "SELECT id, timestamp, session_key, thread_id, magpie_session, workspace, task_id, source_agent, role, model, provider,
+                    input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, reasoning_tokens,
+                    cache_unknown, cost_usd, duration_ms, status, error_message, prompt_preview, response_preview
+             FROM orchestrator_calls WHERE session_key = ?1 ORDER BY id DESC",
+        )?;
+        let calls = call_stmt
+            .query_map(params![session_key], Self::row_to_call)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        Ok(Some(McpSessionDetail {
+            summary,
+            conversations,
+            threads,
+            calls,
+        }))
+    }
+
+    pub fn delete_mcp_session(&self, session_key: &str) -> Result<(usize, usize, usize)> {
+        let conn = self.conn.lock().unwrap();
+        let c1 = conn.execute(
+            "DELETE FROM orchestrator_calls WHERE session_key = ?1",
+            params![session_key],
+        )?;
+        let c2 = conn.execute(
+            "DELETE FROM orchestrator_threads WHERE session_key = ?1",
+            params![session_key],
+        )?;
+        let c3 = conn.execute(
+            "DELETE FROM agent_conversations WHERE session_key = ?1",
+            params![session_key],
+        )?;
+        Ok((c1, c2, c3))
+    }
+
+    pub fn get_usage_overview(
+        &self,
+        workspace: Option<&str>,
+        since_iso: Option<&str>,
+        with_cache: bool,
+    ) -> Result<UsageOverview> {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let (calls, _) = self.list_orchestrator_calls(workspace, None, None, since_iso, 2000, 0)?;
+        let mut totals = TokenTotals::default();
+        let mut by_model_map: BTreeMap<String, (String, TokenTotals)> = BTreeMap::new();
+        let mut daily_map: BTreeMap<String, TokenTotals> = BTreeMap::new();
+        let mut thread_ids: BTreeSet<String> = BTreeSet::new();
+
+        for c in &calls {
+            let is_err = c.status != "ok";
+            totals.add_call(
+                c.input_tokens,
+                c.output_tokens,
+                c.cache_read,
+                c.cache_write,
+                c.cache_write_1h,
+                c.reasoning_tokens,
+                c.cache_unknown,
+                c.cost_usd,
+                is_err,
+            );
+            if !c.thread_id.is_empty() {
+                thread_ids.insert(c.thread_id.clone());
+            }
+            let entry = by_model_map
+                .entry(c.model.clone())
+                .or_insert_with(|| (c.provider.clone(), TokenTotals::default()));
+            entry.1.add_call(
+                c.input_tokens,
+                c.output_tokens,
+                c.cache_read,
+                c.cache_write,
+                c.cache_write_1h,
+                c.reasoning_tokens,
+                c.cache_unknown,
+                c.cost_usd,
+                is_err,
+            );
+            let day = c.timestamp.get(0..10).unwrap_or("unknown").to_string();
+            daily_map.entry(day).or_default().add_call(
+                c.input_tokens,
+                c.output_tokens,
+                c.cache_read,
+                c.cache_write,
+                c.cache_write_1h,
+                c.reasoning_tokens,
+                c.cache_unknown,
+                c.cost_usd,
+                is_err,
+            );
+        }
+
+        let mut by_model: Vec<ModelUsageRow> = by_model_map
+            .into_iter()
+            .map(|(model, (provider, totals))| ModelUsageRow {
+                model,
+                provider,
+                totals,
+            })
+            .collect();
+        by_model.sort_by(|a, b| {
+            let ta = if with_cache {
+                a.totals.all_tokens
+            } else {
+                a.totals.no_cache_tokens
+            };
+            let tb = if with_cache {
+                b.totals.all_tokens
+            } else {
+                b.totals.no_cache_tokens
+            };
+            tb.cmp(&ta)
+        });
+
+        let daily: Vec<DailyUsageRow> = daily_map
+            .into_iter()
+            .map(|(day, totals)| DailyUsageRow { day, totals })
+            .collect();
+
+        let all_sessions =
+            self.list_mcp_sessions(workspace, None, since_iso, with_cache, "tokens", 500)?;
+        let session_count = all_sessions.len() as u64;
+        let top_sessions: Vec<McpSessionSummary> = all_sessions.into_iter().take(12).collect();
+
+        Ok(UsageOverview {
+            totals,
+            session_count,
+            thread_count: thread_ids.len() as u64,
+            by_model,
+            top_sessions,
+            daily,
+        })
     }
 }

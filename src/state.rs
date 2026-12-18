@@ -35,6 +35,7 @@ pub struct AppState {
     pub read_files: RwLock<HashSet<String>>,
     pub file_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
     pub audit_tx: broadcast::Sender<AuditLogRecord>,
+    pub magpie_cancel_tx: broadcast::Sender<()>,
     pub admin_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
     pub oauth_codes: RwLock<HashMap<String, OAuthAuthCode>>,
     pub mcp_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
@@ -56,6 +57,7 @@ impl AppState {
         default_client: Option<AuthenticatedClient>,
     ) -> Arc<Self> {
         let (audit_tx, _) = broadcast::channel(256);
+        let (magpie_cancel_tx, _) = broadcast::channel(16);
         let active_bind = config.server.bind.clone();
         Arc::new(Self {
             config_path,
@@ -69,6 +71,7 @@ impl AppState {
             read_files: RwLock::new(HashSet::new()),
             file_locks: StdMutex::new(HashMap::new()),
             audit_tx,
+            magpie_cancel_tx,
             admin_sessions: RwLock::new(HashMap::new()),
             oauth_codes: RwLock::new(HashMap::new()),
             mcp_sessions: RwLock::new(HashMap::new()),
@@ -160,6 +163,7 @@ impl AppState {
         }
         self.persist_config().await?;
         let killed = if enable {
+            let _ = self.magpie_cancel_tx.send(());
             let p = self.proc_pool.kill_all().await;
             let t = self.term_pool.kill_all().await;
             let u = self.upstream_pool.shutdown_all_stdio().await;

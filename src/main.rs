@@ -4,6 +4,7 @@ mod db;
 mod desktop;
 mod desktop_uia;
 mod doctor;
+mod magpie;
 mod mcp;
 mod oauth;
 mod proc_pool;
@@ -815,7 +816,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 47);
+        assert_eq!(tools.len(), 50);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),
@@ -826,6 +827,95 @@ mod tests {
             crate::mcp::tools::validate_gemini_schema(t.name.as_ref(), t.input_schema.as_ref())
                 .unwrap_or_else(|e| panic!("schema validation failed: {}", e));
         }
+    }
+
+    #[test]
+    fn test_mcp_sessions_and_magpie_usage_aggregation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("test.db")).unwrap();
+
+        // Session A: high cache hit, small uncached input/output
+        db.insert_orchestrator_call(&crate::db::OrchestratorCallRecord {
+            id: 0,
+            timestamp: "2026-12-18T01:00:00Z".to_string(),
+            session_key: "sess-cached".to_string(),
+            thread_id: "th-a".to_string(),
+            magpie_session: "mcpbox:demo:sess-cached".to_string(),
+            workspace: "demo".to_string(),
+            task_id: "T-001".to_string(),
+            source_agent: "Gemini".to_string(),
+            role: "coder".to_string(),
+            model: "auto/glm-5.4".to_string(),
+            provider: "zhipu".to_string(),
+            input_tokens: 100,
+            output_tokens: 50,
+            cache_read: 9900,
+            cache_write: 0,
+            cache_write_1h: 0,
+            reasoning_tokens: 0,
+            cache_unknown: false,
+            cost_usd: 0.01,
+            duration_ms: 1200,
+            status: "ok".to_string(),
+            error_message: None,
+            prompt_preview: "cached prompt".to_string(),
+            response_preview: "ok".to_string(),
+            hit_rate: Some(0.99),
+            all_tokens: 10050,
+            no_cache_tokens: 150,
+        })
+        .unwrap();
+
+        // Session B: larger uncached input/output, cache_unknown=true (must NOT dilute HitRate!)
+        db.insert_orchestrator_call(&crate::db::OrchestratorCallRecord {
+            id: 0,
+            timestamp: "2026-12-18T02:00:00Z".to_string(),
+            session_key: "sess-nocache".to_string(),
+            thread_id: "th-b".to_string(),
+            magpie_session: "mcpbox:demo:sess-nocache".to_string(),
+            workspace: "demo".to_string(),
+            task_id: String::new(),
+            source_agent: "Gemini".to_string(),
+            role: "reviewer".to_string(),
+            model: "omlx/Qwen3".to_string(),
+            provider: "omlx".to_string(),
+            input_tokens: 800,
+            output_tokens: 200,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: 0,
+            reasoning_tokens: 0,
+            cache_unknown: true,
+            cost_usd: 0.0,
+            duration_ms: 800,
+            status: "ok".to_string(),
+            error_message: None,
+            prompt_preview: "uncached prompt".to_string(),
+            response_preview: "ok".to_string(),
+            hit_rate: None,
+            all_tokens: 1000,
+            no_cache_tokens: 1000,
+        })
+        .unwrap();
+
+        // With cache enabled, sess-cached (10050) ranks #1
+        let with_cache = db.get_usage_overview(Some("demo"), None, true).unwrap();
+        assert_eq!(with_cache.top_sessions[0].session_key, "sess-cached");
+        // Global hit rate excludes cache_unknown call -> stays 9900 / 10000 = 0.99 (1/2 covered)
+        assert_eq!(with_cache.totals.cache_covered_calls, 1);
+        assert_eq!(with_cache.totals.cache_unknown_calls, 1);
+        assert!((with_cache.totals.hit_rate.unwrap() - 0.99).abs() < 1e-6);
+
+        // Without cache, sess-nocache (1000) ranks #1 over sess-cached (150)
+        let without_cache = db.get_usage_overview(Some("demo"), None, false).unwrap();
+        assert_eq!(without_cache.top_sessions[0].session_key, "sess-nocache");
+
+        // Detail & delete roundtrip
+        let detail = db.get_mcp_session_detail("sess-cached").unwrap().unwrap();
+        assert_eq!(detail.calls.len(), 1);
+        let (c_del, _, _) = db.delete_mcp_session("sess-cached").unwrap();
+        assert_eq!(c_del, 1);
+        assert!(db.get_mcp_session_detail("sess-cached").unwrap().is_none());
     }
 
     #[tokio::test]

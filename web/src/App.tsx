@@ -21,6 +21,7 @@ import {
   AppstoreOutlined,
   ArrowLeftOutlined,
   CheckSquareOutlined,
+  CloudServerOutlined,
   CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
@@ -33,6 +34,7 @@ import {
   MenuFoldOutlined,
   MenuOutlined,
   MenuUnfoldOutlined,
+  MessageOutlined,
   MobileOutlined,
   MoonOutlined,
   PauseCircleOutlined,
@@ -52,6 +54,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDanger, PageHelp, StatusDot } from './components/ui';
 import { DashboardPage } from './pages/DashboardPage';
 import { TasksPage } from './pages/TasksPage';
+import { SessionsPage } from './pages/SessionsPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { TokensPage } from './pages/TokensPage';
@@ -73,6 +76,7 @@ const { Header, Sider, Content } = Layout;
 const PAGE_META: Record<PageKey, { title: string }> = {
   home: { title: '首页' },
   tasks: { title: '任务' },
+  sessions: { title: '会话与用量' },
   connections: { title: '连接 AI' },
   folders: { title: '项目文件夹' },
   policies: { title: '权限方案' },
@@ -440,6 +444,7 @@ export default function App() {
   const navMenuItems: MenuProps['items'] = [
     { key: 'home', icon: <HomeOutlined />, label: '首页' },
     { key: 'tasks', icon: <CheckSquareOutlined />, label: '项目任务' },
+    { key: 'sessions', icon: <MessageOutlined />, label: '会话与用量' },
     { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
     { key: 'connections', icon: <ThunderboltOutlined />, label: '连接 AI' },
     { key: 'policies', icon: <SafetyOutlined />, label: '权限方案' },
@@ -466,6 +471,7 @@ export default function App() {
 
   const settingsNavItems: MenuProps['items'] = [
     { key: 'tunnel', icon: <GlobalOutlined />, label: '内网穿透' },
+    { key: 'magpie', icon: <CloudServerOutlined />, label: 'Magpie 网关' },
     { key: 'quick_phrases', icon: <CopyOutlined />, label: '常用短语' },
     { key: 'mcp_identity', icon: <AppstoreOutlined />, label: 'MCP 名称与图标' },
     { key: 'account', icon: <UserOutlined />, label: '账号与密码' },
@@ -478,6 +484,7 @@ export default function App() {
   const activeSettingsTab = params.tab || 'tunnel';
   const SETTINGS_TAB_LABEL: Record<string, string> = {
     tunnel: '内网穿透',
+    magpie: 'Magpie 网关',
     quick_phrases: '常用短语',
     mcp_identity: 'MCP 名称与图标',
     account: '账号与密码',
@@ -897,6 +904,7 @@ export default function App() {
                     />
                   )}
                   {page === 'tasks' && <TasksPage />}
+                  {page === 'sessions' && <SessionsPage />}
                   {page === 'folders' && <WorkspacesPage />}
                   {page === 'policies' && <ToolsPage />}
                   {page === 'connections' && <TokensPage />}

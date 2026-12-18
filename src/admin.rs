@@ -89,6 +89,18 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/audits/purge", post(purge_audits))
         .route("/api/admin/agent-logs", get(list_agent_logs_api))
         .route("/api/admin/agent-logs/{id}", delete(delete_agent_log_api))
+        .route(
+            "/api/admin/magpie/config",
+            get(get_magpie_config_api).put(update_magpie_config_api),
+        )
+        .route("/api/admin/magpie/test", post(test_magpie_connection_api))
+        .route("/api/admin/sessions", get(list_sessions_api))
+        .route(
+            "/api/admin/sessions/{session_key}",
+            get(get_session_detail_api).delete(delete_session_api),
+        )
+        .route("/api/admin/usage/overview", get(get_usage_overview_api))
+        .route("/api/admin/usage/requests", get(list_usage_requests_api))
         .route("/api/admin/settings", get(get_settings))
         .route("/api/admin/account", put(update_account))
         .route("/api/admin/network", put(update_network))
@@ -3023,4 +3035,345 @@ async fn update_quick_phrases_api(
 async fn open_quick_phrase_picker_api() -> impl IntoResponse {
     crate::tray::open_quick_phrase_picker();
     Json(json!({ "ok": true })).into_response()
+}
+
+// --- Magpie Multi-Model Orchestration & MCP Session / Usage APIs ---
+
+fn resolve_range_since(range: Option<&str>) -> Option<String> {
+    let now = Utc::now();
+    match range.unwrap_or("all").trim().to_lowercase().as_str() {
+        "today" => Some(now.format("%Y-%m-%dT00:00:00Z").to_string()),
+        "24h" => Some((now - Duration::hours(24)).to_rfc3339()),
+        "7d" => Some((now - Duration::days(7)).to_rfc3339()),
+        "30d" => Some((now - Duration::days(30)).to_rfc3339()),
+        _ => None,
+    }
+}
+
+async fn get_magpie_config_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let m = &cfg.magpie;
+    Json(json!({
+        "enabled": m.enabled,
+        "base_url": m.base_url,
+        "has_api_key": !m.api_key.trim().is_empty(),
+        "default_model": m.default_model,
+        "allowed_models": m.allowed_models,
+        "max_turns_per_session": m.max_turns_per_session,
+        "max_tokens_per_session": m.max_tokens_per_session,
+        "timeout_secs": m.timeout_secs,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct UpdateMagpieConfigReq {
+    enabled: bool,
+    base_url: String,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    clear_api_key: bool,
+    #[serde(default)]
+    default_model: String,
+    #[serde(default)]
+    allowed_models: Vec<String>,
+    #[serde(default = "default_req_max_turns")]
+    max_turns_per_session: u32,
+    #[serde(default)]
+    max_tokens_per_session: u64,
+    #[serde(default = "default_req_timeout")]
+    timeout_secs: u64,
+}
+
+fn default_req_max_turns() -> u32 {
+    40
+}
+fn default_req_timeout() -> u64 {
+    300
+}
+
+async fn update_magpie_config_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateMagpieConfigReq>,
+) -> impl IntoResponse {
+    let base_url = req.base_url.trim().trim_end_matches('/').to_string();
+    if base_url.is_empty() || (!base_url.starts_with("http://") && !base_url.starts_with("https://"))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Magpie 网关地址必须以 http:// 或 https:// 开头" })),
+        )
+            .into_response();
+    }
+    let has_api_key = {
+        let mut cfg = state.config.write().await;
+        cfg.magpie.enabled = req.enabled;
+        cfg.magpie.base_url = base_url.clone();
+        if req.clear_api_key {
+            cfg.magpie.api_key.clear();
+        } else if let Some(k) = req.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.magpie.api_key = k.to_string();
+        }
+        cfg.magpie.default_model = req.default_model.trim().to_string();
+        cfg.magpie.allowed_models = req
+            .allowed_models
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        cfg.magpie.max_turns_per_session = req.max_turns_per_session.clamp(1, 500);
+        cfg.magpie.max_tokens_per_session = req.max_tokens_per_session;
+        cfg.magpie.timeout_secs = req.timeout_secs.clamp(10, 1200);
+        !cfg.magpie.api_key.trim().is_empty()
+    };
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("保存 Magpie 配置失败: {}", e) })),
+        )
+            .into_response();
+    }
+    Json(json!({
+        "saved": true,
+        "has_api_key": has_api_key,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct TestMagpieReq {
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+async fn test_magpie_connection_api(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<TestMagpieReq>>,
+) -> impl IntoResponse {
+    let mut cfg = state.config.read().await.magpie.clone();
+    if let Some(Json(req)) = body {
+        if let Some(u) = req.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.base_url = u.to_string();
+        }
+        if let Some(k) = req.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.api_key = k.to_string();
+        }
+    }
+    // Temporarily clear allowlist during connectivity test so UI can pick any available model
+    cfg.allowed_models.clear();
+    match crate::magpie::list_models(&cfg).await {
+        Ok(models) => Json(json!({
+            "ok": true,
+            "count": models.len(),
+            "models": models,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "error": e.to_string(),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ListSessionsQuery {
+    workspace: Option<String>,
+    q: Option<String>,
+    range: Option<String>,
+    with_cache: Option<bool>,
+    sort_by: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_sessions_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ListSessionsQuery>,
+) -> impl IntoResponse {
+    let since = resolve_range_since(q.range.as_deref());
+    let with_cache = q.with_cache.unwrap_or(true);
+    let sort_by = q.sort_by.as_deref().unwrap_or("recent");
+    let limit = q.limit.unwrap_or(200);
+    match state.db.list_mcp_sessions(
+        q.workspace.as_deref(),
+        q.q.as_deref(),
+        since.as_deref(),
+        with_cache,
+        sort_by,
+        limit,
+    ) {
+        Ok(sessions) => Json(json!({ "sessions": sessions })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_session_detail_api(
+    State(state): State<Arc<AppState>>,
+    Path(session_key): Path<String>,
+) -> impl IntoResponse {
+    match state.db.get_mcp_session_detail(&session_key) {
+        Ok(Some(detail)) => Json(detail).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "会话不存在" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_session_api(
+    State(state): State<Arc<AppState>>,
+    Path(session_key): Path<String>,
+) -> impl IntoResponse {
+    match state.db.delete_mcp_session(&session_key) {
+        Ok((calls, threads, convs)) => Json(json!({
+            "deleted": true,
+            "calls_deleted": calls,
+            "threads_deleted": threads,
+            "conversations_deleted": convs,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UsageOverviewQuery {
+    workspace: Option<String>,
+    range: Option<String>,
+    with_cache: Option<bool>,
+}
+
+async fn get_usage_overview_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<UsageOverviewQuery>,
+) -> impl IntoResponse {
+    let since = resolve_range_since(q.range.as_deref());
+    let with_cache = q.with_cache.unwrap_or(true);
+    match state
+        .db
+        .get_usage_overview(q.workspace.as_deref(), since.as_deref(), with_cache)
+    {
+        Ok(overview) => Json(overview).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UsageRequestsQuery {
+    workspace: Option<String>,
+    model: Option<String>,
+    session_key: Option<String>,
+    range: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    format: Option<String>,
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+async fn list_usage_requests_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<UsageRequestsQuery>,
+) -> impl IntoResponse {
+    let since = resolve_range_since(q.range.as_deref());
+    let is_csv = q.format.as_deref() == Some("csv");
+    let limit = if is_csv {
+        2000
+    } else {
+        q.limit.unwrap_or(50)
+    };
+    let offset = if is_csv { 0 } else { q.offset.unwrap_or(0) };
+    match state.db.list_orchestrator_calls(
+        q.workspace.as_deref(),
+        q.model.as_deref(),
+        q.session_key.as_deref(),
+        since.as_deref(),
+        limit,
+        offset,
+    ) {
+        Ok((rows, total)) => {
+            if is_csv {
+                let mut csv = String::from("timestamp,session_key,thread_id,magpie_session,workspace,role,model,provider,input_tokens,output_tokens,cache_read,cache_write,all_tokens,hit_rate,cache_unknown,cost_usd,duration_ms,status\n");
+                for r in &rows {
+                    let hr = r
+                        .hit_rate
+                        .map(|v| format!("{:.2}%", v * 100.0))
+                        .unwrap_or_default();
+                    csv.push_str(&format!(
+                        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.6},{},{}\n",
+                        csv_escape(&r.timestamp),
+                        csv_escape(&r.session_key),
+                        csv_escape(&r.thread_id),
+                        csv_escape(&r.magpie_session),
+                        csv_escape(&r.workspace),
+                        csv_escape(&r.role),
+                        csv_escape(&r.model),
+                        csv_escape(&r.provider),
+                        r.input_tokens,
+                        r.output_tokens,
+                        r.cache_read,
+                        r.cache_write,
+                        r.all_tokens,
+                        hr,
+                        r.cache_unknown,
+                        r.cost_usd,
+                        r.duration_ms,
+                        csv_escape(&r.status),
+                    ));
+                }
+                return (
+                    StatusCode::OK,
+                    [
+                        ("content-type", "text/csv; charset=utf-8"),
+                        (
+                            "content-disposition",
+                            "attachment; filename=\"mcp-usage-requests.csv\"",
+                        ),
+                    ],
+                    csv,
+                )
+                    .into_response();
+            }
+            Json(json!({
+                "requests": rows,
+                "total": total,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }

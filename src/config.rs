@@ -31,6 +31,84 @@ pub struct AppConfig {
     /// Built-in quick phrases with global hotkey & tray floating picker
     #[serde(default)]
     pub quick_phrases: QuickPhrasesConfig,
+    /// Local Magpie LLM gateway configuration for multi-model orchestration & token/cache-hit tracking
+    #[serde(default)]
+    pub magpie: MagpieConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MagpieConfig {
+    /// Enable connecting to local Magpie LLM gateway for multi-model orchestration
+    #[serde(default)]
+    pub enabled: bool,
+    /// Magpie OpenAI-compatible gateway base URL (default: "http://127.0.0.1:3425")
+    #[serde(default = "default_magpie_base_url")]
+    pub base_url: String,
+    /// Optional API key / Bearer token for Magpie gateway
+    #[serde(default)]
+    pub api_key: String,
+    /// Default model or routing group ID (e.g. "auto/glm-5.4")
+    #[serde(default)]
+    pub default_model: String,
+    /// Allowed model IDs or prefixes (empty = allow all models exposed by Magpie)
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
+    /// Max worker turns per orchestration session before circuit breaker triggers (default: 40)
+    #[serde(default = "default_magpie_max_turns")]
+    pub max_turns_per_session: u32,
+    /// Max total tokens (input + output + cache) per session (0 = unlimited)
+    #[serde(default)]
+    pub max_tokens_per_session: u64,
+    /// HTTP request timeout in seconds for worker model calls (default: 300)
+    #[serde(default = "default_magpie_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+fn default_magpie_base_url() -> String {
+    "http://127.0.0.1:3425".to_string()
+}
+
+fn default_magpie_max_turns() -> u32 {
+    40
+}
+
+fn default_magpie_timeout_secs() -> u64 {
+    300
+}
+
+impl Default for MagpieConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: default_magpie_base_url(),
+            api_key: String::new(),
+            default_model: String::new(),
+            allowed_models: vec![],
+            max_turns_per_session: default_magpie_max_turns(),
+            max_tokens_per_session: 0,
+            timeout_secs: default_magpie_timeout_secs(),
+        }
+    }
+}
+
+impl MagpieConfig {
+    /// Check whether a requested model ID is allowed by `allowed_models` (empty = allow all).
+    pub fn is_model_allowed(&self, model: &str) -> bool {
+        if self.allowed_models.is_empty() {
+            return true;
+        }
+        let target = model.trim();
+        self.allowed_models.iter().any(|rule| {
+            let r = rule.trim();
+            if r.is_empty() {
+                false
+            } else if let Some(prefix) = r.strip_suffix('*') {
+                target.starts_with(prefix)
+            } else {
+                target.eq_ignore_ascii_case(r)
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -694,11 +772,13 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 24] = [
+const READONLY_TOOLS: [&str; 26] = [
     "workspace_list",
     "skill_list",
     "skill_read",
     "agent_log",
+    "model_list",
+    "session_list",
     "task_list",
     "task_get",
     "worktree_list",
@@ -721,7 +801,8 @@ const READONLY_TOOLS: [&str; 24] = [
     "desktop_ui_tree",
 ];
 
-const MEDIUM_TOOLS: [&str; 13] = [
+const MEDIUM_TOOLS: [&str; 14] = [
+    "model_ask",
     "task_create",
     "task_update",
     "worktree_create",
@@ -889,6 +970,7 @@ impl AppConfig {
             upstreams: vec![],
             tunnel: TunnelConfig::default(),
             quick_phrases: QuickPhrasesConfig::default(),
+            magpie: MagpieConfig::default(),
         }
     }
 
