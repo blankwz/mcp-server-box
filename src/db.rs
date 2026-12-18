@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     args_summary  TEXT    NOT NULL,
     duration_ms   INTEGER NOT NULL,
     status        TEXT    NOT NULL, -- "ok" | "blocked" | "error"
-    error_message TEXT
+    error_message TEXT,
+    req_bytes     INTEGER NOT NULL DEFAULT 0,
+    resp_bytes    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
@@ -322,8 +324,30 @@ pub struct McpSessionSummary {
     pub conversation_count: u64,
     pub models: Vec<String>,
     pub totals: TokenTotals,
+    /// Objective MCP tool calls attributed to this session's workspace & time window (excluding agent_log)
+    pub mcp_tool_calls: u64,
+    /// Objective cumulative duration (ms) of attributed MCP tool calls
+    pub mcp_tool_duration_ms: u64,
+    /// Objective cumulative req_bytes + resp_bytes recorded on attributed MCP tool calls
+    pub mcp_payload_bytes: u64,
+    /// Coarse estimated tokens for pure MCP sessions (conversation text + tool I/O payload; clearly labeled as estimate)
+    pub est_mcp_tokens: u64,
     pub first_at: String,
     pub last_at: String,
+}
+
+/// Estimate token count for mixed Chinese/English text (~1.5 CJK chars/tok, ~4 ASCII chars/tok).
+pub fn estimate_text_tokens(text: &str) -> u64 {
+    let mut ascii = 0u64;
+    let mut non_ascii = 0u64;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else {
+            non_ascii += 1;
+        }
+    }
+    (ascii + 3) / 4 + (non_ascii * 2 + 2) / 3
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -419,6 +443,18 @@ impl Database {
             if !cols.iter().any(|c| c == "forward_via") {
                 conn.execute(
                     "ALTER TABLE audit_logs ADD COLUMN forward_via TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            if !cols.iter().any(|c| c == "req_bytes") {
+                conn.execute(
+                    "ALTER TABLE audit_logs ADD COLUMN req_bytes INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )?;
+            }
+            if !cols.iter().any(|c| c == "resp_bytes") {
+                conn.execute(
+                    "ALTER TABLE audit_logs ADD COLUMN resp_bytes INTEGER NOT NULL DEFAULT 0",
                     [],
                 )?;
             }
@@ -544,11 +580,43 @@ impl Database {
         status: &str,
         error_message: Option<&str>,
     ) -> Result<AuditLogRecord> {
+        self.insert_audit_with_payload(
+            token_name,
+            client_ip,
+            workspace,
+            request_host,
+            forward_via,
+            tool_name,
+            args_summary,
+            duration_ms,
+            status,
+            error_message,
+            0,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_audit_with_payload(
+        &self,
+        token_name: &str,
+        client_ip: &str,
+        workspace: &str,
+        request_host: &str,
+        forward_via: &str,
+        tool_name: &str,
+        args_summary: &str,
+        duration_ms: i64,
+        status: &str,
+        error_message: Option<&str>,
+        req_bytes: usize,
+        resp_bytes: usize,
+    ) -> Result<AuditLogRecord> {
         let timestamp = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO audit_logs (timestamp, token_name, client_ip, workspace, request_host, forward_via, tool_name, args_summary, duration_ms, status, error_message)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO audit_logs (timestamp, token_name, client_ip, workspace, request_host, forward_via, tool_name, args_summary, duration_ms, status, error_message, req_bytes, resp_bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 timestamp,
                 token_name,
@@ -560,7 +628,9 @@ impl Database {
                 args_summary,
                 duration_ms,
                 status,
-                error_message
+                error_message,
+                req_bytes as i64,
+                resp_bytes as i64,
             ],
         )?;
         let id = conn.last_insert_rowid();
@@ -1333,6 +1403,7 @@ impl Database {
             source_agent: String,
             thread_ids: BTreeSet<String>,
             conversation_count: u64,
+            est_conv_tokens: u64,
             models: BTreeSet<String>,
             totals: TokenTotals,
             first_at: String,
@@ -1355,6 +1426,7 @@ impl Database {
                 source_agent: agent.to_string(),
                 thread_ids: BTreeSet::new(),
                 conversation_count: 0,
+                est_conv_tokens: 0,
                 models: BTreeSet::new(),
                 totals: TokenTotals::default(),
                 first_at: ts.to_string(),
@@ -1451,7 +1523,7 @@ impl Database {
         // 2. Fold agent_conversations (remote MCP commander turns)
         {
             let mut stmt = conn.prepare(
-                "SELECT session_key, timestamp, workspace, task_id, source_agent, direction, summary
+                "SELECT session_key, timestamp, workspace, task_id, source_agent, direction, summary, content
                  FROM agent_conversations
                  WHERE session_key != ''
                  ORDER BY id ASC",
@@ -1465,10 +1537,11 @@ impl Database {
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
                 ))
             })?;
             for r in rows {
-                let (sk, ts, ws, task_id, agent, dir, summary) = r?;
+                let (sk, ts, ws, task_id, agent, dir, summary, content) = r?;
                 if let Some(wf) = ws_filter {
                     if ws != wf {
                         continue;
@@ -1481,6 +1554,7 @@ impl Database {
                 }
                 let acc = touch(&mut map, &sk, &ts, &ws, &task_id, &agent);
                 acc.conversation_count += 1;
+                acc.est_conv_tokens = acc.est_conv_tokens.saturating_add(estimate_text_tokens(&content));
                 if dir == "user_input" && !summary.trim().is_empty() && acc.title.is_empty() {
                     acc.title = summary.trim().to_string();
                 }
@@ -1512,6 +1586,16 @@ impl Database {
                         return None;
                     }
                 }
+                let (mcp_tool_calls, mcp_tool_duration_ms, mcp_payload_bytes, fallback_bytes) =
+                    Self::query_session_audit_metrics(&conn, &acc.workspace, &acc.first_at, &acc.last_at);
+                let eff_payload = if mcp_payload_bytes > 0 {
+                    mcp_payload_bytes
+                } else {
+                    fallback_bytes
+                };
+                let est_mcp_tokens = acc
+                    .est_conv_tokens
+                    .saturating_add((eff_payload.saturating_add(3)) / 4);
                 Some(McpSessionSummary {
                     session_key: sk,
                     title,
@@ -1526,6 +1610,10 @@ impl Database {
                     conversation_count: acc.conversation_count,
                     models: acc.models.into_iter().collect(),
                     totals: acc.totals,
+                    mcp_tool_calls,
+                    mcp_tool_duration_ms,
+                    mcp_payload_bytes: eff_payload,
+                    est_mcp_tokens,
                     first_at: acc.first_at,
                     last_at: acc.last_at,
                 })
@@ -1534,15 +1622,23 @@ impl Database {
 
         match sort_by {
             "tokens" => out.sort_by(|a, b| {
-                let ta = if with_cache {
-                    a.totals.all_tokens
+                let ta = if a.totals.calls > 0 {
+                    if with_cache {
+                        a.totals.all_tokens
+                    } else {
+                        a.totals.no_cache_tokens
+                    }
                 } else {
-                    a.totals.no_cache_tokens
+                    a.est_mcp_tokens
                 };
-                let tb = if with_cache {
-                    b.totals.all_tokens
+                let tb = if b.totals.calls > 0 {
+                    if with_cache {
+                        b.totals.all_tokens
+                    } else {
+                        b.totals.no_cache_tokens
+                    }
                 } else {
-                    b.totals.no_cache_tokens
+                    b.est_mcp_tokens
                 };
                 tb.cmp(&ta).then_with(|| b.last_at.cmp(&a.last_at))
             }),
@@ -1692,7 +1788,9 @@ impl Database {
                 c.status != "ok",
             );
         }
+        let mut est_conv_tokens = 0u64;
         for conv in &conversations {
+            est_conv_tokens = est_conv_tokens.saturating_add(estimate_text_tokens(&conv.content));
             if workspace.is_empty() && !conv.workspace.is_empty() {
                 workspace = conv.workspace.clone();
             }
@@ -1721,6 +1819,15 @@ impl Database {
             };
         }
 
+        let (mcp_tool_calls, mcp_tool_duration_ms, mcp_payload_bytes, fallback_bytes) =
+            Self::query_session_audit_metrics(&conn, &workspace, &first_at, &last_at);
+        let eff_payload = if mcp_payload_bytes > 0 {
+            mcp_payload_bytes
+        } else {
+            fallback_bytes
+        };
+        let est_mcp_tokens = est_conv_tokens.saturating_add((eff_payload.saturating_add(3)) / 4);
+
         let summary = McpSessionSummary {
             session_key: session_key.to_string(),
             title,
@@ -1735,6 +1842,10 @@ impl Database {
             conversation_count: conversations.len() as u64,
             models: models.into_iter().collect(),
             totals,
+            mcp_tool_calls,
+            mcp_tool_duration_ms,
+            mcp_payload_bytes: eff_payload,
+            est_mcp_tokens,
             first_at,
             last_at,
         };
@@ -1745,6 +1856,60 @@ impl Database {
             threads,
             calls,
         }))
+    }
+
+    fn query_session_audit_metrics(
+        conn: &Connection,
+        workspace: &str,
+        first_at: &str,
+        last_at: &str,
+    ) -> (u64, u64, u64, u64) {
+        if first_at.trim().is_empty() || last_at.trim().is_empty() {
+            return (0, 0, 0, 0);
+        }
+        let pad = chrono::Duration::seconds(120);
+        let start_iso = chrono::DateTime::parse_from_rfc3339(first_at)
+            .map(|dt| (dt.with_timezone(&Utc) - pad).to_rfc3339())
+            .unwrap_or_else(|_| first_at.to_string());
+        let end_iso = chrono::DateTime::parse_from_rfc3339(last_at)
+            .map(|dt| (dt.with_timezone(&Utc) + pad).to_rfc3339())
+            .unwrap_or_else(|_| last_at.to_string());
+
+        let ws = workspace.trim();
+        let res: rusqlite::Result<(i64, i64, i64, i64)> = if ws.is_empty() {
+            conn.query_row(
+                "SELECT COUNT(*),
+                        COALESCE(SUM(duration_ms), 0),
+                        COALESCE(SUM(req_bytes + resp_bytes), 0),
+                        COALESCE(SUM(LENGTH(args_summary)), 0)
+                 FROM audit_logs
+                 WHERE tool_name != 'agent_log' AND timestamp >= ?1 AND timestamp <= ?2",
+                params![start_iso, end_iso],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+        } else {
+            conn.query_row(
+                "SELECT COUNT(*),
+                        COALESCE(SUM(duration_ms), 0),
+                        COALESCE(SUM(req_bytes + resp_bytes), 0),
+                        COALESCE(SUM(LENGTH(args_summary)), 0)
+                 FROM audit_logs
+                 WHERE tool_name != 'agent_log'
+                   AND (workspace = ?1 OR workspace = '')
+                   AND timestamp >= ?2 AND timestamp <= ?3",
+                params![ws, start_iso, end_iso],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+        };
+        match res {
+            Ok((cnt, dur, payload, fallback)) => (
+                cnt.max(0) as u64,
+                dur.max(0) as u64,
+                payload.max(0) as u64,
+                fallback.max(0) as u64,
+            ),
+            Err(_) => (0, 0, 0, 0),
+        }
     }
 
     pub fn delete_mcp_session(&self, session_key: &str) -> Result<(usize, usize, usize)> {

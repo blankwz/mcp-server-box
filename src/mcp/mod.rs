@@ -278,6 +278,7 @@ impl ServerHandler for McpBoxHandler {
         let client = extract_client(&self.state, &context);
         let route_info = extract_route_info(&context);
         let args_summary = summarize_args(&args);
+        let req_bytes = serde_json::to_string(&args).map(|s| s.len()).unwrap_or(0);
 
         // Resolve canonical workspace name (if this tool targets a workspace) for workspace-scoped audit logs
         let audit_workspace = {
@@ -444,7 +445,11 @@ impl ServerHandler for McpBoxHandler {
         match tools::dispatch_tool(&self.state, &client, &tool_name, &args).await {
             Ok(contents) => {
                 let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = self.state.db.insert_audit_with_context(
+                let resp_bytes: usize = contents
+                    .iter()
+                    .map(|c| serde_json::to_string(c).map(|s| s.len()).unwrap_or(0))
+                    .sum();
+                if let Ok(rec) = self.state.db.insert_audit_with_payload(
                     &client.token_name,
                     &client.client_ip,
                     &audit_workspace,
@@ -455,6 +460,8 @@ impl ServerHandler for McpBoxHandler {
                     dur,
                     "ok",
                     None,
+                    req_bytes,
+                    resp_bytes,
                 ) {
                     self.state.emit_audit(rec);
                 }

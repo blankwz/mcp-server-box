@@ -69,6 +69,10 @@ interface McpSessionSummary {
   conversation_count: number;
   models: string[];
   totals: TokenTotals;
+  mcp_tool_calls: number;
+  mcp_tool_duration_ms: number;
+  mcp_payload_bytes: number;
+  est_mcp_tokens: number;
   first_at: string;
   last_at: string;
 }
@@ -163,6 +167,20 @@ function fmtTokens(n: number): string {
 function fmtHitRate(rate: number | null): string {
   if (rate === null || rate === undefined || Number.isNaN(rate)) return '—';
   return `${(rate * 100).toFixed(1)}%`;
+}
+
+function fmtDurationMs(ms: number): string {
+  if (!ms || ms <= 0) return '0ms';
+  if (ms >= 60_000) return `${(ms / 60_000).toFixed(1)}m`;
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${ms}ms`;
+}
+
+function fmtBytes(b: number): string {
+  if (!b || b <= 0) return '0 B';
+  if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${b} B`;
 }
 
 function fmtCost(usd: number): string {
@@ -408,29 +426,56 @@ export const SessionsPage: React.FC = () => {
     {
       title: '线程 / 调用',
       key: 'counts',
-      width: 115,
-      render: (_, row) => (
-        <Tooltip
-          title={`指挥记录 ${row.conversation_count} 条 · Worker 子线程 ${row.thread_count} 个 · 模型调用 ${row.totals.calls} 次`}
-        >
-          <span>
-            {row.thread_count} 线程 / {row.totals.calls} 次
-          </span>
-        </Tooltip>
-      ),
+      width: 155,
+      render: (_, row) =>
+        row.totals.calls > 0 ? (
+          <Tooltip
+            title={`Magpie Worker ${row.thread_count} 线程 / ${row.totals.calls} 次调用 · 指挥对话 ${row.conversation_count} 条 · MCP 工具 ${row.mcp_tool_calls} 次 (${fmtDurationMs(row.mcp_tool_duration_ms)})`}
+          >
+            <span>
+              {row.thread_count} 线程 / {row.totals.calls} 次
+            </span>
+          </Tooltip>
+        ) : (
+          <Tooltip
+            title={`纯 MCP 会话（未调 Magpie）· 对话归档 ${row.conversation_count} 条 · MCP 工具调用 ${row.mcp_tool_calls} 次 · 工具总耗时 ${fmtDurationMs(row.mcp_tool_duration_ms)} · 传输负载 ${fmtBytes(row.mcp_payload_bytes)}`}
+          >
+            <Space size={4} wrap>
+              <span>工具 {row.mcp_tool_calls} 次</span>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                · {fmtDurationMs(row.mcp_tool_duration_ms)}
+              </Typography.Text>
+            </Space>
+          </Tooltip>
+        ),
     },
     {
       title: withCache ? '总 Token（含缓存）' : '未缓存 Token',
       key: 'tokens',
-      width: 145,
+      width: 155,
       align: 'right',
       render: (_, row) => {
-        const val = withCache ? row.totals.all_tokens : row.totals.no_cache_tokens;
-        return (
-          <Tooltip title={renderTokenBreakdownTooltip(row.totals)}>
-            <Typography.Text strong>{fmtTokens(val)}</Typography.Text>
-          </Tooltip>
-        );
+        if (row.totals.calls > 0) {
+          const val = withCache ? row.totals.all_tokens : row.totals.no_cache_tokens;
+          return (
+            <Tooltip title={renderTokenBreakdownTooltip(row.totals)}>
+              <Typography.Text strong>{fmtTokens(val)}</Typography.Text>
+            </Tooltip>
+          );
+        }
+        if (row.est_mcp_tokens > 0) {
+          return (
+            <Tooltip
+              title={`纯 MCP 会话粗估值：按对话文本 + MCP 工具 I/O 负载（${fmtBytes(row.mcp_payload_bytes)}）估算，不含云端系统提示词与缓存`}
+            >
+              <Space size={4}>
+                <Typography.Text>~{fmtTokens(row.est_mcp_tokens)}</Typography.Text>
+                <Tag style={{ margin: 0, fontSize: 11 }}>估算</Tag>
+              </Space>
+            </Tooltip>
+          );
+        }
+        return <Typography.Text type="secondary">—</Typography.Text>;
       },
     },
     {
@@ -444,7 +489,7 @@ export const SessionsPage: React.FC = () => {
           <Tooltip
             title={
               calls === 0
-                ? '尚无经 Magpie 调度的 Worker 模型调用'
+                ? '纯 MCP 会话未走 Magpie，协议层无法获取远端云端模型缓存命中率'
                 : `命中率口径 = Cache Read / (Input + Cache Read + Cache Write)，覆盖 ${cache_covered_calls}/${calls} 次调用`
             }
           >
@@ -464,7 +509,14 @@ export const SessionsPage: React.FC = () => {
       key: 'cost',
       width: 95,
       align: 'right',
-      render: (_, row) => fmtCost(row.totals.cost_usd),
+      render: (_, row) =>
+        row.totals.calls > 0 ? (
+          fmtCost(row.totals.cost_usd)
+        ) : (
+          <Tooltip title="纯 MCP 会话未走 Magpie，无本地计费数据">
+            <Typography.Text type="secondary">—</Typography.Text>
+          </Tooltip>
+        ),
     },
     {
       title: '最近活跃',
@@ -966,11 +1018,20 @@ export const SessionsPage: React.FC = () => {
                 {detail.summary.workspace || '全局'}
               </Descriptions.Item>
               <Descriptions.Item label="总 Token（含缓存）">
-                <Tooltip title={renderTokenBreakdownTooltip(detail.summary.totals)}>
-                  <Typography.Text strong>
-                    {fmtTokens(detail.summary.totals.all_tokens)}
-                  </Typography.Text>
-                </Tooltip>
+                {detail.summary.totals.calls > 0 ? (
+                  <Tooltip title={renderTokenBreakdownTooltip(detail.summary.totals)}>
+                    <Typography.Text strong>
+                      {fmtTokens(detail.summary.totals.all_tokens)}
+                    </Typography.Text>
+                  </Tooltip>
+                ) : detail.summary.est_mcp_tokens > 0 ? (
+                  <Space size={4}>
+                    <Typography.Text>~{fmtTokens(detail.summary.est_mcp_tokens)}</Typography.Text>
+                    <Tag style={{ margin: 0 }}>MCP 粗估</Tag>
+                  </Space>
+                ) : (
+                  '—'
+                )}
               </Descriptions.Item>
               <Descriptions.Item label="缓存命中率">
                 {detail.summary.totals.hit_rate !== null ? (
@@ -981,6 +1042,12 @@ export const SessionsPage: React.FC = () => {
                 ) : (
                   '—'
                 )}
+              </Descriptions.Item>
+              <Descriptions.Item label="MCP 工具调用">
+                {detail.summary.mcp_tool_calls} 次 · {fmtDurationMs(detail.summary.mcp_tool_duration_ms)}
+              </Descriptions.Item>
+              <Descriptions.Item label="MCP 传输负载">
+                {fmtBytes(detail.summary.mcp_payload_bytes)}
               </Descriptions.Item>
             </Descriptions>
 
