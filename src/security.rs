@@ -137,9 +137,22 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
     )
 }
 
-/// Extract the real client IP, honoring reverse-proxy forwarding headers
-/// (`CF-Connecting-IP`, `True-Client-IP`, `X-Forwarded-For`, `X-Real-IP`) before falling back to peer IP.
+/// Extract the real client IP.
+/// Reverse-proxy forwarding headers (`CF-Connecting-IP`, `True-Client-IP`, `X-Forwarded-For`,
+/// `X-Real-IP`) are only trusted when the TCP peer itself is a local loopback address
+/// (i.e. traffic arrives via a local tunnel or reverse proxy). Direct LAN connections
+/// always use the real TCP peer IP to prevent header-spoofing bypasses of IP whitelists.
 pub fn extract_client_ip(headers: &http::HeaderMap, peer_ip: &str) -> String {
+    let normalized_peer = peer_ip.strip_prefix("::ffff:").unwrap_or(peer_ip).trim();
+    let is_loopback_peer = normalized_peer
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false);
+
+    if !is_loopback_peer {
+        return normalized_peer.to_string();
+    }
+
     let raw = headers
         .get("cf-connecting-ip")
         .or_else(|| headers.get("true-client-ip"))
@@ -161,7 +174,7 @@ pub fn extract_client_ip(headers: &http::HeaderMap, peer_ip: &str) -> String {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         })
-        .unwrap_or(peer_ip);
+        .unwrap_or(normalized_peer);
 
     raw.strip_prefix("::ffff:").unwrap_or(raw).to_string()
 }

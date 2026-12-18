@@ -3185,22 +3185,15 @@ struct UpdateMagpieConfigReq {
     #[serde(default)]
     clear_api_key: bool,
     #[serde(default)]
-    default_model: String,
+    default_model: Option<String>,
     #[serde(default)]
-    allowed_models: Vec<String>,
-    #[serde(default = "default_req_max_turns")]
-    max_turns_per_session: u32,
+    allowed_models: Option<Vec<String>>,
     #[serde(default)]
-    max_tokens_per_session: u64,
-    #[serde(default = "default_req_timeout")]
-    timeout_secs: u64,
-}
-
-fn default_req_max_turns() -> u32 {
-    40
-}
-fn default_req_timeout() -> u64 {
-    300
+    max_turns_per_session: Option<u32>,
+    #[serde(default)]
+    max_tokens_per_session: Option<u64>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
 }
 
 async fn update_magpie_config_api(
@@ -3225,16 +3218,25 @@ async fn update_magpie_config_api(
         } else if let Some(k) = req.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             cfg.magpie.api_key = k.to_string();
         }
-        cfg.magpie.default_model = req.default_model.trim().to_string();
-        cfg.magpie.allowed_models = req
-            .allowed_models
-            .into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        cfg.magpie.max_turns_per_session = req.max_turns_per_session.clamp(1, 500);
-        cfg.magpie.max_tokens_per_session = req.max_tokens_per_session;
-        cfg.magpie.timeout_secs = req.timeout_secs.clamp(10, 1200);
+        if let Some(dm) = req.default_model {
+            cfg.magpie.default_model = dm.trim().to_string();
+        }
+        if let Some(models) = req.allowed_models {
+            cfg.magpie.allowed_models = models
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        if let Some(turns) = req.max_turns_per_session {
+            cfg.magpie.max_turns_per_session = turns.clamp(1, 500);
+        }
+        if let Some(tokens) = req.max_tokens_per_session {
+            cfg.magpie.max_tokens_per_session = tokens;
+        }
+        if let Some(timeout) = req.timeout_secs {
+            cfg.magpie.timeout_secs = timeout.clamp(10, 1200);
+        }
         !cfg.magpie.api_key.trim().is_empty()
     };
     if let Err(e) = state.persist_config().await {

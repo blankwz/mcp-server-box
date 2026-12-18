@@ -248,13 +248,38 @@ async fn cmd_desktop_launch() -> Result<()> {
         }
     }
 
-    // If port is already occupied (likely already running), open browser directly instead of crashing
-    let cfg = config::AppConfig::load(&config_path)?;
-    let ui_url = format_browser_ui_url(&cfg.server.bind);
-    if std::net::TcpListener::bind(&cfg.server.bind).is_err() {
-        tracing::info!("Port {} already in use; opening existing Web UI at {}", cfg.server.bind, ui_url);
-        tray::open_browser(&ui_url);
-        return Ok(());
+    // If port is already occupied (AddrInUse), open browser directly instead of crashing.
+    // If the configured LAN IP is no longer available (AddrNotAvailable, e.g. Wi-Fi/DHCP changed),
+    // fall back to 127.0.0.1:<port> so the user can still open the console and update the NIC IP.
+    let mut cfg = config::AppConfig::load(&config_path)?;
+    match std::net::TcpListener::bind(&cfg.server.bind) {
+        Ok(listener) => {
+            drop(listener);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            let ui_url = format_browser_ui_url(&cfg.server.bind);
+            tracing::info!("Port {} already in use; opening existing Web UI at {}", cfg.server.bind, ui_url);
+            tray::open_browser(&ui_url);
+            return Ok(());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
+            let port = cfg
+                .server
+                .bind
+                .parse::<std::net::SocketAddr>()
+                .map(|sa| sa.port())
+                .unwrap_or(8787);
+            let fallback_bind = format!("127.0.0.1:{}", port);
+            tracing::warn!(
+                "Configured bind address '{}' is unavailable ({}); temporarily falling back to '{}'",
+                cfg.server.bind,
+                e,
+                fallback_bind
+            );
+            cfg.server.bind = fallback_bind;
+            let _ = cfg.save(&config_path);
+        }
+        Err(_) => {}
     }
 
     cmd_run(config_path, true, true).await
@@ -854,6 +879,11 @@ mod tests {
         assert_eq!(extract_client_ip(&xri, "127.0.0.1"), "192.0.2.55");
 
         assert_eq!(extract_client_ip(&HeaderMap::new(), "127.0.0.1"), "127.0.0.1");
+
+        // Spoofed forwarding headers from a non-loopback LAN peer must be ignored
+        assert_eq!(extract_client_ip(&h, "192.168.1.99"), "192.168.1.99");
+        assert_eq!(extract_client_ip(&xff, "::ffff:192.168.1.88"), "192.168.1.88");
+        assert_eq!(extract_client_ip(&xff, "::1"), "203.0.113.9");
 
         // 2. Windows extended-length path stripping
         assert_eq!(

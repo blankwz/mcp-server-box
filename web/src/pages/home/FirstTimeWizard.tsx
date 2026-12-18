@@ -323,6 +323,29 @@ export const FirstTimeWizard: React.FC<FirstTimeWizardProps> = ({
     }
   };
 
+  const handleClearWhitelist = async () => {
+    setSavingNetwork(true);
+    try {
+      await apiFetch('/api/admin/network', {
+        method: 'PUT',
+        body: JSON.stringify({
+          host: settings?.host || '127.0.0.1',
+          port,
+          ip_whitelist: [],
+        }),
+      });
+      setIpWhitelist([]);
+      const notice = '已清空全局 IP 白名单（立即生效），公网穿透接入不再被局域网白名单拦截';
+      setNetworkSavedNotice(notice);
+      message.success(notice);
+      await loadEnvState();
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setSavingNetwork(false);
+    }
+  };
+
   const handleLockLoopback = async () => {
     setSavingNetwork(true);
     try {
@@ -848,6 +871,20 @@ export const FirstTimeWizard: React.FC<FirstTimeWizardProps> = ({
                         <code className="font-mono">127.0.0.1:{port}</code>，再通过内置内网穿透生成加密 HTTPS 地址即可。
                       </div>
 
+                      {ipWhitelist.length > 0 && (
+                        <Alert
+                          type="warning"
+                          showIcon
+                          message={`检测到全局 IP 白名单（${ipWhitelist.join(', ')}）`}
+                          description="经内网穿透接入的云端 AI 来源 IP 为公网 IP，残留的局域网 IP 白名单可能会拦截连接。"
+                          action={
+                            <Button size="small" loading={savingNetwork} onClick={handleClearWhitelist}>
+                              一键清空
+                            </Button>
+                          }
+                        />
+                      )}
+
                       <div
                         style={{
                           display: 'flex',
@@ -911,6 +948,19 @@ export const FirstTimeWizard: React.FC<FirstTimeWizardProps> = ({
                     本机仅监听 <code className="font-mono">127.0.0.1:{port}</code>，通过内置内网穿透生成加密 HTTPS 入口，
                     即可把任意支持 MCP 的网页端 AI（如 Gemini 网页版）连到你本机项目目录。
                   </div>
+                  {ipWhitelist.length > 0 && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message={`检测到全局 IP 白名单（${ipWhitelist.join(', ')}）`}
+                      description="经内网穿透接入的云端 AI 来源 IP 为公网 IP，残留的局域网 IP 白名单可能会拦截连接。"
+                      action={
+                        <Button size="small" loading={savingNetwork} onClick={handleClearWhitelist}>
+                          一键清空
+                        </Button>
+                      }
+                    />
+                  )}
                   <div
                     style={{
                       display: 'flex',
