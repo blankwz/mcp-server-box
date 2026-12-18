@@ -1439,6 +1439,60 @@ async fn delete_oauth_client(
 // System Settings: Admin Account/Password, Bind Port, Password-Protected Log Purge
 // =========================================================================
 
+#[derive(Serialize)]
+struct LanInterfaceInfo {
+    interface: String,
+    ip: String,
+    prefix: u8,
+    is_private: bool,
+}
+
+fn detect_lan_interfaces() -> Vec<LanInterfaceInfo> {
+    let networks = sysinfo::Networks::new_with_refreshed_list();
+    let mut seen = std::collections::HashSet::new();
+    let mut list = Vec::new();
+    for (iface_name, data) in networks.list() {
+        for net in data.ip_networks() {
+            if let std::net::IpAddr::V4(v4) = net.addr {
+                if v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                {
+                    continue;
+                }
+                let ip_str = v4.to_string();
+                if seen.insert(ip_str.clone()) {
+                    list.push(LanInterfaceInfo {
+                        interface: iface_name.clone(),
+                        ip: ip_str,
+                        prefix: net.prefix,
+                        is_private: v4.is_private(),
+                    });
+                }
+            }
+        }
+    }
+    list.sort_by(|a, b| {
+        let rank = |item: &LanInterfaceInfo| -> u8 {
+            if item.ip.starts_with("192.168.") {
+                0
+            } else if item.ip.starts_with("10.") {
+                1
+            } else if item.is_private {
+                2
+            } else {
+                3
+            }
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.ip.cmp(&b.ip))
+            .then_with(|| a.interface.cmp(&b.interface))
+    });
+    list
+}
+
 async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let cfg = state.config.read().await;
     let bind = cfg.server.bind.clone();
@@ -1446,6 +1500,7 @@ async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         .rsplit_once(':')
         .map(|(h, p)| (h.to_string(), p.parse::<u16>().unwrap_or(8787)))
         .unwrap_or_else(|| ("127.0.0.1".to_string(), 8787));
+    let lan_interfaces = detect_lan_interfaces();
     Json(json!({
         "username": cfg.admin.username,
         "session_ttl_hours": cfg.admin.session_ttl_hours,
@@ -1454,6 +1509,8 @@ async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "port": port,
         "active_bind": state.active_bind,
         "restart_required": bind != state.active_bind,
+        "ip_whitelist": cfg.security.ip_whitelist,
+        "lan_interfaces": lan_interfaces,
         "config_path": state.config_path.to_string_lossy(),
         "db_path": cfg.server.db_path,
         "os": std::env::consts::OS,
@@ -1540,6 +1597,8 @@ async fn update_account(
 struct UpdateNetworkReq {
     host: String,
     port: u16,
+    #[serde(default)]
+    ip_whitelist: Option<Vec<String>>,
 }
 
 async fn update_network(
@@ -1562,10 +1621,34 @@ async fn update_network(
     if bind_str.parse::<std::net::SocketAddr>().is_err() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("无效的监听地址: '{}'（示例：127.0.0.1 或 0.0.0.0）", bind_str) })),
+            Json(json!({ "error": format!("无效的监听地址: '{}'（示例：127.0.0.1 或局域网网卡 IP）", bind_str) })),
         )
             .into_response();
     }
+
+    let cleaned_whitelist = if let Some(raw_list) = req.ip_whitelist {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for item in raw_list {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.parse::<std::net::IpAddr>().is_err() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("无效的白名单 IP：'{}'（请输入标准 IPv4 或 IPv6 地址，如 192.168.1.50）", trimmed) })),
+                )
+                    .into_response();
+            }
+            if seen.insert(trimmed.to_string()) {
+                out.push(trimmed.to_string());
+            }
+        }
+        Some(out)
+    } else {
+        None
+    };
 
     // Probe port availability if different from currently active bind
     let port_available = if bind_str == state.active_bind {
@@ -1574,10 +1657,14 @@ async fn update_network(
         std::net::TcpListener::bind(&bind_str).is_ok()
     };
 
-    {
+    let saved_whitelist = {
         let mut cfg = state.config.write().await;
         cfg.server.bind = bind_str.clone();
-    }
+        if let Some(wl) = cleaned_whitelist {
+            cfg.security.ip_whitelist = wl;
+        }
+        cfg.security.ip_whitelist.clone()
+    };
     if let Err(e) = state.persist_config().await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1590,6 +1677,7 @@ async fn update_network(
         "saved": true,
         "bind": bind_str,
         "active_bind": state.active_bind,
+        "ip_whitelist": saved_whitelist,
         "port_available": port_available,
         "restart_required": bind_str != state.active_bind
     }))

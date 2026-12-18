@@ -97,8 +97,7 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus }) => {
 
   const needsWizard =
     !loading &&
-    !wizardDismissed &&
-    (params.wizard === '1' || workspaces.length === 0 || activeConnCount === 0);
+    (params.wizard === '1' || (!wizardDismissed && (workspaces.length === 0 || activeConnCount === 0)));
 
   const attentionItems = useMemo(() => {
     const items: { key: string; text: string; actionLabel: string; onClick: () => void }[] = [];

@@ -94,6 +94,7 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
       netForm.setFieldsValue({
         host: data.host,
         port: data.port,
+        ip_whitelist: data.ip_whitelist || [],
       });
       setMcpTitle(data.mcp_title || '');
       setMcpIconUrl(data.mcp_icon_url || '');
@@ -146,18 +147,23 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
       saved: boolean;
       bind: string;
       active_bind: string;
+      ip_whitelist: string[];
       port_available: boolean;
       restart_required: boolean;
     }>('/api/admin/network', {
       method: 'PUT',
-      body: JSON.stringify(vals),
+      body: JSON.stringify({
+        host: vals.host,
+        port: vals.port,
+        ip_whitelist: Array.isArray(vals.ip_whitelist) ? vals.ip_whitelist : [],
+      }),
     });
     if (!res.port_available) {
-      message.warning(`已保存监听地址 ${res.bind}，但该端口当前已被占用，重启前请确认释放。`);
+      message.warning(`已保存监听地址 ${res.bind} 与 IP 白名单，但该端口当前已被占用，重启前请确认释放。`);
     } else if (res.restart_required) {
-      message.success(`已保存新监听地址 ${res.bind}，重启 MCP Box 后生效。`);
+      message.success(`已保存新监听地址 ${res.bind}（重启生效）与全局 IP 白名单（立即生效）。`);
     } else {
-      message.success(`监听地址保持为 ${res.bind}`);
+      message.success(`网络与全局 IP 白名单配置已保存（监听 ${res.bind}）`);
     }
     setNetDirty(false);
   };
@@ -660,13 +666,34 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                       <Form.Item
                         name="host"
                         label="监听地址（Host）"
+                        extra={
+                          <span className="text-12 text-secondary">
+                            局域网访问建议优先选择具体网卡 IP 并配合下方 IP 白名单；仅确需全网卡监听时再选 0.0.0.0。
+                          </span>
+                        }
                         rules={[{ required: true, message: '请选择监听地址' }]}
                       >
                         <Select
-                          options={[
-                            { value: '127.0.0.1', label: '127.0.0.1（仅本机回环，推荐）' },
-                            { value: '0.0.0.0', label: '0.0.0.0（监听全部网卡，局域网可访问）' },
-                          ]}
+                          options={(() => {
+                            const opts: { value: string; label: string }[] = [
+                              { value: '127.0.0.1', label: '127.0.0.1（仅本机回环，配合内网穿透推荐）' },
+                            ];
+                            for (const nic of settings?.lan_interfaces || []) {
+                              opts.push({
+                                value: nic.ip,
+                                label: `${nic.ip}（${nic.interface}${nic.is_private ? ' · 局域网推荐' : ''}）`,
+                              });
+                            }
+                            opts.push({
+                              value: '0.0.0.0',
+                              label: '0.0.0.0（监听全部网卡 · 高级选项）',
+                            });
+                            const curHost = settings?.host;
+                            if (curHost && !opts.some((o) => o.value === curHost)) {
+                              opts.push({ value: curHost, label: `${curHost}（当前配置）` });
+                            }
+                            return opts;
+                          })()}
                         />
                       </Form.Item>
                       <Form.Item
@@ -676,7 +703,7 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                       >
                         <InputNumber min={1} max={65535} style={{ width: '100%' }} />
                       </Form.Item>
-                      <Space size={6} wrap>
+                      <Space size={6} wrap style={{ marginBottom: 16 }}>
                         <span className="text-12 text-secondary">快捷端口：</span>
                         {[8787, 9090, 18787, 28787].map((p) => (
                           <Button
@@ -691,6 +718,22 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                           </Button>
                         ))}
                       </Space>
+                      <Form.Item
+                        name="ip_whitelist"
+                        label="全局 IP 白名单（可选，保存后立即生效）"
+                        extra={
+                          <span className="text-12 text-secondary">
+                            填入允许连接 MCP 的客户端 IP（如 192.168.1.50、127.0.0.1），按回车添加。留空表示不限制来源 IP；局域网模式强烈建议配置。
+                          </span>
+                        }
+                      >
+                        <Select
+                          mode="tags"
+                          tokenSeparators={[',', ' ', '\n']}
+                          placeholder="输入允许访问的 IP，回车添加（留空表示不限制）"
+                          open={false}
+                        />
+                      </Form.Item>
                     </Form>
                   </Space>
                 ),

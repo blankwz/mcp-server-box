@@ -51,6 +51,13 @@ export interface ServerStatus {
   };
 }
 
+export interface LanInterface {
+  interface: string;
+  ip: string;
+  prefix: number;
+  is_private: boolean;
+}
+
 export interface SystemSettings {
   username: string;
   session_ttl_hours: number;
@@ -59,6 +66,8 @@ export interface SystemSettings {
   port: number;
   active_bind: string;
   restart_required: boolean;
+  ip_whitelist?: string[];
+  lan_interfaces?: LanInterface[];
   config_path?: string;
   db_path: string;
   os: string;
