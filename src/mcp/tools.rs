@@ -230,6 +230,55 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_readonly(false),
         ),
+        // --- Magpie Multi-Model Orchestration & MCP Session Management ---
+        make_tool(
+            "model_list",
+            "List available worker models and routing groups exposed by the connected local Magpie LLM gateway (filtered by allowed_models policy), including context window and per-token pricing.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional case-insensitive substring filter on model id, display_name, or label" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "model_ask",
+            "Dispatch a task or question to another AI model (worker) via the local Magpie LLM gateway with X-Magpie-Session affinity and continuation_id multi-turn memory. Records exact provider-reported tokens & cache hit rate under this MCP session.",
+            json!({
+                "type": "object",
+                "required": ["prompt"],
+                "properties": {
+                    "prompt": { "type": "string", "description": "Instruction or question for the worker model" },
+                    "model": { "type": "string", "description": "Model or Magpie routing group ID (e.g. 'auto/glm-5.4'); falls back to configured default_model" },
+                    "system_prompt": { "type": "string", "description": "Optional system prompt (applied when starting a new thread)" },
+                    "continuation_id": { "type": "string", "description": "Optional thread ID returned by a previous model_ask call to continue the same worker conversation and maximize prompt cache hits" },
+                    "session_key": { "type": "string", "description": "Optional parent MCP session_key to group multiple worker threads under one orchestration session" },
+                    "workspace": { "type": "string", "description": "Optional workspace name or alias (required if attaching local files)" },
+                    "task_id": { "type": "string", "description": "Optional task ID (e.g. 'T-031') to associate with this worker call" },
+                    "role": { "type": "string", "description": "Worker role label (e.g. 'coder', 'reviewer', 'planner', 'worker'; default: 'worker')" },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Optional list of relative file paths in workspace to read locally and attach as context (bypasses MCP prompt size limits)" },
+                    "temperature": { "type": "number", "description": "Optional sampling temperature" },
+                    "max_tokens": { "type": "integer", "description": "Optional max output tokens" },
+                    "reasoning_effort": { "type": "string", "description": "Optional reasoning effort level supported by the model (e.g. 'low', 'medium', 'high')" }
+                }
+            }),
+            ann_exec(true),
+        ),
+        make_tool(
+            "session_list",
+            "List MCP-originated sessions managed by mcp-server-box with aggregated worker token totals, Magpie-aligned cache hit rates, and estimated USD cost.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional workspace filter" },
+                    "query": { "type": "string", "description": "Optional keyword filter on session_key, title, or model" },
+                    "with_cache": { "type": "boolean", "description": "Sort token totals including cache tokens (default: true)" },
+                    "limit": { "type": "integer", "description": "Max sessions to return (default: 20, max: 100)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
         // --- Project Tasks (.mcp-server-box/tasks/*.md) ---
         make_tool(
             "task_list",
@@ -981,6 +1030,9 @@ pub async fn dispatch_tool(
         "skill_list" => tool_skill_list(state, client, args).await?,
         "skill_read" => tool_skill_read(state, client, args).await?,
         "agent_log" => tool_agent_log(state, client, args).await?,
+        "model_list" => tool_model_list(state, args).await?,
+        "model_ask" => tool_model_ask(state, client, args).await?,
+        "session_list" => tool_session_list(state, args).await?,
         "task_list" => tool_task_list(state, args).await?,
         "task_get" => tool_task_get(state, args).await?,
         "task_create" => tool_task_create(state, args).await?,
@@ -1286,6 +1338,435 @@ async fn tool_agent_log(
         "task_mode": applied_task_mode,
         "task_id": linked_task_id,
     }))?)
+}
+
+async fn tool_model_list(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let magpie_cfg = state.config.read().await.magpie.clone();
+    if !magpie_cfg.enabled {
+        return Err(anyhow!(
+            "Magpie 网关未启用。请在 Web 管理台「系统设置 → Magpie 网关」中开启并配置网关地址。"
+        ));
+    }
+    let query = arg_str(args, "query")
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let mut models = crate::magpie::list_models(&magpie_cfg).await?;
+    if let Some(q) = query {
+        models.retain(|m| {
+            m.id.to_lowercase().contains(&q)
+                || m.display_name.to_lowercase().contains(&q)
+                || m.magpie_label.to_lowercase().contains(&q)
+                || m.owned_by.to_lowercase().contains(&q)
+        });
+    }
+    let items: Vec<Value> = models
+        .into_iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "display_name": m.display_name,
+                "label": m.magpie_label,
+                "owned_by": m.owned_by,
+                "context_length": m.context_length,
+                "max_output_tokens": m.max_output_tokens,
+                "reasoning": m.reasoning,
+                "pricing": m.pricing,
+            })
+        })
+        .collect();
+    Ok(serde_json::to_string_pretty(&json!({
+        "default_model": magpie_cfg.default_model,
+        "count": items.len(),
+        "models": items,
+    }))?)
+}
+
+async fn tool_session_list(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let raw_ws = arg_str(args, "workspace").unwrap_or("").trim();
+    let canonical_ws = if raw_ws.is_empty() {
+        None
+    } else {
+        let cfg = state.config.read().await;
+        Some(
+            cfg.find_workspace(raw_ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| raw_ws.to_string()),
+        )
+    };
+    let query = arg_str(args, "query");
+    let with_cache = args
+        .get("with_cache")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 100) as usize;
+    let sessions = state.db.list_mcp_sessions(
+        canonical_ws.as_deref(),
+        query,
+        None,
+        with_cache,
+        "recent",
+        limit,
+    )?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "count": sessions.len(),
+        "sessions": sessions,
+    }))?)
+}
+
+async fn tool_model_ask(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let prompt = arg_str(args, "prompt")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: prompt"))?;
+
+    let magpie_cfg = state.config.read().await.magpie.clone();
+    if !magpie_cfg.enabled {
+        return Err(anyhow!(
+            "Magpie 网关未启用。请在 Web 管理台「系统设置 → Magpie 网关」中开启并配置网关地址。"
+        ));
+    }
+
+    let continuation_id_arg = arg_str(args, "continuation_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let existing_thread = if let Some(cid) = continuation_id_arg {
+        state.db.get_orchestrator_thread(cid)?
+    } else {
+        None
+    };
+
+    let raw_ws = arg_str(args, "workspace")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            existing_thread
+                .as_ref()
+                .map(|t| t.workspace.clone())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+
+    let canonical_ws = if raw_ws.is_empty() {
+        String::new()
+    } else {
+        let base_ws = raw_ws.split_once('@').map(|(b, _)| b).unwrap_or(&raw_ws);
+        let cfg = state.config.read().await;
+        let name = cfg
+            .find_workspace(base_ws)
+            .map(|w| w.name.clone())
+            .unwrap_or_else(|| base_ws.to_string());
+        drop(cfg);
+        check_workspace_access(&client.allowed_workspaces, &name)?;
+        name
+    };
+
+    let model = arg_str(args, "model")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| existing_thread.as_ref().map(|t| t.model.clone()))
+        .or_else(|| {
+            let d = magpie_cfg.default_model.trim();
+            if d.is_empty() {
+                None
+            } else {
+                Some(d.to_string())
+            }
+        })
+        .ok_or_else(|| {
+            anyhow!("未指定 model，且未配置 Magpie 默认模型。请先调用 model_list 选择模型或配置 default_model。")
+        })?;
+
+    if !magpie_cfg.is_model_allowed(&model) {
+        return Err(anyhow!(
+            "模型 '{}' 不在 Magpie 允许白名单中，请检查系统设置。",
+            model
+        ));
+    }
+
+    let role = arg_str(args, "role")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| existing_thread.as_ref().map(|t| t.role.clone()))
+        .unwrap_or_else(|| "worker".to_string());
+
+    let session_key = arg_str(args, "session_key")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| existing_thread.as_ref().map(|t| t.session_key.clone()))
+        .unwrap_or_else(|| format!("sess_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+
+    let task_id = arg_str(args, "task_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            existing_thread
+                .as_ref()
+                .map(|t| t.task_id.clone())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+
+    // Circuit breaker: enforce max_turns_per_session & max_tokens_per_session
+    let (used_turns, used_tokens) = state.db.get_session_budget_usage(&session_key)?;
+    if magpie_cfg.max_turns_per_session > 0 && used_turns >= magpie_cfg.max_turns_per_session {
+        return Err(anyhow!(
+            "会话 '{}' 已达到单会话最大调度次数上限 ({} 次)，触发预算熔断。",
+            session_key,
+            magpie_cfg.max_turns_per_session
+        ));
+    }
+    if magpie_cfg.max_tokens_per_session > 0 && used_tokens >= magpie_cfg.max_tokens_per_session {
+        return Err(anyhow!(
+            "会话 '{}' 已达到单会话 Token 上限 ({} tokens)，触发预算熔断。",
+            session_key,
+            magpie_cfg.max_tokens_per_session
+        ));
+    }
+
+    let thread_id = existing_thread
+        .as_ref()
+        .map(|t| t.id.clone())
+        .unwrap_or_else(|| format!("th_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+
+    let magpie_session = existing_thread
+        .as_ref()
+        .map(|t| t.magpie_session.clone())
+        .unwrap_or_else(|| {
+            crate::magpie::build_magpie_session_header(&canonical_ws, &session_key, &role)
+        });
+
+    // Build messages array (continuing persisted thread history if continuation_id was found)
+    let mut messages: Vec<Value> = existing_thread
+        .as_ref()
+        .and_then(|t| serde_json::from_str::<Vec<Value>>(&t.messages_json).ok())
+        .unwrap_or_default();
+
+    if messages.is_empty() {
+        if let Some(sys) = arg_str(args, "system_prompt")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            messages.push(json!({ "role": "system", "content": sys }));
+        }
+    }
+
+    // Optional local workspace file context injection (PAL MCP pattern to bypass MCP payload limits)
+    let mut attached_files_text = String::new();
+    let mut attached_file_names: Vec<String> = Vec::new();
+    if let Some(file_arr) = args.get("files").and_then(Value::as_array) {
+        if !file_arr.is_empty() {
+            if raw_ws.is_empty() {
+                return Err(anyhow!("使用 files 参数附带本地文件时必须指定 workspace"));
+            }
+            const MAX_TOTAL_ATTACH_BYTES: usize = 256 * 1024;
+            let mut total_bytes = 0usize;
+            for item in file_arr {
+                let Some(rel) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let resolved = {
+                    let cfg = state.config.read().await;
+                    resolve_workspace_path(&cfg, &raw_ws, rel, false)?
+                };
+                let content = tokio::fs::read_to_string(&resolved.abs_path)
+                    .await
+                    .map_err(|e| anyhow!("读取附件文件 '{}' 失败: {}", rel, e))?;
+                if total_bytes + content.len() > MAX_TOTAL_ATTACH_BYTES {
+                    return Err(anyhow!(
+                        "附带文件总大小超过 256KB 上限，请精简 files 列表"
+                    ));
+                }
+                total_bytes += content.len();
+                attached_file_names.push(rel.to_string());
+                attached_files_text.push_str(&format!(
+                    "\n\n--- FILE: {} ---\n{}\n--- END FILE: {} ---",
+                    rel, content, rel
+                ));
+            }
+        }
+    }
+
+    let user_content = if attached_files_text.is_empty() {
+        prompt.to_string()
+    } else {
+        format!("{}{}", prompt, attached_files_text)
+    };
+    messages.push(json!({ "role": "user", "content": user_content }));
+
+    // Best-effort fetch pricing from Magpie /v1/models for accurate cost_usd estimation
+    let pricing = crate::magpie::list_models(&magpie_cfg)
+        .await
+        .ok()
+        .and_then(|ms| ms.into_iter().find(|m| m.id == model))
+        .and_then(|m| m.pricing);
+
+    let temperature = args.get("temperature").and_then(Value::as_f64);
+    let max_tokens = args.get("max_tokens").and_then(Value::as_u64);
+    let reasoning_effort = arg_str(args, "reasoning_effort");
+    let cancel_rx = state.magpie_cancel_tx.subscribe();
+
+    let now_iso = chrono::Utc::now().to_rfc3339();
+    let prompt_preview: String = prompt.chars().take(160).collect();
+    let call_res = crate::magpie::chat_completion(
+        &magpie_cfg,
+        &model,
+        &magpie_session,
+        &messages,
+        temperature,
+        max_tokens,
+        reasoning_effort,
+        pricing.as_ref(),
+        cancel_rx,
+    )
+    .await;
+
+    match call_res {
+        Ok(res) => {
+            messages.push(json!({ "role": "assistant", "content": res.content }));
+            let created_at = existing_thread
+                .as_ref()
+                .map(|t| t.created_at.clone())
+                .unwrap_or_else(|| now_iso.clone());
+            let title = existing_thread
+                .as_ref()
+                .map(|t| t.title.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| prompt.lines().next().unwrap_or(prompt).chars().take(80).collect());
+            let next_turns = existing_thread.as_ref().map(|t| t.turn_count).unwrap_or(0) + 1;
+
+            let thread_rec = crate::db::OrchestratorThreadRecord {
+                id: thread_id.clone(),
+                session_key: session_key.clone(),
+                magpie_session: magpie_session.clone(),
+                workspace: canonical_ws.clone(),
+                task_id: task_id.clone(),
+                role: role.clone(),
+                model: res.resolved_model.clone(),
+                title,
+                messages_json: serde_json::to_string(&messages).unwrap_or_else(|_| "[]".to_string()),
+                turn_count: next_turns,
+                created_at,
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            };
+            state.db.upsert_orchestrator_thread(&thread_rec)?;
+
+            let response_preview: String = res.content.chars().take(200).collect();
+            let call_rec = crate::db::OrchestratorCallRecord {
+                id: 0,
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                session_key: session_key.clone(),
+                thread_id: thread_id.clone(),
+                magpie_session: magpie_session.clone(),
+                workspace: canonical_ws.clone(),
+                task_id: task_id.clone(),
+                source_agent: client.token_name.clone(),
+                role: role.clone(),
+                model: res.resolved_model.clone(),
+                provider: res.provider.clone(),
+                input_tokens: res.usage.input_tokens,
+                output_tokens: res.usage.output_tokens,
+                cache_read: res.usage.cache_read,
+                cache_write: res.usage.cache_write,
+                cache_write_1h: res.usage.cache_write_1h,
+                reasoning_tokens: res.usage.reasoning_tokens,
+                cache_unknown: res.usage.cache_unknown,
+                cost_usd: res.cost_usd,
+                duration_ms: res.duration_ms,
+                status: "ok".to_string(),
+                error_message: None,
+                prompt_preview,
+                response_preview,
+                hit_rate: res.usage.hit_rate(),
+                all_tokens: res.usage.all_tokens(),
+                no_cache_tokens: res.usage.input_tokens.saturating_add(res.usage.output_tokens),
+            };
+            let call_id = state.db.insert_orchestrator_call(&call_rec)?;
+
+            Ok(serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "call_id": call_id,
+                "session_key": session_key,
+                "continuation_id": thread_id,
+                "magpie_session": magpie_session,
+                "model": res.resolved_model,
+                "provider": res.provider,
+                "role": role,
+                "turn": next_turns,
+                "attached_files": attached_file_names,
+                "duration_ms": res.duration_ms,
+                "usage": {
+                    "input_tokens": res.usage.input_tokens,
+                    "output_tokens": res.usage.output_tokens,
+                    "cache_read": res.usage.cache_read,
+                    "cache_write": res.usage.cache_write,
+                    "cache_write_1h": res.usage.cache_write_1h,
+                    "reasoning_tokens": res.usage.reasoning_tokens,
+                    "all_tokens": res.usage.all_tokens(),
+                    "cache_unknown": res.usage.cache_unknown,
+                    "hit_rate": res.usage.hit_rate(),
+                    "cost_usd": res.cost_usd,
+                },
+                "content": res.content,
+                "reasoning_content": res.reasoning_content,
+            }))?)
+        }
+        Err(e) => {
+            let err_msg = e.to_string();
+            let status_str = if err_msg.starts_with("aborted:") {
+                "aborted"
+            } else {
+                "error"
+            };
+            let err_rec = crate::db::OrchestratorCallRecord {
+                id: 0,
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                session_key: session_key.clone(),
+                thread_id: thread_id.clone(),
+                magpie_session: magpie_session.clone(),
+                workspace: canonical_ws.clone(),
+                task_id: task_id.clone(),
+                source_agent: client.token_name.clone(),
+                role: role.clone(),
+                model: model.clone(),
+                provider: model
+                    .split_once('/')
+                    .map(|(p, _)| p.to_string())
+                    .unwrap_or_else(|| "magpie".to_string()),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read: 0,
+                cache_write: 0,
+                cache_write_1h: 0,
+                reasoning_tokens: 0,
+                cache_unknown: true,
+                cost_usd: 0.0,
+                duration_ms: 0,
+                status: status_str.to_string(),
+                error_message: Some(err_msg.clone()),
+                prompt_preview,
+                response_preview: String::new(),
+                hit_rate: None,
+                all_tokens: 0,
+                no_cache_tokens: 0,
+            };
+            let _ = state.db.insert_orchestrator_call(&err_rec);
+            Err(e)
+        }
+    }
 }
 
 /// Infer the active task ID for automatic file-change attribution.

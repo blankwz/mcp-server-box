@@ -20,6 +20,14 @@ const HELP_CONTENT: Record<PageKey, { node: string; lines: string[] }> = {
       '单 Agent 默认直接在主工作区执行，无需额外建分支。',
     ],
   },
+  sessions: {
+    node: 'MCP 会话与 Magpie 用量',
+    lines: [
+      '仅统计通过本 MCP 连接与经本机 Magpie 网关调度的多模型会话，不扫描无关本机工具。',
+      'Token 与缓存命中率严格对齐 Magpie 互斥分桶口径，支持切换含缓存 / 不含缓存排行。',
+      '点击任意会话可展开「主 AI 指挥归档 + Worker 子线程」两级会话树，并支持导出 CSV。',
+    ],
+  },
   connections: {
     node: 'AI 所在电脑 → 连接',
     lines: [

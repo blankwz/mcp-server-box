@@ -21,6 +21,7 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   CheckCircleFilled,
+  CloudServerOutlined,
   CopyOutlined,
   DeleteOutlined,
   GlobalOutlined,
@@ -42,6 +43,7 @@ import {
 import { useNavigation } from '../utils/navigation';
 import { useMobileAdvancedNav, useResponsive } from '../utils/responsive';
 import { TunnelSettingsTab } from './settings/TunnelSettingsTab';
+import { MagpieSettingsTab } from './settings/MagpieSettingsTab';
 import { QuickPhrasesSettingsTab } from './settings/QuickPhrasesSettingsTab';
 
 interface Props {
@@ -339,6 +341,16 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                   </Space>
                 ),
                 children: <TunnelSettingsTab />,
+              },
+              {
+                key: 'magpie',
+                label: (
+                  <Space size={6}>
+                    <CloudServerOutlined />
+                    <span>Magpie 网关</span>
+                  </Space>
+                ),
+                children: <MagpieSettingsTab />,
               },
               {
                 key: 'quick_phrases',

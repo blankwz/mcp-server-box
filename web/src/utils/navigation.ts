@@ -1,13 +1,14 @@
 import React, { createContext, useContext } from 'react';
 import { ServerStatus } from '../api';
 
-export type PageKey = 'home' | 'tasks' | 'connections' | 'folders' | 'policies' | 'activity' | 'settings';
+export type PageKey = 'home' | 'tasks' | 'sessions' | 'connections' | 'folders' | 'policies' | 'activity' | 'settings';
 
 export type NavParams = Record<string, string | undefined>;
 
 const VALID_PAGES: Set<string> = new Set([
   'home',
   'tasks',
+  'sessions',
   'connections',
   'folders',
   'policies',
