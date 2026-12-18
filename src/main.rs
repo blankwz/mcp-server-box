@@ -446,11 +446,51 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         .merge(admin::admin_router(Arc::clone(&state)))
         .route(
             "/favicon.ico",
-            axum::routing::get(web::mcp_icon_handler).with_state(Arc::clone(&state)),
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/apple-touch-icon.png",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
         )
         .route(
             "/mcp-icon",
-            axum::routing::get(web::mcp_icon_handler).with_state(Arc::clone(&state)),
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/mcp-icon.png",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/mcp-icon.svg",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/mcp-icon.webp",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/mcp-icon.jpg",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/mcp-icon.ico",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
         )
         .fallback(web::static_handler)
         .layer(CorsLayer::permissive())

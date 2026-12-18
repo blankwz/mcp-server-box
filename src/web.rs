@@ -48,6 +48,25 @@ pub fn decode_data_uri_icon(uri: &str) -> Option<(String, Vec<u8>)> {
     Some((normalized_mime, bytes))
 }
 
+pub fn icon_ext_for_mime(mime: &str) -> &'static str {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
+        _ => "png",
+    }
+}
+
+pub fn default_icon_mime() -> &'static str {
+    if WebAssets::get("favicon.ico").is_some() {
+        "image/x-icon"
+    } else {
+        "image/svg+xml"
+    }
+}
+
 pub fn validate_mcp_icon_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.len() > MAX_MCP_ICON_URL_BYTES {
@@ -93,12 +112,19 @@ pub async fn mcp_icon_handler(State(state): State<Arc<AppState>>) -> Response {
 }
 
 fn serve_icon_bytes(mime: &str, bytes: Vec<u8>) -> Response {
+    let etag = format!("\"{}\"", &crate::config::sha256_hex(&String::from_utf8_lossy(&bytes))[..16]);
     let mut res = (StatusCode::OK, bytes).into_response();
     let headers = res.headers_mut();
     if let Ok(ct) = HeaderValue::from_str(mime) {
         headers.insert(header::CONTENT_TYPE, ct);
     }
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if let Ok(et) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, et);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         HeaderValue::from_static("*"),

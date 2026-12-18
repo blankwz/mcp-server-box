@@ -121,21 +121,36 @@ impl ServerHandler for McpBoxHandler {
                     ic.sizes = Some(vec!["128x128".to_string()]);
                     icons.push(ic);
                 } else if let Some((mime, _)) = crate::web::decode_data_uri_icon(icon_url) {
-                    // Prefer public HTTPS `/mcp-icon` first for cloud clients (e.g. Gemini) that reject `data:` URIs
+                    let ver = &crate::config::sha256_hex(icon_url)[..8];
+                    let ext = crate::web::icon_ext_for_mime(&mime);
+                    // Advertise ONLY clean HTTPS URL with extension + cache-busting hash when public_origin is known
+                    // (cloud clients like Gemini reject `data:` URIs or cache extensionless URLs indefinitely).
                     if let Some(ref origin) = public_origin {
-                        let mut ic = Icon::new(format!("{}/mcp-icon", origin.trim_end_matches('/')));
-                        ic.mime_type = Some(mime.clone());
+                        let mut ic = Icon::new(format!(
+                            "{}/mcp-icon.{}?v={}",
+                            origin.trim_end_matches('/'),
+                            ext,
+                            ver
+                        ));
+                        ic.mime_type = Some(mime);
                         ic.sizes = Some(vec!["128x128".to_string()]);
                         icons.push(ic);
+                    } else {
+                        let mut data_ic = Icon::new(icon_url);
+                        data_ic.mime_type = Some(mime);
+                        data_ic.sizes = Some(vec!["128x128".to_string()]);
+                        icons.push(data_ic);
                     }
-                    let mut data_ic = Icon::new(icon_url);
-                    data_ic.mime_type = Some(mime);
-                    data_ic.sizes = Some(vec!["128x128".to_string()]);
-                    icons.push(data_ic);
                 }
             } else if let Some(ref origin) = public_origin {
-                let mut ic = Icon::new(format!("{}/mcp-icon", origin.trim_end_matches('/')));
-                ic.mime_type = Some("image/svg+xml".to_string());
+                let mime = crate::web::default_icon_mime();
+                let ext = crate::web::icon_ext_for_mime(mime);
+                let mut ic = Icon::new(format!(
+                    "{}/mcp-icon.{}",
+                    origin.trim_end_matches('/'),
+                    ext
+                ));
+                ic.mime_type = Some(mime.to_string());
                 ic.sizes = Some(vec!["64x64".to_string()]);
                 icons.push(ic);
             }

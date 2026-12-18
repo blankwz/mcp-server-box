@@ -38,6 +38,7 @@ import {
   MobileOutlined,
   MoonOutlined,
   PauseCircleOutlined,
+  RobotOutlined,
   SafetyOutlined,
   SearchOutlined,
   SettingOutlined,
@@ -53,6 +54,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDanger, PageHelp, StatusDot } from './components/ui';
 import { DashboardPage } from './pages/DashboardPage';
+import { ChatPage } from './pages/ChatPage';
 import { TasksPage } from './pages/TasksPage';
 import { SessionsPage } from './pages/SessionsPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
@@ -75,6 +77,7 @@ const { Header, Sider, Content } = Layout;
 
 const PAGE_META: Record<PageKey, { title: string }> = {
   home: { title: '首页' },
+  chat: { title: 'AI 聊天' },
   tasks: { title: '任务' },
   sessions: { title: '会话与用量' },
   connections: { title: '连接 AI' },
@@ -443,6 +446,7 @@ export default function App() {
 
   const navMenuItems: MenuProps['items'] = [
     { key: 'home', icon: <HomeOutlined />, label: '首页' },
+    { key: 'chat', icon: <RobotOutlined />, label: 'AI 聊天' },
     { key: 'tasks', icon: <CheckSquareOutlined />, label: '项目任务' },
     { key: 'sessions', icon: <MessageOutlined />, label: '会话与用量' },
     { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
@@ -500,6 +504,7 @@ export default function App() {
 
   const mobileDrawerMenuItems: MenuProps['items'] = [
     { key: 'home', icon: <HomeOutlined />, label: '首页' },
+    { key: 'chat', icon: <RobotOutlined />, label: 'AI 聊天' },
     { key: 'tasks', icon: <CheckSquareOutlined />, label: '任务' },
     { key: 'sessions', icon: <MessageOutlined />, label: '会话与用量' },
     { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
@@ -904,6 +909,7 @@ export default function App() {
                       onNavigate={(target) => navigate(target)}
                     />
                   )}
+                  {page === 'chat' && <ChatPage />}
                   {page === 'tasks' && <TasksPage />}
                   {page === 'sessions' && <SessionsPage />}
                   {page === 'folders' && <WorkspacesPage />}

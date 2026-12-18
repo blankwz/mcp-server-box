@@ -12,6 +12,14 @@ const HELP_CONTENT: Record<PageKey, { node: string; lines: string[] }> = {
       '有需要处理的拦截、过期连接或后台程序时，会自动提醒你。',
     ],
   },
+  chat: {
+    node: '内置 AI 聊天工作台',
+    lines: [
+      '直连本机 Magpie 网关模型，支持 Ask（只读问答）与 Agent（工具执行 + 风险审批门）双模式。',
+      '可通过 @提及 挂载工作区文件或任务卡；所有对话自动计入「会话与用量」统计真实 Token 与缓存命中率。',
+      '可设置本机自定义指令（不越权覆盖审批门），并实时探测本机 Claude Code / Codex / OpenCode CLI 状态。',
+    ],
+  },
   tasks: {
     node: '跨项目任务看板',
     lines: [

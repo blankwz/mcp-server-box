@@ -16,6 +16,7 @@ import {
   MessageOutlined,
   MobileOutlined,
   MoonOutlined,
+  RobotOutlined,
   SafetyOutlined,
   SearchOutlined,
   SettingOutlined,
@@ -71,6 +72,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
 
     const base: CommandItem[] = [
       { id: 'nav-home', group: '页面', label: '首页', hint: '全局总览', icon: <HomeOutlined />, action: go('home') },
+      { id: 'nav-chat', group: '页面', label: 'AI 聊天', hint: 'Ask/Agent 双模式与审批门', keywords: 'chat ask agent motty magpie ai', icon: <RobotOutlined />, action: go('chat') },
       { id: 'nav-tasks', group: '页面', label: '项目任务', hint: '跨项目看板', keywords: 'kanban todo markdown task', icon: <CheckSquareOutlined />, action: go('tasks') },
       { id: 'nav-sessions', group: '页面', label: '会话与用量', hint: 'MCP 会话与 Magpie Token/命中率', keywords: 'session token cache hit magpie usage', icon: <MessageOutlined />, action: go('sessions') },
       { id: 'nav-folders', group: '页面', label: '项目文件夹', hint: '工作空间与权限', keywords: 'workspace project', icon: <FolderOutlined />, action: go('folders') },

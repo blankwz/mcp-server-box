@@ -62,6 +62,9 @@ pub struct MagpieConfig {
     /// HTTP request timeout in seconds for worker model calls (default: 300)
     #[serde(default = "default_magpie_timeout_secs")]
     pub timeout_secs: u64,
+    /// Optional local custom instructions appended to built-in Chatbox Ask/Agent prompts (never overrides approval gates)
+    #[serde(default)]
+    pub custom_instructions: String,
 }
 
 fn default_magpie_base_url() -> String {
@@ -87,6 +90,7 @@ impl Default for MagpieConfig {
             max_turns_per_session: default_magpie_max_turns(),
             max_tokens_per_session: 0,
             timeout_secs: default_magpie_timeout_secs(),
+            custom_instructions: String::new(),
         }
     }
 }

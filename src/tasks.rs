@@ -7,6 +7,7 @@ pub const TASKS_REL_DIR: &str = ".mcp-server-box/tasks";
 
 pub const VALID_STATUSES: [&str; 5] = ["todo", "in_progress", "in_review", "blocked", "done"];
 pub const VALID_PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
+pub const VALID_TASK_TYPES: [&str; 5] = ["feature", "bug", "optimize", "research", "chore"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectTaskSummary {
@@ -14,6 +15,8 @@ pub struct ProjectTaskSummary {
     pub title: String,
     pub status: String,
     pub priority: String,
+    #[serde(default)]
+    pub task_type: String,
     pub branch: String,
     #[serde(default)]
     pub worktree_path: String,
@@ -55,6 +58,8 @@ pub struct ProjectTask {
     pub title: String,
     pub status: String,
     pub priority: String,
+    #[serde(default)]
+    pub task_type: String,
     pub branch: String,
     #[serde(default)]
     pub worktree_path: String,
@@ -73,6 +78,7 @@ pub struct TaskUpdatePatch {
     pub title: Option<String>,
     pub status: Option<String>,
     pub priority: Option<String>,
+    pub task_type: Option<String>,
     pub branch: Option<String>,
     pub worktree_path: Option<String>,
     pub body: Option<String>,
@@ -103,6 +109,77 @@ pub fn normalize_priority(raw: &str) -> Result<String> {
             raw,
             VALID_PRIORITIES.join(", ")
         )
+    }
+}
+
+pub fn normalize_task_type(raw: &str) -> Result<String> {
+    let t = raw.trim().to_lowercase();
+    match t.as_str() {
+        "feature" | "feat" | "需求" | "新需求" | "功能" | "新功能" => Ok("feature".to_string()),
+        "bug" | "fix" | "bugfix" | "修复" | "修复bug" | "缺陷" | "故障" => Ok("bug".to_string()),
+        "optimize" | "opt" | "perf" | "refactor" | "优化" | "重构" | "改进" | "体验" => {
+            Ok("optimize".to_string())
+        }
+        "research" | "study" | "docs" | "学习" | "调研" | "评估" | "文档" | "研究" => {
+            Ok("research".to_string())
+        }
+        "chore" | "build" | "ci" | "release" | "维护" | "打包" | "发布" | "配置" => {
+            Ok("chore".to_string())
+        }
+        _ => bail!(
+            "INVALID_TASK_TYPE: '{}' (expected one of: {})",
+            raw,
+            VALID_TASK_TYPES.join(", ")
+        ),
+    }
+}
+
+/// Automatically classify task type from title + body when not explicitly specified.
+pub fn infer_task_type(title: &str, body: &str) -> String {
+    let combined = format!("{} {}", title, body).to_lowercase();
+    if combined.contains("bug")
+        || combined.contains("修复")
+        || combined.contains("无效")
+        || combined.contains("报错")
+        || combined.contains("失败")
+        || combined.contains("异常")
+        || combined.contains("丢失")
+        || combined.contains("崩溃")
+        || combined.contains("闪退")
+        || combined.contains("fix")
+    {
+        "bug".to_string()
+    } else if combined.contains("学习")
+        || combined.contains("调研")
+        || combined.contains("评估")
+        || combined.contains("分析")
+        || combined.contains("研究")
+        || combined.contains("借鉴")
+        || combined.contains("research")
+    {
+        "research".to_string()
+    } else if combined.contains("优化")
+        || combined.contains("重构")
+        || combined.contains("改进")
+        || combined.contains("提速")
+        || combined.contains("简化")
+        || combined.contains("移除")
+        || combined.contains("beautify")
+        || combined.contains("refactor")
+        || combined.contains("optimize")
+    {
+        "optimize".to_string()
+    } else if combined.contains("打包")
+        || combined.contains("发布")
+        || combined.contains("版本号")
+        || combined.contains("构建")
+        || combined.contains("部署")
+        || combined.contains("chore")
+        || combined.contains("ci")
+    {
+        "chore".to_string()
+    } else {
+        "feature".to_string()
     }
 }
 
@@ -179,6 +256,7 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
     let mut title = fallback_id.to_string();
     let mut status = "todo".to_string();
     let mut priority = "medium".to_string();
+    let mut task_type = String::new();
     let mut branch = String::new();
     let mut worktree_path = String::new();
     let mut source = String::new();
@@ -217,6 +295,11 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
                         "priority" if VALID_PRIORITIES.contains(&val.to_lowercase().as_str()) => {
                             priority = val.to_lowercase();
                         }
+                        "task_type" | "type" => {
+                            if let Ok(norm) = normalize_task_type(&val) {
+                                task_type = norm;
+                            }
+                        }
                         "branch" => branch = val,
                         "worktree_path" => worktree_path = val,
                         "source" => source = val,
@@ -230,11 +313,16 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
         }
     }
 
+    if task_type.is_empty() {
+        task_type = infer_task_type(&title, &body);
+    }
+
     ProjectTask {
         id,
         title,
         status,
         priority,
+        task_type,
         branch,
         worktree_path,
         source,
@@ -253,6 +341,9 @@ fn render_task_markdown(task: &ProjectTask) -> String {
     out.push_str(&format!("title: {}\n", quote_yaml(&task.title)));
     out.push_str(&format!("status: {}\n", task.status));
     out.push_str(&format!("priority: {}\n", task.priority));
+    if !task.task_type.is_empty() {
+        out.push_str(&format!("task_type: {}\n", task.task_type));
+    }
     out.push_str(&format!("branch: {}\n", quote_yaml(&task.branch)));
     if !task.worktree_path.is_empty() {
         out.push_str(&format!(
@@ -323,6 +414,7 @@ pub fn list_workspace_tasks(
             title: task.title,
             status: task.status,
             priority: task.priority,
+            task_type: task.task_type,
             branch: task.branch,
             worktree_path: task.worktree_path,
             source: task.source,
@@ -454,12 +546,14 @@ pub fn create_workspace_task(
         Some(b) => format!("{}\n", b),
         None => "## 需求说明\n\n（待补充）\n".to_string(),
     };
+    let inferred_type = infer_task_type(clean_title, &default_body);
 
     let task = ProjectTask {
         id: id.clone(),
         title: clean_title.to_string(),
         status: "todo".to_string(),
         priority: norm_priority,
+        task_type: inferred_type,
         branch: branch.unwrap_or("").trim().to_string(),
         worktree_path: String::new(),
         source: String::new(),
@@ -494,6 +588,12 @@ pub fn update_workspace_task(
     }
     if let Some(priority) = patch.priority {
         task.priority = normalize_priority(&priority)?;
+    }
+    if let Some(tt) = patch.task_type {
+        let trimmed = tt.trim();
+        if !trimmed.is_empty() {
+            task.task_type = normalize_task_type(trimmed)?;
+        }
     }
     if let Some(branch) = patch.branch {
         task.branch = branch.trim().to_string();
@@ -980,11 +1080,13 @@ fn create_remote_task_file(
         summary.trim().to_string()
     };
     let body = format!("## 需求说明（来自 {}）\n\n{}\n", clean_source, content.trim());
+    let inferred_type = infer_task_type(&title, &body);
     let task = ProjectTask {
         id: id.clone(),
         title,
         status: "in_progress".to_string(),
         priority: "medium".to_string(),
+        task_type: inferred_type,
         branch: String::new(),
         worktree_path: String::new(),
         source: clean_source.to_string(),

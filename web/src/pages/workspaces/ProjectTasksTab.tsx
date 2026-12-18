@@ -35,12 +35,22 @@ import { PromptLibraryPicker, appendPromptToBody } from './PromptLibraryPicker';
 
 export type TaskStatus = 'todo' | 'in_progress' | 'in_review' | 'blocked' | 'done';
 export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
+export type TaskType = 'feature' | 'bug' | 'optimize' | 'research' | 'chore';
+
+export const TASK_TYPE_META: Record<TaskType, { label: string; color: string }> = {
+  feature: { label: '需求', color: 'geekblue' },
+  bug: { label: '修复', color: 'volcano' },
+  optimize: { label: '优化', color: 'cyan' },
+  research: { label: '调研', color: 'gold' },
+  chore: { label: '维护', color: 'default' },
+};
 
 export interface ProjectTaskSummary {
   id: string;
   title: string;
   status: TaskStatus;
   priority: TaskPriority;
+  task_type?: TaskType | string;
   branch: string;
   worktree_path?: string;
   source?: string;
@@ -453,6 +463,14 @@ export const ProjectTasksTab: React.FC<ProjectTasksTabProps> = ({ workspaceName,
                     <Tag className="font-mono" style={{ margin: 0, fontSize: 11 }}>
                       {item.id}
                     </Tag>
+                    {item.task_type && (
+                      <Tag
+                        color={TASK_TYPE_META[item.task_type as TaskType]?.color || 'default'}
+                        style={{ margin: 0, fontSize: 11 }}
+                      >
+                        {TASK_TYPE_META[item.task_type as TaskType]?.label ?? item.task_type}
+                      </Tag>
+                    )}
                     <Tag
                       color={PRIORITY_META[item.priority]?.color}
                       style={{ margin: 0, fontSize: 11 }}

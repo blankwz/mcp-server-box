@@ -315,6 +315,7 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
                     "title": { "type": "string", "description": "Concise task title" },
                     "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"], "description": "Task priority (default: 'medium')" },
+                    "task_type": { "type": "string", "enum": ["feature", "bug", "optimize", "research", "chore"], "description": "Optional task type tag (auto-inferred if omitted): feature(需求), bug(修复), optimize(优化), research(调研), chore(维护/打包)" },
                     "branch": { "type": "string", "description": "Optional Git branch name associated with this task" },
                     "body": { "type": "string", "description": "Optional Markdown body (requirements, acceptance criteria)" }
                 }
@@ -332,6 +333,7 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "task_id": { "type": "string", "description": "Task ID to update (e.g. 'T-001')" },
                     "status": { "type": "string", "enum": ["todo", "in_progress", "in_review", "blocked", "done"], "description": "New task status (use 'in_progress' when starting, 'in_review' when ready for human check, 'blocked' if stuck)" },
                     "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"], "description": "Optional updated priority" },
+                    "task_type": { "type": "string", "enum": ["feature", "bug", "optimize", "research", "chore"], "description": "Optional updated task type tag: feature(需求), bug(修复), optimize(优化), research(调研), chore(维护/打包)" },
                     "title": { "type": "string", "description": "Optional updated title" },
                     "branch": { "type": "string", "description": "Optional Git branch name" },
                     "progress_note": { "type": "string", "description": "Optional concise progress/result note to append with timestamp under '## 进展记录'" },
@@ -1840,17 +1842,28 @@ async fn tool_task_create(state: &Arc<AppState>, args: &JsonObject) -> Result<St
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'title' is required"))?;
     let priority = arg_str(args, "priority");
+    let task_type = arg_str(args, "task_type");
     let body = arg_str(args, "body");
     let branch = arg_str(args, "branch");
     let cfg = state.config.read().await;
     let resolved = resolve_workspace_path(&cfg, ws, ".", true)?;
-    let task = crate::tasks::create_workspace_task(
+    let mut task = crate::tasks::create_workspace_task(
         &resolved.abs_path,
         title,
         priority,
         body,
         branch,
     )?;
+    if let Some(tt) = task_type.map(str::trim).filter(|s| !s.is_empty()) {
+        task = crate::tasks::update_workspace_task(
+            &resolved.abs_path,
+            &task.id,
+            crate::tasks::TaskUpdatePatch {
+                task_type: Some(tt.to_string()),
+                ..Default::default()
+            },
+        )?;
+    }
     Ok(serde_json::to_string_pretty(&task)?)
 }
 
@@ -1870,6 +1883,7 @@ async fn tool_task_update(
         title: arg_str(args, "title").map(ToString::to_string),
         status: arg_str(args, "status").map(ToString::to_string),
         priority: arg_str(args, "priority").map(ToString::to_string),
+        task_type: arg_str(args, "task_type").map(ToString::to_string),
         branch: arg_str(args, "branch").map(ToString::to_string),
         worktree_path: None,
         body: arg_str(args, "body").map(ToString::to_string),

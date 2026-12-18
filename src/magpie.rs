@@ -239,10 +239,18 @@ pub async fn list_models(cfg: &MagpieConfig) -> Result<Vec<MagpieModelInfo>> {
     Ok(models)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallItem {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatCallResult {
     pub content: String,
     pub reasoning_content: Option<String>,
+    pub tool_calls: Vec<ToolCallItem>,
     pub resolved_model: String,
     pub provider: String,
     pub usage: NormalizedUsage,
@@ -261,6 +269,35 @@ pub async fn chat_completion(
     max_tokens: Option<u64>,
     reasoning_effort: Option<&str>,
     pricing: Option<&MagpieModelPricing>,
+    cancel_rx: broadcast::Receiver<()>,
+) -> Result<ChatCallResult> {
+    chat_completion_with_tools(
+        cfg,
+        model,
+        magpie_session,
+        messages,
+        None,
+        temperature,
+        max_tokens,
+        reasoning_effort,
+        pricing,
+        cancel_rx,
+    )
+    .await
+}
+
+/// Execute an OpenAI-compatible chat completion with optional function-calling `tools`.
+#[allow(clippy::too_many_arguments)]
+pub async fn chat_completion_with_tools(
+    cfg: &MagpieConfig,
+    model: &str,
+    magpie_session: &str,
+    messages: &[Value],
+    tools: Option<&[Value]>,
+    temperature: Option<f64>,
+    max_tokens: Option<u64>,
+    reasoning_effort: Option<&str>,
+    pricing: Option<&MagpieModelPricing>,
     mut cancel_rx: broadcast::Receiver<()>,
 ) -> Result<ChatCallResult> {
     let base = cfg.base_url.trim().trim_end_matches('/');
@@ -275,6 +312,10 @@ pub async fn chat_completion(
         "messages": messages,
         "stream": false,
     });
+    if let Some(t_arr) = tools.filter(|a| !a.is_empty()) {
+        payload["tools"] = json!(t_arr);
+        payload["tool_choice"] = json!("auto");
+    }
     if let Some(t) = temperature {
         payload["temperature"] = json!(t);
     }
@@ -342,6 +383,42 @@ pub async fn chat_completion(
         .map(|s| s.to_string())
         .filter(|s| !s.trim().is_empty());
 
+    let mut tool_calls = Vec::new();
+    if let Some(tc_arr) = choice_msg
+        .and_then(|m| m.get("tool_calls"))
+        .and_then(Value::as_array)
+    {
+        for tc in tc_arr {
+            let id = tc
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let func = tc.get("function");
+            let name = func
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let arguments = func
+                .and_then(|f| f.get("arguments"))
+                .and_then(Value::as_str)
+                .unwrap_or("{}")
+                .to_string();
+            if !name.is_empty() {
+                tool_calls.push(ToolCallItem {
+                    id: if id.is_empty() {
+                        format!("tc_{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+                    } else {
+                        id
+                    },
+                    name,
+                    arguments,
+                });
+            }
+        }
+    }
+
     let resolved_model = parsed
         .get("model")
         .and_then(Value::as_str)
@@ -366,6 +443,7 @@ pub async fn chat_completion(
     Ok(ChatCallResult {
         content,
         reasoning_content,
+        tool_calls,
         resolved_model,
         provider,
         usage,

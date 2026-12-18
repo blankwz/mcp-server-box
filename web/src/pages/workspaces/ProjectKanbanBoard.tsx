@@ -44,12 +44,14 @@ import { RelativeTime } from '../../components/ui';
 import { useResponsive } from '../../utils/responsive';
 import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
 import { PromptLibraryPicker, appendPromptToBody } from './PromptLibraryPicker';
+import { TASK_TYPE_META } from './ProjectTasksTab';
 import type {
   ProjectTask,
   ProjectTaskSummary,
   ProjectTasksResp,
   TaskPriority,
   TaskStatus,
+  TaskType,
 } from './ProjectTasksTab';
 
 const LAST_TASK_WS_KEY = 'mcp_box_last_task_workspace';
@@ -658,6 +660,14 @@ export const ProjectKanbanBoard: React.FC<ProjectKanbanBoardProps> = ({
         >
           <Space size={6} align="center" style={{ flexShrink: 0 }}>
             <span className="font-mono text-12 text-tertiary">{item.id}</span>
+            {item.task_type && (
+              <Tag
+                color={TASK_TYPE_META[item.task_type as TaskType]?.color || 'default'}
+                style={{ margin: 0, fontSize: 11, lineHeight: '16px', padding: '0 5px' }}
+              >
+                {TASK_TYPE_META[item.task_type as TaskType]?.label ?? item.task_type}
+              </Tag>
+            )}
             <span
               style={{
                 display: 'inline-flex',
