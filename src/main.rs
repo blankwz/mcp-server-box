@@ -250,7 +250,7 @@ async fn cmd_desktop_launch() -> Result<()> {
 
     // If port is already occupied (likely already running), open browser directly instead of crashing
     let cfg = config::AppConfig::load(&config_path)?;
-    let ui_url = format!("http://{}/", cfg.server.bind);
+    let ui_url = format_browser_ui_url(&cfg.server.bind);
     if std::net::TcpListener::bind(&cfg.server.bind).is_err() {
         tracing::info!("Port {} already in use; opening existing Web UI at {}", cfg.server.bind, ui_url);
         tray::open_browser(&ui_url);
@@ -347,7 +347,7 @@ fn cmd_init(config_path: PathBuf, workspace: Option<PathBuf>, force: bool) -> Re
     println!(" Config file   : {}", config_path.display());
     println!(" Default WS    : {} (RO)", ws_abs.display());
     println!(" Bind address  : {}", cfg.server.bind);
-    println!(" Admin Web UI  : http://{}/", cfg.server.bind);
+    println!(" Admin Web UI  : {}", format_browser_ui_url(&cfg.server.bind));
     println!(" Admin Password: {}  (save this now!)", admin_password);
     println!(" MCP Endpoint  : http://{}/mcp", cfg.server.bind);
     println!(" MCP Token     : {}  (save this now!)", mcp_token);
@@ -356,10 +356,36 @@ fn cmd_init(config_path: PathBuf, workspace: Option<PathBuf>, force: bool) -> Re
     Ok(())
 }
 
+/// Convert a server bind address into a browser-openable local UI URL.
+/// Never returns `0.0.0.0` or `[::]` (which browsers reject on Windows/macOS/Linux);
+/// replaces wildcard bind hosts with `127.0.0.1` (or `[::1]` for IPv6 wildcard).
+fn format_browser_ui_url(bind_addr: &str) -> String {
+    let trimmed = bind_addr.trim();
+    if let Ok(sa) = trimmed.parse::<std::net::SocketAddr>() {
+        if sa.ip().is_unspecified() {
+            return match sa {
+                std::net::SocketAddr::V4(_) => format!("http://127.0.0.1:{}/", sa.port()),
+                std::net::SocketAddr::V6(_) => format!("http://[::1]:{}/", sa.port()),
+            };
+        }
+        return format!("http://{}/", sa);
+    }
+    if let Some((host, port)) = trimmed.rsplit_once(':') {
+        let h = host.trim().trim_matches(|c| c == '[' || c == ']');
+        if h == "0.0.0.0" || h == "*" || h.is_empty() {
+            return format!("http://127.0.0.1:{}/", port.trim());
+        }
+        if h == "::" {
+            return format!("http://[::1]:{}/", port.trim());
+        }
+    }
+    format!("http://{}/", trimmed)
+}
+
 async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) -> Result<()> {
     let cfg = config::AppConfig::load(&config_path)?;
     let bind_addr = cfg.server.bind.clone();
-    let ui_url = format!("http://{}/", bind_addr);
+    let ui_url = format_browser_ui_url(&bind_addr);
     let config_dir = config_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -503,7 +529,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
 
     tracing::info!("mcp-server-box listening on http://{}", bind_addr);
     tracing::info!("MCP Streamable HTTP endpoint: http://{}/mcp", bind_addr);
-    tracing::info!("Embedded Admin Web UI       : http://{}/", bind_addr);
+    tracing::info!("Embedded Admin Web UI       : {}", ui_url);
 
     let state_reaper = Arc::clone(&state);
     tokio::spawn(async move {
@@ -2569,5 +2595,21 @@ mod tests {
         // 5. HARD_DENY_PATTERNS blocks rd /s and del /q
         assert!(crate::security::check_dangerous_command("cmd /c rd /s /q build", &[]).is_err());
         assert!(crate::security::check_dangerous_command("cmd /c del /q *.log", &[]).is_err());
+    }
+
+    #[test]
+    fn test_format_browser_ui_url_never_uses_unspecified() {
+        assert_eq!(format_browser_ui_url("0.0.0.0:8787"), "http://127.0.0.1:8787/");
+        assert_eq!(format_browser_ui_url("[::]:8787"), "http://[::1]:8787/");
+        assert_eq!(format_browser_ui_url("127.0.0.1:8787"), "http://127.0.0.1:8787/");
+        assert_eq!(format_browser_ui_url("192.168.1.50:9090"), "http://192.168.1.50:9090/");
+        assert_eq!(
+            crate::tray::sanitize_browser_url("http://0.0.0.0:8787/#/activity"),
+            "http://127.0.0.1:8787/#/activity"
+        );
+        assert_eq!(
+            crate::tray::sanitize_browser_url("http://[::]:8787/"),
+            "http://[::1]:8787/"
+        );
     }
 }

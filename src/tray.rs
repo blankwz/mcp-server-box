@@ -1508,20 +1508,38 @@ pub fn hide_console_if_owned() {
     win_tray::hide_console_if_owned();
 }
 
+/// Guard against ever opening wildcard bind addresses (e.g. `0.0.0.0` or `[::]`) in a browser.
+pub fn sanitize_browser_url(url: &str) -> String {
+    if let Some(rest) = url.strip_prefix("http://0.0.0.0") {
+        return format!("http://127.0.0.1{}", rest);
+    }
+    if let Some(rest) = url.strip_prefix("https://0.0.0.0") {
+        return format!("https://127.0.0.1{}", rest);
+    }
+    if let Some(rest) = url.strip_prefix("http://[::]") {
+        return format!("http://[::1]{}", rest);
+    }
+    if let Some(rest) = url.strip_prefix("https://[::]") {
+        return format!("https://[::1]{}", rest);
+    }
+    url.to_string()
+}
+
 pub fn open_browser(url: &str) {
+    let safe_url = sanitize_browser_url(url);
     #[cfg(target_os = "windows")]
     {
         let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
+            .args(["/C", "start", "", &safe_url])
             .spawn();
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        let _ = std::process::Command::new("open").arg(&safe_url).spawn();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        let _ = std::process::Command::new("xdg-open").arg(&safe_url).spawn();
     }
 }
 
@@ -1550,11 +1568,12 @@ pub fn spawn_system_tray(
     state: std::sync::Arc<crate::state::AppState>,
     shutdown_tx: tokio::sync::oneshot::Sender<()>,
 ) {
+    let safe_ui_url = sanitize_browser_url(&ui_url);
     #[cfg(target_os = "windows")]
-    win_tray::spawn_tray_thread(ui_url, config_dir, state, shutdown_tx);
+    win_tray::spawn_tray_thread(safe_ui_url, config_dir, state, shutdown_tx);
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (ui_url, config_dir, state, shutdown_tx);
+        let _ = (safe_ui_url, config_dir, state, shutdown_tx);
     }
 }
 
