@@ -966,10 +966,11 @@ mod win_tray {
     }
 
     fn build_tray_tip(ui_url: &str, paused: bool) -> String {
+        let prefix = if crate::is_dev_mode() { "[DEV] " } else { "" };
         if paused {
-            format!("mcp-server-box v{} [已暂停所有 AI]", env!("CARGO_PKG_VERSION"))
+            format!("{}mcp-server-box v{} [已暂停所有 AI]", prefix, env!("CARGO_PKG_VERSION"))
         } else {
-            format!("mcp-server-box v{} ({})", env!("CARGO_PKG_VERSION"), ui_url)
+            format!("{}mcp-server-box v{} ({})", prefix, env!("CARGO_PKG_VERSION"), ui_url)
         }
     }
 

@@ -372,6 +372,7 @@ async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let (tunnel_running, tunnel_public_url, tunnel_state) = state.tunnel.try_cached_tray_info();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "dev_mode": crate::is_dev_mode(),
         "bind": cfg.server.bind,
         "started_at": state.started_at.to_rfc3339(),
         "uptime_secs": (Utc::now() - state.started_at).num_seconds(),

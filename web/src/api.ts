@@ -35,6 +35,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
 export interface ServerStatus {
   version: string;
+  dev_mode?: boolean;
   bind: string;
   started_at: string;
   uptime_secs: number;

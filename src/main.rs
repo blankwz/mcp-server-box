@@ -31,6 +31,12 @@ use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
+pub static DEV_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_dev_mode() -> bool {
+    DEV_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Parser)]
 #[command(
     name = "mcp-server-box",
@@ -90,6 +96,18 @@ enum Commands {
     ResetPassword {
         #[arg(short, long, default_value = "config.toml")]
         config: PathBuf,
+    },
+    /// Launch an isolated Dev/Test instance (separate port 18787+ & data dir, never conflicts with production)
+    Dev {
+        /// Preferred local port (auto-increments if already in use)
+        #[arg(short, long, default_value_t = 18787)]
+        port: u16,
+        /// Keep the Windows console window visible
+        #[arg(long, default_value_t = false)]
+        show_console: bool,
+        /// Do not auto-open the browser on launch
+        #[arg(long, default_value_t = false)]
+        no_open: bool,
     },
 }
 
@@ -174,7 +192,88 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
+        Some(Commands::Dev {
+            port,
+            show_console,
+            no_open,
+        }) => cmd_dev_launch(port, show_console, !no_open).await,
     }
+}
+
+/// Isolated Dev/Test mode launch:
+/// - Uses a separate user data dir (`mcp-server-box-dev`) & separate SQLite DB
+/// - Auto-picks a free local loopback port starting from `preferred_port` (default 18787)
+/// - On first run, copies workspaces, Magpie settings, and admin credentials from production config
+/// - Forces `tunnel.auto_start = false` and disables global quick-phrase hotkey to avoid conflicts
+async fn cmd_dev_launch(preferred_port: u16, show_console: bool, open_browser: bool) -> Result<()> {
+    DEV_MODE.store(true, std::sync::atomic::Ordering::SeqCst);
+    if !show_console {
+        tray::hide_console_if_owned();
+    }
+
+    let prod_dir = config::default_user_data_dir();
+    let dev_dir = prod_dir
+        .parent()
+        .map(|p| p.join("mcp-server-box-dev"))
+        .unwrap_or_else(|| PathBuf::from(".mcp-server-box-dev"));
+    std::fs::create_dir_all(&dev_dir)
+        .with_context(|| format!("failed to create dev data dir '{}'", dev_dir.display()))?;
+    let dev_cfg_path = dev_dir.join("config.toml");
+
+    // Find an available loopback port starting from preferred_port
+    let mut chosen_port = preferred_port;
+    let mut found = false;
+    for p in preferred_port..=preferred_port.saturating_add(50) {
+        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", p)) {
+            drop(l);
+            chosen_port = p;
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        anyhow::bail!(
+            "No available dev port found in range {}..={}",
+            preferred_port,
+            preferred_port.saturating_add(50)
+        );
+    }
+    let dev_bind = format!("127.0.0.1:{}", chosen_port);
+
+    let mut cfg = if dev_cfg_path.exists() {
+        config::AppConfig::load(&dev_cfg_path)?
+    } else {
+        let mcp_token = config::generate_secret("mcp_dev_", 24);
+        let default_ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut fresh = config::AppConfig::new_default("", &mcp_token, &default_ws);
+        fresh.admin.password_hash.clear();
+        fresh.server.db_path = "mcp-server-box-dev.db".to_string();
+
+        // Inherit workspaces, Magpie config, and admin login from production config if available
+        let prod_cfg_path = prod_dir.join("config.toml");
+        if prod_cfg_path.exists() {
+            if let Ok(prod_cfg) = config::AppConfig::load(&prod_cfg_path) {
+                fresh.workspaces = prod_cfg.workspaces;
+                fresh.magpie = prod_cfg.magpie;
+                fresh.admin.username = prod_cfg.admin.username;
+                fresh.admin.password_hash = prod_cfg.admin.password_hash;
+            }
+        }
+        fresh
+    };
+
+    // Always enforce isolation in Dev mode: loopback dev port, no tunnel auto-start, no global hotkey clash
+    cfg.server.bind = dev_bind.clone();
+    cfg.tunnel.auto_start = false;
+    cfg.quick_phrases.hotkey.clear();
+    cfg.save(&dev_cfg_path)?;
+
+    tracing::info!(
+        "Starting mcp-server-box in [DEV MODE] on http://{}/ (data dir: {})",
+        dev_bind,
+        dev_dir.display()
+    );
+    cmd_run(dev_cfg_path, true, open_browser).await
 }
 
 /// Zero-config desktop launch when user double-clicks the executable with no CLI arguments:

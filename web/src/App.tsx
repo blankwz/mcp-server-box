@@ -578,7 +578,7 @@ export default function App() {
                       <span className="console-sider-title">MCP Box</span>
                       {displayVersion && (
                         <Tag
-                          color="geekblue"
+                          color={status?.dev_mode ? 'orange' : 'geekblue'}
                           style={{
                             marginInlineEnd: 0,
                             paddingInline: 6,
@@ -588,7 +588,7 @@ export default function App() {
                             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                           }}
                         >
-                          v{displayVersion}
+                          {status?.dev_mode ? `DEV v${displayVersion}` : `v${displayVersion}`}
                         </Tag>
                       )}
                     </div>
