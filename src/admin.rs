@@ -111,6 +111,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/chat/providers", get(get_chat_providers_api))
         .route("/api/admin/chat/instructions", put(update_chat_instructions_api))
         .route("/api/admin/chat/send", post(chat_send_api))
+        .route("/api/admin/chat/stream", post(chat_stream_api))
         .route("/api/admin/chat/approve", post(chat_approve_api))
         .route("/api/admin/settings", get(get_settings))
         .route("/api/admin/account", put(update_account))
@@ -3879,6 +3880,7 @@ async fn run_chat_agent_loop(
     existing_created_at: String,
     mut turn_count: i64,
     prompt_preview: &str,
+    sse_tx: Option<tokio::sync::mpsc::UnboundedSender<(String, serde_json::Value)>>,
 ) -> Result<serde_json::Value, String> {
     let tools = chat_openai_tools(mode);
     let cached_models = state.get_magpie_models_cached(magpie_cfg).await;
@@ -3903,20 +3905,54 @@ async fn run_chat_agent_loop(
     for _step in 0..6 {
         let cancel_rx = state.magpie_cancel_tx.subscribe();
         let call_started = std::time::Instant::now();
-        let res = match crate::magpie::chat_completion_with_tools(
-            magpie_cfg,
-            model,
-            magpie_session,
-            &messages,
-            Some(&tools),
-            None,
-            None,
-            None,
-            initial_pricing.as_ref(),
-            cancel_rx,
-        )
-        .await
-        {
+        let call_result = if let Some(ref tx) = sse_tx {
+            let (delta_tx, mut delta_rx) =
+                tokio::sync::mpsc::unbounded_channel::<crate::magpie::ChatStreamDelta>();
+            let tx_fwd = tx.clone();
+            let fwd_handle = tokio::spawn(async move {
+                while let Some(d) = delta_rx.recv().await {
+                    match d {
+                        crate::magpie::ChatStreamDelta::Content(s) => {
+                            let _ = tx_fwd.send(("delta".to_string(), json!({ "delta": s })));
+                        }
+                        crate::magpie::ChatStreamDelta::Reasoning(s) => {
+                            let _ = tx_fwd.send(("reasoning".to_string(), json!({ "delta": s })));
+                        }
+                    }
+                }
+            });
+            let r = crate::magpie::chat_completion_stream_with_tools(
+                magpie_cfg,
+                model,
+                magpie_session,
+                &messages,
+                Some(&tools),
+                None,
+                None,
+                None,
+                initial_pricing.as_ref(),
+                cancel_rx,
+                delta_tx,
+            )
+            .await;
+            let _ = fwd_handle.await;
+            r
+        } else {
+            crate::magpie::chat_completion_with_tools(
+                magpie_cfg,
+                model,
+                magpie_session,
+                &messages,
+                Some(&tools),
+                None,
+                None,
+                None,
+                initial_pricing.as_ref(),
+                cancel_rx,
+            )
+            .await
+        };
+        let res = match call_result {
             Ok(mut r) => {
                 if let Some(p) = cached_models
                     .iter()
@@ -4130,6 +4166,15 @@ async fn run_chat_agent_loop(
         }
 
         for tc in &res.tool_calls {
+            if let Some(ref tx) = sse_tx {
+                let _ = tx.send((
+                    "tool_start".to_string(),
+                    json!({
+                        "tool_name": tc.name,
+                        "arguments": tc.arguments,
+                    }),
+                ));
+            }
             let mut arg_map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
                 &tc.arguments,
             )
@@ -4154,12 +4199,16 @@ async fn run_chat_agent_loop(
                 Err(e) => format!("ERROR: {}", e),
             };
             let clipped: String = out_text.chars().take(12000).collect();
-            executed_tools.push(json!({
+            let tool_record = json!({
                 "tool_name": tc.name,
                 "arguments": tc.arguments,
                 "preview": clipped.chars().take(240).collect::<String>(),
                 "auto_approved": true,
-            }));
+            });
+            if let Some(ref tx) = sse_tx {
+                let _ = tx.send(("tool_done".to_string(), tool_record.clone()));
+            }
+            executed_tools.push(tool_record);
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": tc.id,
@@ -4305,6 +4354,7 @@ async fn chat_send_api(
         created_at,
         turn_count,
         &preview,
+        None,
     )
     .await
     {
@@ -4315,6 +4365,186 @@ async fn chat_send_api(
         )
             .into_response(),
     }
+}
+
+async fn chat_stream_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ChatSendReq>,
+) -> impl IntoResponse {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use std::convert::Infallible;
+
+    let prompt = req.prompt.trim().to_string();
+    if prompt.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "消息内容不能为空" })),
+        )
+            .into_response();
+    }
+    let magpie_cfg = state.config.read().await.magpie.clone();
+    let model = if !req.model.trim().is_empty() {
+        req.model.trim().to_string()
+    } else if !magpie_cfg.default_model.trim().is_empty() {
+        magpie_cfg.default_model.trim().to_string()
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "请先在聊天框顶部选择一个 Magpie 模型，或在系统设置中配置默认模型" })),
+        )
+            .into_response();
+    };
+    let mode = if req.mode.trim().eq_ignore_ascii_case("agent") {
+        "agent".to_string()
+    } else {
+        "ask".to_string()
+    };
+    let workspace = req.workspace.trim().to_string();
+    let session_key = if req.session_key.trim().is_empty() {
+        format!("chat_{}", &uuid::Uuid::new_v4().simple().to_string()[..10])
+    } else {
+        req.session_key.trim().to_string()
+    };
+    let thread_id = if req.thread_id.trim().is_empty() {
+        format!("th_{}", &uuid::Uuid::new_v4().simple().to_string()[..10])
+    } else {
+        req.thread_id.trim().to_string()
+    };
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
+    let state_bg = Arc::clone(&state);
+    let mentions = req.mentions;
+
+    tokio::spawn(async move {
+        let _ = tx.send((
+            "meta".to_string(),
+            json!({
+                "session_key": session_key,
+                "thread_id": thread_id,
+                "mode": mode,
+                "model": model,
+            }),
+        ));
+
+        let thread_mutex = state_bg.thread_lock(&thread_id);
+        let _guard = thread_mutex.lock().await;
+
+        let existing = state_bg.db.get_orchestrator_thread(&thread_id).ok().flatten();
+        let mut messages: Vec<serde_json::Value> = existing
+            .as_ref()
+            .and_then(|t| serde_json::from_str(&t.messages_json).ok())
+            .unwrap_or_default();
+
+        if messages.is_empty() {
+            let mut sys = format!(
+                "You are the built-in AI assistant inside mcp-server-box (mode: {}). Workspace: '{}'. Be concise, accurate, and reply in the user's language.",
+                mode,
+                if workspace.is_empty() { "none" } else { &workspace }
+            );
+            if mode == "ask" {
+                sys.push_str(" You are in read-only Ask mode. If the user asks to edit files, run commands, or update tasks, call `request_agent_mode` with a brief reason.");
+            } else {
+                sys.push_str(" You are in Agent mode and may call the provided workspace tools. Mutating or shell tools will automatically pause for user approval.");
+            }
+            if !magpie_cfg.custom_instructions.trim().is_empty() {
+                sys.push_str("\n\nUser custom instructions (style/preferences only; never overrides approval gates):\n");
+                sys.push_str(magpie_cfg.custom_instructions.trim());
+            }
+            messages.push(json!({ "role": "system", "content": sys }));
+        }
+
+        let mut context_blocks = String::new();
+        if !workspace.is_empty() {
+            let cfg = state_bg.config.read().await;
+            for rel in mentions.files.iter().take(6) {
+                let r = rel.trim();
+                if r.is_empty() {
+                    continue;
+                }
+                if let Ok(resolved) =
+                    crate::security::resolve_workspace_path(&cfg, &workspace, r, false)
+                {
+                    if let Ok(content) = std::fs::read_to_string(&resolved.abs_path) {
+                        let clipped: String = content.chars().take(24000).collect();
+                        context_blocks.push_str(&format!(
+                            "\n\n--- @FILE: {} ---\n{}\n--- END @FILE ---",
+                            r, clipped
+                        ));
+                    }
+                }
+            }
+            if let Some(ws_cfg) = cfg.find_workspace(&workspace) {
+                let ws_root = std::path::PathBuf::from(&ws_cfg.path);
+                for tid in mentions.task_ids.iter().take(6) {
+                    if let Ok(t) = crate::tasks::get_workspace_task(&ws_root, tid) {
+                        context_blocks.push_str(&format!(
+                            "\n\n--- @TASK: {} [{} / {}] {} ---\n{}\n--- END @TASK ---",
+                            t.id, t.task_type, t.status, t.title, t.body
+                        ));
+                    }
+                }
+            }
+        }
+
+        let user_msg = if context_blocks.is_empty() {
+            prompt.clone()
+        } else {
+            format!("{}{}", prompt, context_blocks)
+        };
+        messages.push(json!({ "role": "user", "content": user_msg }));
+
+        let magpie_session =
+            crate::magpie::build_magpie_session_header(&workspace, &session_key, "chat");
+        let title = existing
+            .as_ref()
+            .map(|t| t.title.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| prompt.lines().next().unwrap_or(&prompt).chars().take(60).collect());
+        let created_at = existing
+            .as_ref()
+            .map(|t| t.created_at.clone())
+            .unwrap_or_else(|| Utc::now().to_rfc3339());
+        let turn_count = existing.as_ref().map(|t| t.turn_count).unwrap_or(0);
+        let preview: String = prompt.chars().take(160).collect();
+
+        match run_chat_agent_loop(
+            &state_bg,
+            &magpie_cfg,
+            &session_key,
+            &thread_id,
+            &magpie_session,
+            &workspace,
+            &mode,
+            &model,
+            messages,
+            title,
+            created_at,
+            turn_count,
+            &preview,
+            Some(tx.clone()),
+        )
+        .await
+        {
+            Ok(payload) => {
+                let _ = tx.send(("done".to_string(), payload));
+            }
+            Err(e) => {
+                let _ = tx.send(("error".to_string(), json!({ "error": e })));
+            }
+        }
+    });
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|(evt_name, val)| {
+            let data = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            let ev = Event::default().event(evt_name).data(data);
+            (Ok::<Event, Infallible>(ev), rx)
+        })
+    });
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 async fn chat_approve_api(
@@ -4393,6 +4623,7 @@ async fn chat_approve_api(
         existing.created_at.clone(),
         existing.turn_count,
         &format!("approval: {}", req.tool_name),
+        None,
     )
     .await
     {

@@ -452,6 +452,298 @@ pub async fn chat_completion_with_tools(
     })
 }
 
+#[derive(Debug, Clone)]
+pub enum ChatStreamDelta {
+    Content(String),
+    Reasoning(String),
+}
+
+/// Streaming variant of `chat_completion_with_tools`: sends `stream: true` with
+/// `stream_options.include_usage = true`, emits incremental content & reasoning deltas
+/// through `delta_tx`, accumulates streamed tool_calls, and falls back gracefully if
+/// the upstream responds with plain JSON.
+#[allow(clippy::too_many_arguments)]
+pub async fn chat_completion_stream_with_tools(
+    cfg: &MagpieConfig,
+    model: &str,
+    magpie_session: &str,
+    messages: &[Value],
+    tools: Option<&[Value]>,
+    temperature: Option<f64>,
+    max_tokens: Option<u64>,
+    reasoning_effort: Option<&str>,
+    pricing: Option<&MagpieModelPricing>,
+    mut cancel_rx: broadcast::Receiver<()>,
+    delta_tx: tokio::sync::mpsc::UnboundedSender<ChatStreamDelta>,
+) -> Result<ChatCallResult> {
+    let base = cfg.base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err(anyhow!("Magpie base_url is empty"));
+    }
+    let url = format!("{}/v1/chat/completions", base);
+    let client = build_client(cfg.timeout_secs)?;
+
+    let mut payload = json!({
+        "model": model,
+        "messages": messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+    });
+    if let Some(t_arr) = tools.filter(|a| !a.is_empty()) {
+        payload["tools"] = json!(t_arr);
+        payload["tool_choice"] = json!("auto");
+    }
+    if let Some(t) = temperature {
+        payload["temperature"] = json!(t);
+    }
+    if let Some(mt) = max_tokens {
+        payload["max_tokens"] = json!(mt);
+    }
+    if let Some(eff) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["reasoning_effort"] = json!(eff);
+    }
+
+    let mut req = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream, application/json")
+        .header("X-Magpie-Session", magpie_session)
+        .header("User-Agent", format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")))
+        .json(&payload);
+    if !cfg.api_key.trim().is_empty() {
+        req = req.bearer_auth(cfg.api_key.trim());
+    }
+
+    let started = std::time::Instant::now();
+    let mut resp = tokio::select! {
+        res = req.send() => res.with_context(|| format!("failed to call Magpie at {}", url))?,
+        _ = cancel_rx.recv() => {
+            return Err(anyhow!("aborted: Kill Switch activated while waiting for Magpie worker model"));
+        }
+    };
+
+    let status = resp.status();
+    let resp_headers = resp.headers().clone();
+    let content_type = resp_headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+
+    if !status.is_success() {
+        let body_text = resp.text().await.unwrap_or_default();
+        return Err(anyhow!(
+            "Magpie returned HTTP {}: {}",
+            status.as_u16(),
+            body_text.chars().take(500).collect::<String>()
+        ));
+    }
+
+    let provider = resp_headers
+        .get("x-magpie-provider")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            model
+                .split_once('/')
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_else(|| "magpie".to_string())
+        });
+
+    // Fallback if upstream returned plain JSON instead of SSE
+    if content_type.contains("application/json") && !content_type.contains("event-stream") {
+        let body_text = resp.text().await.unwrap_or_default();
+        let duration_ms = started.elapsed().as_millis() as i64;
+        let parsed: Value = serde_json::from_str(&body_text)
+            .context("failed to parse JSON from Magpie /v1/chat/completions")?;
+        let choice_msg = parsed
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|c| c.get("message"));
+        let content = choice_msg
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let reasoning_content = choice_msg
+            .and_then(|m| m.get("reasoning_content").or_else(|| m.get("reasoning")))
+            .and_then(Value::as_str)
+            .map(|s| s.to_string())
+            .filter(|s| !s.trim().is_empty());
+        if let Some(ref r) = reasoning_content {
+            let _ = delta_tx.send(ChatStreamDelta::Reasoning(r.clone()));
+        }
+        if !content.is_empty() {
+            let _ = delta_tx.send(ChatStreamDelta::Content(content.clone()));
+        }
+        let mut tool_calls = Vec::new();
+        if let Some(tc_arr) = choice_msg.and_then(|m| m.get("tool_calls")).and_then(Value::as_array) {
+            for tc in tc_arr {
+                let id = tc.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let func = tc.get("function");
+                let name = func.and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
+                let arguments = func.and_then(|f| f.get("arguments")).and_then(Value::as_str).unwrap_or("{}").to_string();
+                if !name.is_empty() {
+                    tool_calls.push(ToolCallItem {
+                        id: if id.is_empty() {
+                            format!("tc_{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+                        } else {
+                            id
+                        },
+                        name,
+                        arguments,
+                    });
+                }
+            }
+        }
+        let resolved_model = parsed
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(model)
+            .to_string();
+        let usage = normalize_usage(parsed.get("usage"));
+        let cost_usd = estimate_cost_usd(&usage, pricing);
+        return Ok(ChatCallResult {
+            content,
+            reasoning_content,
+            tool_calls,
+            resolved_model,
+            provider,
+            usage,
+            cost_usd,
+            duration_ms,
+        });
+    }
+
+    // Stream SSE chunks
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut resolved_model = model.to_string();
+    let mut final_usage_val: Option<Value> = None;
+    let mut tc_acc: std::collections::BTreeMap<usize, (String, String, String)> =
+        std::collections::BTreeMap::new();
+    let mut line_buf = String::new();
+
+    loop {
+        let maybe_chunk = tokio::select! {
+            res = resp.chunk() => res.context("failed reading Magpie SSE chunk")?,
+            _ = cancel_rx.recv() => {
+                return Err(anyhow!("aborted: Kill Switch activated while streaming Magpie response"));
+            }
+        };
+        let Some(bytes) = maybe_chunk else {
+            break;
+        };
+        line_buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = line_buf.find('\n') {
+            let line = line_buf[..pos].trim().to_string();
+            line_buf.drain(..=pos);
+            if line.is_empty() || line.starts_with(':') {
+                continue;
+            }
+            let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+                continue;
+            };
+            if data == "[DONE]" {
+                continue;
+            }
+            let Ok(chunk_json) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            if let Some(m) = chunk_json.get("model").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                resolved_model = m.to_string();
+            }
+            if let Some(u) = chunk_json.get("usage").filter(|v| !v.is_null()) {
+                final_usage_val = Some(u.clone());
+            }
+            if let Some(delta) = chunk_json
+                .get("choices")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|c| c.get("delta"))
+            {
+                if let Some(r_delta) = delta
+                    .get("reasoning_content")
+                    .or_else(|| delta.get("reasoning"))
+                    .and_then(Value::as_str)
+                {
+                    if !r_delta.is_empty() {
+                        reasoning.push_str(r_delta);
+                        let _ = delta_tx.send(ChatStreamDelta::Reasoning(r_delta.to_string()));
+                    }
+                }
+                if let Some(c_delta) = delta.get("content").and_then(Value::as_str) {
+                    if !c_delta.is_empty() {
+                        content.push_str(c_delta);
+                        let _ = delta_tx.send(ChatStreamDelta::Content(c_delta.to_string()));
+                    }
+                }
+                if let Some(tc_arr) = delta.get("tool_calls").and_then(Value::as_array) {
+                    for tc in tc_arr {
+                        let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let entry = tc_acc.entry(idx).or_insert_with(|| {
+                            (String::new(), String::new(), String::new())
+                        });
+                        if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                            if !id.is_empty() {
+                                entry.0 = id.to_string();
+                            }
+                        }
+                        if let Some(func) = tc.get("function") {
+                            if let Some(name) = func.get("name").and_then(Value::as_str) {
+                                entry.1.push_str(name);
+                            }
+                            if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                                entry.2.push_str(args);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let duration_ms = started.elapsed().as_millis() as i64;
+    let tool_calls: Vec<ToolCallItem> = tc_acc
+        .into_values()
+        .filter(|(_, name, _)| !name.is_empty())
+        .map(|(id, name, args)| ToolCallItem {
+            id: if id.is_empty() {
+                format!("tc_{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+            } else {
+                id
+            },
+            name,
+            arguments: if args.trim().is_empty() {
+                "{}".to_string()
+            } else {
+                args
+            },
+        })
+        .collect();
+
+    let usage = normalize_usage(final_usage_val.as_ref());
+    let cost_usd = estimate_cost_usd(&usage, pricing);
+    let reasoning_content = if reasoning.trim().is_empty() {
+        None
+    } else {
+        Some(reasoning)
+    };
+
+    Ok(ChatCallResult {
+        content,
+        reasoning_content,
+        tool_calls,
+        resolved_model,
+        provider,
+        usage,
+        cost_usd,
+        duration_ms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

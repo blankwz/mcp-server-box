@@ -21,10 +21,10 @@ import {
   message,
 } from 'antd';
 import {
+  AppstoreOutlined,
   BulbOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
-  CloudServerOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -45,12 +45,14 @@ import {
   ToolOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { WorkspaceItem, apiFetch } from '../api';
+import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
 import { PageHeader, RelativeTime } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { useResponsive } from '../utils/responsive';
 import { ProjectTaskSummary, ProjectTasksResp } from './workspaces/ProjectTasksTab';
 import { ChatMarkdown } from './chat/ChatMarkdown';
+import { WorkspaceFileTree } from './chat/WorkspaceFileTree';
+import { ChatToolsPanel } from './chat/ChatToolsPanel';
 
 interface MagpieModelItem {
   id: string;
@@ -189,6 +191,10 @@ export const ChatPage: React.FC = () => {
   });
   const [historySearch, setHistorySearch] = useState('');
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+  const [leftTab, setLeftTab] = useState<'files' | 'history'>('files');
+  const [showRightPanel, setShowRightPanel] = useState(true);
+  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  const [streamingToolName, setStreamingToolName] = useState<string | null>(null);
 
   const initialSession = useMemo(
     () => loadStoredSessions()[0] || null,
@@ -515,9 +521,33 @@ export const ChatPage: React.FC = () => {
     const controller = new AbortController();
     abortRef.current = controller;
     setSending(true);
+    setStreamingToolName(null);
+
+    const assistantMsgId = `a_${Date.now()}`;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        reasoning: '',
+        mode: activeMode,
+        model: selectedModel,
+        executed_tools: [],
+      },
+    ]);
+
     try {
-      const res = await apiFetch<any>('/api/admin/chat/send', {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      };
+      const tok = getAdminToken();
+      if (tok) headers['Authorization'] = `Bearer ${tok}`;
+
+      const resp = await fetch('/api/admin/chat/stream', {
         method: 'POST',
+        headers,
         signal: controller.signal,
         body: JSON.stringify({
           session_key: sessionKey,
@@ -529,33 +559,146 @@ export const ChatPage: React.FC = () => {
           mentions: { files: filesCopy, task_ids: tasksCopy },
         }),
       });
-      if (res.session_key) setSessionKey(res.session_key);
-      if (res.thread_id) setThreadId(res.thread_id);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now()}`,
-          role: 'assistant',
-          content: res.content || '',
-          reasoning: res.reasoning_content || undefined,
-          mode: activeMode,
-          model: res.model || selectedModel,
-          executed_tools: res.executed_tools || [],
-          pending_mode_upgrade: res.pending_mode_upgrade
-            ? { reason: res.pending_mode_upgrade.reason, original_prompt: prompt }
-            : undefined,
-          pending_approval: res.pending_approval || undefined,
-          usage: res.usage,
-        },
-      ]);
+
+      if (!resp.ok || !resp.body) {
+        const errText = await resp.text().catch(() => '');
+        let errMsg = `HTTP ${resp.status}`;
+        try {
+          const parsed = JSON.parse(errText);
+          if (parsed?.error) errMsg = parsed.error;
+        } catch {
+          if (errText) errMsg = errText.slice(0, 200);
+        }
+        throw new Error(errMsg);
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let currentEvent = 'message';
+      let gotDone = false;
+
+      const handleSseEvent = (evtName: string, rawData: string) => {
+        let data: any = {};
+        try {
+          data = JSON.parse(rawData);
+        } catch {
+          return;
+        }
+        if (evtName === 'meta') {
+          if (data.session_key) setSessionKey(data.session_key);
+          if (data.thread_id) setThreadId(data.thread_id);
+          return;
+        }
+        if (evtName === 'reasoning' && typeof data.delta === 'string') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, reasoning: (m.reasoning || '') + data.delta }
+                : m
+            )
+          );
+          return;
+        }
+        if (evtName === 'delta' && typeof data.delta === 'string') {
+          setStreamingToolName(null);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId ? { ...m, content: (m.content || '') + data.delta } : m
+            )
+          );
+          return;
+        }
+        if (evtName === 'tool_start') {
+          setStreamingToolName(data.tool_name || 'tool');
+          return;
+        }
+        if (evtName === 'tool_done') {
+          setStreamingToolName(null);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, executed_tools: [...(m.executed_tools || []), data] }
+                : m
+            )
+          );
+          return;
+        }
+        if (evtName === 'done') {
+          gotDone = true;
+          setStreamingToolName(null);
+          if (data.session_key) setSessionKey(data.session_key);
+          if (data.thread_id) setThreadId(data.thread_id);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    content: data.content || m.content || '',
+                    reasoning: data.reasoning_content || m.reasoning || undefined,
+                    model: data.model || m.model || selectedModel,
+                    executed_tools: data.executed_tools || m.executed_tools || [],
+                    pending_mode_upgrade: data.pending_mode_upgrade
+                      ? { reason: data.pending_mode_upgrade.reason, original_prompt: prompt }
+                      : undefined,
+                    pending_approval: data.pending_approval || undefined,
+                    usage: data.usage,
+                  }
+                : m
+            )
+          );
+          return;
+        }
+        if (evtName === 'error') {
+          setStreamingToolName(null);
+          message.error(`发送失败：${data.error || '未知错误'}`);
+          setMessages((prev) =>
+            prev.filter((m) => !(m.id === assistantMsgId && !m.content && !m.reasoning))
+          );
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sepIdx = buffer.indexOf('\n\n');
+        while (sepIdx !== -1) {
+          const rawBlock = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          currentEvent = 'message';
+          const dataLines: string[] = [];
+          for (const rawLine of rawBlock.split('\n')) {
+            const line = rawLine.replace(/\r$/, '');
+            if (line.startsWith('event:')) {
+              currentEvent = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (dataLines.length > 0) {
+            handleSseEvent(currentEvent, dataLines.join('\n'));
+          }
+          sepIdx = buffer.indexOf('\n\n');
+        }
+      }
+      if (!gotDone) {
+        setMessages((prev) =>
+          prev.filter((m) => !(m.id === assistantMsgId && !m.content && !m.reasoning))
+        );
+      }
     } catch (e: any) {
       if (e?.name !== 'AbortError') {
         message.error(`发送失败：${e.message}`);
+        setMessages((prev) =>
+          prev.filter((m) => !(m.id === assistantMsgId && !m.content && !m.reasoning))
+        );
       }
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
+      setStreamingToolName(null);
       setSending(false);
     }
   };
@@ -860,21 +1003,57 @@ export const ChatPage: React.FC = () => {
     </Space>
   );
 
+  const toolCallCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const m of messages) {
+      for (const et of m.executed_tools || []) {
+        const baseName = et.tool_name.split(' ')[0];
+        counts[baseName] = (counts[baseName] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [messages]);
+
+  const currentWorkspaceObj = useMemo(
+    () => workspaces.find((w) => w.name === workspace),
+    [workspaces, workspace]
+  );
+
+  const toggleWorkspaceFile = (relPath: string) => {
+    setMentionFiles((prev) =>
+      prev.includes(relPath) ? prev.filter((x) => x !== relPath) : [...prev, relPath]
+    );
+  };
+
   return (
     <Space direction="vertical" size={14} style={{ width: '100%' }}>
       <PageHeader
         title="AI 聊天"
-        description="Ask / Agent 双模式与风险分级审批门，直连本机 Magpie 网关，支持历史会话持久化、Markdown 代码块与工具明细查看"
+        description="SSE 实时流式输出 · 左侧项目文件树一键挂载 · 右侧功能工具卡片工作台"
         extra={
           <Space wrap size={8}>
             {isMobile && (
-              <Button icon={<HistoryOutlined />} onClick={() => setHistoryDrawerOpen(true)}>
-                历史 ({sessions.length})
-              </Button>
+              <>
+                <Button icon={<FolderOutlined />} onClick={() => setHistoryDrawerOpen(true)}>
+                  文件 / 历史
+                </Button>
+                <Button icon={<AppstoreOutlined />} onClick={() => setRightDrawerOpen(true)}>
+                  工具面板
+                </Button>
+              </>
             )}
             <Button icon={<PlusOutlined />} onClick={startNewChat}>
               新对话
             </Button>
+            {!isMobile && (
+              <Button
+                icon={<AppstoreOutlined />}
+                type={showRightPanel ? 'default' : 'dashed'}
+                onClick={() => setShowRightPanel((v) => !v)}
+              >
+                {showRightPanel ? '收起工具栏' : '展开工具栏'}
+              </Button>
+            )}
             <Button
               icon={<EditOutlined />}
               onClick={() => {
@@ -903,20 +1082,51 @@ export const ChatPage: React.FC = () => {
         />
       )}
 
-      <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
-        {/* Left History Sidebar on Desktop */}
+      <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+        {/* Left Sidebar: Project File Tree + Chat History */}
         {!isMobile && (
           <Card
             size="small"
-            title={
-              <Space size={6}>
-                <HistoryOutlined />
-                <span className="text-13">历史对话 ({sessions.length})</span>
-              </Space>
-            }
-            style={{ width: 248, flexShrink: 0 }}
+            styles={{ body: { padding: 10 } }}
+            style={{ width: 256, flexShrink: 0 }}
           >
-            {historyListNode}
+            <Space direction="vertical" size={10} style={{ width: '100%' }}>
+              <Segmented
+                block
+                size="small"
+                value={leftTab}
+                onChange={(v) => setLeftTab(v as 'files' | 'history')}
+                options={[
+                  {
+                    label: (
+                      <Space size={4}>
+                        <FolderOutlined />
+                        <span>项目文件</span>
+                      </Space>
+                    ),
+                    value: 'files',
+                  },
+                  {
+                    label: (
+                      <Space size={4}>
+                        <HistoryOutlined />
+                        <span>历史 ({sessions.length})</span>
+                      </Space>
+                    ),
+                    value: 'history',
+                  },
+                ]}
+              />
+              {leftTab === 'files' ? (
+                <WorkspaceFileTree
+                  workspace={workspace}
+                  selectedFiles={mentionFiles}
+                  onToggleFile={toggleWorkspaceFile}
+                />
+              ) : (
+                historyListNode
+              )}
+            </Space>
           </Card>
         )}
 
@@ -980,24 +1190,6 @@ export const ChatPage: React.FC = () => {
                     </Tag>
                   </Tooltip>
                 )}
-                {cliProviders.map((cli) => (
-                  <Tooltip
-                    key={cli.id}
-                    title={
-                      cli.installed
-                        ? `本机已安装 ${cli.label} (${cli.path || ''}) · 授权命令：${cli.login_command}`
-                        : `未检测到 ${cli.bin}`
-                    }
-                  >
-                    <Tag
-                      color={cli.installed ? 'green' : 'default'}
-                      icon={<CloudServerOutlined />}
-                      style={{ margin: 0, fontSize: 11 }}
-                    >
-                      {cli.bin}
-                    </Tag>
-                  </Tooltip>
-                ))}
               </Space>
             </Space>
           </Card>
@@ -1309,7 +1501,11 @@ export const ChatPage: React.FC = () => {
             {sending && (
               <Space>
                 <Spin size="small" />
-                <Typography.Text type="secondary">模型思考 / 工具执行中...</Typography.Text>
+                <Typography.Text type="secondary">
+                  {streamingToolName
+                    ? `正在执行只读工具 ${streamingToolName}...`
+                    : '流式生成中...'}
+                </Typography.Text>
               </Space>
             )}
             <div ref={bottomRef} />
@@ -1505,17 +1701,102 @@ export const ChatPage: React.FC = () => {
             </Space>
           </Card>
         </Space>
+
+        {/* Right Column: Claude Desktop-style Tool & Context Workbench */}
+        {!isMobile && showRightPanel && (
+          <div style={{ width: 268, flexShrink: 0 }}>
+            <ChatToolsPanel
+              mode={mode}
+              workspaceObj={currentWorkspaceObj}
+              mentionFiles={mentionFiles}
+              mentionTasks={mentionTasks}
+              onRemoveFile={(f) => setMentionFiles((p) => p.filter((x) => x !== f))}
+              onRemoveTask={(t) => setMentionTasks((p) => p.filter((x) => x !== t))}
+              onClearMentions={() => {
+                setMentionFiles([]);
+                setMentionTasks([]);
+              }}
+              toolCallCounts={toolCallCounts}
+              sessionStats={sessionStats}
+              cliProviders={cliProviders}
+              onQuickPrompt={(p, targetMode) => sendMessage(p, targetMode)}
+              onOpenInstructions={() => {
+                setInstDraft(customInstructions);
+                setInstModalOpen(true);
+              }}
+              onNavigate={(page, navParams) => navigate(page, navParams)}
+            />
+          </div>
+        )}
       </div>
 
-      {/* Mobile History Drawer */}
+      {/* Mobile Left Drawer: File Tree & History */}
       <Drawer
-        title={`历史对话 (${sessions.length})`}
+        title="项目文件与历史对话"
         open={historyDrawerOpen}
         onClose={() => setHistoryDrawerOpen(false)}
         placement="left"
         width={300}
       >
-        {historyListNode}
+        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <Segmented
+            block
+            size="small"
+            value={leftTab}
+            onChange={(v) => setLeftTab(v as 'files' | 'history')}
+            options={[
+              { label: '项目文件', value: 'files' },
+              { label: `历史 (${sessions.length})`, value: 'history' },
+            ]}
+          />
+          {leftTab === 'files' ? (
+            <WorkspaceFileTree
+              workspace={workspace}
+              selectedFiles={mentionFiles}
+              onToggleFile={toggleWorkspaceFile}
+            />
+          ) : (
+            historyListNode
+          )}
+        </Space>
+      </Drawer>
+
+      {/* Mobile Right Drawer: Tool Cards */}
+      <Drawer
+        title="功能工具与上下文"
+        open={rightDrawerOpen}
+        onClose={() => setRightDrawerOpen(false)}
+        placement="right"
+        width={300}
+      >
+        <ChatToolsPanel
+          mode={mode}
+          workspaceObj={currentWorkspaceObj}
+          mentionFiles={mentionFiles}
+          mentionTasks={mentionTasks}
+          onRemoveFile={(f) => setMentionFiles((p) => p.filter((x) => x !== f))}
+          onRemoveTask={(t) => setMentionTasks((p) => p.filter((x) => x !== t))}
+          onClearMentions={() => {
+            setMentionFiles([]);
+            setMentionTasks([]);
+          }}
+          toolCallCounts={toolCallCounts}
+          sessionStats={sessionStats}
+          cliProviders={cliProviders}
+          onQuickPrompt={(p, targetMode) => {
+            setRightDrawerOpen(false);
+            sendMessage(p, targetMode);
+          }}
+          onOpenInstructions={() => {
+            setRightDrawerOpen(false);
+            setInstDraft(customInstructions);
+            setInstModalOpen(true);
+          }}
+          onNavigate={(page, navParams) => {
+            setRightDrawerOpen(false);
+            navigate(page, navParams);
+          }}
+        />
       </Drawer>
 
       <Modal
