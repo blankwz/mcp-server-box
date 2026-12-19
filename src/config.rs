@@ -1128,6 +1128,16 @@ impl AppConfig {
                 }
             }
         }
+        for oc in &mut cfg.oauth_clients {
+            if let Some(ref sec) = oc.client_secret {
+                if sec.starts_with("enc:v1:") {
+                    let dec = crate::crypto::decrypt_secret(path, sec);
+                    if !dec.is_empty() {
+                        oc.client_secret = Some(dec);
+                    }
+                }
+            }
+        }
         Ok(cfg)
     }
 
@@ -1193,6 +1203,13 @@ impl AppConfig {
             for (k, v) in &mut rb.headers {
                 if !v.is_empty() && is_sensitive_key(k) {
                     *v = crate::crypto::encrypt_secret(path, v);
+                }
+            }
+        }
+        for oc in &mut to_save.oauth_clients {
+            if let Some(ref sec) = oc.client_secret {
+                if !sec.is_empty() {
+                    oc.client_secret = Some(crate::crypto::encrypt_secret(path, sec));
                 }
             }
         }

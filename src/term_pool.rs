@@ -297,6 +297,15 @@ impl TerminalPool {
         count
     }
 
+    pub async fn get_session_workspace(&self, session_id: &str) -> Option<String> {
+        let entry_arc = {
+            let map = self.sessions.read().await;
+            map.get(session_id).cloned()?
+        };
+        let entry = entry_arc.lock().await;
+        Some(entry.info.workspace.clone())
+    }
+
     pub async fn active_count(&self) -> usize {
         self.sessions.read().await.len()
     }

@@ -782,14 +782,28 @@ pub async fn clipboard_write(text: &str) -> Result<()> {
     }
 }
 
-/// Open a URL or local file/directory with the OS default handler.
+/// Open a URL or local file/directory with the OS default handler (immune to cmd.exe metacharacter injection).
 pub async fn open_with_default_app(target: &str) -> Result<()> {
+    if target.trim().is_empty() || target.chars().any(|c| c.is_control()) {
+        bail!("INVALID_TARGET: target must not be empty or contain control characters");
+    }
     #[cfg(target_os = "windows")]
     {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        // Pass target strictly via environment variable to PowerShell Start-Process
+        // so `&`, `|`, `^`, `%VAR%`, quotes in URLs/paths can NEVER execute shell commands.
         let status = tokio::time::timeout(
             Duration::from_secs(10),
-            Command::new("cmd")
-                .args(["/C", "start", "", target])
+            Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "Start-Process -FilePath $env:MCPBOX_OPEN_TARGET",
+                ])
+                .env("MCPBOX_OPEN_TARGET", target)
+                .creation_flags(CREATE_NO_WINDOW)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .status(),
@@ -797,7 +811,7 @@ pub async fn open_with_default_app(target: &str) -> Result<()> {
         .await
         .map_err(|_| anyhow!("desktop_open timed out"))??;
         if !status.success() {
-            bail!("cmd start exited with {}", status);
+            bail!("Start-Process exited with {}", status);
         }
         Ok(())
     }

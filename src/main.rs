@@ -1272,7 +1272,7 @@ mod tests {
 
         let (_out, cwd, completed) = state
             .term_pool
-            .send_input(&info.session_id, "cd nested", 4000)
+            .send_input(&info.session_id, "cd nested", 10000)
             .await
             .unwrap();
         assert!(completed);

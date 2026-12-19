@@ -341,6 +341,13 @@ pub fn resolve_workspace_path(
     };
 
     let rel = rel_path.trim();
+    if rel.contains('\0') {
+        bail!("PATH_ESCAPE: NUL byte is forbidden in path");
+    }
+    #[cfg(windows)]
+    if rel.contains(':') {
+        bail!("PATH_ESCAPE: ':' (drive prefix or NTFS alternate data stream) is forbidden ('{}')", rel);
+    }
     let rel_pb = PathBuf::from(rel);
 
     if rel_pb.is_absolute() {

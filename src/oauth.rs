@@ -169,14 +169,49 @@ struct DcrRequest {
     token_endpoint_auth_method: Option<String>,
 }
 
+const MAX_OAUTH_CLIENTS: usize = 100;
+
+fn is_safe_oauth_redirect_uri(uri: &str) -> bool {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => parsed.host_str().is_some(),
+        "http" => matches!(
+            parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+            Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+        ),
+        _ => false,
+    }
+}
+
 /// RFC 7591 Dynamic Client Registration
 async fn dynamic_client_register(
     State(state): State<Arc<AppState>>,
     Json(req): Json<DcrRequest>,
 ) -> impl IntoResponse {
+    if req.redirect_uris.len() > 10
+        || req.redirect_uris.iter().any(|u| !is_safe_oauth_redirect_uri(u))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_redirect_uri",
+                "error_description": "redirect_uris must contain at most 10 valid https:// or http://localhost/127.0.0.1 URLs"
+            })),
+        )
+            .into_response();
+    }
     let client_name = req
         .client_name
-        .unwrap_or_else(|| "dynamic-mcp-client".to_string());
+        .unwrap_or_else(|| "dynamic-mcp-client".to_string())
+        .chars()
+        .take(128)
+        .collect::<String>();
     let auth_method = req
         .token_endpoint_auth_method
         .unwrap_or_else(|| "client_secret_post".to_string());
@@ -228,6 +263,16 @@ async fn dynamic_client_register(
 
     {
         let mut cfg = state.config.write().await;
+        if cfg.oauth_clients.len() >= MAX_OAUTH_CLIENTS {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error": "too_many_clients",
+                    "error_description": format!("OAuth client registration cap ({}) reached; remove unused clients in Web UI", MAX_OAUTH_CLIENTS)
+                })),
+            )
+                .into_response();
+        }
         cfg.oauth_clients.push(entry);
     }
     if let Err(e) = state.persist_config().await {
@@ -558,18 +603,23 @@ async fn authorize_post(
     };
 
     let code = generate_secret("mcp_code_", 24);
-    state.oauth_codes.write().await.insert(
-        code.clone(),
-        OAuthAuthCode {
-            client_id: client.client_id.clone(),
-            redirect_uri: redirect_uri.clone(),
-            code_challenge,
-            code_challenge_method,
-            policy_id,
-            allowed_workspaces: client.allowed_workspaces.clone(),
-            expires_at: Utc::now() + Duration::minutes(5),
-        },
-    );
+    let now = Utc::now();
+    {
+        let mut codes = state.oauth_codes.write().await;
+        codes.retain(|_, rec| rec.expires_at > now);
+        codes.insert(
+            code.clone(),
+            OAuthAuthCode {
+                client_id: client.client_id.clone(),
+                redirect_uri: redirect_uri.clone(),
+                code_challenge,
+                code_challenge_method,
+                policy_id,
+                allowed_workspaces: client.allowed_workspaces.clone(),
+                expires_at: now + Duration::minutes(5),
+            },
+        );
+    }
 
     let loc = append_query_params(
         &redirect_uri,

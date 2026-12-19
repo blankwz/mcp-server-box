@@ -1070,11 +1070,11 @@ pub async fn dispatch_tool(
         "net_probe" => tool_net_probe(args).await?,
         "shell_exec" => tool_shell_exec(state, &client.policy_id, args).await?,
         "proc_start" => tool_proc_start(state, &client.policy_id, args).await?,
-        "proc_logs" => tool_proc_logs(state, args).await?,
-        "proc_stop" => tool_proc_stop(state, args).await?,
+        "proc_logs" => tool_proc_logs(state, client, args).await?,
+        "proc_stop" => tool_proc_stop(state, client, args).await?,
         "term_open" => tool_term_open(state, args).await?,
-        "term_send" => tool_term_send(state, &client.policy_id, args).await?,
-        "term_close" => tool_term_close(state, args).await?,
+        "term_send" => tool_term_send(state, client, args).await?,
+        "term_close" => tool_term_close(state, client, args).await?,
         "desktop_clipboard" => tool_desktop_clipboard(state, args).await?,
         "desktop_open" => tool_desktop_open(state, client, args).await?,
         "desktop_windows" => desktop::list_desktop_windows().await?,
@@ -3529,10 +3529,18 @@ async fn tool_proc_start(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
     Ok(serde_json::to_string_pretty(&info)?)
 }
 
-async fn tool_proc_logs(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+async fn tool_proc_logs(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     const SMART_OUTPUT_BYTES: usize = 10 * 1024;
     let proc_id =
         arg_str(args, "proc_id").ok_or_else(|| anyhow!("missing required parameter 'proc_id'"))?;
+    if let Some(owner_ws) = state.proc_pool.get_process_workspace(proc_id).await {
+        let base_ws = owner_ws.split_once('@').map(|(b, _)| b).unwrap_or(&owner_ws);
+        check_workspace_access(&client.allowed_workspaces, base_ws)?;
+    }
     let tail = arg_u64(args, "tail").unwrap_or(200) as usize;
     let wait_secs = resolve_proc_wait_secs(arg_u64(args, "wait_secs"));
     let (info, logs) = state
@@ -3546,9 +3554,17 @@ async fn tool_proc_logs(state: &Arc<AppState>, args: &JsonObject) -> Result<Stri
     ))
 }
 
-async fn tool_proc_stop(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+async fn tool_proc_stop(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     let proc_id =
         arg_str(args, "proc_id").ok_or_else(|| anyhow!("missing required parameter 'proc_id'"))?;
+    if let Some(owner_ws) = state.proc_pool.get_process_workspace(proc_id).await {
+        let base_ws = owner_ws.split_once('@').map(|(b, _)| b).unwrap_or(&owner_ws);
+        check_workspace_access(&client.allowed_workspaces, base_ws)?;
+    }
     let info = state.proc_pool.stop_process(proc_id).await?;
     Ok(serde_json::to_string_pretty(&info)?)
 }
@@ -3576,7 +3592,7 @@ async fn tool_term_open(state: &Arc<AppState>, args: &JsonObject) -> Result<Stri
 
 async fn tool_term_send(
     state: &Arc<AppState>,
-    policy_id: &str,
+    client: &AuthenticatedClient,
     args: &JsonObject,
 ) -> Result<String> {
     let session_id = arg_str(args, "session_id")
@@ -3585,14 +3601,20 @@ async fn tool_term_send(
         arg_str(args, "input").ok_or_else(|| anyhow!("missing required parameter 'input'"))?;
     let wait_ms = arg_u64(args, "wait_ms").unwrap_or(1500);
 
+    // Enforce token workspace allowlist against the terminal session's owning workspace
+    if let Some(owner_ws) = state.term_pool.get_session_workspace(session_id).await {
+        let base_ws = owner_ws.split_once('@').map(|(b, _)| b).unwrap_or(&owner_ws);
+        check_workspace_access(&client.allowed_workspaces, base_ws)?;
+    }
+
     {
         let cfg = state.config.read().await;
         // Always run built-in + custom dangerous command guard even for shell builtins (prevents `cd x && rm -rf /`)
         check_dangerous_command(input, &cfg.security.blocked_command_patterns)?;
         if !is_term_builtin_command(input) {
             let policy = cfg
-                .get_policy(policy_id)
-                .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", policy_id))?;
+                .get_policy(&client.policy_id)
+                .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", client.policy_id))?;
             validate_command_with_denylist(
                 input,
                 &policy.shell_whitelist,
@@ -3614,9 +3636,17 @@ async fn tool_term_send(
     }))?)
 }
 
-async fn tool_term_close(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+async fn tool_term_close(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     let session_id = arg_str(args, "session_id")
         .ok_or_else(|| anyhow!("missing required parameter 'session_id'"))?;
+    if let Some(owner_ws) = state.term_pool.get_session_workspace(session_id).await {
+        let base_ws = owner_ws.split_once('@').map(|(b, _)| b).unwrap_or(&owner_ws);
+        check_workspace_access(&client.allowed_workspaces, base_ws)?;
+    }
     let info = state.term_pool.close_session(session_id).await?;
     Ok(serde_json::to_string_pretty(&info)?)
 }
@@ -3918,8 +3948,13 @@ async fn tool_desktop_open(
         bail!("'target' must not be empty");
     }
     if target.starts_with("http://") || target.starts_with("https://") {
-        desktop::open_with_default_app(target).await?;
-        return Ok(format!("Opened URL '{}'", target));
+        let parsed = url::Url::parse(target)
+            .map_err(|e| anyhow!("INVALID_URL: '{}': {}", target, e))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            bail!("INVALID_URL_SCHEME: only http/https allowed");
+        }
+        desktop::open_with_default_app(parsed.as_str()).await?;
+        return Ok(format!("Opened URL '{}'", parsed.as_str()));
     }
 
     // Local file/folder MUST reside inside an authorized workspace

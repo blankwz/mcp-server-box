@@ -52,6 +52,11 @@ impl ProcessPool {
         self.shell_killers.lock().await.remove(id);
     }
 
+    pub async fn get_process_workspace(&self, proc_id: &str) -> Option<String> {
+        let map = self.processes.read().await;
+        map.get(proc_id).map(|e| e.info.workspace.clone())
+    }
+
     pub async fn start_process(
         self: &Arc<Self>,
         workspace: String,
