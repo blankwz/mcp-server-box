@@ -220,9 +220,16 @@ export const ChatPage: React.FC = () => {
   const [mentionTasks, setMentionTasks] = useState<string[]>([]);
   const [fileInput, setFileInput] = useState('');
   const [wsTasks, setWsTasks] = useState<ProjectTaskSummary[]>([]);
+  const [wsFiles, setWsFiles] = useState<{ path: string; size: number }[]>([]);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+
+  // Inline `@` trigger autocomplete state in the chat textarea
+  const [inlineAtRange, setInlineAtRange] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [inlineAtIndex, setInlineAtIndex] = useState(0);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const textareaRef = useRef<any>(null);
 
   // Persist current session whenever messages / keys change
   useEffect(() => {
@@ -288,12 +295,116 @@ export const ChatPage: React.FC = () => {
   useEffect(() => {
     if (!workspace) {
       setWsTasks([]);
+      setWsFiles([]);
       return;
     }
     apiFetch<ProjectTasksResp>(`/api/admin/workspaces/${encodeURIComponent(workspace)}/tasks`)
       .then((r) => setWsTasks(r.tasks || []))
       .catch(() => setWsTasks([]));
   }, [workspace]);
+
+  // Debounced workspace file tree search for both inline `@` and `@提及` popover
+  const activeFileQuery = inlineAtRange ? inlineAtRange.query : fileInput;
+  useEffect(() => {
+    if (!workspace) {
+      setWsFiles([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setLoadingFiles(true);
+      try {
+        const res = await apiFetch<{ files: { path: string; size: number }[] }>(
+          `/api/admin/workspaces/${encodeURIComponent(workspace)}/files?q=${encodeURIComponent(activeFileQuery.trim())}&limit=30`
+        );
+        if (!cancelled) {
+          setWsFiles(res.files || []);
+        }
+      } catch {
+        if (!cancelled) setWsFiles([]);
+      } finally {
+        if (!cancelled) setLoadingFiles(false);
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [workspace, activeFileQuery]);
+
+  type InlineMentionCandidate =
+    | { kind: 'file'; value: string; label: string; sub?: string }
+    | { kind: 'task'; value: string; label: string; sub?: string };
+
+  const inlineCandidates = useMemo<InlineMentionCandidate[]>(() => {
+    if (!inlineAtRange) return [];
+    const q = inlineAtRange.query.trim().toLowerCase();
+    const taskHits: InlineMentionCandidate[] = wsTasks
+      .filter(
+        (t) =>
+          !q ||
+          t.id.toLowerCase().includes(q) ||
+          t.title.toLowerCase().includes(q)
+      )
+      .slice(0, 6)
+      .map((t) => ({
+        kind: 'task',
+        value: t.id,
+        label: `@${t.id}`,
+        sub: t.title,
+      }));
+    const fileHits: InlineMentionCandidate[] = wsFiles.slice(0, 14).map((f) => ({
+      kind: 'file',
+      value: f.path,
+      label: f.path,
+      sub: f.size > 0 ? `${(f.size / 1024).toFixed(1)} KB` : undefined,
+    }));
+    return [...fileHits, ...taskHits];
+  }, [inlineAtRange, wsFiles, wsTasks]);
+
+  useEffect(() => {
+    setInlineAtIndex(0);
+  }, [inlineAtRange?.query, inlineCandidates.length]);
+
+  const applyInlineCandidate = (item: InlineMentionCandidate) => {
+    if (item.kind === 'file') {
+      setMentionFiles((prev) => (prev.includes(item.value) ? prev : [...prev, item.value]));
+    } else {
+      setMentionTasks((prev) => (prev.includes(item.value) ? prev : [...prev, item.value]));
+    }
+    if (inlineAtRange) {
+      const before = inputText.slice(0, inlineAtRange.start);
+      const after = inputText.slice(inlineAtRange.end);
+      setInputText(`${before}${after}`);
+      setInlineAtRange(null);
+      window.setTimeout(() => {
+        const el = textareaRef.current?.resizableTextArea?.textArea as HTMLTextAreaElement | undefined;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(before.length, before.length);
+        }
+      }, 0);
+    }
+  };
+
+  const detectInlineAt = (val: string, cursorPos: number | null) => {
+    if (cursorPos === null || cursorPos === undefined) {
+      setInlineAtRange(null);
+      return;
+    }
+    const prefix = val.slice(0, cursorPos);
+    const m = prefix.match(/(?:^|\s)(@([^\s@]*))$/);
+    if (!m) {
+      setInlineAtRange(null);
+      return;
+    }
+    const tokenLen = m[1].length;
+    setInlineAtRange({
+      start: cursorPos - tokenLen,
+      end: cursorPos,
+      query: m[2] || '',
+    });
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -544,44 +655,104 @@ export const ChatPage: React.FC = () => {
   }
 
   const mentionPopover = (
-    <Space direction="vertical" size={10} style={{ width: 320 }}>
+    <Space direction="vertical" size={10} style={{ width: 380 }}>
       <Typography.Text strong style={{ fontSize: 12 }}>
-        @提及项目文件或任务（将作为本次上下文发送）
+        @提及项目文件或任务（也可在输入框直接键入 @ 触发补全）
       </Typography.Text>
-      <Space.Compact style={{ width: '100%' }}>
-        <Input
-          size="small"
-          placeholder="输入相对路径，如 src/main.rs"
-          value={fileInput}
-          onChange={(e) => setFileInput(e.target.value)}
-          onPressEnter={() => {
-            const v = fileInput.trim();
-            if (v && !mentionFiles.includes(v)) {
-              setMentionFiles((p) => [...p, v]);
-            }
+      <Input
+        size="small"
+        allowClear
+        prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+        placeholder="搜索项目文件（支持路径/文件名模糊匹配）..."
+        value={fileInput}
+        onChange={(e) => setFileInput(e.target.value)}
+        onPressEnter={() => {
+          const v = fileInput.trim();
+          if (wsFiles.length > 0) {
+            const first = wsFiles[0].path;
+            setMentionFiles((p) => (p.includes(first) ? p : [...p, first]));
             setFileInput('');
-          }}
-        />
-        <Button
-          size="small"
-          type="primary"
-          onClick={() => {
-            const v = fileInput.trim();
-            if (v && !mentionFiles.includes(v)) {
-              setMentionFiles((p) => [...p, v]);
-            }
+          } else if (v && !mentionFiles.includes(v)) {
+            setMentionFiles((p) => [...p, v]);
             setFileInput('');
+          }
+        }}
+      />
+      <div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+            项目文件树（点击勾选加入上下文）：
+          </Typography.Text>
+          {loadingFiles && <Spin size="small" />}
+        </div>
+        <div
+          style={{
+            maxHeight: 200,
+            overflowY: 'auto',
+            border: '1px solid var(--border-secondary)',
+            borderRadius: 6,
+            padding: 4,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
           }}
         >
-          添加文件
-        </Button>
-      </Space.Compact>
+          {wsFiles.length === 0 ? (
+            <div className="text-12 text-secondary" style={{ padding: '12px 8px', textAlign: 'center' }}>
+              {loadingFiles ? '搜索中...' : '未匹配到文件'}
+            </div>
+          ) : (
+            wsFiles.map((f) => {
+              const selected = mentionFiles.includes(f.path);
+              return (
+                <div
+                  key={f.path}
+                  onClick={() =>
+                    setMentionFiles((prev) =>
+                      prev.includes(f.path) ? prev.filter((x) => x !== f.path) : [...prev, f.path]
+                    )
+                  }
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '4px 8px',
+                    borderRadius: 4,
+                    cursor: 'pointer',
+                    background: selected ? 'var(--color-primary-bg)' : 'transparent',
+                  }}
+                >
+                  <Space size={6} style={{ minWidth: 0, flex: 1 }}>
+                    <FileTextOutlined className={selected ? 'text-accent' : 'text-secondary'} />
+                    <span
+                      className="font-mono text-12 text-primary"
+                      style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    >
+                      {f.path}
+                    </span>
+                  </Space>
+                  {selected ? (
+                    <Tag color="geekblue" style={{ margin: 0, fontSize: 10 }}>
+                      已选
+                    </Tag>
+                  ) : (
+                    <span className="text-11 text-tertiary">
+                      {f.size > 0 ? `${(f.size / 1024).toFixed(1)}K` : ''}
+                    </span>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
       {wsTasks.length > 0 && (
         <div>
           <Typography.Text type="secondary" style={{ fontSize: 11 }}>
             挂载项目任务：
           </Typography.Text>
-          <div style={{ marginTop: 4, maxHeight: 160, overflowY: 'auto', display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          <div style={{ marginTop: 4, maxHeight: 120, overflowY: 'auto', display: 'flex', flexWrap: 'wrap', gap: 4 }}>
             {wsTasks.slice(0, 16).map((t) => {
               const active = mentionTasks.includes(t.id);
               return (
@@ -1145,7 +1316,96 @@ export const ChatPage: React.FC = () => {
           </Card>
 
           {/* Input Composer */}
-          <Card size="small">
+          <Card size="small" style={{ position: 'relative' }}>
+            {/* Inline @ Autocomplete Dropdown */}
+            {inlineAtRange && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: 12,
+                  right: 12,
+                  bottom: '100%',
+                  marginBottom: 6,
+                  zIndex: 30,
+                  background: 'var(--bg-container)',
+                  border: '1px solid var(--border-primary)',
+                  borderRadius: 8,
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.16)',
+                  maxHeight: 260,
+                  overflowY: 'auto',
+                  padding: 6,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '2px 8px 6px',
+                    borderBottom: '1px solid var(--border-secondary)',
+                    marginBottom: 4,
+                  }}
+                >
+                  <span className="text-11 text-secondary">
+                    @提及补全（↑↓ 切换，Enter / Tab 选中，Esc 关闭）
+                  </span>
+                  {loadingFiles && <Spin size="small" />}
+                </div>
+                {inlineCandidates.length === 0 ? (
+                  <div className="text-12 text-secondary" style={{ padding: '10px 8px' }}>
+                    {loadingFiles ? '正在检索项目文件...' : `未找到匹配「${inlineAtRange.query}」的文件或任务`}
+                  </div>
+                ) : (
+                  inlineCandidates.map((item, idx) => {
+                    const active = idx === inlineAtIndex;
+                    return (
+                      <div
+                        key={`${item.kind}:${item.value}`}
+                        onMouseEnter={() => setInlineAtIndex(idx)}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyInlineCandidate(item);
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          cursor: 'pointer',
+                          background: active ? 'var(--color-primary-bg)' : 'transparent',
+                        }}
+                      >
+                        <Space size={6} style={{ minWidth: 0, flex: 1 }}>
+                          <Tag
+                            color={item.kind === 'file' ? 'geekblue' : 'purple'}
+                            style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}
+                          >
+                            {item.kind === 'file' ? '文件' : '任务'}
+                          </Tag>
+                          <span
+                            className="font-mono text-12 text-primary"
+                            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          >
+                            {item.label}
+                          </span>
+                        </Space>
+                        {item.sub && (
+                          <span
+                            className="text-11 text-tertiary"
+                            style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          >
+                            {item.sub}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
             <Space direction="vertical" size={8} style={{ width: '100%' }}>
               {(mentionFiles.length > 0 || mentionTasks.length > 0) && (
                 <Space size={4} wrap>
@@ -1176,11 +1436,46 @@ export const ChatPage: React.FC = () => {
                   <Button icon={<FileTextOutlined />}>@提及</Button>
                 </Popover>
                 <Input.TextArea
+                  ref={textareaRef}
                   autoSize={{ minRows: 1, maxRows: 5 }}
-                  placeholder="输入消息（Enter 发送，Shift+Enter 换行；支持中文输入法防误发与 @提及 文件/任务）"
+                  placeholder="输入消息（键入 @ 自动搜索补全项目文件/任务；Enter 发送，Shift+Enter 换行）"
                   value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setInputText(val);
+                    detectInlineAt(val, e.target.selectionStart);
+                  }}
+                  onClick={(e) => {
+                    const target = e.target as HTMLTextAreaElement;
+                    detectInlineAt(target.value, target.selectionStart);
+                  }}
                   onKeyDown={(e) => {
+                    if (inlineAtRange && inlineCandidates.length > 0) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setInlineAtIndex((i) => (i + 1) % inlineCandidates.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setInlineAtIndex((i) => (i - 1 + inlineCandidates.length) % inlineCandidates.length);
+                        return;
+                      }
+                      if (
+                        (e.key === 'Enter' || e.key === 'Tab') &&
+                        !e.nativeEvent.isComposing &&
+                        e.keyCode !== 229
+                      ) {
+                        e.preventDefault();
+                        applyInlineCandidate(inlineCandidates[inlineAtIndex] || inlineCandidates[0]);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setInlineAtRange(null);
+                        return;
+                      }
+                    }
                     if (
                       e.key === 'Enter' &&
                       !e.shiftKey &&
@@ -1188,6 +1483,7 @@ export const ChatPage: React.FC = () => {
                       e.keyCode !== 229
                     ) {
                       e.preventDefault();
+                      setInlineAtRange(null);
                       sendMessage();
                     }
                   }}

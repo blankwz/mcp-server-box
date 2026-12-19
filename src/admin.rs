@@ -41,6 +41,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             get(get_mcpignore).put(put_mcpignore),
         )
         .route(
+            "/api/admin/workspaces/{name}/files",
+            get(list_workspace_files_api),
+        )
+        .route(
             "/api/admin/workspaces/{name}/tasks",
             get(list_workspace_tasks_api).post(create_workspace_task_api),
         )
@@ -2598,6 +2602,113 @@ async fn delete_admin_skill(
 // ============================================================
 // Project Markdown Tasks (.mcp-server-box/tasks/*.md)
 // ============================================================
+
+#[derive(Deserialize)]
+struct WorkspaceFilesQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct WorkspaceFileEntry {
+    path: String,
+    size: u64,
+}
+
+async fn list_workspace_files_api(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Query(query): Query<WorkspaceFilesQuery>,
+) -> impl IntoResponse {
+    let (ws_name, root) = {
+        let cfg = state.config.read().await;
+        let Some(ws) = cfg.find_workspace(&name) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("workspace '{}' not found", name) })),
+            )
+                .into_response();
+        };
+        (ws.name.clone(), std::path::PathBuf::from(&ws.path))
+    };
+
+    let q_lower = query.q.trim().to_lowercase();
+    let limit = query.limit.unwrap_or(40).clamp(1, 100);
+
+    let files = tokio::task::spawn_blocking(move || {
+        let mut builder = ignore::WalkBuilder::new(&root);
+        builder
+            .hidden(true)
+            .git_ignore(true)
+            .git_global(true)
+            .git_exclude(true)
+            .add_custom_ignore_filename(".mcpignore")
+            .max_depth(Some(8));
+
+        let mut scored: Vec<(u8, usize, WorkspaceFileEntry)> = Vec::new();
+        let mut scanned = 0usize;
+        for entry in builder.build().flatten() {
+            if scanned >= 6000 {
+                break;
+            }
+            let Some(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_file() {
+                continue;
+            }
+            scanned += 1;
+            let Ok(rel) = entry.path().strip_prefix(&root) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if rel_str.is_empty() {
+                continue;
+            }
+            let rel_lower = rel_str.to_lowercase();
+            let file_name = rel_str.rsplit('/').next().unwrap_or(&rel_str).to_lowercase();
+
+            let rank = if q_lower.is_empty() {
+                2u8
+            } else if file_name.starts_with(&q_lower) {
+                0u8
+            } else if file_name.contains(&q_lower) {
+                1u8
+            } else if rel_lower.contains(&q_lower) {
+                2u8
+            } else {
+                // Multi-token match (e.g. "home wiz")
+                let tokens: Vec<&str> = q_lower.split_whitespace().collect();
+                if tokens.len() > 1 && tokens.iter().all(|t| rel_lower.contains(t)) {
+                    3u8
+                } else {
+                    continue;
+                }
+            };
+
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            scored.push((rank, rel_str.len(), WorkspaceFileEntry { path: rel_str, size }));
+        }
+
+        scored.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.path.cmp(&b.2.path))
+        });
+        scored.truncate(limit);
+        scored.into_iter().map(|(_, _, e)| e).collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+
+    Json(json!({
+        "workspace": ws_name,
+        "files": files,
+    }))
+    .into_response()
+}
 
 #[derive(Deserialize)]
 struct TaskListQuery {
