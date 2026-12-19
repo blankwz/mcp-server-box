@@ -25,6 +25,7 @@ import {
   ExportOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  QuestionCircleOutlined,
 } from '@ant-design/icons';
 import { TokenItem, apiFetch } from '../api';
 
@@ -128,6 +129,7 @@ export const ProtocolBridgePage: React.FC = () => {
   const [testTarget, setTestTarget] = useState<RestBridgeItem | null>(null);
   const [testArgsJson, setTestArgsJson] = useState<string>('{}');
   const [testRunning, setTestRunning] = useState(false);
+  const [flowOpen, setFlowOpen] = useState(false);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     status?: number;
@@ -347,6 +349,16 @@ export const ProtocolBridgePage: React.FC = () => {
             <ApiOutlined />
             <span>方向一：MCP → OpenAPI 3.1 REST 接口（适配 Open WebUI / Dify / 快捷指令）</span>
           </Space>
+        }
+        extra={
+          <Button
+            size="small"
+            shape="round"
+            icon={<QuestionCircleOutlined />}
+            onClick={() => setFlowOpen(true)}
+          >
+            使用场景流程图
+          </Button>
         }
       >
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -607,6 +619,241 @@ export const ProtocolBridgePage: React.FC = () => {
             </Form.Item>
           </Space>
         </Form>
+      </Modal>
+
+      <Modal
+        title={
+          <Space size={8}>
+            <QuestionCircleOutlined style={{ color: '#1677ff' }} />
+            <span>协议桥接网关 · 双向使用场景与数据流程图</span>
+          </Space>
+        }
+        open={flowOpen}
+        onCancel={() => setFlowOpen(false)}
+        footer={
+          <Button type="primary" onClick={() => setFlowOpen(false)}>
+            知道了
+          </Button>
+        }
+        width={880}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* Direction 1 Flowchart */}
+          <div
+            style={{
+              padding: 16,
+              borderRadius: 10,
+              border: '1px solid var(--border-secondary, #e5e7eb)',
+              background: 'var(--bg-subtle, rgba(22, 119, 255, 0.03))',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+              <Tag color="blue" style={{ margin: 0, fontWeight: 600 }}>方向一</Tag>
+              <strong>MCP → OpenAPI 3.1 REST（把本机 MCP 能力“外放”给不支持 MCP 的工具）</strong>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div
+                style={{
+                  flex: '1 1 180px',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #91caff',
+                  background: 'rgba(22, 119, 255, 0.08)',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: 13 }}>外部 HTTP 客户端</div>
+                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+                  Open WebUI · Dify · n8n · 苹果快捷指令 · 业务脚本
+                </div>
+              </div>
+
+              <div style={{ textAlign: 'center', minWidth: 96, fontSize: 11 }} className="text-secondary">
+                <div>POST /api/openapi/tools</div>
+                <div style={{ fontSize: 16, lineHeight: '14px', color: '#1677ff' }}>━━━▶</div>
+                <div>Bearer MCP Token</div>
+              </div>
+
+              <div
+                style={{
+                  flex: '1 1 200px',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #b7eb8f',
+                  background: 'rgba(82, 196, 26, 0.08)',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: 13 }}>mcp-server-box 协议桥接</div>
+                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+                  策略门禁 → HITL 实时审批 → 自动出参脱敏 → 审计记录
+                </div>
+              </div>
+
+              <div style={{ textAlign: 'center', minWidth: 64, fontSize: 11 }} className="text-secondary">
+                <div>受控执行</div>
+                <div style={{ fontSize: 16, lineHeight: '14px', color: '#52c41a' }}>━━▶</div>
+                <div>JSON 返回</div>
+              </div>
+
+              <div
+                style={{
+                  flex: '1 1 170px',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #d3adf7',
+                  background: 'rgba(114, 46, 209, 0.08)',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: 13 }}>本机与扩展工具</div>
+                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+                  文件读写 · Shell · 任务 · 桌面自动化 · 上游 MCP
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gap: 8,
+                marginTop: 12,
+                fontSize: 12,
+              }}
+            >
+              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+                <strong>场景 1 · Open WebUI / Dify：</strong> 导入 <code>/api/openapi/openapi.json</code>，秒级接入本机工具。
+              </div>
+              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+                <strong>场景 2 · 手机快捷指令：</strong> 用普通 HTTP POST 远程触发本机脚本或查任务进度。
+              </div>
+              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+                <strong>场景 3 · 自动化编排：</strong> n8n / Webhook 无需适配 MCP SDK，直接调用。
+              </div>
+            </div>
+          </div>
+
+          {/* Direction 2 Flowchart */}
+          <div
+            style={{
+              padding: 16,
+              borderRadius: 10,
+              border: '1px solid var(--border-secondary, #e5e7eb)',
+              background: 'var(--bg-subtle, rgba(114, 46, 209, 0.03))',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+              <Tag color="purple" style={{ margin: 0, fontWeight: 600 }}>方向二</Tag>
+              <strong>REST API → MCP 工具（零代码把现有 HTTP 接口“收编”给 AI 调用）</strong>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div
+                style={{
+                  flex: '1 1 170px',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #d3adf7',
+                  background: 'rgba(114, 46, 209, 0.08)',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: 13 }}>MCP AI 客户端</div>
+                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+                  Gemini · Claude · Cursor · VS Code Copilot
+                </div>
+              </div>
+
+              <div style={{ textAlign: 'center', minWidth: 86, fontSize: 11 }} className="text-secondary">
+                <div>调用 MCP 工具</div>
+                <div style={{ fontSize: 16, lineHeight: '14px', color: '#722ed1' }}>━━━▶</div>
+                <div><code>rest__&lt;id&gt;</code></div>
+              </div>
+
+              <div
+                style={{
+                  flex: '1 1 210px',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #ffd591',
+                  background: 'rgba(250, 140, 22, 0.08)',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: 13 }}>声明式模板渲染与安全闸门</div>
+                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+                  {'{param}'} URL 编码防注入 → 只读检查 → HITL 审批 → 出参脱敏
+                </div>
+              </div>
+
+              <div style={{ textAlign: 'center', minWidth: 68, fontSize: 11 }} className="text-secondary">
+                <div>HTTP 请求</div>
+                <div style={{ fontSize: 16, lineHeight: '14px', color: '#fa8c16' }}>━━▶</div>
+                <div>GET / POST</div>
+              </div>
+
+              <div
+                style={{
+                  flex: '1 1 170px',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #87e8de',
+                  background: 'rgba(19, 194, 194, 0.08)',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: 13 }}>目标 REST 服务</div>
+                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+                  公司内网 ERP · 监控告警 · 飞书/钉钉 Webhook · 公网 API
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gap: 8,
+                marginTop: 12,
+                fontSize: 12,
+              }}
+            >
+              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+                <strong>场景 1 · 内网老系统：</strong> 不用写 MCP Server 代码，填个 URL 模板就让 AI 查订单/查日志。
+              </div>
+              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+                <strong>场景 2 · 消息通知：</strong> 配置 POST + JSON 模板，让 AI 任务完工后自动发群机器人通知。
+              </div>
+              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+                <strong>场景 3 · 统一安全脱敏：</strong> 外部 API 返回的敏感 Token/手机号会自动打码后再交给大模型。
+              </div>
+            </div>
+          </div>
+
+          <Alert
+            type="info"
+            showIcon
+            message="一句话选型速记"
+            description={
+              <div style={{ fontSize: 12 }}>
+                想让 <strong>非 MCP 工具（Dify / Open WebUI / 快捷指令 / 脚本）</strong> 调本机 → 用 <strong>方向一（MCP → OpenAPI）</strong>；
+                想让 <strong>AI（Gemini / Claude / Cursor）</strong> 零代码调现有 HTTP 接口 → 用 <strong>方向二（REST → MCP）</strong>。
+              </div>
+            }
+          />
+        </div>
       </Modal>
     </Space>
   );
