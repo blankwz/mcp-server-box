@@ -210,7 +210,7 @@ pub fn verify_mcp_bearer(
     let now = Utc::now();
 
     for tok in &cfg.tokens {
-        if tok.token_hash == digest {
+        if crate::crypto::ct_eq(tok.token_hash.as_bytes(), digest.as_bytes()) {
             if tok.revoked {
                 bail!("UNAUTHORIZED: token '{}' has been revoked", tok.name);
             }

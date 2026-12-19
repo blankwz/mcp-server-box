@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Col,
+  Input,
   InputNumber,
   Popconfirm,
   Row,
@@ -36,6 +37,8 @@ export interface ApprovalConfig {
   timeout_secs: number;
   require_approval_tools: string[];
   require_approval_keywords: string[];
+  desktop_notify: boolean;
+  webhook_url: string;
 }
 
 export interface PendingApprovalItem {
@@ -53,6 +56,7 @@ export interface PendingApprovalItem {
 interface GuardsResponse {
   redaction: RedactionConfig;
   approval: ApprovalConfig;
+  max_requests_per_minute: number;
   pending_approvals: PendingApprovalItem[];
   session_approved: [string, string][];
 }
@@ -71,6 +75,7 @@ const SUGGESTED_TOOLS = [
 export const SecurityGuardsSection: React.FC = () => {
   const [redaction, setRedaction] = useState<RedactionConfig | null>(null);
   const [approval, setApproval] = useState<ApprovalConfig | null>(null);
+  const [maxRpm, setMaxRpm] = useState<number>(0);
   const [pending, setPending] = useState<PendingApprovalItem[]>([]);
   const [sessionApproved, setSessionApproved] = useState<[string, string][]>([]);
   const [saving, setSaving] = useState(false);
@@ -79,7 +84,12 @@ export const SecurityGuardsSection: React.FC = () => {
     try {
       const res = await apiFetch<GuardsResponse>('/api/admin/security/guards');
       setRedaction(res.redaction);
-      setApproval(res.approval);
+      setApproval({
+        ...res.approval,
+        desktop_notify: res.approval.desktop_notify ?? true,
+        webhook_url: res.approval.webhook_url ?? '',
+      });
+      setMaxRpm(res.max_requests_per_minute || 0);
       setPending(res.pending_approvals || []);
       setSessionApproved(res.session_approved || []);
     } catch {
@@ -97,7 +107,7 @@ export const SecurityGuardsSection: React.FC = () => {
     try {
       await apiFetch('/api/admin/security/guards', {
         method: 'PUT',
-        body: JSON.stringify({ redaction, approval }),
+        body: JSON.stringify({ redaction, approval, max_requests_per_minute: maxRpm }),
       });
       message.success('安全防护配置已保存并立即生效');
       load();
@@ -213,6 +223,16 @@ export const SecurityGuardsSection: React.FC = () => {
                   onChange={(v) => setRedaction({ ...redaction, allowlist: v })}
                 />
               </div>
+              <Space align="center" size={12}>
+                <span className="text-13">单令牌频率上限（次/分钟，0=不限）：</span>
+                <InputNumber
+                  size="small"
+                  min={0}
+                  max={10000}
+                  value={maxRpm}
+                  onChange={(v) => setMaxRpm(v ?? 0)}
+                />
+              </Space>
             </Space>
           </Card>
         </Col>
@@ -261,7 +281,7 @@ export const SecurityGuardsSection: React.FC = () => {
               </div>
               <div>
                 <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                  触发审批的高危参数关键词（不区分大小写）
+                  触发审批的高危参数关键词（不区分大小写，自动排除只读工具）
                 </div>
                 <Select
                   mode="tags"
@@ -269,6 +289,27 @@ export const SecurityGuardsSection: React.FC = () => {
                   disabled={!approval.enabled}
                   value={approval.require_approval_keywords}
                   onChange={(v) => setApproval({ ...approval, require_approval_keywords: v })}
+                />
+              </div>
+              <Space size={12} align="center">
+                <Switch
+                  size="small"
+                  disabled={!approval.enabled}
+                  checked={approval.desktop_notify}
+                  onChange={(v) => setApproval({ ...approval, desktop_notify: v })}
+                />
+                <span className="text-13">触发审批时弹出 Windows 桌面通知气泡</span>
+              </Space>
+              <div>
+                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                  远程审批提醒 Webhook（可选，支持飞书/钉钉/企微/Slack 机器人地址）
+                </div>
+                <Input
+                  size="small"
+                  disabled={!approval.enabled}
+                  placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                  value={approval.webhook_url}
+                  onChange={(e) => setApproval({ ...approval, webhook_url: e.target.value })}
                 />
               </div>
               {sessionApproved.length > 0 && (

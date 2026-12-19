@@ -41,6 +41,7 @@ import {
 import { useNavigation } from '../utils/navigation';
 import { useMobileAdvancedNav, useResponsive } from '../utils/responsive';
 import { MagpieSandboxFrame } from './PluginFramePage';
+import { TotpSecurityCard } from '../components/TotpSecurityCard';
 
 interface Props {
   onRequireRelogin: () => void;
@@ -583,6 +584,7 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                   </Space>
                 ),
                 children: (
+                  <>
                   <Form
                     form={accountForm}
                     layout="vertical"
@@ -626,6 +628,8 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                       <InputNumber min={1} max={720} style={{ width: '100%' }} />
                     </Form.Item>
                   </Form>
+                  <TotpSecurityCard />
+                  </>
                 ),
               },
               {

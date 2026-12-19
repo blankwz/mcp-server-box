@@ -216,6 +216,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     autoFocus
                   />
                 </Form.Item>
+                <Form.Item
+                  name="totp_code"
+                  label="双因素动态码（如已开启 2FA）"
+                >
+                  <Input
+                    prefix={<SafetyCertificateOutlined />}
+                    placeholder="未开启 2FA 可留空；开启后填 6 位验证码"
+                    size="large"
+                    maxLength={8}
+                  />
+                </Form.Item>
                 <Button type="primary" htmlType="submit" size="large" block loading={loading}>
                   登录控制台
                 </Button>

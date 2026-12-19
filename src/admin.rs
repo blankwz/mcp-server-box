@@ -174,6 +174,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/chat/approve", post(chat_approve_api))
         .route("/api/admin/settings", get(get_settings))
         .route("/api/admin/account", put(update_account))
+        .route("/api/admin/account/totp/status", get(totp_status_api))
+        .route("/api/admin/account/totp/setup", post(totp_setup_api))
+        .route("/api/admin/account/totp/enable", post(totp_enable_api))
+        .route("/api/admin/account/totp/disable", post(totp_disable_api))
         .route("/api/admin/network", put(update_network))
         .route("/api/admin/mcp-identity", put(update_mcp_identity))
         .route("/api/admin/tunnel/status", get(get_tunnel_status_api))
@@ -312,7 +316,7 @@ async fn admin_initial_setup(
                 .into_response();
         }
         cfg.admin.username = username.clone();
-        cfg.admin.password_hash = sha256_hex(&req.password);
+        cfg.admin.password_hash = crate::crypto::hash_password(&req.password);
         cfg.admin.session_ttl_hours
     };
 
@@ -348,18 +352,40 @@ struct LoginReq {
     #[serde(default)]
     username: Option<String>,
     password: String,
+    #[serde(default)]
+    totp_code: Option<String>,
 }
 
 async fn admin_login(
     State(state): State<Arc<AppState>>,
+    extensions: http::Extensions,
+    headers: http::HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> impl IntoResponse {
-    let (expected_user, expected_hash, ttl_hours) = {
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let client_ip = crate::security::extract_client_ip(&headers, &peer_ip);
+    if let Err(retry_secs) = state.rate_limiter.check_login_allowed(&client_ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": format!("登录失败次数过多，IP 已被临时锁定，请 {} 秒后重试", retry_secs),
+                "retry_after_secs": retry_secs
+            })),
+        )
+            .into_response();
+    }
+
+    let (expected_user, expected_hash, ttl_hours, totp_enabled, totp_secret_enc) = {
         let cfg = state.config.read().await;
         (
             cfg.admin.username.clone(),
             cfg.admin.password_hash.clone(),
             cfg.admin.session_ttl_hours,
+            cfg.admin.totp_enabled,
+            cfg.admin.totp_secret.clone(),
         )
     };
     if expected_hash.trim().is_empty() {
@@ -371,6 +397,7 @@ async fn admin_login(
     }
     if let Some(u) = req.username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if u != expected_user {
+            state.rate_limiter.record_login_failure(&client_ip);
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({ "error": "invalid admin username or password" })),
@@ -378,13 +405,59 @@ async fn admin_login(
                 .into_response();
         }
     }
-    if sha256_hex(&req.password) != expected_hash {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "invalid admin username or password" })),
-        )
-            .into_response();
+    let (pw_ok, needs_upgrade) = crate::crypto::verify_password(&req.password, &expected_hash);
+    if !pw_ok {
+        let locked = state.rate_limiter.record_login_failure(&client_ip);
+        let msg = if let Some(secs) = locked {
+            format!("密码错误次数过多，已锁定 {} 秒", secs)
+        } else {
+            "invalid admin username or password".to_string()
+        };
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
     }
+
+    if totp_enabled {
+        let secret = totp_secret_enc
+            .as_deref()
+            .map(|s| crate::crypto::decrypt_secret(&state.config_path, s))
+            .unwrap_or_default();
+        if !secret.is_empty() {
+            let code = req.totp_code.as_deref().unwrap_or("").trim();
+            if code.is_empty() {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "error": "需要输入 6 位 TOTP 双因素验证码",
+                        "totp_required": true
+                    })),
+                )
+                    .into_response();
+            }
+            if !crate::crypto::verify_totp(&secret, code) {
+                state.rate_limiter.record_login_failure(&client_ip);
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "error": "TOTP 验证码错误或已过期",
+                        "totp_required": true
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    state.rate_limiter.record_login_success(&client_ip);
+
+    // Transparently upgrade legacy bare SHA-256 password hash to PBKDF2-HMAC-SHA256
+    if needs_upgrade {
+        {
+            let mut cfg = state.config.write().await;
+            cfg.admin.password_hash = crate::crypto::hash_password(&req.password);
+        }
+        let _ = state.persist_config().await;
+    }
+
     let session_token = generate_secret("adm_", 24);
     let expires_at = Utc::now() + Duration::hours(ttl_hours as i64);
     state
@@ -1705,7 +1778,7 @@ async fn update_account(
     let mut password_changed = false;
     {
         let mut cfg = state.config.write().await;
-        if sha256_hex(&req.current_password) != cfg.admin.password_hash {
+        if !crate::crypto::verify_password(&req.current_password, &cfg.admin.password_hash).0 {
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({ "error": "当前管理员密码不正确" })),
@@ -1731,7 +1804,7 @@ async fn update_account(
                     )
                         .into_response();
                 }
-                cfg.admin.password_hash = sha256_hex(pw);
+                cfg.admin.password_hash = crate::crypto::hash_password(pw);
                 password_changed = true;
             }
         }
@@ -1943,7 +2016,7 @@ async fn purge_audits(
         let cfg = state.config.read().await;
         (cfg.admin.username.clone(), cfg.admin.password_hash.clone())
     };
-    if sha256_hex(&req.password) != expected_hash {
+    if !crate::crypto::verify_password(&req.password, &expected_hash).0 {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "管理员密码验证失败，已拒绝清除日志" })),
@@ -5191,6 +5264,7 @@ async fn get_security_guards(State(state): State<Arc<AppState>>) -> impl IntoRes
     Json(json!({
         "redaction": cfg.security.redaction,
         "approval": cfg.security.approval,
+        "max_requests_per_minute": cfg.security.max_requests_per_minute,
         "pending_approvals": pending,
         "session_approved": session_approved,
     }))
@@ -5200,6 +5274,7 @@ async fn get_security_guards(State(state): State<Arc<AppState>>) -> impl IntoRes
 struct UpdateSecurityGuardsReq {
     redaction: Option<crate::redaction::RedactionConfig>,
     approval: Option<crate::approval::ApprovalConfig>,
+    max_requests_per_minute: Option<u32>,
 }
 
 async fn update_security_guards(
@@ -5208,6 +5283,9 @@ async fn update_security_guards(
 ) -> impl IntoResponse {
     {
         let mut cfg = state.config.write().await;
+        if let Some(rpm) = req.max_requests_per_minute {
+            cfg.security.max_requests_per_minute = rpm.min(10_000);
+        }
         if let Some(mut r) = req.redaction {
             r.custom_patterns = r
                 .custom_patterns
@@ -5831,4 +5909,105 @@ async fn test_rest_bridge_api(
         )
             .into_response(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// v0.18.0: Admin TOTP 2FA Management
+// ---------------------------------------------------------------------------
+
+async fn totp_status_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let is_pbkdf2 = cfg.admin.password_hash.starts_with("$pbkdf2-sha256$");
+    Json(json!({
+        "totp_enabled": cfg.admin.totp_enabled,
+        "password_kdf": if is_pbkdf2 { "PBKDF2-HMAC-SHA256 (600k)" } else { "SHA-256 (下次登录自动升级)" },
+    }))
+}
+
+async fn totp_setup_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let username = state.config.read().await.admin.username.clone();
+    let secret = crate::crypto::generate_totp_secret();
+    let otpauth_uri = crate::crypto::build_totp_uri(&username, &secret);
+    Json(json!({
+        "secret": secret,
+        "otpauth_uri": otpauth_uri,
+    }))
+}
+
+#[derive(Deserialize)]
+struct TotpEnableReq {
+    secret: String,
+    code: String,
+}
+
+async fn totp_enable_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TotpEnableReq>,
+) -> impl IntoResponse {
+    if !crate::crypto::verify_totp(req.secret.trim(), req.code.trim()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "6 位动态验证码不正确，请检查手机时间同步与密钥后重试" })),
+        )
+            .into_response();
+    }
+    let encrypted = crate::crypto::encrypt_secret(&state.config_path, req.secret.trim());
+    {
+        let mut cfg = state.config.write().await;
+        cfg.admin.totp_enabled = true;
+        cfg.admin.totp_secret = Some(encrypted);
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true, "totp_enabled": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct TotpDisableReq {
+    password: String,
+    #[serde(default)]
+    code: String,
+}
+
+async fn totp_disable_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TotpDisableReq>,
+) -> impl IntoResponse {
+    {
+        let mut cfg = state.config.write().await;
+        if !crate::crypto::verify_password(&req.password, &cfg.admin.password_hash).0 {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "管理员密码不正确" })),
+            )
+                .into_response();
+        }
+        if cfg.admin.totp_enabled {
+            if let Some(ref enc) = cfg.admin.totp_secret {
+                let sec = crate::crypto::decrypt_secret(&state.config_path, enc);
+                if !sec.is_empty() && !crate::crypto::verify_totp(&sec, req.code.trim()) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": "当前 TOTP 验证码不正确" })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        cfg.admin.totp_enabled = false;
+        cfg.admin.totp_secret = None;
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true, "totp_enabled": false })).into_response()
 }

@@ -4,6 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use tokio::sync::oneshot;
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_timeout_secs() -> u64 {
     60
 }
@@ -49,6 +53,12 @@ pub struct ApprovalConfig {
     /// Case-insensitive argument/command keywords that trigger real-time approval on any mutating/exec tool
     #[serde(default = "default_approval_keywords")]
     pub require_approval_keywords: Vec<String>,
+    /// Show native desktop notification (Windows tray balloon) when a new approval is pending
+    #[serde(default = "default_true")]
+    pub desktop_notify: bool,
+    /// Optional Webhook URL (Feishu / DingTalk / WeCom / Slack / generic JSON) for remote approval alerts
+    #[serde(default)]
+    pub webhook_url: String,
 }
 
 impl Default for ApprovalConfig {
@@ -58,6 +68,8 @@ impl Default for ApprovalConfig {
             timeout_secs: default_timeout_secs(),
             require_approval_tools: default_approval_tools(),
             require_approval_keywords: default_approval_keywords(),
+            desktop_notify: true,
+            webhook_url: String::new(),
         }
     }
 }
@@ -196,10 +208,19 @@ impl ApprovalManager {
             created_at: now,
             expires_at: now + Duration::seconds(timeout_secs as i64),
         };
+        let view_for_notify = view.clone();
         let (tx, rx) = oneshot::channel();
         {
             let mut map = self.pending.lock().unwrap();
             map.insert(id.clone(), PendingEntry { view, tx });
+        }
+
+        // Fire non-blocking desktop toast & optional remote Webhook alert
+        if cfg.desktop_notify {
+            spawn_desktop_approval_toast(&view_for_notify);
+        }
+        if !cfg.webhook_url.trim().is_empty() {
+            spawn_webhook_approval_alert(cfg.webhook_url.trim().to_string(), view_for_notify);
         }
 
         let wait_res =
@@ -263,6 +284,64 @@ impl ApprovalManager {
         let _ = entry.tx.send(decision);
         Ok(view)
     }
+}
+
+fn spawn_desktop_approval_toast(view: &PendingApprovalView) {
+    #[cfg(target_os = "windows")]
+    {
+        let title = format!("MCP 高危调用待审批: {}", view.tool_name).replace('\'', "");
+        let body = format!(
+            "来源: {} | 参数: {}",
+            view.token_name,
+            view.args_summary.chars().take(120).collect::<String>()
+        )
+        .replace('\'', "");
+        let ps = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Warning; $n.Visible = $true; $n.ShowBalloonTip(8000, '{}', '{}', [System.Windows.Forms.ToolTipIcon]::Warning); Start-Sleep -Seconds 9; $n.Dispose()",
+            title, body
+        );
+        tokio::spawn(async move {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let _ = tokio::process::Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = view;
+    }
+}
+
+fn spawn_webhook_approval_alert(webhook_url: String, view: PendingApprovalView) {
+    tokio::spawn(async move {
+        let Ok(parsed) = url::Url::parse(&webhook_url) else {
+            return;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return;
+        }
+        let text = format!(
+            "[mcp-server-box 实时审批] 工具: {} | 来源: {} | 工作区: {} | 原因: {} | 参数: {}",
+            view.tool_name, view.token_name, view.workspace, view.reason, view.args_summary
+        );
+        // Universal JSON payload compatible with Feishu/Lark, DingTalk, WeCom, Slack & generic webhooks
+        let payload = serde_json::json!({
+            "msg_type": "text",
+            "msgtype": "text",
+            "text": text,
+            "content": { "text": text },
+            "approval": view,
+        });
+        if let Ok(client) = reqwest::Client::builder()
+            .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+        {
+            let _ = client.post(webhook_url).json(&payload).send().await;
+        }
+    });
 }
 
 #[cfg(test)]

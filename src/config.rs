@@ -283,6 +283,12 @@ pub struct AdminConfig {
     pub password_hash: String,
     #[serde(default = "default_session_ttl_hours")]
     pub session_ttl_hours: u64,
+    /// Optional RFC 6238 TOTP 2FA enabled flag
+    #[serde(default)]
+    pub totp_enabled: bool,
+    /// Encrypted TOTP Base32 secret (`enc:v1:...`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_secret: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +325,9 @@ pub struct SecurityConfig {
     /// Real-time Human-in-the-Loop (HITL) approval queue rules for high-risk MCP tool calls
     #[serde(default)]
     pub approval: crate::approval::ApprovalConfig,
+    /// Per-token sliding-window rate limit (requests per minute; 0 = unlimited)
+    #[serde(default)]
+    pub max_requests_per_minute: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1002,8 +1011,10 @@ impl AppConfig {
             },
             admin: AdminConfig {
                 username: default_admin_username(),
-                password_hash: sha256_hex(admin_password_plain),
+                password_hash: crate::crypto::hash_password(admin_password_plain),
                 session_ttl_hours: default_session_ttl_hours(),
+                totp_enabled: false,
+                totp_secret: None,
             },
             security: SecurityConfig {
                 mode: SecurityMode::Readonly,
@@ -1016,6 +1027,7 @@ impl AppConfig {
                 blocked_command_patterns: vec![],
                 redaction: crate::redaction::RedactionConfig::default(),
                 approval: crate::approval::ApprovalConfig::default(),
+                max_requests_per_minute: 0,
             },
             policies: default_policies(),
             workspaces: vec![WorkspaceConfig {

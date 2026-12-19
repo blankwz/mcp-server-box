@@ -308,13 +308,17 @@ export default function App() {
     }
   };
 
-  const handleLogin = async (vals: { username?: string; password: string }) => {
+  const handleLogin = async (vals: { username?: string; password: string; totp_code?: string }) => {
     setLoginLoading(true);
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: vals.username, password: vals.password }),
+        body: JSON.stringify({
+          username: vals.username,
+          password: vals.password,
+          totp_code: vals.totp_code?.trim() || undefined,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {

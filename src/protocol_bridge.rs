@@ -371,6 +371,20 @@ async fn openapi_call_tool_handler(
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
+    let rpm_limit = state.config.read().await.security.max_requests_per_minute;
+    if let Err(retry_secs) = state
+        .rate_limiter
+        .check_token_rpm(&client.token_name, rpm_limit)
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": format!("RATE_LIMITED: exceeded {} requests/min (retry in {}s)", rpm_limit, retry_secs),
+                "retry_after_secs": retry_secs
+            })),
+        )
+            .into_response();
+    }
     let args = body
         .and_then(|Json(v)| v.as_object().cloned())
         .unwrap_or_default();

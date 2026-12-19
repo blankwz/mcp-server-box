@@ -4,6 +4,7 @@ use crate::db::{AuditLogRecord, Database};
 use crate::desktop_uia::UiElementCache;
 use crate::plugins::PluginManager;
 use crate::proc_pool::ProcessPool;
+use crate::rate_limit::RateLimiter;
 use crate::security::AuthenticatedClient;
 use crate::term_pool::TerminalPool;
 use crate::tool_pinning::ToolPinManager;
@@ -37,6 +38,7 @@ pub struct AppState {
     pub plugins: Arc<PluginManager>,
     pub approvals: Arc<ApprovalManager>,
     pub tool_pins: Arc<ToolPinManager>,
+    pub rate_limiter: Arc<RateLimiter>,
     pub ui_cache: Arc<UiElementCache>,
     pub read_files: RwLock<HashSet<String>>,
     pub file_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
@@ -81,6 +83,7 @@ impl AppState {
             plugins,
             approvals: Arc::new(ApprovalManager::new()),
             tool_pins,
+            rate_limiter: Arc::new(RateLimiter::new()),
             ui_cache: Arc::new(UiElementCache::new()),
             read_files: RwLock::new(HashSet::new()),
             file_locks: StdMutex::new(HashMap::new()),
