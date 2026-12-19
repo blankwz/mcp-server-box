@@ -468,10 +468,33 @@ impl ServerHandler for McpBoxHandler {
             } else {
 
             // Build visible non-lazy tool list for mcp_tool_list / mcp_tool_schema
+            let magpie_plugin_on = self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+                .await;
+            let bridge_plugin_on = self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+                .await;
             let cfg = self.state.config.read().await;
+            if cfg.security.kill_switch {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "KILLED_BY_KILL_SWITCH: server kill switch is active",
+                )]));
+            }
             let mut visible: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
                 .into_iter()
-                .filter(|t| cfg.is_tool_enabled_for_policy(&client.policy_id, t.name.as_ref()))
+                .filter(|t| {
+                    let name = t.name.as_ref();
+                    if !magpie_plugin_on
+                        && matches!(name, "model_list" | "model_ask" | "session_list")
+                    {
+                        return false;
+                    }
+                    cfg.is_tool_enabled_for_policy(&client.policy_id, name)
+                })
                 .collect();
             let up_tools = self
                 .state
@@ -479,18 +502,40 @@ impl ServerHandler for McpBoxHandler {
                 .list_tools_for_policy(&cfg, &client.policy_id)
                 .await;
             for ut in up_tools {
-                if self.state.tool_pins.tampered_by_tool_name(ut.name.as_ref()).is_none() {
+                let schema_str = serde_json::to_string(ut.input_schema.as_ref()).unwrap_or_default();
+                let desc_str = ut.description.as_deref().unwrap_or("");
+                let pin_key = format!("upstream:{}", ut.name);
+                if self.state.tool_pins.verify_or_pin(
+                    &pin_key,
+                    "upstream",
+                    ut.name.as_ref(),
+                    desc_str,
+                    &schema_str,
+                ) {
                     visible.push(ut);
                 }
             }
             for pt in self.state.plugins.list_external_tools().await {
-                if self.state.tool_pins.tampered_by_tool_name(&pt.full_name).is_none() {
+                let schema_str = serde_json::to_string(&pt.input_schema).unwrap_or_default();
+                let pin_key = format!("plugin:{}", pt.full_name);
+                if self.state.tool_pins.verify_or_pin(
+                    &pin_key,
+                    "plugin",
+                    &pt.full_name,
+                    &pt.description,
+                    &schema_str,
+                ) {
                     let schema_map = pt.input_schema.as_object().cloned().unwrap_or_default();
                     visible.push(rmcp::model::Tool::new(
                         pt.full_name,
                         pt.description,
                         Arc::new(schema_map),
                     ));
+                }
+            }
+            if bridge_plugin_on {
+                for rb in cfg.rest_bridges.iter().filter(|r| r.enabled) {
+                    visible.push(rb.to_mcp_tool());
                 }
             }
             if let Some(ref g) = group_cfg_opt {

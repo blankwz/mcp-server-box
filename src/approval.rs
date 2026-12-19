@@ -127,11 +127,45 @@ impl ApprovalManager {
         {
             return Some(format!("工具 '{}' 已列入实时审批清单", tool_name));
         }
-        let lower_args = args_summary.to_lowercase();
-        for kw in &cfg.require_approval_keywords {
-            let k = kw.trim().to_lowercase();
-            if !k.is_empty() && lower_args.contains(&k) {
-                return Some(format!("调用参数命中高危关键词 '{}'", kw.trim()));
+        // Keyword triggers only apply to mutating/exec or external/upstream/rest tools
+        // so read-only search/read tools (e.g. fs_search for "drop ") are never false-positived.
+        let is_readonly_builtin = matches!(
+            tool_name,
+            "workspace_list"
+                | "skill_list"
+                | "skill_read"
+                | "model_list"
+                | "session_list"
+                | "task_list"
+                | "task_get"
+                | "worktree_list"
+                | "fs_tree"
+                | "fs_read"
+                | "fs_read_batch"
+                | "fs_read_image"
+                | "fs_search"
+                | "fs_batch_search"
+                | "fs_quick_outline"
+                | "env_runtime"
+                | "env_vars"
+                | "env_ports"
+                | "sys_overview"
+                | "sys_processes"
+                | "sys_log_tail"
+                | "local_http_probe"
+                | "net_probe"
+                | "proc_logs"
+                | "desktop_windows"
+                | "desktop_ui_tree"
+                | "desktop_screenshot"
+        );
+        if !is_readonly_builtin {
+            let lower_args = args_summary.to_lowercase();
+            for kw in &cfg.require_approval_keywords {
+                let k = kw.trim().to_lowercase();
+                if !k.is_empty() && lower_args.contains(&k) {
+                    return Some(format!("调用参数命中高危关键词 '{}'", kw.trim()));
+                }
             }
         }
         None
@@ -249,6 +283,13 @@ mod tests {
         assert!(mgr
             .check_requires_approval(&cfg, "tok1", "fs_read", "README.md")
             .is_none());
+        // Read-only tools must not be false-positived by dangerous command keywords
+        assert!(mgr
+            .check_requires_approval(&cfg, "tok1", "fs_search", r#"{"pattern":"drop table"}"#)
+            .is_none());
+        assert!(mgr
+            .check_requires_approval(&cfg, "tok1", "fs_write", r#"{"content":"drop table x"}"#)
+            .is_some());
 
         let mgr_bg = Arc::clone(&mgr);
         let handle = tokio::spawn(async move {

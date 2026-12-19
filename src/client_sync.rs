@@ -126,6 +126,11 @@ pub fn sync_config_to_path(
     endpoint_url: &str,
     bearer_token: &str,
 ) -> Result<SyncClientResult> {
+    let parsed = url::Url::parse(endpoint_url.trim())
+        .map_err(|e| anyhow!("endpoint_url 不是合法的 URL: {}", e))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(anyhow!("endpoint_url 必须是以 http:// 或 https:// 开头的有效地址"));
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create parent directory '{}'", parent.display()))?;
@@ -253,5 +258,15 @@ mod tests {
             parsed["mcpServers"]["mcp-server-box"]["url"],
             "http://127.0.0.1:8787/mcp"
         );
+
+        let bad = sync_config_to_path(
+            &cfg,
+            "mcpServers",
+            "cursor",
+            "mcp-server-box",
+            "javascript:alert(1)",
+            "tok",
+        );
+        assert!(bad.is_err());
     }
 }

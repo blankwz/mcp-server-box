@@ -5631,14 +5631,36 @@ async fn sync_local_client_api(
 }
 
 async fn list_rest_bridges_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    if !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+        .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: 插件「协议桥接网关」已停用" })),
+        )
+            .into_response();
+    }
     let bridges = state.config.read().await.rest_bridges.clone();
-    Json(bridges)
+    Json(bridges).into_response()
 }
 
 async fn create_rest_bridge_api(
     State(state): State<Arc<AppState>>,
     Json(mut req): Json<crate::protocol_bridge::RestBridgeToolConfig>,
 ) -> impl IntoResponse {
+    if !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+        .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: 插件「协议桥接网关」已停用" })),
+        )
+            .into_response();
+    }
     let id = match sanitize_group_id(&req.id) {
         Ok(id) => id,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -5677,6 +5699,17 @@ async fn update_rest_bridge_api(
     Path(id): Path<String>,
     Json(mut req): Json<crate::protocol_bridge::RestBridgeToolConfig>,
 ) -> impl IntoResponse {
+    if !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+        .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: 插件「协议桥接网关」已停用" })),
+        )
+            .into_response();
+    }
     req.id = id.clone();
     {
         let mut cfg = state.config.write().await;
@@ -5703,6 +5736,17 @@ async fn delete_rest_bridge_api(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    if !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+        .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: 插件「协议桥接网关」已停用" })),
+        )
+            .into_response();
+    }
     {
         let mut cfg = state.config.write().await;
         let before = cfg.rest_bridges.len();

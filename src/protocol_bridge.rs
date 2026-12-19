@@ -118,6 +118,18 @@ impl RestBridgeToolConfig {
     }
 }
 
+fn percent_encode_param(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
 fn substitute_template(template: &str, args: &JsonObject) -> String {
     let mut out = template.to_string();
     for (k, v) in args {
@@ -130,11 +142,32 @@ fn substitute_template(template: &str, args: &JsonObject) -> String {
     out
 }
 
+fn substitute_url_template(template: &str, args: &JsonObject) -> Result<String> {
+    let mut out = template.to_string();
+    for (k, v) in args {
+        let raw_val = match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let encoded = percent_encode_param(&raw_val);
+        out = out.replace(&format!("{{{}}}", k), &encoded);
+    }
+    let parsed = url::Url::parse(&out)
+        .map_err(|e| anyhow!("INVALID_URL: rendered REST bridge URL '{}' is invalid: {}", out, e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(anyhow!(
+            "INVALID_URL_SCHEME: REST bridge only allows http:// or https:// (got '{}')",
+            parsed.scheme()
+        ));
+    }
+    Ok(parsed.to_string())
+}
+
 pub async fn execute_rest_bridge_tool(
     cfg: &RestBridgeToolConfig,
     args: &JsonObject,
 ) -> Result<String> {
-    let url = substitute_template(&cfg.url_template, args);
+    let url = substitute_url_template(&cfg.url_template, args)?;
     let method_str = cfg.method.trim().to_uppercase();
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|_| anyhow!("invalid HTTP method '{}'", method_str))?;
@@ -224,11 +257,19 @@ async fn openapi_spec_handler(
         Err(resp) => return resp.into_response(),
     };
 
+    let magpie_plugin_on = state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+        .await;
     let cfg = state.config.read().await;
     let mut paths = Map::new();
 
     for t in tools::all_tool_definitions() {
-        if !cfg.is_tool_enabled_for_policy(&client.policy_id, t.name.as_ref()) {
+        let name = t.name.as_ref();
+        if !magpie_plugin_on && matches!(name, "model_list" | "model_ask" | "session_list") {
+            continue;
+        }
+        if !cfg.is_tool_enabled_for_policy(&client.policy_id, name) {
             continue;
         }
         let path_key = format!("/api/openapi/tools/{}", t.name);
@@ -349,24 +390,114 @@ async fn openapi_call_tool_handler(
                     .into_response();
             }
         }
+        let approval_cfg = state.config.read().await.security.approval.clone();
+        if let Some(reason) = state.approvals.check_requires_approval(
+            &approval_cfg,
+            &client.token_name,
+            &tool_name,
+            &args_summary,
+        ) {
+            if let Err(msg) = state
+                .approvals
+                .request_approval(
+                    &approval_cfg,
+                    &client.token_name,
+                    &client.client_ip,
+                    "openapi:protocol-bridge",
+                    &tool_name,
+                    &args_summary,
+                    &reason,
+                )
+                .await
+            {
+                let dur = started.elapsed().as_millis() as i64;
+                if let Ok(rec) = state.db.insert_audit_with_context(
+                    &client.token_name,
+                    &client.client_ip,
+                    "openapi:protocol-bridge",
+                    "",
+                    "OpenAPI Bridge",
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                ) {
+                    state.emit_audit(rec);
+                }
+                return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+            }
+        }
         match execute_rest_bridge_tool(&rb, &args).await {
             Ok(raw_text) => {
                 let redaction_cfg = state.config.read().await.security.redaction.clone();
                 let (text, hits) = crate::redaction::redact_text(&raw_text, &redaction_cfg);
+                let final_summary = if hits > 0 {
+                    format!("{} [redacted:{}]", args_summary, hits)
+                } else {
+                    args_summary.clone()
+                };
+                let dur = started.elapsed().as_millis() as i64;
+                if let Ok(rec) = state.db.insert_audit_with_context(
+                    &client.token_name,
+                    &client.client_ip,
+                    "openapi:protocol-bridge",
+                    "",
+                    "OpenAPI Bridge",
+                    &tool_name,
+                    &final_summary,
+                    dur,
+                    "ok",
+                    None,
+                ) {
+                    state.emit_audit(rec);
+                }
                 return Json(json!({
                     "ok": true,
                     "tool": tool_name,
                     "redacted_hits": hits,
-                    "duration_ms": started.elapsed().as_millis(),
+                    "duration_ms": dur,
                     "result": text,
                 }))
                 .into_response();
             }
             Err(e) => {
-                return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() })))
+                let msg = e.to_string();
+                let dur = started.elapsed().as_millis() as i64;
+                if let Ok(rec) = state.db.insert_audit_with_context(
+                    &client.token_name,
+                    &client.client_ip,
+                    "openapi:protocol-bridge",
+                    "",
+                    "OpenAPI Bridge",
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "error",
+                    Some(&msg),
+                ) {
+                    state.emit_audit(rec);
+                }
+                return (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg })))
                     .into_response();
             }
         }
+    }
+
+    // Plugin gate for built-in Magpie Gateway tools
+    if matches!(tool_name.as_str(), "model_list" | "model_ask" | "session_list")
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+            .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "PLUGIN_DISABLED: 插件「Magpie 网关」已停用，请在插件中心开启后再调用。"
+            })),
+        )
+            .into_response();
     }
 
     // Built-in tool execution with policy gate, HITL approval, and redaction
@@ -479,30 +610,61 @@ async function loadSpec() {
   const res = await fetch('/api/openapi/openapi.json', { headers: { Authorization: 'Bearer ' + tok } });
   const data = await res.json();
   if (!res.ok) { list.innerHTML = '<pre>' + JSON.stringify(data, null, 2) + '</pre>'; return; }
-  list.innerHTML = '';
+  list.textContent = '';
   for (const [path, item] of Object.entries(data.paths || {})) {
     const op = item.post || {};
-    const id = op.operationId || path;
     const div = document.createElement('div');
     div.className = 'card';
-    div.innerHTML = `
-      <div class="head">
-        <div><span class="badge">POST</span> <code>${path}</code></div>
-        <button onclick="runTool('${path}', 'arg_${id}', 'out_${id}')">执行</button>
-      </div>
-      <div class="sub" style="margin:6px 0 8px">${(op.summary || '').replace(/</g,'&lt;')}</div>
-      <textarea id="arg_${id}" rows="3" style="width:100%;box-sizing:border-box">{}</textarea>
-      <pre id="out_${id}" style="display:none;margin-top:8px"></pre>`;
+
+    const head = document.createElement('div');
+    head.className = 'head';
+
+    const titleWrap = document.createElement('div');
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = 'POST';
+    const codeEl = document.createElement('code');
+    codeEl.style.marginLeft = '6px';
+    codeEl.textContent = path;
+    titleWrap.appendChild(badge);
+    titleWrap.appendChild(codeEl);
+
+    const btn = document.createElement('button');
+    btn.textContent = '执行';
+
+    head.appendChild(titleWrap);
+    head.appendChild(btn);
+
+    const sub = document.createElement('div');
+    sub.className = 'sub';
+    sub.style.margin = '6px 0 8px';
+    sub.textContent = op.summary || '';
+
+    const ta = document.createElement('textarea');
+    ta.rows = 3;
+    ta.style.width = '100%';
+    ta.style.boxSizing = 'border-box';
+    ta.value = '{}';
+
+    const pre = document.createElement('pre');
+    pre.style.display = 'none';
+    pre.style.marginTop = '8px';
+
+    btn.addEventListener('click', () => runTool(path, ta, pre));
+
+    div.appendChild(head);
+    div.appendChild(sub);
+    div.appendChild(ta);
+    div.appendChild(pre);
     list.appendChild(div);
   }
 }
-async function runTool(path, argId, outId) {
+async function runTool(path, ta, out) {
   const tok = document.getElementById('tok').value.trim();
-  const out = document.getElementById(outId);
   out.style.display = 'block';
   out.textContent = '执行中...';
   try {
-    const body = JSON.parse(document.getElementById(argId).value || '{}');
+    const body = JSON.parse(ta.value || '{}');
     const res = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
@@ -519,4 +681,22 @@ async function runTool(path, argId, outId) {
 </html>"#,
     )
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_template_encodes_traversal_and_blocks_non_http_schemes() {
+        let mut args = JsonObject::new();
+        args.insert("id".to_string(), json!("../../admin/secret?x=1"));
+        let rendered =
+            substitute_url_template("http://127.0.0.1:8080/items/{id}", &args).unwrap();
+        assert!(!rendered.contains("/../"));
+        assert!(rendered.contains("%2F"));
+
+        let err = substitute_url_template("file:///etc/passwd", &JsonObject::new());
+        assert!(err.is_err());
+    }
 }
