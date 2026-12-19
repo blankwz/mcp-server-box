@@ -26,6 +26,10 @@ pub fn oauth_router(state: Arc<AppState>) -> Router {
             get(protected_resource_metadata),
         )
         .route(
+            "/.well-known/oauth-protected-resource/mcp/g/{group}",
+            get(protected_group_resource_metadata),
+        )
+        .route(
             "/.well-known/oauth-authorization-server",
             get(authorization_server_metadata),
         )
@@ -132,6 +136,21 @@ async fn protected_resource_metadata(
     let origin = infer_origin(&headers, &bind);
     Json(json!({
         "resource": format!("{}/mcp", origin),
+        "authorization_servers": [origin],
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": ["mcp:low", "mcp:medium", "mcp:full"]
+    }))
+}
+
+async fn protected_group_resource_metadata(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(group): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let bind = state.config.read().await.server.bind.clone();
+    let origin = infer_origin(&headers, &bind);
+    Json(json!({
+        "resource": format!("{}/mcp/g/{}", origin, group),
         "authorization_servers": [origin],
         "bearer_methods_supported": ["header"],
         "scopes_supported": ["mcp:low", "mcp:medium", "mcp:full"]

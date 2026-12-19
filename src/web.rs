@@ -150,8 +150,8 @@ pub async fn static_handler(uri: Uri) -> Response {
         return serve_file(target, file.data.into_owned());
     }
 
-    // SPA fallback to index.html for client-side routes (skip /api/* and /mcp*)
-    if !target.starts_with("api/") && !target.starts_with("mcp") {
+    // SPA fallback to index.html for client-side routes (skip /api/*, /mcp*, and /.well-known/*)
+    if !target.starts_with("api/") && !target.starts_with("mcp") && !target.starts_with(".well-known/") {
         if let Some(index) = WebAssets::get("index.html") {
             return serve_file("index.html", index.data.into_owned());
         }

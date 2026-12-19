@@ -1138,6 +1138,12 @@ impl AppConfig {
                 }
             }
         }
+        if cfg.magpie.api_key.starts_with("enc:v1:") {
+            let dec = crate::crypto::decrypt_secret(path, &cfg.magpie.api_key);
+            if !dec.is_empty() {
+                cfg.magpie.api_key = dec;
+            }
+        }
         Ok(cfg)
     }
 
@@ -1213,6 +1219,9 @@ impl AppConfig {
                 }
             }
         }
+        if !to_save.magpie.api_key.is_empty() {
+            to_save.magpie.api_key = crate::crypto::encrypt_secret(path, &to_save.magpie.api_key);
+        }
         let content =
             toml::to_string_pretty(&to_save).context("failed to serialize config to TOML")?;
         if let Some(parent) = path.parent() {
@@ -1220,8 +1229,23 @@ impl AppConfig {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        std::fs::write(path, content)
-            .with_context(|| format!("failed to write config file {}", path.display()))?;
+        let tmp_name = format!(
+            ".{}.tmp.{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("config.toml"),
+            uuid::Uuid::new_v4().simple()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        std::fs::write(&tmp_path, &content)
+            .with_context(|| format!("failed to write temp config file {}", tmp_path.display()))?;
+        if let Err(_rename_err) = std::fs::rename(&tmp_path, path) {
+            // On Windows, rename over an existing file can fail if concurrently opened; fall back safely
+            let write_res = std::fs::write(path, &content)
+                .with_context(|| format!("failed to write config file {}", path.display()));
+            let _ = std::fs::remove_file(&tmp_path);
+            write_res?;
+        }
         Ok(())
     }
 

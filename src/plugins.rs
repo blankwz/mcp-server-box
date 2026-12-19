@@ -330,11 +330,15 @@ impl PluginManager {
         Ok(())
     }
 
-    pub async fn reload(&self) {
-        // Restart persistent tool host on reload (matching Magpie's lifecycle)
+    pub async fn shutdown_tool_host(&self) {
         if let Some(mut host) = self.tool_host.lock().await.take() {
             host.kill().await;
         }
+    }
+
+    pub async fn reload(&self) {
+        // Restart persistent tool host on reload (matching Magpie's lifecycle)
+        self.shutdown_tool_host().await;
         // Preserve existing page tokens for already-enabled plugins so open iframes don't break
         let existing_tokens: HashMap<String, String> = self
             .loaded

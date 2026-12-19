@@ -311,6 +311,14 @@ async fn cmd_desktop_launch() -> Result<()> {
     if !config_path.exists() {
         let legacy_cfg_path = exe_dir.join("config.toml");
         if legacy_cfg_path.exists() {
+            // Migrate companion master key & state files before loading config so encrypted secrets remain decryptable
+            for companion in [".master.key", "plugins.json", "plugin-auth.json", "tool-pins.json"] {
+                let leg_file = exe_dir.join(companion);
+                let tgt_file = data_dir.join(companion);
+                if leg_file.is_file() && !tgt_file.exists() {
+                    let _ = std::fs::copy(&leg_file, &tgt_file);
+                }
+            }
             std::fs::copy(&legacy_cfg_path, &config_path).with_context(|| {
                 format!(
                     "failed to migrate legacy config '{}' to '{}'",
@@ -420,40 +428,23 @@ async fn cmd_stdio(config_path: PathBuf, policy: String) -> Result<()> {
     let _ = running.waiting().await;
     let _ = state.proc_pool.kill_all().await;
     let _ = state.term_pool.kill_all().await;
+    let _ = state.upstream_pool.shutdown_all_stdio().await;
+    state.plugins.shutdown_tool_host().await;
     Ok(())
 }
 
-/// Keep at most one (most recently created, preferring non-revoked) token for each `oauth:*` name.
+/// Prune only expired or revoked `oauth:*` tokens on startup so multiple active accounts
+/// sharing the same OAuth client name remain connected across restarts.
 fn deduplicate_oauth_tokens(tokens: &mut Vec<config::TokenConfig>) {
-    let mut best_by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (idx, t) in tokens.iter().enumerate() {
-        if !t.name.starts_with("oauth:") {
-            continue;
-        }
-        match best_by_name.get(&t.name).copied() {
-            None => {
-                best_by_name.insert(t.name.clone(), idx);
-            }
-            Some(prev_idx) => {
-                let prev = &tokens[prev_idx];
-                let better = (!t.revoked && prev.revoked)
-                    || (t.revoked == prev.revoked && t.created_at >= prev.created_at);
-                if better {
-                    best_by_name.insert(t.name.clone(), idx);
-                }
-            }
-        }
-    }
-    let keep_indices: std::collections::HashSet<usize> = best_by_name.values().copied().collect();
-    let mut i = 0;
+    let now = chrono::Utc::now();
     tokens.retain(|t| {
-        let cur = i;
-        i += 1;
         if !t.name.starts_with("oauth:") {
-            true
-        } else {
-            keep_indices.contains(&cur)
+            return true;
         }
+        if t.revoked {
+            return false;
+        }
+        t.expires_at.map(|exp| exp > now).unwrap_or(true)
     });
 }
 
@@ -824,6 +815,8 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         tracing::info!("Shutting down mcp-server-box, terminating managed processes and terminal sessions...");
         let _ = state_shutdown.proc_pool.kill_all().await;
         let _ = state_shutdown.term_pool.kill_all().await;
+        let _ = state_shutdown.upstream_pool.shutdown_all_stdio().await;
+        state_shutdown.plugins.shutdown_tool_host().await;
         state_shutdown.tunnel.shutdown().await;
     })
     .await?;
