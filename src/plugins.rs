@@ -16,6 +16,7 @@ pub const BUILTIN_MAGPIE_GATEWAY: &str = "builtin:magpie-gateway";
 pub const BUILTIN_QUICK_PHRASES: &str = "builtin:quick-phrases";
 pub const BUILTIN_TUNNEL: &str = "builtin:tunnel";
 pub const BUILTIN_PROTOCOL_BRIDGE: &str = "builtin:protocol-bridge";
+pub const BUILTIN_RUSTXNG: &str = "builtin:rustxng";
 
 pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_AI_CHAT,
@@ -24,6 +25,7 @@ pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_QUICK_PHRASES,
     BUILTIN_TUNNEL,
     BUILTIN_PROTOCOL_BRIDGE,
+    BUILTIN_RUSTXNG,
 ];
 
 fn is_false(v: &bool) -> bool {
@@ -2023,6 +2025,42 @@ fn build_builtin_plugin(entry: &PluginEntry) -> LoadedPlugin {
             page_token: None,
             page_url: None,
             tools: vec![],
+            source_type: "builtin".to_string(),
+            load_error: None,
+            root_dir: None,
+            server_entry: None,
+        },
+        BUILTIN_RUSTXNG => LoadedPlugin {
+            id: "rustxng".to_string(),
+            spec: BUILTIN_RUSTXNG.to_string(),
+            name: "RustXNG 元搜索".to_string(),
+            version: ver,
+            description: "Self-hosted metasearch & web grounding sidecar plugin based on RustXNG (exposes rustxng_search, rustxng_read_page, rustxng_scrape_page with SSRF & session URL guards).".to_string(),
+            summary_zh: "自托管元搜索与网页正文提取插件：管理本地 RustXNG 边车或连接外部实例，向 AI 提供只读搜索、分页读页与 Markdown 抓取（内置 SSRF 与会话 URL 白名单防护）。".to_string(),
+            kind: "page".to_string(),
+            builtin: true,
+            enabled,
+            icon: Some("search".to_string()),
+            page: Some(MagpiePageManifest {
+                title: "RustXNG Search".to_string(),
+                titles: BTreeMap::from([("zh".to_string(), "RustXNG 元搜索".to_string())]),
+                file: "builtin://rustxng".to_string(),
+                icon: Some("search".to_string()),
+                replaces: None,
+            }),
+            panels: vec![],
+            panel_urls: vec![],
+            permissions: vec![],
+            actions: vec![],
+            options: opts,
+            default_options: json!({}),
+            page_token: None,
+            page_url: None,
+            tools: vec![
+                "rustxng_search".to_string(),
+                "rustxng_read_page".to_string(),
+                "rustxng_scrape_page".to_string(),
+            ],
             source_type: "builtin".to_string(),
             load_error: None,
             root_dir: None,

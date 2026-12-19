@@ -34,6 +34,7 @@ import { MagpieSettingsTab } from './settings/MagpieSettingsTab';
 import { QuickPhrasesSettingsTab } from './settings/QuickPhrasesSettingsTab';
 import { TunnelSettingsTab } from './settings/TunnelSettingsTab';
 import { ProtocolBridgePage } from './ProtocolBridgePage';
+import { RustXngPage } from './RustXngPage';
 
 const { Text, Paragraph } = Typography;
 
@@ -727,6 +728,19 @@ export const PluginFramePage: React.FC<Props> = ({ pluginId }) => {
             </Button>
           </div>
           <ProtocolBridgePage />
+        </div>
+      );
+    }
+    if (plugin.id === 'rustxng') {
+      return (
+        <div style={{ maxWidth: 1080, margin: '0 auto' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <Tag color="blue">内置插件 · RustXNG 元搜索</Tag>
+            <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('plugins')}>
+              管理插件
+            </Button>
+          </div>
+          <RustXngPage />
         </div>
       );
     }

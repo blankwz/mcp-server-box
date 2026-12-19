@@ -15,6 +15,7 @@ mod proc_pool;
 mod protocol_bridge;
 mod rate_limit;
 mod redaction;
+mod rustxng;
 mod security;
 mod service;
 mod skills;
@@ -92,6 +93,11 @@ enum Commands {
         config: PathBuf,
         #[arg(long)]
         public_url: Option<String>,
+    },
+    /// Offline pre-flight validation of config.toml (syntax, bind exposure, policies, workspaces) without opening a socket
+    CheckConfig {
+        #[arg(short, long, default_value = "config.toml")]
+        config: PathBuf,
     },
     /// Run as a local MCP server over stdio (stdin/stdout JSON-RPC, logs strictly on stderr)
     Stdio {
@@ -189,6 +195,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some(Commands::CheckConfig { config }) => cmd_check_config(&config),
         Some(Commands::Stdio { config, policy }) => cmd_stdio(config, policy).await,
         Some(Commands::ResetPassword { config }) => {
             let mut cfg = config::AppConfig::load(&config)?;
@@ -625,6 +632,14 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         .allow_headers(tower_http::cors::Any);
 
     let app = Router::new()
+        .route(
+            "/healthz",
+            axum::routing::get(healthz_handler).with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/readyz",
+            axum::routing::get(readyz_handler).with_state(Arc::clone(&state)),
+        )
         .merge(mcp_router)
         .merge(protocol_bridge::openapi_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(oauth::oauth_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
@@ -688,6 +703,20 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
     tracing::info!("mcp-server-box listening on http://{}", bind_addr);
     tracing::info!("MCP Streamable HTTP endpoint: http://{}/mcp", bind_addr);
     tracing::info!("Embedded Admin Web UI       : {}", ui_url);
+    tracing::info!("Health & Readiness probes   : /healthz , /readyz");
+
+    {
+        let cfg = state.config.read().await;
+        if !is_loopback_bind(&bind_addr)
+            && cfg.server.allowed_hosts.is_empty()
+            && cfg.security.ip_whitelist.is_empty()
+        {
+            tracing::warn!(
+                bind = %bind_addr,
+                "SECURITY WARNING: binding to a non-loopback address without server.allowed_hosts or security.ip_whitelist. Configure allowed_hosts in Settings/Security Guards to defend against DNS Rebinding."
+            );
+        }
+    }
 
     let state_reaper = Arc::clone(&state);
     tokio::spawn(async move {
@@ -759,6 +788,35 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         }
     });
 
+    // Best-effort auto-start of RustXNG sidecar when enabled in config & plugin is active
+    let state_rustxng_init = Arc::clone(&state);
+    tokio::spawn(async move {
+        let rx_cfg = state_rustxng_init.config.read().await.rustxng.clone();
+        if rx_cfg.auto_start
+            && rx_cfg.external_url.trim().is_empty()
+            && state_rustxng_init
+                .plugins
+                .is_enabled(plugins::BUILTIN_RUSTXNG)
+                .await
+        {
+            let cfg_dir = state_rustxng_init
+                .config_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .to_path_buf();
+            if let Err(e) = state_rustxng_init.rustxng.start(&rx_cfg, &cfg_dir).await {
+                tracing::warn!(error = %e, "Auto-start RustXNG sidecar failed");
+            } else {
+                tracing::info!(
+                    port = rx_cfg.port,
+                    profile = %rx_cfg.profile,
+                    "Auto-started RustXNG sidecar"
+                );
+            }
+        }
+    });
+
     // Discover external Magpie/OpenCode plugin tools asynchronously on startup
     let state_plugins_init = Arc::clone(&state);
     tokio::spawn(async move {
@@ -818,6 +876,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         let _ = state_shutdown.upstream_pool.shutdown_all_stdio().await;
         state_shutdown.plugins.shutdown_tool_host().await;
         state_shutdown.tunnel.shutdown().await;
+        state_shutdown.rustxng.shutdown().await;
     })
     .await?;
 
@@ -838,6 +897,97 @@ async fn bind_keepalive_tcp_listener(
         tracing::warn!(error = %e, "failed to set TCP keepalive on listener socket");
     }
     Ok(listener)
+}
+
+fn is_loopback_bind(bind_addr: &str) -> bool {
+    let trimmed = bind_addr.trim();
+    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+        return sa.ip().is_loopback();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("127.0.0.1:")
+        || lower.starts_with("localhost:")
+        || lower.starts_with("[::1]:")
+}
+
+/// Standard Kubernetes/Docker liveness probe (`GET /healthz`).
+async fn healthz_handler(
+    axum::extract::State(state): axum::extract::State<Arc<state::AppState>>,
+) -> impl axum::response::IntoResponse {
+    let uptime_secs = (chrono::Utc::now() - state.started_at).num_seconds().max(0);
+    axum::Json(serde_json::json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_secs": uptime_secs,
+    }))
+}
+
+/// Standard readiness probe (`GET /readyz`). Returns 503 if Kill Switch is active or SQLite is unreachable.
+async fn readyz_handler(
+    axum::extract::State(state): axum::extract::State<Arc<state::AppState>>,
+) -> impl axum::response::IntoResponse {
+    let cfg = state.config.read().await;
+    let kill_switch = cfg.security.kill_switch;
+    let workspaces = cfg.workspaces.len();
+    drop(cfg);
+
+    let db_ok = state.db.query_audits(None, None, None, None, 1).is_ok();
+    let ready = db_ok && !kill_switch;
+    let code = if ready {
+        axum::http::StatusCode::OK
+    } else {
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        axum::Json(serde_json::json!({
+            "ready": ready,
+            "db_ok": db_ok,
+            "kill_switch": kill_switch,
+            "workspaces": workspaces,
+            "version": env!("CARGO_PKG_VERSION"),
+        })),
+    )
+}
+
+/// Offline pre-flight configuration check (`mcp-server-box check-config`), inspired by RustXNG `--check-config`.
+fn cmd_check_config(config_path: &std::path::Path) -> Result<()> {
+    let cfg = config::AppConfig::load(config_path)
+        .with_context(|| format!("failed to load config from '{}'", config_path.display()))?;
+    println!(
+        "[OK] Parsed '{}' (bind={}, workspaces={}, tokens={}, policies={})",
+        config_path.display(),
+        cfg.server.bind,
+        cfg.workspaces.len(),
+        cfg.tokens.len(),
+        cfg.policies.len()
+    );
+    let mut warnings = 0usize;
+    if !is_loopback_bind(&cfg.server.bind)
+        && cfg.server.allowed_hosts.is_empty()
+        && cfg.security.ip_whitelist.is_empty()
+    {
+        warnings += 1;
+        println!(
+            "[WARN] server.bind='{}' is non-loopback without server.allowed_hosts or security.ip_whitelist.",
+            cfg.server.bind
+        );
+    }
+    for ws in &cfg.workspaces {
+        if !std::path::Path::new(&ws.path).exists() {
+            warnings += 1;
+            println!("[WARN] workspace '{}' path does not exist: {}", ws.name, ws.path);
+        }
+    }
+    if cfg.tokens.iter().all(|t| t.revoked) && cfg.oauth_clients.is_empty() {
+        warnings += 1;
+        println!("[WARN] no active Bearer tokens or OAuth clients configured.");
+    }
+    println!(
+        "Config check passed with {} warning(s) (max_output_bytes={}, allowed_hosts={:?}, rustxng_profile={}).",
+        warnings, cfg.security.max_output_bytes, cfg.server.allowed_hosts, cfg.rustxng.profile
+    );
+    Ok(())
 }
 
 #[cfg(test)]

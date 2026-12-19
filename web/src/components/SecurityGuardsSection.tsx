@@ -57,6 +57,8 @@ interface GuardsResponse {
   redaction: RedactionConfig;
   approval: ApprovalConfig;
   max_requests_per_minute: number;
+  allowed_hosts?: string[];
+  max_output_bytes?: number;
   pending_approvals: PendingApprovalItem[];
   session_approved: [string, string][];
 }
@@ -76,6 +78,8 @@ export const SecurityGuardsSection: React.FC = () => {
   const [redaction, setRedaction] = useState<RedactionConfig | null>(null);
   const [approval, setApproval] = useState<ApprovalConfig | null>(null);
   const [maxRpm, setMaxRpm] = useState<number>(0);
+  const [allowedHosts, setAllowedHosts] = useState<string[]>([]);
+  const [maxOutputBytes, setMaxOutputBytes] = useState<number>(32768);
   const [pending, setPending] = useState<PendingApprovalItem[]>([]);
   const [sessionApproved, setSessionApproved] = useState<[string, string][]>([]);
   const [saving, setSaving] = useState(false);
@@ -90,6 +94,8 @@ export const SecurityGuardsSection: React.FC = () => {
         webhook_url: res.approval.webhook_url ?? '',
       });
       setMaxRpm(res.max_requests_per_minute || 0);
+      setAllowedHosts(res.allowed_hosts || []);
+      setMaxOutputBytes(res.max_output_bytes || 32768);
       setPending(res.pending_approvals || []);
       setSessionApproved(res.session_approved || []);
     } catch {
@@ -107,7 +113,13 @@ export const SecurityGuardsSection: React.FC = () => {
     try {
       await apiFetch('/api/admin/security/guards', {
         method: 'PUT',
-        body: JSON.stringify({ redaction, approval, max_requests_per_minute: maxRpm }),
+        body: JSON.stringify({
+          redaction,
+          approval,
+          max_requests_per_minute: maxRpm,
+          allowed_hosts: allowedHosts,
+          max_output_bytes: maxOutputBytes,
+        }),
       });
       message.success('安全防护配置已保存并立即生效');
       load();
@@ -334,6 +346,42 @@ export const SecurityGuardsSection: React.FC = () => {
           </Card>
         </Col>
       </Row>
+
+      <Card
+        size="small"
+        style={{ marginTop: 12 }}
+        title="MCP 传输与输出预算防护（DNS Rebinding Host 白名单 & 全局响应字节上限）"
+      >
+        <Row gutter={[12, 12]}>
+          <Col xs={24} md={16}>
+            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+              允许访问 /mcp 的 Host 白名单（留空不限制，支持精确域名或 *.blank8.win，防 DNS Rebinding）：
+            </div>
+            <Select
+              mode="tags"
+              size="small"
+              style={{ width: '100%' }}
+              placeholder="例如 127.0.0.1, localhost, box.blank8.win, *.blank8.win"
+              value={allowedHosts}
+              onChange={setAllowedHosts}
+            />
+          </Col>
+          <Col xs={24} md={8}>
+            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+              全局 MCP 工具响应字节上限（4096 - 524288 B）：
+            </div>
+            <InputNumber
+              size="small"
+              style={{ width: '100%' }}
+              min={4096}
+              max={524288}
+              step={4096}
+              value={maxOutputBytes}
+              onChange={(v) => setMaxOutputBytes(v || 32768)}
+            />
+          </Col>
+        </Row>
+      </Card>
 
       {pending.length > 0 && (
         <div style={{ marginTop: 12 }}>
