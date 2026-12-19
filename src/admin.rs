@@ -23,6 +23,22 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/setup", post(admin_initial_setup))
         .route("/api/admin/login", post(admin_login))
         .route("/api/admin/ws", get(admin_ws_handler))
+        .route(
+            "/_magpie/plugin/{token}/_magpie/bridge.js",
+            get(serve_plugin_bridge_js),
+        )
+        .route(
+            "/_magpie/plugin/{token}/_panel/{idx}/_magpie/bridge.js",
+            get(serve_plugin_panel_bridge_js),
+        )
+        .route(
+            "/_magpie/plugin/{token}/_panel/{idx}/{*path}",
+            get(serve_plugin_panel_asset),
+        )
+        .route(
+            "/_magpie/plugin/{token}/{*path}",
+            get(serve_plugin_page_asset),
+        )
         .with_state(Arc::clone(&state));
 
     let protected = Router::new()
@@ -93,7 +109,46 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/admin/fs/browse", get(browse_fs))
         .route("/api/admin/audits", get(list_audits))
+        .route("/api/admin/audits/export", get(export_audits))
         .route("/api/admin/audits/purge", post(purge_audits))
+        .route(
+            "/api/admin/security/guards",
+            get(get_security_guards).put(update_security_guards),
+        )
+        .route("/api/admin/approvals", get(list_pending_approvals))
+        .route("/api/admin/approvals/{id}/decide", post(decide_approval))
+        .route(
+            "/api/admin/approvals/clear-session",
+            post(clear_session_approvals),
+        )
+        .route("/api/admin/doctor", get(run_doctor_api))
+        .route(
+            "/api/admin/tool-groups",
+            get(list_tool_groups_api).post(create_tool_group_api),
+        )
+        .route(
+            "/api/admin/tool-groups/{id}",
+            put(update_tool_group_api).delete(delete_tool_group_api),
+        )
+        .route("/api/admin/security/tool-pins", get(list_tool_pins_api))
+        .route(
+            "/api/admin/security/tool-pins/approve",
+            post(approve_tool_pin_api),
+        )
+        .route(
+            "/api/admin/security/tool-pins/remove",
+            post(remove_tool_pin_api),
+        )
+        .route("/api/admin/clients/detect", get(detect_local_clients_api))
+        .route("/api/admin/clients/sync", post(sync_local_client_api))
+        .route(
+            "/api/admin/protocol-bridge/rest-tools",
+            get(list_rest_bridges_api).post(create_rest_bridge_api),
+        )
+        .route(
+            "/api/admin/protocol-bridge/rest-tools/{id}",
+            put(update_rest_bridge_api).delete(delete_rest_bridge_api),
+        )
         .route("/api/admin/agent-logs", get(list_agent_logs_api))
         .route("/api/admin/agent-logs/{id}", delete(delete_agent_log_api))
         .route(
@@ -140,6 +195,33 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             "/api/admin/skills/{name}",
             get(get_admin_skill_content).delete(delete_admin_skill),
         )
+        // Magpie-compatible Plugin System APIs
+        .route("/api/admin/plugins", get(list_plugins_api))
+        .route("/api/admin/plugins/add", post(add_plugin_api))
+        .route("/api/admin/plugins/reload", post(reload_plugins_api))
+        .route("/api/admin/plugins/local-magpie", get(scan_local_magpie_api))
+        .route("/api/admin/plugins/settings", put(update_plugins_settings_api))
+        .route("/api/admin/plugins/discover", get(discover_plugins_api))
+        .route("/api/admin/plugins/detail", get(plugin_detail_api))
+        .route("/api/admin/plugins/{id}/enabled", put(toggle_plugin_enabled_api))
+        .route("/api/admin/plugins/{id}/options", put(update_plugin_options_api))
+        .route(
+            "/api/admin/plugins/{id}/auth",
+            get(get_plugin_auth_api)
+                .put(set_plugin_auth_api)
+                .delete(delete_plugin_auth_api),
+        )
+        .route(
+            "/api/admin/plugins/{id}/tools/{tool_name}/call",
+            post(call_plugin_tool_api),
+        )
+        .route("/api/admin/plugins/{id}", delete(remove_plugin_api))
+        .route("/api/plugin-pages/read", post(plugin_pages_read_api))
+        .route("/api/plugin-pages/options", post(plugin_pages_options_api))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            plugin_route_gate_middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             admin_auth_middleware,
@@ -370,6 +452,12 @@ async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let procs = state.proc_pool.list_processes().await;
     let running_procs = procs.iter().filter(|p| p.status == "running").count();
     let (tunnel_running, tunnel_public_url, tunnel_state) = state.tunnel.try_cached_tray_info();
+    let plugins_list = state.plugins.list_plugins().await;
+    let enabled_plugins: Vec<String> = plugins_list
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| p.id.clone())
+        .collect();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "dev_mode": crate::is_dev_mode(),
@@ -381,6 +469,8 @@ async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "workspace_count": cfg.workspaces.len(),
         "active_token_count": cfg.tokens.iter().filter(|t| !t.revoked).count(),
         "running_processes": running_procs,
+        "enabled_plugins": enabled_plugins,
+        "plugin_count": plugins_list.len(),
         "tunnel": {
             "running": tunnel_running,
             "auto_start": cfg.tunnel.auto_start,
@@ -4647,4 +4737,990 @@ async fn chat_approve_api(
         )
             .into_response(),
     }
+}
+
+// ============================================================================
+// Magpie-compatible Plugin System HTTP Handlers
+// ============================================================================
+
+async fn list_plugins_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let plugins = state.plugins.list_plugins().await;
+    let (mirrors_cn, npm_registry) = state.plugins.get_settings().await;
+    Json(json!({
+        "plugins": plugins,
+        "mirrors_cn": mirrors_cn,
+        "npm_registry": npm_registry,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AddPluginReq {
+    spec: String,
+    #[serde(default)]
+    options: Option<serde_json::Value>,
+}
+
+async fn add_plugin_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AddPluginReq>,
+) -> impl IntoResponse {
+    match state.plugins.add_plugin(&req.spec, req.options).await {
+        Ok(plugin) => Json(json!({ "added": true, "plugin": plugin })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn reload_plugins_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    state.plugins.reload().await;
+    let plugins = state.plugins.list_plugins().await;
+    let ext_tools = state.plugins.list_external_tools().await;
+    Json(json!({
+        "reloaded": true,
+        "plugin_count": plugins.len(),
+        "external_tool_count": ext_tools.len(),
+        "plugins": plugins,
+    }))
+}
+
+async fn scan_local_magpie_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.plugins.scan_local_magpie_plugins())
+}
+
+#[derive(Deserialize)]
+struct PluginSettingsReq {
+    #[serde(default)]
+    mirrors_cn: Option<bool>,
+    #[serde(default)]
+    npm_registry: Option<String>,
+}
+
+async fn update_plugins_settings_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PluginSettingsReq>,
+) -> impl IntoResponse {
+    match state
+        .plugins
+        .update_settings(req.mirrors_cn, req.npm_registry)
+        .await
+    {
+        Ok(()) => {
+            let (mirrors_cn, npm_registry) = state.plugins.get_settings().await;
+            Json(json!({
+                "saved": true,
+                "mirrors_cn": mirrors_cn,
+                "npm_registry": npm_registry,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn discover_plugins_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let (items, source) = state.plugins.discover_catalog().await;
+    let (mirrors_cn, npm_registry) = state.plugins.get_settings().await;
+    Json(json!({
+        "items": items,
+        "source": source,
+        "mirrors_cn": mirrors_cn,
+        "npm_registry": npm_registry,
+    }))
+}
+
+#[derive(Deserialize)]
+struct PluginDetailQuery {
+    spec: String,
+}
+
+async fn plugin_detail_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PluginDetailQuery>,
+) -> impl IntoResponse {
+    let detail = state.plugins.fetch_plugin_detail(&q.spec).await;
+    Json(detail)
+}
+
+#[derive(Deserialize)]
+struct CallPluginToolReq {
+    #[serde(default)]
+    args: serde_json::Value,
+}
+
+async fn call_plugin_tool_api(
+    State(state): State<Arc<AppState>>,
+    Path((id, tool_name)): Path<(String, String)>,
+    Json(req): Json<CallPluginToolReq>,
+) -> impl IntoResponse {
+    match state
+        .plugins
+        .call_plugin_tool_by_id(&id, &tool_name, &req.args)
+        .await
+    {
+        Ok(result) => Json(json!({ "ok": true, "result": result })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct TogglePluginReq {
+    enabled: bool,
+}
+
+async fn toggle_plugin_enabled_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<TogglePluginReq>,
+) -> impl IntoResponse {
+    match state.plugins.set_enabled(&id, req.enabled).await {
+        Ok(plugin) => {
+            // Side-effect lifecycle hooks for built-in plugins
+            if plugin.spec == crate::plugins::BUILTIN_TUNNEL && !plugin.enabled {
+                state.tunnel.shutdown().await;
+            }
+            if plugin.spec == crate::plugins::BUILTIN_QUICK_PHRASES {
+                crate::tray::reload_quick_phrase_hotkey();
+            }
+            Json(json!({ "saved": true, "plugin": plugin })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdatePluginOptionsReq {
+    options: serde_json::Value,
+}
+
+async fn update_plugin_options_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdatePluginOptionsReq>,
+) -> impl IntoResponse {
+    match state.plugins.set_plugin_options(&id, req.options).await {
+        Ok(options) => Json(json!({ "saved": true, "options": options })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_plugin_auth_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match state.plugins.get_plugin_auth_status(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetPluginAuthReq {
+    api_key: String,
+}
+
+async fn set_plugin_auth_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<SetPluginAuthReq>,
+) -> impl IntoResponse {
+    match state.plugins.set_plugin_auth_key(&id, &req.api_key).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn delete_plugin_auth_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match state.plugins.delete_plugin_auth_key(&id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn remove_plugin_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match state.plugins.remove_plugin(&id).await {
+        Ok(()) => Json(json!({ "removed": true, "id": id })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PluginPageReadReq {
+    plugin_id: String,
+    name: String,
+    #[serde(default)]
+    params: serde_json::Value,
+}
+
+async fn plugin_pages_read_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PluginPageReadReq>,
+) -> impl IntoResponse {
+    match crate::plugins::handle_plugin_page_read(&state, &req.plugin_id, &req.name, &req.params)
+        .await
+    {
+        Ok(data) => Json(json!({ "result": data })).into_response(),
+        Err(e) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PluginPageOptionsReq {
+    plugin_id: String,
+    action: String, // "get" | "set"
+    #[serde(default)]
+    options: Option<serde_json::Value>,
+}
+
+async fn plugin_pages_options_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PluginPageOptionsReq>,
+) -> impl IntoResponse {
+    match req.action.as_str() {
+        "get" => match state.plugins.get_plugin_options(&req.plugin_id).await {
+            Ok(opts) => Json(json!({ "options": opts })).into_response(),
+            Err(e) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        },
+        "set" => {
+            let opts = req.options.unwrap_or_else(|| json!({}));
+            match state
+                .plugins
+                .set_plugin_options_rate_limited(&req.plugin_id, opts)
+                .await
+            {
+                Ok(saved) => Json(json!({ "options": saved })).into_response(),
+                Err(e) => {
+                    let msg = e.to_string();
+                    let code = if msg.starts_with("RATE_LIMITED:") {
+                        StatusCode::TOO_MANY_REQUESTS
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    };
+                    (code, Json(json!({ "error": msg }))).into_response()
+                }
+            }
+        }
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid action (expected get or set)" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn plugin_route_gate_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    let required: Option<(&str, &str)> = if path.starts_with("/api/admin/chat") {
+        Some((crate::plugins::BUILTIN_AI_CHAT, "AI 聊天"))
+    } else if path.starts_with("/api/admin/sessions") || path.starts_with("/api/admin/usage") {
+        Some((crate::plugins::BUILTIN_SESSIONS_USAGE, "会话与用量"))
+    } else if path.starts_with("/api/admin/magpie") {
+        Some((crate::plugins::BUILTIN_MAGPIE_GATEWAY, "Magpie 网关"))
+    } else if path.starts_with("/api/admin/quick-phrases") {
+        Some((crate::plugins::BUILTIN_QUICK_PHRASES, "常用短语"))
+    } else if path.starts_with("/api/admin/tunnel") {
+        Some((crate::plugins::BUILTIN_TUNNEL, "内网穿透"))
+    } else {
+        None
+    };
+
+    if let Some((spec, label)) = required {
+        if !state.plugins.is_enabled(spec).await {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": format!("PLUGIN_DISABLED: 插件「{}」已停用，请在插件中心开启后再使用。", label),
+                    "plugin_spec": spec,
+                })),
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
+}
+
+async fn serve_plugin_panel_bridge_js(
+    State(state): State<Arc<AppState>>,
+    Path((token, _idx)): Path<(String, usize)>,
+) -> impl IntoResponse {
+    serve_plugin_bridge_js(State(state), Path(token)).await
+}
+
+async fn serve_plugin_panel_asset(
+    State(state): State<Arc<AppState>>,
+    Path((token, idx, rel_path)): Path<(String, usize, String)>,
+) -> impl IntoResponse {
+    let Some(plugin) = state.plugins.get_by_page_token(&token).await else {
+        return (StatusCode::NOT_FOUND, "plugin token not found").into_response();
+    };
+    match crate::plugins::resolve_plugin_panel_file(&plugin, idx, &rel_path) {
+        Ok((file_path, mime)) => match tokio::fs::read(&file_path).await {
+            Ok(bytes) => {
+                let csp = format!(
+                    "sandbox allow-scripts; default-src 'none'; script-src 'self' /_magpie/plugin/{t}/; style-src 'self' 'unsafe-inline' /_magpie/plugin/{t}/; img-src 'self' data: /_magpie/plugin/{t}/; font-src 'self' data: /_magpie/plugin/{t}/; connect-src 'none'; frame-ancestors 'self';",
+                    t = token
+                );
+                let mut resp = (StatusCode::OK, bytes).into_response();
+                if let Ok(v) = http::HeaderValue::from_str(&mime) {
+                    resp.headers_mut().insert(http::header::CONTENT_TYPE, v);
+                }
+                if let Ok(v) = http::HeaderValue::from_str(&csp) {
+                    resp.headers_mut()
+                        .insert(http::header::CONTENT_SECURITY_POLICY, v);
+                }
+                resp.headers_mut().insert(
+                    http::header::CACHE_CONTROL,
+                    http::HeaderValue::from_static("no-store"),
+                );
+                resp
+            }
+            Err(_) => (StatusCode::NOT_FOUND, "panel asset read failed").into_response(),
+        },
+        Err(e) => (StatusCode::FORBIDDEN, e.to_string()).into_response(),
+    }
+}
+
+async fn serve_plugin_bridge_js(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+) -> impl IntoResponse {
+    if state.plugins.get_by_page_token(&token).await.is_none() {
+        return (StatusCode::NOT_FOUND, "plugin token not found").into_response();
+    }
+    let body = crate::plugins::bridge_js_source(&token);
+    (
+        StatusCode::OK,
+        [
+            (
+                http::header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (http::header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn serve_plugin_page_asset(
+    State(state): State<Arc<AppState>>,
+    Path((token, rel_path)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let Some(plugin) = state.plugins.get_by_page_token(&token).await else {
+        return (StatusCode::NOT_FOUND, "plugin token not found").into_response();
+    };
+    match crate::plugins::resolve_plugin_page_file(&plugin, &rel_path) {
+        Ok((file_path, mime)) => match tokio::fs::read(&file_path).await {
+            Ok(bytes) => {
+                let csp = format!(
+                    "sandbox allow-scripts; default-src 'none'; script-src 'self' /_magpie/plugin/{t}/; style-src 'self' 'unsafe-inline' /_magpie/plugin/{t}/; img-src 'self' data: /_magpie/plugin/{t}/; font-src 'self' data: /_magpie/plugin/{t}/; connect-src 'none'; frame-ancestors 'self';",
+                    t = token
+                );
+                let mut resp = (StatusCode::OK, bytes).into_response();
+                if let Ok(v) = http::HeaderValue::from_str(&mime) {
+                    resp.headers_mut().insert(http::header::CONTENT_TYPE, v);
+                }
+                if let Ok(v) = http::HeaderValue::from_str(&csp) {
+                    resp.headers_mut()
+                        .insert(http::header::CONTENT_SECURITY_POLICY, v);
+                }
+                resp.headers_mut().insert(
+                    http::header::CACHE_CONTROL,
+                    http::HeaderValue::from_static("no-store"),
+                );
+                resp
+            }
+            Err(_) => (StatusCode::NOT_FOUND, "asset read failed").into_response(),
+        },
+        Err(e) => (StatusCode::FORBIDDEN, e.to_string()).into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1 (v0.15.0): Security Guards (Redaction + HITL Approval), Audit Export, Web Doctor
+// ---------------------------------------------------------------------------
+
+async fn get_security_guards(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let pending = state.approvals.list_pending();
+    let session_approved = state.approvals.list_session_approved();
+    Json(json!({
+        "redaction": cfg.security.redaction,
+        "approval": cfg.security.approval,
+        "pending_approvals": pending,
+        "session_approved": session_approved,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UpdateSecurityGuardsReq {
+    redaction: Option<crate::redaction::RedactionConfig>,
+    approval: Option<crate::approval::ApprovalConfig>,
+}
+
+async fn update_security_guards(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateSecurityGuardsReq>,
+) -> impl IntoResponse {
+    {
+        let mut cfg = state.config.write().await;
+        if let Some(mut r) = req.redaction {
+            r.custom_patterns = r
+                .custom_patterns
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            r.allowlist = r
+                .allowlist
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            cfg.security.redaction = r;
+        }
+        if let Some(mut a) = req.approval {
+            a.timeout_secs = a.timeout_secs.clamp(10, 300);
+            a.require_approval_tools = a
+                .require_approval_tools
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            a.require_approval_keywords = a
+                .require_approval_keywords
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            cfg.security.approval = a;
+        }
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let cfg = state.config.read().await;
+    Json(json!({
+        "saved": true,
+        "redaction": cfg.security.redaction,
+        "approval": cfg.security.approval,
+    }))
+    .into_response()
+}
+
+async fn list_pending_approvals(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let enabled = state.config.read().await.security.approval.enabled;
+    let pending = state.approvals.list_pending();
+    let session_approved = state.approvals.list_session_approved();
+    Json(json!({
+        "enabled": enabled,
+        "pending": pending,
+        "session_approved": session_approved,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DecideApprovalReq {
+    decision: crate::approval::ApprovalDecision,
+}
+
+async fn decide_approval(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<DecideApprovalReq>,
+) -> impl IntoResponse {
+    match state.approvals.decide(&id, req.decision) {
+        Ok(view) => Json(json!({ "ok": true, "approval": view })).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn clear_session_approvals(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    state.approvals.clear_session_approved();
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct AuditExportQuery {
+    format: Option<String>,
+    tool: Option<String>,
+    status: Option<String>,
+    workspace: Option<String>,
+    keyword: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn export_audits(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AuditExportQuery>,
+) -> impl IntoResponse {
+    let fmt = q
+        .format
+        .as_deref()
+        .unwrap_or("csv")
+        .trim()
+        .to_lowercase();
+    let limit = q.limit.unwrap_or(2000).clamp(1, 10_000);
+    let rows = match state.db.query_audits(
+        q.tool.as_deref(),
+        q.status.as_deref(),
+        q.workspace.as_deref(),
+        q.keyword.as_deref(),
+        limit,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    };
+
+    if fmt == "jsonl" || fmt == "ndjson" || fmt == "json" {
+        let mut body = String::new();
+        for row in &rows {
+            if let Ok(line) = serde_json::to_string(row) {
+                body.push_str(&line);
+                body.push('\n');
+            }
+        }
+        return (
+            StatusCode::OK,
+            [
+                (
+                    http::header::CONTENT_TYPE,
+                    "application/x-ndjson; charset=utf-8",
+                ),
+                (
+                    http::header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"mcp-audits.jsonl\"",
+                ),
+            ],
+            body,
+        )
+            .into_response();
+    }
+
+    let mut csv = String::from(
+        "id,timestamp,token_name,client_ip,workspace,tool_name,status,duration_ms,args_summary,error_msg\n",
+    );
+    for r in &rows {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{}\n",
+            r.id,
+            csv_escape(&r.timestamp),
+            csv_escape(&r.token_name),
+            csv_escape(&r.client_ip),
+            csv_escape(&r.workspace),
+            csv_escape(&r.tool_name),
+            csv_escape(&r.status),
+            r.duration_ms,
+            csv_escape(&r.args_summary),
+            csv_escape(r.error_message.as_deref().unwrap_or("")),
+        ));
+    }
+    (
+        StatusCode::OK,
+        [
+            (http::header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"mcp-audits.csv\"",
+            ),
+        ],
+        csv,
+    )
+        .into_response()
+}
+
+async fn run_doctor_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match crate::doctor::run_doctor(&state.config_path, None).await {
+        Ok(report) => {
+            let mut pass = 0usize;
+            let mut warn = 0usize;
+            let mut fail = 0usize;
+            let items: Vec<serde_json::Value> = report
+                .items
+                .into_iter()
+                .map(|i| {
+                    let level = match i.level {
+                        crate::doctor::CheckLevel::Pass => {
+                            pass += 1;
+                            "pass"
+                        }
+                        crate::doctor::CheckLevel::Warn => {
+                            warn += 1;
+                            "warn"
+                        }
+                        crate::doctor::CheckLevel::Fail => {
+                            fail += 1;
+                            "fail"
+                        }
+                    };
+                    json!({
+                        "level": level,
+                        "name": i.name,
+                        "detail": i.detail,
+                        "hint": i.hint,
+                    })
+                })
+                .collect();
+            Json(json!({
+                "items": items,
+                "summary": { "pass": pass, "warn": warn, "fail": fail },
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 (v0.16.0): Virtual Tool Groups (`/mcp/g/{id}`) & Tool Pinning (Rug-Pull Guard)
+// ---------------------------------------------------------------------------
+
+async fn list_tool_groups_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let groups = state.config.read().await.tool_groups.clone();
+    Json(groups)
+}
+
+fn sanitize_group_id(raw: &str) -> Result<String, String> {
+    let id = raw.trim().to_string();
+    if id.is_empty() || id.len() > 64 {
+        return Err("分组 ID 不能为空且长度不能超过 64".to_string());
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("分组 ID 仅支持英文字母、数字、连字符(-)与下划线(_)".to_string());
+    }
+    Ok(id)
+}
+
+async fn create_tool_group_api(
+    State(state): State<Arc<AppState>>,
+    Json(mut req): Json<crate::config::ToolGroupConfig>,
+) -> impl IntoResponse {
+    let id = match sanitize_group_id(&req.id) {
+        Ok(id) => id,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+    req.id = id.clone();
+    if req.name.trim().is_empty() {
+        req.name = id.clone();
+    }
+    {
+        let mut cfg = state.config.write().await;
+        if cfg.tool_groups.iter().any(|g| g.id == id) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": format!("分组 '{}' 已存在", id) })),
+            )
+                .into_response();
+        }
+        cfg.tool_groups.push(req.clone());
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(req).into_response()
+}
+
+async fn update_tool_group_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(mut req): Json<crate::config::ToolGroupConfig>,
+) -> impl IntoResponse {
+    req.id = id.clone();
+    if req.name.trim().is_empty() {
+        req.name = id.clone();
+    }
+    {
+        let mut cfg = state.config.write().await;
+        let Some(existing) = cfg.tool_groups.iter_mut().find(|g| g.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("分组 '{}' 不存在", id) })),
+            )
+                .into_response();
+        };
+        *existing = req.clone();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(req).into_response()
+}
+
+async fn delete_tool_group_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    {
+        let mut cfg = state.config.write().await;
+        let before = cfg.tool_groups.len();
+        cfg.tool_groups.retain(|g| g.id != id);
+        if cfg.tool_groups.len() == before {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("分组 '{}' 不存在", id) })),
+            )
+                .into_response();
+        }
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "deleted": true })).into_response()
+}
+
+async fn list_tool_pins_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let pins = state.tool_pins.list_pins();
+    let tampered_count = pins.iter().filter(|p| p.tampered).count();
+    Json(json!({
+        "pins": pins,
+        "tampered_count": tampered_count,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ToolPinKeyReq {
+    key: String,
+}
+
+async fn approve_tool_pin_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ToolPinKeyReq>,
+) -> impl IntoResponse {
+    match state.tool_pins.approve_pin(&req.key) {
+        Ok(rec) => Json(json!({ "ok": true, "pin": rec })).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn remove_tool_pin_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ToolPinKeyReq>,
+) -> impl IntoResponse {
+    let removed = state.tool_pins.remove_pin(&req.key);
+    Json(json!({ "removed": removed })).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 (v0.17.0): One-Click Local Client Sync & Protocol Bridge REST Tools
+// ---------------------------------------------------------------------------
+
+async fn detect_local_clients_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let title = state
+        .config
+        .read()
+        .await
+        .server
+        .mcp_title
+        .clone()
+        .unwrap_or_else(|| "mcp-server-box".to_string());
+    let clients = crate::client_sync::detect_local_clients(&title);
+    Json(json!({
+        "default_server_name": title,
+        "clients": clients,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SyncLocalClientReq {
+    client_id: String,
+    #[serde(default)]
+    server_name: String,
+    endpoint_url: String,
+    #[serde(default)]
+    token: String,
+}
+
+async fn sync_local_client_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SyncLocalClientReq>,
+) -> impl IntoResponse {
+    let sname = if req.server_name.trim().is_empty() {
+        state
+            .config
+            .read()
+            .await
+            .server
+            .mcp_title
+            .clone()
+            .unwrap_or_else(|| "mcp-server-box".to_string())
+    } else {
+        req.server_name.trim().to_string()
+    };
+    match crate::client_sync::sync_local_client(
+        &req.client_id,
+        &sname,
+        &req.endpoint_url,
+        &req.token,
+    ) {
+        Ok(res) => Json(json!({ "ok": true, "result": res })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_rest_bridges_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let bridges = state.config.read().await.rest_bridges.clone();
+    Json(bridges)
+}
+
+async fn create_rest_bridge_api(
+    State(state): State<Arc<AppState>>,
+    Json(mut req): Json<crate::protocol_bridge::RestBridgeToolConfig>,
+) -> impl IntoResponse {
+    let id = match sanitize_group_id(&req.id) {
+        Ok(id) => id,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+    if req.url_template.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "url_template 不能为空" })),
+        )
+            .into_response();
+    }
+    req.id = id.clone();
+    {
+        let mut cfg = state.config.write().await;
+        if cfg.rest_bridges.iter().any(|r| r.id == id) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": format!("REST 工具 '{}' 已存在", id) })),
+            )
+                .into_response();
+        }
+        cfg.rest_bridges.push(req.clone());
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(req).into_response()
+}
+
+async fn update_rest_bridge_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(mut req): Json<crate::protocol_bridge::RestBridgeToolConfig>,
+) -> impl IntoResponse {
+    req.id = id.clone();
+    {
+        let mut cfg = state.config.write().await;
+        let Some(existing) = cfg.rest_bridges.iter_mut().find(|r| r.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("REST 工具 '{}' 不存在", id) })),
+            )
+                .into_response();
+        };
+        *existing = req.clone();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(req).into_response()
+}
+
+async fn delete_rest_bridge_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    {
+        let mut cfg = state.config.write().await;
+        let before = cfg.rest_bridges.len();
+        cfg.rest_bridges.retain(|r| r.id != id);
+        if cfg.rest_bridges.len() == before {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("REST 工具 '{}' 不存在", id) })),
+            )
+                .into_response();
+        }
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "deleted": true })).into_response()
 }

@@ -552,8 +552,34 @@ export const AuditPage: React.FC = () => {
     });
   };
 
+  const downloadServerExport = async (format: 'csv' | 'jsonl') => {
+    try {
+      const token = getAdminToken();
+      const qs = new URLSearchParams({ format, limit: '5000' });
+      if (folderFilter) qs.set('workspace', folderFilter);
+      if (statusFilter) qs.set('status', statusFilter);
+      if (keyword) qs.set('keyword', keyword);
+      const res = await fetch(`/api/admin/audits/export?${qs.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error(`导出失败 (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mcp-audits.${format}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      message.success(`已导出 ${format.toUpperCase()} 审计日志`);
+    } catch (e: any) {
+      message.error(e.message || '导出失败');
+    }
+  };
+
   const moreMenuItems: MenuProps['items'] = [
-    { key: 'export', icon: <DownloadOutlined />, label: '导出记录 (JSON)', onClick: exportJson },
+    { key: 'export_csv', icon: <DownloadOutlined />, label: '导出审计日志 (CSV)', onClick: () => downloadServerExport('csv') },
+    { key: 'export_jsonl', icon: <DownloadOutlined />, label: '导出审计日志 (JSONL / SIEM)', onClick: () => downloadServerExport('jsonl') },
+    { key: 'export', icon: <DownloadOutlined />, label: '导出当前页 (JSON)', onClick: exportJson },
     { type: 'divider' },
     { key: 'purge', icon: <DeleteOutlined />, label: '清理旧记录', danger: true, onClick: openPurgeModal },
   ];

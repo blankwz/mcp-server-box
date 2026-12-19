@@ -45,7 +45,7 @@ interface CommandPaletteProps {
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
-  const { navigate } = useNavigation();
+  const { navigate, plugins } = useNavigation();
   const { resolved, setMode } = useThemeMode();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
@@ -71,14 +71,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
     };
 
     const base: CommandItem[] = [
-      { id: 'nav-home', group: '页面', label: '首页', hint: '全局总览', icon: <HomeOutlined />, action: go('home') },
-      { id: 'nav-chat', group: '页面', label: 'AI 聊天', hint: 'Ask/Agent 双模式与审批门', keywords: 'chat ask agent motty magpie ai', icon: <RobotOutlined />, action: go('chat') },
-      { id: 'nav-tasks', group: '页面', label: '项目任务', hint: '跨项目看板', keywords: 'kanban todo markdown task', icon: <CheckSquareOutlined />, action: go('tasks') },
-      { id: 'nav-sessions', group: '页面', label: '会话与用量', hint: 'MCP 会话与 Magpie Token/命中率', keywords: 'session token cache hit magpie usage', icon: <MessageOutlined />, action: go('sessions') },
-      { id: 'nav-folders', group: '页面', label: '项目文件夹', hint: '工作空间与权限', keywords: 'workspace project', icon: <FolderOutlined />, action: go('folders') },
-      { id: 'nav-connections', group: '页面', label: '连接 AI', hint: 'Token 与 OAuth', keywords: 'token oauth gemini claude cursor', icon: <ThunderboltOutlined />, action: go('connections') },
-      { id: 'nav-policies', group: '页面', label: '权限方案', hint: '工具开关与命令白名单', keywords: 'policy tools skill mcp', icon: <SafetyOutlined />, action: go('policies') },
-      { id: 'nav-activity', group: '页面', label: '活动记录', hint: '审计与文件回滚', keywords: 'audit log rollback diff', icon: <UnorderedListOutlined />, action: go('activity') },
+      { id: 'nav-home', group: '核心页面', label: '首页', hint: '全局总览', icon: <HomeOutlined />, action: go('home') },
+      { id: 'nav-folders', group: '核心页面', label: '项目文件夹', hint: '工作空间与权限', keywords: 'workspace project', icon: <FolderOutlined />, action: go('folders') },
+      { id: 'nav-tasks', group: '核心页面', label: '项目任务', hint: '跨项目看板', keywords: 'kanban todo markdown task', icon: <CheckSquareOutlined />, action: go('tasks') },
+      { id: 'nav-connections', group: '核心页面', label: '连接 AI', hint: 'Token 与 OAuth', keywords: 'token oauth gemini claude cursor', icon: <ThunderboltOutlined />, action: go('connections') },
+      { id: 'nav-policies', group: '核心页面', label: '权限方案', hint: '工具开关与命令白名单', keywords: 'policy tools skill mcp', icon: <SafetyOutlined />, action: go('policies') },
+      { id: 'nav-activity', group: '核心页面', label: '活动记录', hint: '审计与文件回滚', keywords: 'audit log rollback diff', icon: <UnorderedListOutlined />, action: go('activity') },
+      { id: 'nav-plugins', group: '核心页面', label: '插件中心', hint: '管理内置扩展与 Magpie 社区插件', keywords: 'plugin magpie market discover install', icon: <AppstoreOutlined />, action: go('plugins') },
       { id: 'act-connect', group: '快捷操作', label: '连接新的 AI', hint: '打开配置向导', keywords: 'new token add ai', icon: <ThunderboltOutlined />, action: go('connections', { action: 'new' }) },
       { id: 'act-undo', group: '快捷操作', label: '查看可撤销的文件改动', hint: '跳转活动记录', keywords: 'undo rollback snapshot', icon: <UnorderedListOutlined />, action: go('activity', { filter: 'undoable' }) },
       { id: 'act-blocked', group: '快捷操作', label: '查看被拦下的操作', hint: '排查权限拦截', keywords: 'blocked denied error', icon: <SafetyOutlined />, action: go('activity', { filter: 'blocked' }) },
@@ -107,10 +106,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
       action: go('folders', { folder: ws.name, tab: 'tasks' }),
     }));
 
+    const pluginItems: CommandItem[] = plugins
+      .filter((p) => p.enabled)
+      .map((p) => ({
+        id: `plugin-${p.id}`,
+        group: '已启用插件',
+        label: p.page?.titles?.zh || p.page?.title || p.name,
+        hint: p.builtin ? '内置插件' : p.page ? 'Magpie 页面插件' : `Magpie ${p.kind} 插件`,
+        keywords: `${p.id} ${p.spec} ${p.name} ${p.summary_zh}`,
+        icon: <AppstoreOutlined />,
+        action: go('plugin', { id: p.id }),
+      }));
+
     const settingsItems: CommandItem[] = [
-      { id: 'set-tunnel', group: '系统设置', label: '内网穿透', icon: <GlobalOutlined />, action: go('settings', { tab: 'tunnel' }) },
-      { id: 'set-magpie', group: '系统设置', label: 'Magpie 网关', keywords: 'magpie model gateway llm', icon: <CloudServerOutlined />, action: go('settings', { tab: 'magpie' }) },
-      { id: 'set-phrases', group: '系统设置', label: '常用短语', icon: <CopyOutlined />, action: go('settings', { tab: 'quick_phrases' }) },
       { id: 'set-identity', group: '系统设置', label: 'MCP 名称与图标', icon: <AppstoreOutlined />, action: go('settings', { tab: 'mcp_identity' }) },
       { id: 'set-account', group: '系统设置', label: '账号与密码', icon: <UserOutlined />, action: go('settings', { tab: 'account' }) },
       { id: 'set-network', group: '系统设置', label: '服务地址', icon: <ApiOutlined />, action: go('settings', { tab: 'network' }) },
@@ -119,8 +127,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
       { id: 'set-purge', group: '系统设置', label: '清理记录', icon: <DeleteOutlined />, action: go('settings', { tab: 'purge' }) },
     ];
 
-    return [...base, ...wsItems, ...settingsItems];
-  }, [workspaces, resolved, setMode, navigate, onClose]);
+    return [...base, ...pluginItems, ...wsItems, ...settingsItems];
+  }, [workspaces, resolved, setMode, navigate, onClose, plugins]);
 
   const filtered = useMemo(() => {
     const kw = query.trim().toLowerCase();

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>常用短语</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="wrap">
+    <header class="bar">
+      <div>
+        <h1 class="title">常用短语</h1>
+        <p class="sub">标准 Magpie 页面插件 · 短语保存在 <code>plugins.json</code>，可在 mcp-server-box 与 Magpie 之间通用</p>
+      </div>
+      <input id="search-input" type="search" placeholder="搜索短语或标签...">
+    </header>
+
+    <section class="card add-box">
+      <div class="add-row">
+        <input id="new-label" type="text" placeholder="标签（可选，如：代码审查）">
+        <input id="new-text" type="text" placeholder="输入常用提示词内容...">
+        <button type="button" id="add-btn" class="primary">添加短语</button>
+      </div>
+      <div id="toast" class="toast"></div>
+    </section>
+
+    <section id="list" class="list"></section>
+  </div>
+</body>
+</html>

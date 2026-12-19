@@ -1,43 +1,69 @@
 import React, { createContext, useContext } from 'react';
-import { ServerStatus } from '../api';
+import { LoadedPlugin, ServerStatus } from '../api';
 
-export type PageKey = 'home' | 'chat' | 'tasks' | 'sessions' | 'connections' | 'folders' | 'policies' | 'activity' | 'settings';
+export type PageKey =
+  | 'home'
+  | 'tasks'
+  | 'connections'
+  | 'folders'
+  | 'policies'
+  | 'activity'
+  | 'plugins'
+  | 'plugin'
+  | 'settings';
 
 export type NavParams = Record<string, string | undefined>;
 
 const VALID_PAGES: Set<string> = new Set([
   'home',
-  'chat',
   'tasks',
-  'sessions',
   'connections',
   'folders',
   'policies',
   'activity',
+  'plugins',
+  'plugin',
   'settings',
 ]);
 
-const LEGACY_MAP: Record<string, PageKey> = {
-  dashboard: 'home',
-  tokens: 'connections',
-  workspaces: 'folders',
-  tools: 'policies',
-  audit: 'activity',
-  settings: 'settings',
+const LEGACY_MAP: Record<string, { page: PageKey; params?: NavParams }> = {
+  dashboard: { page: 'home' },
+  tokens: { page: 'connections' },
+  workspaces: { page: 'folders' },
+  tools: { page: 'policies' },
+  audit: { page: 'activity' },
+  settings: { page: 'settings' },
+  chat: { page: 'plugin', params: { id: 'ai-chat' } },
+  sessions: { page: 'plugin', params: { id: 'sessions-usage' } },
 };
 
 export function normalizePageKey(raw?: string): PageKey {
   if (!raw) return 'home';
   if (VALID_PAGES.has(raw)) return raw as PageKey;
-  if (LEGACY_MAP[raw]) return LEGACY_MAP[raw];
+  if (LEGACY_MAP[raw]) return LEGACY_MAP[raw].page;
   return 'home';
+}
+
+export function normalizeNavTarget(
+  raw?: string,
+  extraParams?: NavParams
+): { page: PageKey; params: NavParams } {
+  if (!raw) return { page: 'home', params: extraParams || {} };
+  if (VALID_PAGES.has(raw)) return { page: raw as PageKey, params: extraParams || {} };
+  const leg = LEGACY_MAP[raw];
+  if (leg) {
+    return {
+      page: leg.page,
+      params: { ...(leg.params || {}), ...(extraParams || {}) },
+    };
+  }
+  return { page: 'home', params: extraParams || {} };
 }
 
 export function parseHash(hashStr: string): { page: PageKey; params: NavParams } {
   const cleaned = hashStr.replace(/^#\/?/, '');
   if (!cleaned) return { page: 'home', params: {} };
   const [pathPart, queryPart] = cleaned.split('?');
-  const page = normalizePageKey(pathPart);
   const params: NavParams = {};
   if (queryPart) {
     const sp = new URLSearchParams(queryPart);
@@ -45,7 +71,7 @@ export function parseHash(hashStr: string): { page: PageKey; params: NavParams }
       if (v) params[k] = v;
     });
   }
-  return { page, params };
+  return normalizeNavTarget(pathPart, params);
 }
 
 export function buildHash(page: PageKey, params?: NavParams): string {
@@ -87,7 +113,9 @@ export interface NavigationContextValue {
   params: NavParams;
   navigate: (target: string, params?: NavParams) => void;
   status: ServerStatus | null;
+  plugins: LoadedPlugin[];
   refreshStatus: () => void;
+  refreshPlugins: () => Promise<void>;
   setGlobalWriteMode: (mode: 'readonly' | 'readwrite') => Promise<void>;
   resumeAllAI: () => Promise<void>;
 }
@@ -97,7 +125,9 @@ export const NavigationContext = createContext<NavigationContextValue>({
   params: {},
   navigate: () => {},
   status: null,
+  plugins: [],
   refreshStatus: () => {},
+  refreshPlugins: async () => {},
   setGlobalWriteMode: async () => {},
   resumeAllAI: async () => {},
 });

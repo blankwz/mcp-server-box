@@ -48,27 +48,28 @@ import {
   UserOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import { AuditRecord, ServerStatus, apiFetch, getAdminToken, setAdminToken } from './api';
+import { AuditRecord, LoadedPlugin, ServerStatus, apiFetch, getAdminToken, setAdminToken } from './api';
 import { useThemeMode } from './theme/ThemeContext';
 import { AuthScreen } from './components/AuthScreen';
 import { CommandPalette } from './components/CommandPalette';
+import { GlobalApprovalBanner } from './components/GlobalApprovalBanner';
 import { ConfirmDanger, PageHelp, StatusDot } from './components/ui';
 import { DashboardPage } from './pages/DashboardPage';
-import { ChatPage } from './pages/ChatPage';
 import { TasksPage } from './pages/TasksPage';
-import { SessionsPage } from './pages/SessionsPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { TokensPage } from './pages/TokensPage';
 import { AuditPage } from './pages/AuditPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { PluginsPage, renderPluginIcon } from './pages/PluginsPage';
+import { PluginFramePage } from './pages/PluginFramePage';
 import {
   NavParams,
   NavigationContext,
   PageKey,
   buildHash,
   focusElementById,
-  normalizePageKey,
+  normalizeNavTarget,
   parseHash,
 } from './utils/navigation';
 import { useMobileAdvancedNav, useResponsive } from './utils/responsive';
@@ -77,13 +78,13 @@ const { Header, Sider, Content } = Layout;
 
 const PAGE_META: Record<PageKey, { title: string }> = {
   home: { title: '首页' },
-  chat: { title: 'AI 聊天' },
   tasks: { title: '任务' },
-  sessions: { title: '会话与用量' },
   connections: { title: '连接 AI' },
-  folders: { title: '项目文件夹' },
+  folders: { title: '项目' },
   policies: { title: '权限方案' },
-  activity: { title: '活动记录' },
+  activity: { title: '记录' },
+  plugins: { title: '插件中心' },
+  plugin: { title: '插件' },
   settings: { title: '系统设置' },
 };
 
@@ -107,6 +108,7 @@ export default function App() {
   );
 
   const [status, setStatus] = useState<ServerStatus | null>(null);
+  const [plugins, setPlugins] = useState<LoadedPlugin[]>([]);
   const [recentBlockedCount, setRecentBlockedCount] = useState<number>(0);
   const [loginLoading, setLoginLoading] = useState(false);
   const { isMobile } = useResponsive();
@@ -123,8 +125,21 @@ export default function App() {
   const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = useThemeMode();
 
   const navigate = useCallback((target: string, nextParams?: NavParams) => {
-    const normalized = normalizePageKey(target);
-    const nextHash = buildHash(normalized, nextParams);
+    // Redirect legacy settings tabs for pluginized features directly to their plugin page
+    if (target === 'settings' && nextParams?.tab) {
+      if (nextParams.tab === 'tunnel') {
+        target = 'plugin';
+        nextParams = { id: 'tunnel' };
+      } else if (nextParams.tab === 'magpie') {
+        target = 'plugin';
+        nextParams = { id: 'magpie-gateway' };
+      } else if (nextParams.tab === 'quick_phrases') {
+        target = 'plugin';
+        nextParams = { id: 'quick-phrases' };
+      }
+    }
+    const { page: normalized, params: mergedParams } = normalizeNavTarget(target, nextParams);
+    const nextHash = buildHash(normalized, mergedParams);
     if (window.location.hash !== nextHash) {
       window.location.hash = nextHash;
     }
@@ -132,10 +147,10 @@ export default function App() {
       setLastMainPage(normalized);
     }
     setPage(normalized);
-    setParams(nextParams || {});
+    setParams(mergedParams);
     setMobileMenuOpen(false);
-    if (nextParams?.focus) {
-      focusElementById(nextParams.focus);
+    if (mergedParams?.focus) {
+      focusElementById(mergedParams.focus);
     }
   }, []);
 
@@ -226,6 +241,15 @@ export default function App() {
     }
   }, []);
 
+  const loadPlugins = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ plugins: LoadedPlugin[] }>('/api/admin/plugins');
+      setPlugins(res.plugins || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     checkAuthStatus();
   }, []);
@@ -233,6 +257,7 @@ export default function App() {
   useEffect(() => {
     if (!authed) return;
     loadStatus();
+    loadPlugins();
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadStatus();
@@ -388,11 +413,13 @@ export default function App() {
       params,
       navigate,
       status,
+      plugins,
       refreshStatus: loadStatus,
+      refreshPlugins: loadPlugins,
       setGlobalWriteMode: (mode: 'readonly' | 'readwrite') => handleModeChange(mode, false),
       resumeAllAI: () => executePauseAll(false),
     }),
-    [page, params, navigate, status, loadStatus]
+    [page, params, navigate, status, plugins, loadStatus, loadPlugins]
   );
 
   if (!authChecked) {
@@ -444,12 +471,16 @@ export default function App() {
   const allowWrite = status?.mode === 'readwrite';
   const displayVersion = status?.version || serverVersion;
 
-  const navMenuItems: MenuProps['items'] = [
+  const enabledSidebarPlugins = plugins.filter((p) => p.enabled);
+  const enabledPluginCount = enabledSidebarPlugins.length;
+  const tunnelPluginEnabled = plugins.some((p) => p.id === 'tunnel' && p.enabled);
+  const activePlugin =
+    page === 'plugin' ? plugins.find((p) => p.id === params.id || p.spec === params.id) : undefined;
+
+  const coreNavItems: MenuProps['items'] = [
     { key: 'home', icon: <HomeOutlined />, label: '首页' },
-    { key: 'chat', icon: <RobotOutlined />, label: 'AI 聊天' },
-    { key: 'tasks', icon: <CheckSquareOutlined />, label: '项目任务' },
-    { key: 'sessions', icon: <MessageOutlined />, label: '会话与用量' },
-    { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
+    { key: 'folders', icon: <FolderOutlined />, label: '项目' },
+    { key: 'tasks', icon: <CheckSquareOutlined />, label: '任务' },
     { key: 'connections', icon: <ThunderboltOutlined />, label: '连接 AI' },
     { key: 'policies', icon: <SafetyOutlined />, label: '权限方案' },
     {
@@ -464,7 +495,7 @@ export default function App() {
             width: '100%',
           }}
         >
-          <span>活动记录</span>
+          <span>记录</span>
           {recentBlockedCount > 0 && (!collapsed || isMobile) && (
             <Badge count={recentBlockedCount} size="small" />
           )}
@@ -473,41 +504,89 @@ export default function App() {
     },
   ];
 
+  const pluginNavItems: MenuProps['items'] = enabledSidebarPlugins.map((p) => ({
+    key: `plugin:${p.id}`,
+    icon: renderPluginIcon(p.icon, p.kind),
+    label: p.page?.titles?.zh || p.page?.title || p.name,
+  }));
+
+  const navMenuItems: MenuProps['items'] = [
+    ...(collapsed
+      ? coreNavItems
+      : [
+          {
+            type: 'group' as const,
+            label: (
+              <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', opacity: 0.65 }}>
+                核心
+              </span>
+            ),
+            children: coreNavItems,
+          },
+        ]),
+    ...(pluginNavItems.length > 0
+      ? collapsed
+        ? [{ type: 'divider' as const }, ...pluginNavItems]
+        : [
+            {
+              type: 'group' as const,
+              label: (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', opacity: 0.65 }}>
+                    插件
+                  </span>
+                  <span style={{ fontSize: 11, opacity: 0.5 }}>{pluginNavItems.length}</span>
+                </div>
+              ),
+              children: pluginNavItems,
+            },
+          ]
+      : []),
+  ];
+
+  const selectedNavKey = page === 'plugin' && params.id ? `plugin:${params.id}` : page;
+
+  const hasSettingsPluginPanels = plugins.some(
+    (p) =>
+      p.enabled &&
+      !p.builtin &&
+      Array.isArray(p.panel_urls) &&
+      p.panel_urls.some((pn) => pn.slot === 'settings')
+  );
+
   const settingsNavItems: MenuProps['items'] = [
-    { key: 'tunnel', icon: <GlobalOutlined />, label: '内网穿透' },
-    { key: 'magpie', icon: <CloudServerOutlined />, label: 'Magpie 网关' },
-    { key: 'quick_phrases', icon: <CopyOutlined />, label: '常用短语' },
     { key: 'mcp_identity', icon: <AppstoreOutlined />, label: 'MCP 名称与图标' },
     { key: 'account', icon: <UserOutlined />, label: '账号与密码' },
     { key: 'network', icon: <ApiOutlined />, label: '服务地址' },
     { key: 'mobile_security', icon: <MobileOutlined />, label: '移动端' },
     { key: 'about', icon: <InfoCircleOutlined />, label: '关于' },
     { key: 'purge', icon: <DeleteOutlined />, label: '清理记录' },
+    ...(hasSettingsPluginPanels
+      ? [{ key: 'plugin_panels', icon: <AppstoreOutlined />, label: '插件面板' }]
+      : []),
   ];
 
-  const activeSettingsTab = params.tab || 'tunnel';
+  const activeSettingsTab = params.tab || 'mcp_identity';
   const SETTINGS_TAB_LABEL: Record<string, string> = {
-    tunnel: '内网穿透',
-    magpie: 'Magpie 网关',
-    quick_phrases: '常用短语',
     mcp_identity: 'MCP 名称与图标',
     account: '账号与密码',
     network: '服务地址',
     mobile_security: '移动端',
     about: '关于',
     purge: '清理记录',
+    plugin_panels: '插件面板',
   };
   const headerTitle =
     page === 'settings' && SETTINGS_TAB_LABEL[activeSettingsTab]
       ? `系统设置 · ${SETTINGS_TAB_LABEL[activeSettingsTab]}`
-      : currentMeta.title;
+      : page === 'plugin' && activePlugin
+        ? activePlugin.page?.titles?.zh || activePlugin.page?.title || activePlugin.name
+        : currentMeta.title;
 
   const mobileDrawerMenuItems: MenuProps['items'] = [
     { key: 'home', icon: <HomeOutlined />, label: '首页' },
-    { key: 'chat', icon: <RobotOutlined />, label: 'AI 聊天' },
+    { key: 'folders', icon: <FolderOutlined />, label: '项目' },
     { key: 'tasks', icon: <CheckSquareOutlined />, label: '任务' },
-    { key: 'sessions', icon: <MessageOutlined />, label: '会话与用量' },
-    { key: 'folders', icon: <FolderOutlined />, label: '项目文件夹' },
     ...(mobileShowAdv
       ? [
           { type: 'divider' as const },
@@ -525,14 +604,16 @@ export default function App() {
                   width: '100%',
                 }}
               >
-                <span>活动记录</span>
+                <span>记录</span>
                 {recentBlockedCount > 0 && <Badge count={recentBlockedCount} size="small" />}
               </div>
             ),
           },
         ]
       : []),
+    ...(pluginNavItems.length > 0 ? [{ type: 'divider' as const }, ...pluginNavItems] : []),
     { type: 'divider' },
+    { key: 'plugins', icon: <AppstoreOutlined />, label: `插件中心 (${enabledPluginCount}/${plugins.length})` },
     { key: 'settings', icon: <SettingOutlined />, label: '系统设置' },
   ];
 
@@ -621,8 +702,14 @@ export default function App() {
                 ) : (
                   <Menu
                     mode="inline"
-                    selectedKeys={[page]}
-                    onClick={(e) => navigate(e.key)}
+                    selectedKeys={[selectedNavKey]}
+                    onClick={(e) => {
+                      if (e.key.startsWith('plugin:')) {
+                        navigate('plugin', { id: e.key.slice('plugin:'.length) });
+                      } else {
+                        navigate(e.key);
+                      }
+                    }}
                     items={navMenuItems}
                   />
                 )}
@@ -633,8 +720,33 @@ export default function App() {
                   style={{
                     padding: collapsed ? '8px 10px' : '8px 12px',
                     borderTop: '1px solid var(--border-secondary)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
                   }}
                 >
+                  <Tooltip title={collapsed ? '插件中心' : undefined} placement="right">
+                    <Button
+                      type={page === 'plugins' ? 'primary' : 'text'}
+                      ghost={page === 'plugins'}
+                      block
+                      icon={<AppstoreOutlined />}
+                      style={{
+                        justifyContent: collapsed ? 'center' : 'space-between',
+                        color: page === 'plugins' ? undefined : 'var(--text-secondary)',
+                      }}
+                      onClick={() => navigate('plugins')}
+                    >
+                      {!collapsed && (
+                        <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flex: 1, marginLeft: 4 }}>
+                          <span>插件中心</span>
+                          <Tag style={{ margin: 0, fontSize: 11, lineHeight: '16px', paddingInline: 5 }}>
+                            {enabledPluginCount}/{plugins.length}
+                          </Tag>
+                        </span>
+                      )}
+                    </Button>
+                  </Tooltip>
                   <Tooltip title={collapsed ? '系统设置' : undefined} placement="right">
                     <Button
                       type="text"
@@ -644,7 +756,7 @@ export default function App() {
                         justifyContent: collapsed ? 'center' : 'flex-start',
                         color: 'var(--text-secondary)',
                       }}
-                      onClick={() => navigate('settings', { tab: 'tunnel' })}
+                      onClick={() => navigate('settings', { tab: 'mcp_identity' })}
                     >
                       {!collapsed && '系统设置'}
                     </Button>
@@ -750,14 +862,14 @@ export default function App() {
                   <kbd className="cmd-kbd">⌘K</kbd>
                 </button>
               )}
-              {!isMobile && (
+              {!isMobile && tunnelPluginEnabled && (
                 <Tooltip
                   title={
                     status?.tunnel?.running
                       ? status.tunnel.public_url
-                        ? `内网穿透已连接：${status.tunnel.public_url}（点击前往管理）`
-                        : '内网穿透边车运行中（点击前往管理）'
-                      : '内网穿透未启动（点击前往设置）'
+                        ? `内网穿透已连接：${status.tunnel.public_url}（点击前往插件）`
+                        : '内网穿透边车运行中（点击前往插件）'
+                      : '内网穿透未启动（点击前往插件）'
                   }
                 >
                   <Button
@@ -770,7 +882,7 @@ export default function App() {
                         }}
                       />
                     }
-                    onClick={() => navigate('settings', { tab: 'tunnel' })}
+                    onClick={() => navigate('plugin', { id: 'tunnel' })}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -876,6 +988,7 @@ export default function App() {
 
           <Content>
             <div className="console-content-inner">
+              <GlobalApprovalBanner />
               {isMobilePageHidden ? (
                 <Card>
                   <Empty
@@ -909,13 +1022,13 @@ export default function App() {
                       onNavigate={(target) => navigate(target)}
                     />
                   )}
-                  {page === 'chat' && <ChatPage />}
                   {page === 'tasks' && <TasksPage />}
-                  {page === 'sessions' && <SessionsPage />}
                   {page === 'folders' && <WorkspacesPage />}
                   {page === 'policies' && <ToolsPage />}
                   {page === 'connections' && <TokensPage />}
                   {page === 'activity' && <AuditPage />}
+                  {page === 'plugins' && <PluginsPage />}
+                  {page === 'plugin' && <PluginFramePage pluginId={params.id || ''} />}
                   {page === 'settings' && (
                     <SettingsPage
                       onRefreshStatus={loadStatus}
@@ -979,8 +1092,14 @@ export default function App() {
           <div style={{ flex: 1, overflowY: 'auto', padding: '8px 0' }}>
             <Menu
               mode="inline"
-              selectedKeys={[page]}
-              onClick={(e) => navigate(e.key)}
+              selectedKeys={[selectedNavKey]}
+              onClick={(e) => {
+                if (e.key.startsWith('plugin:')) {
+                  navigate('plugin', { id: e.key.slice('plugin:'.length) });
+                } else {
+                  navigate(e.key);
+                }
+              }}
               items={mobileDrawerMenuItems}
             />
           </div>

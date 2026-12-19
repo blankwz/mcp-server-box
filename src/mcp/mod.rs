@@ -50,6 +50,60 @@ fn extract_client(state: &AppState, context: &RequestContext<RoleServer>) -> Aut
         })
 }
 
+#[derive(Debug, Clone)]
+pub struct ToolGroupScope(pub String);
+
+fn extract_tool_group(context: &RequestContext<RoleServer>) -> Option<String> {
+    context
+        .extensions
+        .get::<http::request::Parts>()
+        .and_then(|p| p.extensions.get::<ToolGroupScope>())
+        .map(|g| g.0.clone())
+}
+
+fn lazy_meta_tools() -> Vec<rmcp::model::Tool> {
+    let list_schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "query": { "type": "string", "description": "Optional case-insensitive substring filter for tool name or description" }
+        }
+    });
+    let schema_schema = serde_json::json!({
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+            "name": { "type": "string", "description": "Exact tool name returned by mcp_tool_list" }
+        }
+    });
+    let invoke_schema = serde_json::json!({
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+            "name": { "type": "string", "description": "Exact tool name to invoke" },
+            "arguments": { "type": "object", "description": "JSON arguments object matching mcp_tool_schema" }
+        }
+    });
+    let mut t1 = rmcp::model::Tool::new(
+        "mcp_tool_list",
+        "Lazy-loading discovery: list available tools (names and short descriptions) in this virtual group.",
+        Arc::new(list_schema.as_object().cloned().unwrap_or_default()),
+    );
+    let mut t2 = rmcp::model::Tool::new(
+        "mcp_tool_schema",
+        "Lazy-loading inspection: fetch the full JSON input schema for a specific tool before calling mcp_tool_invoke.",
+        Arc::new(schema_schema.as_object().cloned().unwrap_or_default()),
+    );
+    let mut t3 = rmcp::model::Tool::new(
+        "mcp_tool_invoke",
+        "Lazy-loading execution: invoke a permitted tool by name and arguments under all policy, approval, and redaction guards.",
+        Arc::new(invoke_schema.as_object().cloned().unwrap_or_default()),
+    );
+    tools::sanitize_tool_schema_for_gemini(&mut t1);
+    tools::sanitize_tool_schema_for_gemini(&mut t2);
+    tools::sanitize_tool_schema_for_gemini(&mut t3);
+    vec![t1, t2, t3]
+}
+
 fn extract_route_info(context: &RequestContext<RoleServer>) -> RequestRouteInfo {
     context
         .extensions
@@ -239,10 +293,20 @@ impl ServerHandler for McpBoxHandler {
             .collect();
         let skills_hint = crate::skills::format_skills_tool_hint(&cfg.skills, &authorized_ws);
 
+        let magpie_plugin_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+            .await;
         let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
             .into_iter()
             .filter(|t| {
                 let name = t.name.as_ref();
+                if !magpie_plugin_on
+                    && matches!(name, "model_list" | "model_ask" | "session_list")
+                {
+                    return false;
+                }
                 // Always expose all tools enabled by the token's bound policy so switching global
                 // Readonly <-> Readwrite takes effect immediately without forcing MCP clients to reconnect.
                 // Runtime execution is still strictly enforced by Gate 3 (`check_tool_gate`).
@@ -277,7 +341,74 @@ impl ServerHandler for McpBoxHandler {
             .upstream_pool
             .list_tools_for_policy(&cfg, &client.policy_id)
             .await;
-        filtered.extend(upstream_tools);
+        for ut in upstream_tools {
+            let schema_str = serde_json::to_string(ut.input_schema.as_ref()).unwrap_or_default();
+            let desc_str = ut.description.as_deref().unwrap_or("");
+            let pin_key = format!("upstream:{}", ut.name);
+            if self.state.tool_pins.verify_or_pin(
+                &pin_key,
+                "upstream",
+                ut.name.as_ref(),
+                desc_str,
+                &schema_str,
+            ) {
+                filtered.push(ut);
+            }
+        }
+
+        // Append tools exposed by enabled external Magpie/OpenCode plugins (with SHA-256 Rug-Pull pinning)
+        let plugin_tools = self.state.plugins.list_external_tools().await;
+        for pt in plugin_tools {
+            let schema_str = serde_json::to_string(&pt.input_schema).unwrap_or_default();
+            let pin_key = format!("plugin:{}", pt.full_name);
+            if !self.state.tool_pins.verify_or_pin(
+                &pin_key,
+                "plugin",
+                &pt.full_name,
+                &pt.description,
+                &schema_str,
+            ) {
+                continue;
+            }
+            let schema_map = pt
+                .input_schema
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let mut t = rmcp::model::Tool::new(
+                pt.full_name,
+                pt.description,
+                Arc::new(schema_map),
+            );
+            tools::sanitize_tool_schema_for_gemini(&mut t);
+            filtered.push(t);
+        }
+
+        // Append declarative REST-to-MCP bridge tools (`rest__<id>`) when `builtin:protocol-bridge` is enabled
+        if self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+            .await
+        {
+            for rb in cfg.rest_bridges.iter().filter(|r| r.enabled) {
+                filtered.push(rb.to_mcp_tool());
+            }
+        }
+
+        // Apply optional Tool Group filter & 3-meta-tool lazy-loading mode (`/mcp/g/{group}`)
+        if let Some(group_id) = extract_tool_group(&context) {
+            if let Some(group) = cfg
+                .tool_groups
+                .iter()
+                .find(|g| g.id == group_id && g.enabled)
+            {
+                filtered.retain(|t| group.matches_tool(t.name.as_ref()));
+                if group.lazy_mode {
+                    return Ok(ListToolsResult::with_all_items(lazy_meta_tools()));
+                }
+            }
+        }
 
         Ok(ListToolsResult::with_all_items(filtered))
     }
@@ -288,12 +419,172 @@ impl ServerHandler for McpBoxHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let tool_name = request.name.to_string();
-        let args = request.arguments.unwrap_or_default();
+        let mut tool_name = request.name.to_string();
+        let mut args = request.arguments.unwrap_or_default();
         let client = extract_client(&self.state, &context);
         let route_info = extract_route_info(&context);
-        let args_summary = summarize_args(&args);
-        let req_bytes = serde_json::to_string(&args).map(|s| s.len()).unwrap_or(0);
+        let mut args_summary = summarize_args(&args);
+        let mut req_bytes = serde_json::to_string(&args).map(|s| s.len()).unwrap_or(0);
+        let active_group_id = extract_tool_group(&context);
+
+        // Handle 3 lazy-loading meta-tools (`mcp_tool_list`, `mcp_tool_schema`, `mcp_tool_invoke`)
+        if matches!(
+            tool_name.as_str(),
+            "mcp_tool_list" | "mcp_tool_schema" | "mcp_tool_invoke"
+        ) {
+            let group_cfg_opt = if let Some(ref gid) = active_group_id {
+                let cfg = self.state.config.read().await;
+                cfg.tool_groups
+                    .iter()
+                    .find(|g| g.id == *gid && g.enabled)
+                    .cloned()
+            } else {
+                None
+            };
+
+            if tool_name == "mcp_tool_invoke" {
+                let target_name = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("")
+                    .to_string();
+                if target_name.is_empty() || target_name.starts_with("mcp_tool_") {
+                    return Ok(CallToolResult::error(vec![Content::text(
+                        "INVALID_PARAMS: provide a valid non-meta tool 'name' for mcp_tool_invoke",
+                    )]));
+                }
+                let target_args = args
+                    .get("arguments")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                // Rewrite in-place and fall through to the standard guarded execution pipeline
+                tool_name = target_name;
+                args = target_args;
+                args_summary = summarize_args(&args);
+                req_bytes = serde_json::to_string(&args).map(|s| s.len()).unwrap_or(0);
+            } else {
+
+            // Build visible non-lazy tool list for mcp_tool_list / mcp_tool_schema
+            let cfg = self.state.config.read().await;
+            let mut visible: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
+                .into_iter()
+                .filter(|t| cfg.is_tool_enabled_for_policy(&client.policy_id, t.name.as_ref()))
+                .collect();
+            let up_tools = self
+                .state
+                .upstream_pool
+                .list_tools_for_policy(&cfg, &client.policy_id)
+                .await;
+            for ut in up_tools {
+                if self.state.tool_pins.tampered_by_tool_name(ut.name.as_ref()).is_none() {
+                    visible.push(ut);
+                }
+            }
+            for pt in self.state.plugins.list_external_tools().await {
+                if self.state.tool_pins.tampered_by_tool_name(&pt.full_name).is_none() {
+                    let schema_map = pt.input_schema.as_object().cloned().unwrap_or_default();
+                    visible.push(rmcp::model::Tool::new(
+                        pt.full_name,
+                        pt.description,
+                        Arc::new(schema_map),
+                    ));
+                }
+            }
+            if let Some(ref g) = group_cfg_opt {
+                visible.retain(|t| g.matches_tool(t.name.as_ref()));
+            }
+
+            if tool_name == "mcp_tool_list" {
+                let q = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let lines: Vec<String> = visible
+                    .iter()
+                    .filter(|t| {
+                        q.is_empty()
+                            || t.name.to_lowercase().contains(&q)
+                            || t.description
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&q)
+                    })
+                    .map(|t| {
+                        let desc = t
+                            .description
+                            .as_deref()
+                            .unwrap_or("")
+                            .lines()
+                            .next()
+                            .unwrap_or("");
+                        format!("- {}: {}", t.name, desc)
+                    })
+                    .collect();
+                let out = format!(
+                    "Available tools ({}):\n{}",
+                    lines.len(),
+                    lines.join("\n")
+                );
+                return Ok(CallToolResult::success(vec![Content::text(out)]));
+            }
+
+            if tool_name == "mcp_tool_schema" {
+                let target_name = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if let Some(t) = visible.iter().find(|t| t.name.as_ref() == target_name) {
+                    let payload = serde_json::json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "inputSchema": t.input_schema,
+                    });
+                    return Ok(CallToolResult::success(vec![Content::text(
+                        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+                    )]));
+                }
+                return Ok(CallToolResult::error(vec![Content::text(format!(
+                    "TOOL_NOT_FOUND: tool '{}' is not available in this scope",
+                    target_name
+                ))]));
+            }
+            }
+        }
+
+        // Enforce Tool Group boundary if connected via `/mcp/g/{group}`
+        if let Some(ref gid) = active_group_id {
+            let allowed = {
+                let cfg = self.state.config.read().await;
+                cfg.tool_groups
+                    .iter()
+                    .find(|g| g.id == *gid && g.enabled)
+                    .map(|g| g.matches_tool(&tool_name))
+                    .unwrap_or(false)
+            };
+            if !allowed {
+                let msg = format!(
+                    "GROUP_DENIED: tool '{}' is not permitted in Tool Group '{}'",
+                    tool_name, gid
+                );
+                return Ok(CallToolResult::error(vec![Content::text(msg)]));
+            }
+        }
+
+        // Enforce SHA-256 Tool Pinning (block quarantined Rug-Pull tampered tools)
+        if let Some(tampered) = self.state.tool_pins.tampered_by_tool_name(&tool_name) {
+            let msg = format!(
+                "TOOL_TAMPERED: 外部工具 '{}' 的描述或 Schema 哈希已发生静默变更（防 Rug-Pull 拦截）。请在 Web 控制台「权限 → 工具防篡改钉扎」审查 Diff 并手动批准后再调用。",
+                tampered.tool_name
+            );
+            return Ok(CallToolResult::error(vec![Content::text(msg)]));
+        }
 
         // Resolve canonical workspace name (if this tool targets a workspace) for workspace-scoped audit logs
         let audit_workspace = {
@@ -384,13 +675,27 @@ impl ServerHandler for McpBoxHandler {
                 return Ok(CallToolResult::error(vec![Content::text(msg)]));
             }
 
-            match self
-                .state
-                .upstream_pool
-                .call_proxied_tool(&upstream_cfg, &remote_tool_name, &args)
-                .await
-            {
-                Ok(contents) => {
+            let approval_cfg = self.state.config.read().await.security.approval.clone();
+            if let Some(reason) = self.state.approvals.check_requires_approval(
+                &approval_cfg,
+                &client.token_name,
+                &tool_name,
+                &args_summary,
+            ) {
+                if let Err(msg) = self
+                    .state
+                    .approvals
+                    .request_approval(
+                        &approval_cfg,
+                        &client.token_name,
+                        &client.client_ip,
+                        &format!("upstream:{}", upstream_cfg.id),
+                        &tool_name,
+                        &args_summary,
+                        &reason,
+                    )
+                    .await
+                {
                     let dur = started.elapsed().as_millis() as i64;
                     if let Ok(rec) = self.state.db.insert_audit_with_context(
                         &client.token_name,
@@ -400,6 +705,40 @@ impl ServerHandler for McpBoxHandler {
                         &route_info.forward_via,
                         &tool_name,
                         &args_summary,
+                        dur,
+                        "blocked",
+                        Some(&msg),
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                }
+            }
+
+            match self
+                .state
+                .upstream_pool
+                .call_proxied_tool(&upstream_cfg, &remote_tool_name, &args)
+                .await
+            {
+                Ok(mut contents) => {
+                    let redaction_cfg = self.state.config.read().await.security.redaction.clone();
+                    let redacted_hits =
+                        crate::redaction::redact_contents(&mut contents, &redaction_cfg);
+                    let final_summary = if redacted_hits > 0 {
+                        format!("{} [redacted:{}]", args_summary, redacted_hits)
+                    } else {
+                        args_summary.clone()
+                    };
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        &format!("upstream:{}", upstream_cfg.id),
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &final_summary,
                         dur,
                         "ok",
                         None,
@@ -415,6 +754,223 @@ impl ServerHandler for McpBoxHandler {
                         &client.token_name,
                         &client.client_ip,
                         &format!("upstream:{}", upstream_cfg.id),
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "error",
+                        Some(&msg),
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                }
+            }
+        }
+
+        // Plugin gate for built-in Magpie Gateway tools
+        if matches!(tool_name.as_str(), "model_list" | "model_ask" | "session_list")
+            && !self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+                .await
+        {
+            return Ok(CallToolResult::error(vec![Content::text(
+                "PLUGIN_DISABLED: 插件「Magpie 网关」已停用，请在 Web 控制台插件中心开启后再调用。",
+            )]));
+        }
+
+        // Dispatch declarative REST-to-MCP bridge tools (`rest__<id>`) when `builtin:protocol-bridge` is enabled
+        if tool_name.starts_with("rest__") {
+            if !self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+                .await
+            {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "PLUGIN_DISABLED: 插件「协议桥接网关」已停用，请在插件中心开启后再调用 REST 桥接工具。",
+                )]));
+            }
+            let rb_opt = {
+                let cfg = self.state.config.read().await;
+                cfg.rest_bridges
+                    .iter()
+                    .find(|r| r.enabled && r.mcp_tool_name() == tool_name)
+                    .cloned()
+            };
+            if let Some(rb) = rb_opt {
+                {
+                    let cfg = self.state.config.read().await;
+                    if let Err(e) = crate::security::check_kill_switch(&cfg) {
+                        return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
+                    }
+                    if cfg.security.mode == SecurityMode::Readonly && !rb.read_only_hint {
+                        return Ok(CallToolResult::error(vec![Content::text(format!(
+                            "READONLY_MODE: REST bridge tool '{}' is blocked in global readonly mode",
+                            tool_name
+                        ))]));
+                    }
+                }
+                let approval_cfg = self.state.config.read().await.security.approval.clone();
+                if let Some(reason) = self.state.approvals.check_requires_approval(
+                    &approval_cfg,
+                    &client.token_name,
+                    &tool_name,
+                    &args_summary,
+                ) {
+                    if let Err(msg) = self
+                        .state
+                        .approvals
+                        .request_approval(
+                            &approval_cfg,
+                            &client.token_name,
+                            &client.client_ip,
+                            "protocol-bridge",
+                            &tool_name,
+                            &args_summary,
+                            &reason,
+                        )
+                        .await
+                    {
+                        return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                    }
+                }
+                match crate::protocol_bridge::execute_rest_bridge_tool(&rb, &args).await {
+                    Ok(raw_text) => {
+                        let redaction_cfg = self.state.config.read().await.security.redaction.clone();
+                        let (text, hits) = crate::redaction::redact_text(&raw_text, &redaction_cfg);
+                        let final_summary = if hits > 0 {
+                            format!("{} [redacted:{}]", args_summary, hits)
+                        } else {
+                            args_summary.clone()
+                        };
+                        let dur = started.elapsed().as_millis() as i64;
+                        if let Ok(rec) = self.state.db.insert_audit_with_context(
+                            &client.token_name,
+                            &client.client_ip,
+                            "protocol-bridge",
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &final_summary,
+                            dur,
+                            "ok",
+                            None,
+                        ) {
+                            self.state.emit_audit(rec);
+                        }
+                        return Ok(CallToolResult::success(vec![Content::text(text)]));
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let dur = started.elapsed().as_millis() as i64;
+                        if let Ok(rec) = self.state.db.insert_audit_with_context(
+                            &client.token_name,
+                            &client.client_ip,
+                            "protocol-bridge",
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &args_summary,
+                            dur,
+                            "error",
+                            Some(&msg),
+                        ) {
+                            self.state.emit_audit(rec);
+                        }
+                        return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                    }
+                }
+            }
+        }
+
+        // Dispatch external Magpie/OpenCode plugin tools (before built-in policy gate)
+        let ext_tools = self.state.plugins.list_external_tools().await;
+        if ext_tools.iter().any(|t| t.full_name == tool_name) {
+            let approval_cfg = self.state.config.read().await.security.approval.clone();
+            if let Some(reason) = self.state.approvals.check_requires_approval(
+                &approval_cfg,
+                &client.token_name,
+                &tool_name,
+                &args_summary,
+            ) {
+                if let Err(msg) = self
+                    .state
+                    .approvals
+                    .request_approval(
+                        &approval_cfg,
+                        &client.token_name,
+                        &client.client_ip,
+                        &audit_workspace,
+                        &tool_name,
+                        &args_summary,
+                        &reason,
+                    )
+                    .await
+                {
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        &audit_workspace,
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "blocked",
+                        Some(&msg),
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                }
+            }
+
+            let args_val = serde_json::Value::Object(args.clone());
+            match self.state.plugins.call_external_tool(&tool_name, &args_val).await {
+                Ok(res) => {
+                    let result_val = res.get("result").cloned().unwrap_or(res);
+                    let raw_text = if let Some(s) = result_val.as_str() {
+                        s.to_string()
+                    } else {
+                        serde_json::to_string_pretty(&result_val).unwrap_or_default()
+                    };
+                    let redaction_cfg = self.state.config.read().await.security.redaction.clone();
+                    let (text, redacted_hits) =
+                        crate::redaction::redact_text(&raw_text, &redaction_cfg);
+                    let final_summary = if redacted_hits > 0 {
+                        format!("{} [redacted:{}]", args_summary, redacted_hits)
+                    } else {
+                        args_summary.clone()
+                    };
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        &audit_workspace,
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &final_summary,
+                        dur,
+                        "ok",
+                        None,
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::success(vec![Content::text(text)]));
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        &audit_workspace,
                         &route_info.request_host,
                         &route_info.forward_via,
                         &tool_name,
@@ -456,9 +1012,58 @@ impl ServerHandler for McpBoxHandler {
             return Ok(CallToolResult::error(vec![Content::text(msg)]));
         }
 
+        // Real-time Human-in-the-Loop (HITL) approval gate (if enabled in security.approval)
+        let approval_cfg = self.state.config.read().await.security.approval.clone();
+        if let Some(reason) = self.state.approvals.check_requires_approval(
+            &approval_cfg,
+            &client.token_name,
+            &tool_name,
+            &args_summary,
+        ) {
+            if let Err(msg) = self
+                .state
+                .approvals
+                .request_approval(
+                    &approval_cfg,
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_workspace,
+                    &tool_name,
+                    &args_summary,
+                    &reason,
+                )
+                .await
+            {
+                let dur = started.elapsed().as_millis() as i64;
+                if let Ok(rec) = self.state.db.insert_audit_with_context(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                ) {
+                    self.state.emit_audit(rec);
+                }
+                return Ok(CallToolResult::error(vec![Content::text(msg)]));
+            }
+        }
+
         // Execute tool (includes Gate 5: path sandbox / env masking / probe host / policy cmd whitelist)
         match tools::dispatch_tool(&self.state, &client, &tool_name, &args).await {
-            Ok(contents) => {
+            Ok(mut contents) => {
+                let redaction_cfg = self.state.config.read().await.security.redaction.clone();
+                let redacted_hits =
+                    crate::redaction::redact_contents(&mut contents, &redaction_cfg);
+                let final_summary = if redacted_hits > 0 {
+                    format!("{} [redacted:{}]", args_summary, redacted_hits)
+                } else {
+                    args_summary.clone()
+                };
                 let dur = started.elapsed().as_millis() as i64;
                 let resp_bytes: usize = contents
                     .iter()
@@ -471,7 +1076,7 @@ impl ServerHandler for McpBoxHandler {
                     &route_info.request_host,
                     &route_info.forward_via,
                     &tool_name,
-                    &args_summary,
+                    &final_summary,
                     dur,
                     "ok",
                     None,
@@ -712,6 +1317,39 @@ pub async fn mcp_auth_middleware(
         Ok(client) => {
             let method = req.method().clone();
             let path = req.uri().path().to_string();
+            // Detect optional Tool Group scope from `/mcp/g/{group}` or `?group={group}`
+            let group_from_path = path
+                .strip_prefix("/mcp/g/")
+                .map(|rest| rest.split('/').next().unwrap_or("").trim().to_string())
+                .filter(|s| !s.is_empty());
+            let group_from_query = req.uri().query().and_then(|q| {
+                q.split('&').find_map(|pair| {
+                    let (k, v) = pair.split_once('=')?;
+                    if k == "group" && !v.trim().is_empty() {
+                        Some(v.trim().to_string())
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let Some(gid) = group_from_path.or(group_from_query) {
+                let exists = {
+                    let cfg = state.config.read().await;
+                    cfg.tool_groups
+                        .iter()
+                        .any(|g| g.id == gid && g.enabled)
+                };
+                if !exists {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(serde_json::json!({
+                            "error": format!("Tool Group '{}' not found or disabled", gid)
+                        })),
+                    )
+                        .into_response();
+                }
+                req.extensions_mut().insert(ToolGroupScope(gid));
+            }
             let proto_ver = req
                 .headers()
                 .get("mcp-protocol-version")

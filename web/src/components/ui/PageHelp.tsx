@@ -12,14 +12,6 @@ const HELP_CONTENT: Record<PageKey, { node: string; lines: string[] }> = {
       '有需要处理的拦截、过期连接或后台程序时，会自动提醒你。',
     ],
   },
-  chat: {
-    node: '内置 AI 聊天工作台',
-    lines: [
-      '直连本机 Magpie 网关模型，支持 Ask（只读问答）与 Agent（工具执行 + 风险审批门）双模式。',
-      '可通过 @提及 挂载工作区文件或任务卡；所有对话自动计入「会话与用量」统计真实 Token 与缓存命中率。',
-      '可设置本机自定义指令（不越权覆盖审批门），并实时探测本机 Claude Code / Codex / OpenCode CLI 状态。',
-    ],
-  },
   tasks: {
     node: '跨项目任务看板',
     lines: [
@@ -28,12 +20,19 @@ const HELP_CONTENT: Record<PageKey, { node: string; lines: string[] }> = {
       '单 Agent 默认直接在主工作区执行，无需额外建分支。',
     ],
   },
-  sessions: {
-    node: 'MCP 会话与 Magpie 用量',
+  plugins: {
+    node: 'Magpie 兼容插件中心',
     lines: [
-      '仅统计通过本 MCP 连接与经本机 Magpie 网关调度的多模型会话，不扫描无关本机工具。',
-      'Token 与缓存命中率严格对齐 Magpie 互斥分桶口径，支持切换含缓存 / 不含缓存排行。',
-      '点击任意会话可展开「主 AI 指挥归档 + Worker 子线程」两级会话树，并支持导出 CSV。',
+      '完整复刻 Magpie 插件体系（plugins.json / package.json magpie.* / _magpie/bridge.js），可直接安装 Magpie 社区插件。',
+      'AI 聊天、会话用量、Magpie 网关、常用短语、内网穿透均已插件化，可按需一键启停。',
+      '开启的页面插件会自动出现在左侧「插件」分区，停用后立即收起。',
+    ],
+  },
+  plugin: {
+    node: '插件页面',
+    lines: [
+      '内置插件以原生工作台渲染，第三方 Magpie 页面插件运行在严格隔离的 allow-scripts 沙箱中。',
+      '如需启停插件、调整 JSON 选项或查看权限声明，可前往「插件中心」。',
     ],
   },
   connections: {

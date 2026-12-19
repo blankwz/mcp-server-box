@@ -1,0 +1,40 @@
+{
+  "name": "@mcp-server-box/page-quick-phrases",
+  "version": "0.1.0",
+  "description": "Magpie-compatible reusable prompt & quick phrases manager (works in both mcp-server-box and yetone/magpie)",
+  "license": "MIT",
+  "magpie": {
+    "name": "常用短语 (标准插件)",
+    "summary": {
+      "en": "Manage and one-click copy reusable AI prompts and quick phrases, stored in plugins.json options. Works identically in mcp-server-box and Magpie.",
+      "zh": "管理并一键复制常用 AI 提示词短语，数据存在 plugins.json 的 options 中，同时兼容 mcp-server-box 与 Magpie。"
+    },
+    "page": {
+      "title": "Quick Phrases",
+      "titles": {
+        "zh": "常用短语 (标准插件)"
+      },
+      "file": "page/index.html"
+    },
+    "permissions": [],
+    "options": {
+      "items": [
+        {
+          "id": "p1",
+          "label": "简洁回复",
+          "text": "请用中文简洁回复，先给结论再列要点。"
+        },
+        {
+          "id": "p2",
+          "label": "代码审查",
+          "text": "请对刚才的改动做一次严格的代码审查，重点查边界条件、安全与性能。"
+        },
+        {
+          "id": "p3",
+          "label": "继续任务",
+          "text": "@McpHome 继续刚才的任务"
+        }
+      ]
+    }
+  }
+}

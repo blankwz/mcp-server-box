@@ -1,4 +1,6 @@
 mod admin;
+mod approval;
+mod client_sync;
 mod config;
 mod db;
 mod desktop;
@@ -7,13 +9,17 @@ mod doctor;
 mod magpie;
 mod mcp;
 mod oauth;
+mod plugins;
 mod proc_pool;
+mod protocol_bridge;
+mod redaction;
 mod security;
 mod service;
 mod skills;
 mod state;
 mod tasks;
 mod term_pool;
+mod tool_pinning;
 mod tray;
 mod tunnel;
 mod upstream_mcp;
@@ -582,8 +588,25 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         }
     }
 
+    // Background reaper for idle upstream stdio processes (auto-sleep after 15m idle)
+    {
+        let reaper_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                interval.tick().await;
+                let reaped = reaper_state.upstream_pool.reap_idle_stdio(900).await;
+                if reaped > 0 {
+                    tracing::info!(reaped = reaped, "Auto-slept idle upstream stdio MCP processes");
+                }
+            }
+        });
+    }
+
     let mcp_service = mcp::build_mcp_service(Arc::clone(&state));
+    let mcp_group_service = mcp::build_mcp_service(Arc::clone(&state));
     let mcp_router = Router::new()
+        .nest_service("/mcp/g/{group}", mcp_group_service)
         .nest_service("/mcp", mcp_service)
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -592,6 +615,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
 
     let app = Router::new()
         .merge(mcp_router)
+        .merge(protocol_bridge::openapi_router(Arc::clone(&state)))
         .merge(oauth::oauth_router(Arc::clone(&state)))
         .merge(admin::admin_router(Arc::clone(&state)))
         .route(
@@ -701,7 +725,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             let cfg = state_tunnel_init.config.read().await;
             (cfg.tunnel.clone(), cfg.server.bind.clone())
         };
-        if tunnel_cfg.auto_start {
+        if tunnel_cfg.auto_start && state_tunnel_init.plugins.is_enabled(plugins::BUILTIN_TUNNEL).await {
             let cfg_dir = state_tunnel_init
                 .config_path
                 .parent()
@@ -723,6 +747,12 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             ticker.tick().await;
             state_tunnel_init.tunnel.refresh_live_cache().await;
         }
+    });
+
+    // Discover external Magpie/OpenCode plugin tools asynchronously on startup
+    let state_plugins_init = Arc::clone(&state);
+    tokio::spawn(async move {
+        state_plugins_init.plugins.reload().await;
     });
 
     // Spawn physical emergency stop monitor (Double-Esc within 800ms activates Kill Switch on Windows)

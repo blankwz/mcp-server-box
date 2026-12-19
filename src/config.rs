@@ -25,6 +25,12 @@ pub struct AppConfig {
     /// Upstream MCP servers proxied & governed by mcp-server-box (e.g. Freefall, Playwright MCP)
     #[serde(default)]
     pub upstreams: Vec<UpstreamMcpConfig>,
+    /// Virtual MCP Tool Groups exposed at `/mcp/g/{id}` with optional 3-meta-tool lazy-loading mode
+    #[serde(default)]
+    pub tool_groups: Vec<ToolGroupConfig>,
+    /// Declarative REST-to-MCP bridge tools (exposed as `rest__<id>` when `builtin:protocol-bridge` is enabled)
+    #[serde(default)]
+    pub rest_bridges: Vec<crate::protocol_bridge::RestBridgeToolConfig>,
     /// Embedded tunnel-gui Sidecar configuration for public HTTPS access
     #[serde(default)]
     pub tunnel: TunnelConfig,
@@ -307,6 +313,12 @@ pub struct SecurityConfig {
     /// User-defined extra dangerous command patterns (case-insensitive substring match) always blocked across shell_exec / proc_start / term_send
     #[serde(default)]
     pub blocked_command_patterns: Vec<String>,
+    /// Outbound tool-output secret & PII redaction rules
+    #[serde(default)]
+    pub redaction: crate::redaction::RedactionConfig,
+    /// Real-time Human-in-the-Loop (HITL) approval queue rules for high-risk MCP tool calls
+    #[serde(default)]
+    pub approval: crate::approval::ApprovalConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -474,6 +486,61 @@ impl UpstreamMcpConfig {
         } else {
             p
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolGroupConfig {
+    /// URL slug exposed at `/mcp/g/{id}` (alphanumeric, `-`, `_`)
+    pub id: String,
+    /// Human-readable display name
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Allowed tool names or prefix wildcards (e.g. `fs_*`, `github__*`). Empty = allow all policy-permitted tools.
+    #[serde(default)]
+    pub included_tools: Vec<String>,
+    /// Excluded tool names or prefix wildcards (always takes precedence over included_tools)
+    #[serde(default)]
+    pub excluded_tools: Vec<String>,
+    /// When true, `tools/list` exposes only 3 meta-tools (`mcp_tool_list`, `mcp_tool_schema`, `mcp_tool_invoke`) to slash LLM context token usage
+    #[serde(default)]
+    pub lazy_mode: bool,
+}
+
+fn match_tool_pattern(pattern: &str, tool_name: &str) -> bool {
+    let p = pattern.trim();
+    if p.is_empty() {
+        return false;
+    }
+    if p == "*" {
+        return true;
+    }
+    if let Some(prefix) = p.strip_suffix('*') {
+        tool_name.starts_with(prefix)
+    } else {
+        tool_name.eq_ignore_ascii_case(p)
+    }
+}
+
+impl ToolGroupConfig {
+    /// Returns true if `tool_name` is permitted by this Tool Group (exclusions always win).
+    pub fn matches_tool(&self, tool_name: &str) -> bool {
+        if self
+            .excluded_tools
+            .iter()
+            .any(|p| match_tool_pattern(p, tool_name))
+        {
+            return false;
+        }
+        if self.included_tools.is_empty() {
+            return true;
+        }
+        self.included_tools
+            .iter()
+            .any(|p| match_tool_pattern(p, tool_name))
     }
 }
 
@@ -947,6 +1014,8 @@ impl AppConfig {
                 smart_hold_secs: default_smart_hold_secs(),
                 refresh_token_grace_secs: default_refresh_grace_secs(),
                 blocked_command_patterns: vec![],
+                redaction: crate::redaction::RedactionConfig::default(),
+                approval: crate::approval::ApprovalConfig::default(),
             },
             policies: default_policies(),
             workspaces: vec![WorkspaceConfig {
@@ -972,6 +1041,8 @@ impl AppConfig {
             oauth_clients: vec![],
             skills: SkillsConfig::default(),
             upstreams: vec![],
+            tool_groups: vec![],
+            rest_bridges: vec![],
             tunnel: TunnelConfig::default(),
             quick_phrases: QuickPhrasesConfig::default(),
             magpie: MagpieConfig::default(),

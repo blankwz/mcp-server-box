@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>用量速览</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="wrap">
+    <header class="bar">
+      <div>
+        <h1 class="title">用量速览</h1>
+        <p class="sub">标准 Magpie 页面插件 · 通过 <code>usage:summary</code> 只读接口实时统计</p>
+      </div>
+      <div class="controls">
+        <div class="seg" id="period-seg">
+          <button type="button" data-period="today">今天</button>
+          <button type="button" data-period="7d">近 7 天</button>
+          <button type="button" data-period="30d">近 30 天</button>
+        </div>
+        <button type="button" id="refresh-btn">刷新</button>
+      </div>
+    </header>
+
+    <section class="kpis">
+      <div class="card"><div class="k">调用次数</div><div class="v" id="k-calls">-</div></div>
+      <div class="card"><div class="k">错误次数</div><div class="v danger" id="k-errors">-</div></div>
+      <div class="card"><div class="k">总 Token</div><div class="v" id="k-tokens">-</div></div>
+      <div class="card"><div class="k">预估费用 (USD)</div><div class="v accent" id="k-cost">-</div></div>
+    </section>
+
+    <section class="card table-card">
+      <div class="table-head">
+        <span>Top 模型消耗排行</span>
+        <span id="status-tip" class="muted">加载中...</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>模型</th>
+            <th>调用</th>
+            <th>错误</th>
+            <th>Token</th>
+            <th>费用</th>
+          </tr>
+        </thead>
+        <tbody id="models-body">
+          <tr><td colspan="5" class="muted">正在读取数据...</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+</body>
+</html>

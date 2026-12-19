@@ -1,0 +1,27 @@
+{
+  "name": "@mcp-server-box/page-usage",
+  "version": "0.1.0",
+  "description": "Magpie-compatible usage overview page plugin (works in both mcp-server-box and yetone/magpie)",
+  "license": "MIT",
+  "magpie": {
+    "name": "用量速览 (标准插件)",
+    "summary": {
+      "en": "Calls, errors, tokens, cost and top models for today, 7d or 30d. Works identically in mcp-server-box and Magpie.",
+      "zh": "展示今日/7天/30天调用量、错误数、Token、费用与 Top 模型排行，同时兼容 mcp-server-box 与 Magpie。"
+    },
+    "page": {
+      "title": "Usage Overview",
+      "titles": {
+        "zh": "用量速览 (标准插件)"
+      },
+      "file": "page/index.html"
+    },
+    "permissions": [
+      "usage:summary"
+    ],
+    "options": {
+      "period": "7d",
+      "sort": "tokens"
+    }
+  }
+}

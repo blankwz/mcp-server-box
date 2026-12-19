@@ -531,6 +531,7 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "new_str": { "type": "string", "description": "Replacement text (single-hunk mode)" },
                     "replace_all": { "type": "boolean", "description": "Replace all occurrences (default: false)" },
                     "expected_replacements": { "type": "integer", "description": "Expected number of matches (default: 1 when replace_all is false)" },
+                    "fuzzy": { "type": "boolean", "description": "Allow unique high-confidence fuzzy block fallback (>=90% similarity) when exact match fails (default: false)" },
                     "edits": {
                         "type": "array",
                         "description": "Optional ordered list of patch hunks to apply atomically to this file in a single snapshot (alternative to old_str/new_str)",
@@ -541,7 +542,8 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                                 "old_str": { "type": "string", "description": "Exact existing text to replace" },
                                 "new_str": { "type": "string", "description": "Replacement text" },
                                 "expected_replacements": { "type": "integer", "description": "Expected number of matches (default: 1)" },
-                                "replace_all": { "type": "boolean", "description": "Replace all occurrences for this hunk (default: false)" }
+                                "replace_all": { "type": "boolean", "description": "Replace all occurrences for this hunk (default: false)" },
+                                "fuzzy": { "type": "boolean", "description": "Allow unique high-confidence fuzzy fallback (>=90% similarity) for this hunk (default: false)" }
                             }
                         }
                     }
@@ -2403,6 +2405,28 @@ pub fn apply_eol_normalized_patch(
     replace_all: bool,
     expected: Option<usize>,
 ) -> Result<(String, usize, String)> {
+    let (updated, occ, diff, _) = apply_eol_normalized_patch_fuzzy(
+        original,
+        rel_path,
+        old_str,
+        new_str,
+        replace_all,
+        expected,
+        false,
+    )?;
+    Ok((updated, occ, diff))
+}
+
+/// Apply one EOL-normalized replacement hunk with optional unique high-confidence fuzzy fallback (>= 90% similarity).
+pub fn apply_eol_normalized_patch_fuzzy(
+    original: &str,
+    rel_path: &str,
+    old_str: &str,
+    new_str: &str,
+    replace_all: bool,
+    expected: Option<usize>,
+    fuzzy: bool,
+) -> Result<(String, usize, String, Option<f32>)> {
     let eol = detect_eol(original);
     let orig_lf = normalize_lf(original);
     let old_lf = normalize_lf(old_str);
@@ -2410,6 +2434,31 @@ pub fn apply_eol_normalized_patch(
 
     let occurrences = orig_lf.matches(&old_lf).count();
     if occurrences == 0 {
+        if fuzzy && !replace_all && expected.unwrap_or(1) == 1 {
+            if let Some((start_line, end_line, score)) = find_unique_fuzzy_block(&orig_lf, &old_lf)
+            {
+                let mut lines: Vec<&str> = orig_lf.split('\n').collect();
+                let had_trailing_nl = orig_lf.ends_with('\n');
+                if had_trailing_nl {
+                    lines.pop();
+                }
+                let replacement_lines: Vec<&str> = new_lf.trim_end_matches('\n').split('\n').collect();
+                let mut rebuilt: Vec<&str> = Vec::with_capacity(lines.len());
+                rebuilt.extend_from_slice(&lines[..start_line]);
+                rebuilt.extend_from_slice(&replacement_lines);
+                rebuilt.extend_from_slice(&lines[end_line..]);
+                let mut updated_lf = rebuilt.join("\n");
+                if had_trailing_nl {
+                    updated_lf.push('\n');
+                }
+                let updated = restore_eol(&updated_lf, eol);
+                let diff = TextDiff::from_lines(&orig_lf, &updated_lf)
+                    .unified_diff()
+                    .header(&format!("a/{}", rel_path), &format!("b/{}", rel_path))
+                    .to_string();
+                return Ok((updated, 1, diff, Some(score)));
+            }
+        }
         if let Some(hint) = find_closest_context(&orig_lf, &old_lf) {
             bail!(
                 "PATCH_FAILED: 'old_str' not found in '{}'.\n\n{}",
@@ -2449,7 +2498,7 @@ pub fn apply_eol_normalized_patch(
         .header(&format!("a/{}", rel_path), &format!("b/{}", rel_path))
         .to_string();
 
-    Ok((updated, occurrences, diff))
+    Ok((updated, occurrences, diff, None))
 }
 
 async fn tool_fs_search(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
@@ -2516,7 +2565,72 @@ async fn tool_fs_search(state: &Arc<AppState>, args: &JsonObject) -> Result<Stri
     .await?
 }
 
-/// Locate the closest matching snippet (with 1-based line numbers) in `original` for a failed `fs_patch`.
+/// Locate a unique high-confidence fuzzy block (>= 90% similarity, >= 5% margin over 2nd best).
+fn find_unique_fuzzy_block(original: &str, needle: &str) -> Option<(usize, usize, f32)> {
+    let file_lines: Vec<&str> = original.lines().collect();
+    let needle_lines: Vec<&str> = needle.lines().collect();
+    if file_lines.is_empty() || needle_lines.is_empty() || needle_lines.len() > file_lines.len() {
+        return None;
+    }
+    let window = needle_lines.len();
+    let needle_norm = needle_lines
+        .iter()
+        .map(|l| l.trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut best_score = 0.0f32;
+    let mut second_score = 0.0f32;
+    let mut best_start = 0usize;
+    for start in 0..=file_lines.len().saturating_sub(window) {
+        let cand_norm = file_lines[start..start + window]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let ratio = TextDiff::from_chars(&needle_norm, &cand_norm).ratio();
+        if ratio > best_score {
+            second_score = best_score;
+            best_score = ratio;
+            best_start = start;
+        } else if ratio > second_score {
+            second_score = ratio;
+        }
+    }
+    if best_score >= 0.90 && (best_score - second_score) >= 0.05 {
+        Some((best_start, best_start + window, best_score))
+    } else {
+        None
+    }
+}
+
+/// Format inline character-level diff `{-expected-}{+actual+}` capped at 600 chars for diagnostics.
+fn format_inline_char_diff(expected: &str, actual: &str) -> String {
+    let diff = TextDiff::from_chars(expected, actual);
+    let mut out = String::new();
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Equal => out.push_str(change.value()),
+            similar::ChangeTag::Delete => {
+                out.push_str("{-");
+                out.push_str(change.value());
+                out.push_str("-}");
+            }
+            similar::ChangeTag::Insert => {
+                out.push_str("{+");
+                out.push_str(change.value());
+                out.push_str("+}");
+            }
+        }
+        if out.len() > 600 {
+            out.push_str("...(truncated)");
+            break;
+        }
+    }
+    out
+}
+
+/// Locate the closest matching snippet (with 1-based line numbers & char-level diff) in `original` for a failed `fs_patch`.
 pub fn find_closest_context(original: &str, needle: &str) -> Option<String> {
     let file_lines: Vec<&str> = original.lines().collect();
     let needle_lines: Vec<&str> = needle.lines().collect();
@@ -2558,6 +2672,15 @@ pub fn find_closest_context(original: &str, needle: &str) -> Option<String> {
     for (i, line) in file_lines[ctx_start..ctx_end].iter().enumerate() {
         snippet.push_str(&format!("{:>5} | {}\n", ctx_start + i + 1, line));
     }
+    let best_block = file_lines[best_start..best_start + window].join("\n");
+    let char_diff = format_inline_char_diff(needle.trim_end_matches('\n'), &best_block);
+    snippet.push_str(&format!(
+        "\nCharacter diff ({{\\-expected-}}{{\\+actual+}}):\n{}\n",
+        char_diff
+    ));
+    if best_score >= 0.90 {
+        snippet.push_str("Tip: pass fuzzy=true to apply this high-confidence match automatically.");
+    }
     Some(snippet)
 }
 
@@ -2566,6 +2689,7 @@ struct SingleFileEditHunk {
     new_str: String,
     replace_all: bool,
     expected: Option<usize>,
+    fuzzy: bool,
 }
 
 async fn tool_fs_patch(
@@ -2609,11 +2733,16 @@ async fn tool_fs_patch(
                 .get("expected_replacements")
                 .and_then(|v| v.as_u64())
                 .map(|v| v as usize);
+            let hunk_fuzzy = obj
+                .get("fuzzy")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| arg_bool(args, "fuzzy").unwrap_or(false));
             parsed.push(SingleFileEditHunk {
                 old_str: old_s.to_string(),
                 new_str: new_s.to_string(),
                 replace_all: rep_all,
                 expected: exp,
+                fuzzy: hunk_fuzzy,
             });
         }
         parsed
@@ -2626,11 +2755,13 @@ async fn tool_fs_patch(
             .ok_or_else(|| anyhow!("missing required parameter 'new_str' (or provide 'edits' array)"))?;
         let replace_all = arg_bool(args, "replace_all").unwrap_or(false);
         let expected = arg_u64(args, "expected_replacements").map(|v| v as usize);
+        let fuzzy = arg_bool(args, "fuzzy").unwrap_or(false);
         vec![SingleFileEditHunk {
             old_str: old_str.to_string(),
             new_str: new_str.to_string(),
             replace_all,
             expected,
+            fuzzy,
         }]
     };
 
@@ -2648,13 +2779,14 @@ async fn tool_fs_patch(
     let mut total_occurrences = 0usize;
     let hunk_count = hunks.len();
     for (idx, hunk) in hunks.iter().enumerate() {
-        let (next_lf, occ, _) = apply_eol_normalized_patch(
+        let (next_lf, occ, _, _) = apply_eol_normalized_patch_fuzzy(
             &working_lf,
             &resolved.rel_path,
             &hunk.old_str,
             &hunk.new_str,
             hunk.replace_all,
             hunk.expected,
+            hunk.fuzzy,
         )
         .map_err(|e| {
             if hunk_count > 1 {

@@ -1,9 +1,12 @@
+use crate::approval::ApprovalManager;
 use crate::config::AppConfig;
 use crate::db::{AuditLogRecord, Database};
 use crate::desktop_uia::UiElementCache;
+use crate::plugins::PluginManager;
 use crate::proc_pool::ProcessPool;
 use crate::security::AuthenticatedClient;
 use crate::term_pool::TerminalPool;
+use crate::tool_pinning::ToolPinManager;
 use crate::tunnel::TunnelSidecarManager;
 use crate::upstream_mcp::UpstreamMcpPool;
 use chrono::{DateTime, Utc};
@@ -31,6 +34,9 @@ pub struct AppState {
     pub term_pool: Arc<TerminalPool>,
     pub upstream_pool: Arc<UpstreamMcpPool>,
     pub tunnel: Arc<TunnelSidecarManager>,
+    pub plugins: Arc<PluginManager>,
+    pub approvals: Arc<ApprovalManager>,
+    pub tool_pins: Arc<ToolPinManager>,
     pub ui_cache: Arc<UiElementCache>,
     pub read_files: RwLock<HashSet<String>>,
     pub file_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
@@ -62,6 +68,8 @@ impl AppState {
         let (audit_tx, _) = broadcast::channel(256);
         let (magpie_cancel_tx, _) = broadcast::channel(16);
         let active_bind = config.server.bind.clone();
+        let plugins = Arc::new(PluginManager::new(&config_path));
+        let tool_pins = Arc::new(ToolPinManager::new(&config_path));
         Arc::new(Self {
             config_path,
             config: RwLock::new(config),
@@ -70,6 +78,9 @@ impl AppState {
             term_pool: Arc::new(TerminalPool::new()),
             upstream_pool: Arc::new(UpstreamMcpPool::new()),
             tunnel: Arc::new(TunnelSidecarManager::new()),
+            plugins,
+            approvals: Arc::new(ApprovalManager::new()),
+            tool_pins,
             ui_cache: Arc::new(UiElementCache::new()),
             read_files: RwLock::new(HashSet::new()),
             file_locks: StdMutex::new(HashMap::new()),

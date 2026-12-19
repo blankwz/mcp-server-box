@@ -53,6 +53,7 @@ struct StdioSession {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    last_used: Instant,
 }
 
 pub struct UpstreamMcpPool {
@@ -121,6 +122,33 @@ impl UpstreamMcpPool {
             let _ = guard.child.kill().await;
         }
         count
+    }
+
+    /// Reap idle stdio upstream processes untouched for longer than `idle_secs` (auto-sleep to save RAM).
+    pub async fn reap_idle_stdio(&self, idle_secs: u64) -> usize {
+        let threshold = Duration::from_secs(idle_secs.max(60));
+        let candidates: Vec<(String, Arc<Mutex<StdioSession>>)> = {
+            let map = self.stdio_sessions.lock().await;
+            map.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect()
+        };
+        let mut to_remove = Vec::new();
+        for (id, sess) in candidates {
+            if let Ok(guard) = sess.try_lock() {
+                if guard.last_used.elapsed() >= threshold {
+                    to_remove.push(id);
+                }
+            }
+        }
+        let mut reaped = 0usize;
+        for id in to_remove {
+            let maybe = self.stdio_sessions.lock().await.remove(&id);
+            if let Some(sess) = maybe {
+                let mut guard = sess.lock().await;
+                let _ = guard.child.kill().await;
+                reaped += 1;
+            }
+        }
+        reaped
     }
 
     /// Refresh all enabled upstreams concurrently (best-effort; errors are captured per upstream).
@@ -551,7 +579,10 @@ impl UpstreamMcpPool {
         {
             let map = self.stdio_sessions.lock().await;
             if let Some(existing) = map.get(&upstream.id) {
-                return Ok(Arc::clone(existing));
+                let sess_arc = Arc::clone(existing);
+                drop(map);
+                sess_arc.lock().await.last_used = Instant::now();
+                return Ok(sess_arc);
             }
         }
 
@@ -593,6 +624,7 @@ impl UpstreamMcpPool {
             child,
             stdin,
             stdout: BufReader::new(stdout),
+            last_used: Instant::now(),
         };
         let timeout = Duration::from_secs(upstream.timeout_secs.clamp(5, 180));
 

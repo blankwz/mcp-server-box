@@ -44,6 +44,8 @@ export interface ServerStatus {
   workspace_count: number;
   active_token_count: number;
   running_processes: number;
+  enabled_plugins?: string[];
+  plugin_count?: number;
   tunnel?: {
     running: boolean;
     auto_start: boolean;
@@ -117,6 +119,65 @@ export interface DesktopPolicy {
   allow_raw_coordinates: boolean;
   blocked_hotkeys: string[];
   sensitive_action_keywords: string[];
+}
+
+export interface MagpiePageManifest {
+  title: string;
+  titles?: Record<string, string>;
+  file: string;
+  icon?: string | null;
+  replaces?: string | null;
+}
+
+export interface MagpiePanelManifest {
+  slot: string;
+  file: string;
+  title: string;
+  titles?: Record<string, string>;
+}
+
+export interface PluginPanelRuntime {
+  index: number;
+  slot: string;
+  title: string;
+  titles?: Record<string, string>;
+  url: string;
+}
+
+export interface LoadedPlugin {
+  id: string;
+  spec: string;
+  name: string;
+  version: string;
+  description: string;
+  summary_zh: string;
+  kind: 'page' | 'tools' | 'middleware' | 'provider' | 'agent' | 'privacy' | string;
+  builtin: boolean;
+  enabled: boolean;
+  icon?: string | null;
+  page?: MagpiePageManifest | null;
+  panels: MagpiePanelManifest[];
+  panel_urls?: PluginPanelRuntime[];
+  permissions: string[];
+  options: Record<string, unknown>;
+  default_options: Record<string, unknown>;
+  page_token?: string | null;
+  page_url?: string | null;
+  tools: string[];
+  source_type: 'builtin' | 'local' | 'npm' | 'git' | string;
+  load_error?: string | null;
+}
+
+export interface DiscoverPluginItem {
+  spec: string;
+  name: string;
+  description: string;
+  summary_zh: string;
+  kind: string;
+  icon?: string | null;
+  installed: boolean;
+  official: boolean;
+  repo_url?: string | null;
 }
 
 export type UpstreamPolicyMode = 'deny_all' | 'readonly_only' | 'allowlist' | 'allow_all';

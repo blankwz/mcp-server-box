@@ -928,6 +928,14 @@ mod win_tray {
 
     unsafe fn register_configured_hotkey(hwnd: HWND) {
         UnregisterHotKey(hwnd, HOTKEY_ID_PHRASES);
+        let plugin_on = TRAY_CTX
+            .get()
+            .map(|ctx| ctx.state.plugins.try_is_enabled(crate::plugins::BUILTIN_QUICK_PHRASES))
+            .unwrap_or(true);
+        if !plugin_on {
+            tracing::info!("Quick-phrases plugin disabled; global hotkey unregistered");
+            return;
+        }
         let spec = TRAY_CTX
             .get()
             .map(|ctx| {
@@ -1139,14 +1147,25 @@ mod win_tray {
                         } else {
                             format!("常用短语浮窗 ({})", hotkey_label.trim())
                         });
+                        let phrases_enabled = TRAY_CTX
+                            .get()
+                            .map(|ctx| ctx.state.plugins.try_is_enabled(crate::plugins::BUILTIN_QUICK_PHRASES))
+                            .unwrap_or(true);
+                        let tunnel_enabled = TRAY_CTX
+                            .get()
+                            .map(|ctx| ctx.state.plugins.try_is_enabled(crate::plugins::BUILTIN_TUNNEL))
+                            .unwrap_or(true);
                         AppendMenuW(menu, 0x0003 /* MF_DISABLED | MF_GRAYED */, 0, ver_txt.as_ptr());
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                        AppendMenuW(menu, MF_STRING, CMD_OPEN_PHRASES, phrases_txt.as_ptr());
-                        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                        if phrases_enabled {
+                            AppendMenuW(menu, MF_STRING, CMD_OPEN_PHRASES, phrases_txt.as_ptr());
+                            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                        }
                         AppendMenuW(menu, MF_STRING, CMD_TOGGLE_KILL_SWITCH, kill_switch_txt.as_ptr());
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
-                        // Tunnel Sidecar submenu
+                        // Tunnel Sidecar submenu (only when tunnel plugin is enabled)
+                        if tunnel_enabled {
                         let tunnel_sub = CreatePopupMenu();
                         if !tunnel_sub.is_null() {
                             let (t_running, t_url, _) = TRAY_CTX
@@ -1186,6 +1205,7 @@ mod win_tray {
                             });
                             AppendMenuW(menu, MF_POPUP, tunnel_sub as usize, sub_title.as_ptr());
                             AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                        }
                         }
 
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_UI, open_ui.as_ptr());
@@ -1321,7 +1341,7 @@ mod win_tray {
                     }
                     CMD_TUNNEL_SETTINGS => {
                         if let Some(ctx) = TRAY_CTX.get() {
-                            open_target(&format!("{}#/settings?tab=tunnel", ctx.ui_url));
+                            open_target(&format!("{}#/plugin?id=tunnel", ctx.ui_url));
                         }
                     }
                     CMD_OPEN_PHRASES => {

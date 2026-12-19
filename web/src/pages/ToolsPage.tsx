@@ -39,6 +39,8 @@ import {
 } from '../utils/terminology';
 import { UpstreamMcpSection } from './tools/UpstreamMcpSection';
 import { SkillsSection } from './tools/SkillsSection';
+import { SecurityGuardsSection } from '../components/SecurityGuardsSection';
+import { ToolGroupsAndPinsSection } from '../components/ToolGroupsAndPinsSection';
 
 interface ToolGroupDef {
   id: string;
@@ -624,6 +626,10 @@ export const ToolsPage: React.FC = () => {
           );
         })}
       </Space>
+
+      <SecurityGuardsSection />
+
+      <ToolGroupsAndPinsSection />
 
       <SkillsSection />
 

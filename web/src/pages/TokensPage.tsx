@@ -47,6 +47,7 @@ import {
 } from './tokens/ConnectionDetailDrawer';
 import { ConnectAIModal } from './tokens/ConnectAIModal';
 import { buildMcpConfigJson } from './tokens/exportHelpers';
+import { LocalClientSyncCard } from '../components/LocalClientSyncCard';
 
 export const TokensPage: React.FC = () => {
   const { params, navigate } = useNavigation();
@@ -612,6 +613,8 @@ export const TokensPage: React.FC = () => {
           )}
         </>
       )}
+
+      <LocalClientSyncCard tokens={tokens} defaultEndpointUrl={mcpUrl} />
 
       <ConnectionDetailDrawer
         connection={selectedConn}

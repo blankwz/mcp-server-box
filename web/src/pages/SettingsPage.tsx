@@ -21,10 +21,8 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   CheckCircleFilled,
-  CloudServerOutlined,
   CopyOutlined,
   DeleteOutlined,
-  GlobalOutlined,
   InfoCircleOutlined,
   LockOutlined,
   MobileOutlined,
@@ -42,9 +40,7 @@ import {
 } from '../utils/mcpIcons';
 import { useNavigation } from '../utils/navigation';
 import { useMobileAdvancedNav, useResponsive } from '../utils/responsive';
-import { TunnelSettingsTab } from './settings/TunnelSettingsTab';
-import { MagpieSettingsTab } from './settings/MagpieSettingsTab';
-import { QuickPhrasesSettingsTab } from './settings/QuickPhrasesSettingsTab';
+import { MagpieSandboxFrame } from './PluginFramePage';
 
 interface Props {
   onRequireRelogin: () => void;
@@ -52,11 +48,21 @@ interface Props {
 }
 
 export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatus }) => {
-  const { params, navigate } = useNavigation();
+  const { params, navigate, plugins } = useNavigation();
+  const settingsPluginPanels = plugins
+    .filter((p) => p.enabled && !p.builtin && Array.isArray(p.panel_urls))
+    .flatMap((p) =>
+      (p.panel_urls || [])
+        .filter((pn) => pn.slot === 'settings')
+        .map((pn) => ({ plugin: p, panel: pn }))
+    );
   const { isMobile } = useResponsive();
   const [mobileShowAdv, setMobileShowAdv] = useMobileAdvancedNav();
-  const rawTab = params.tab || (isMobile ? 'mobile_security' : 'tunnel');
-  const activeTab = isMobile && rawTab === 'tunnel' ? 'mobile_security' : rawTab;
+  const rawTab = params.tab || (isMobile ? 'mobile_security' : 'mcp_identity');
+  const activeTab =
+    rawTab === 'tunnel' || rawTab === 'magpie' || rawTab === 'quick_phrases'
+      ? 'mcp_identity'
+      : rawTab;
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -70,6 +76,26 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
   const [mcpIconUrl, setMcpIconUrl] = useState('');
   const [uploadingIcon, setUploadingIcon] = useState(false);
   const iconFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [doctorLoading, setDoctorLoading] = useState(false);
+  const [doctorReport, setDoctorReport] = useState<{
+    items: { level: 'pass' | 'warn' | 'fail'; name: string; detail: string; hint?: string }[];
+    summary: { pass: number; warn: number; fail: number };
+  } | null>(null);
+
+  const runDoctor = async () => {
+    setDoctorLoading(true);
+    try {
+      const res = await apiFetch<{
+        items: { level: 'pass' | 'warn' | 'fail'; name: string; detail: string; hint?: string }[];
+        summary: { pass: number; warn: number; fail: number };
+      }>('/api/admin/doctor');
+      setDoctorReport(res);
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setDoctorLoading(false);
+    }
+  };
 
   const [accountForm] = Form.useForm();
   const [netForm] = Form.useForm();
@@ -337,36 +363,6 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                     </div>
                   </Space>
                 ),
-              },
-              {
-                key: 'tunnel',
-                label: (
-                  <Space size={6}>
-                    <GlobalOutlined />
-                    <span>内网穿透</span>
-                  </Space>
-                ),
-                children: <TunnelSettingsTab />,
-              },
-              {
-                key: 'magpie',
-                label: (
-                  <Space size={6}>
-                    <CloudServerOutlined />
-                    <span>Magpie 网关</span>
-                  </Space>
-                ),
-                children: <MagpieSettingsTab />,
-              },
-              {
-                key: 'quick_phrases',
-                label: (
-                  <Space size={6}>
-                    <CopyOutlined />
-                    <span>常用短语</span>
-                  </Space>
-                ),
-                children: <QuickPhrasesSettingsTab />,
               },
               {
                 key: 'mcp_identity',
@@ -747,6 +743,7 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                   </Space>
                 ),
                 children: settings && (
+                  <>
                   <Descriptions
                     size="small"
                     bordered
@@ -781,6 +778,70 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                       </Typography.Text>
                     </Descriptions.Item>
                   </Descriptions>
+                  <div style={{ marginTop: 16, maxWidth: 720 }}>
+                    <Card
+                      size="small"
+                      title="环境健康体检 (Doctor)"
+                      extra={
+                        <Button
+                          size="small"
+                          type="primary"
+                          icon={<ReloadOutlined />}
+                          loading={doctorLoading}
+                          onClick={runDoctor}
+                        >
+                          运行体检
+                        </Button>
+                      }
+                    >
+                      {!doctorReport ? (
+                        <div className="text-12 text-secondary">
+                          点击「运行体检」检测配置文件、SQLite 数据库可写性、工作区目录、端口占用、Schema 兼容性与桌面安全策略。
+                        </div>
+                      ) : (
+                        <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                          <Space size={8}>
+                            <Tag color="green">通过 {doctorReport.summary.pass}</Tag>
+                            <Tag color="gold">警告 {doctorReport.summary.warn}</Tag>
+                            <Tag color="red">失败 {doctorReport.summary.fail}</Tag>
+                          </Space>
+                          {doctorReport.items.map((it, idx) => (
+                            <div
+                              key={idx}
+                              style={{
+                                padding: '6px 10px',
+                                borderRadius: 6,
+                                background: 'var(--bg-subtle, rgba(0,0,0,0.02))',
+                                fontSize: 12,
+                              }}
+                            >
+                              <Space size={6} wrap>
+                                <Tag
+                                  color={
+                                    it.level === 'pass'
+                                      ? 'green'
+                                      : it.level === 'warn'
+                                        ? 'gold'
+                                        : 'red'
+                                  }
+                                >
+                                  {it.level.toUpperCase()}
+                                </Tag>
+                                <strong>{it.name}</strong>
+                                <span className="text-secondary">{it.detail}</span>
+                              </Space>
+                              {it.hint && (
+                                <div className="text-secondary" style={{ marginTop: 2 }}>
+                                  建议：{it.hint}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </Space>
+                      )}
+                    </Card>
+                  </div>
+                  </>
                 ),
               },
               {
@@ -876,22 +937,62 @@ export const SettingsPage: React.FC<Props> = ({ onRequireRelogin, onRefreshStatu
                   </div>
                 ),
               },
+              ...(settingsPluginPanels.length > 0
+                ? [
+                    {
+                      key: 'plugin_panels',
+                      label: (
+                        <Space size={6}>
+                          <AppstoreOutlined />
+                          <span>插件面板 ({settingsPluginPanels.length})</span>
+                        </Space>
+                      ),
+                      children: (
+                        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                          {settingsPluginPanels.map(({ plugin, panel }) => {
+                            const panelTitle =
+                              panel.titles?.zh || panel.title || plugin.name;
+                            return (
+                              <Card
+                                key={`${plugin.id}-panel-${panel.index}`}
+                                size="small"
+                                title={
+                                  <Space size={8}>
+                                    <span>{panelTitle}</span>
+                                    <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+                                      {plugin.name}
+                                    </Tag>
+                                  </Space>
+                                }
+                              >
+                                <MagpieSandboxFrame
+                                  plugin={plugin}
+                                  src={panel.url}
+                                  title={panelTitle}
+                                  isPanel
+                                />
+                              </Card>
+                            );
+                          })}
+                        </Space>
+                      ),
+                    },
+                  ]
+                : []),
             ];
-          const visibleTabItems = isMobile
-            ? tabItems.filter((item) => item.key !== 'tunnel')
-            : tabItems;
+          const visibleTabItems = tabItems;
           const currentItem =
             visibleTabItems.find((i) => i.key === activeTab) || visibleTabItems[0];
 
           if (isMobile) {
             const mobileLabels: Record<string, string> = {
               mobile_security: '移动端',
-              quick_phrases: '常用短语',
               mcp_identity: 'MCP 图标',
               account: '账号密码',
               network: '服务地址',
               about: '关于系统',
               purge: '清理记录',
+              plugin_panels: '插件面板',
             };
             return (
               <Space direction="vertical" size={12} style={{ width: '100%' }}>
