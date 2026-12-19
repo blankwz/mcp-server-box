@@ -149,6 +149,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             "/api/admin/protocol-bridge/rest-tools/{id}",
             put(update_rest_bridge_api).delete(delete_rest_bridge_api),
         )
+        .route(
+            "/api/admin/protocol-bridge/rest-tools/{id}/test",
+            post(test_rest_bridge_api),
+        )
         .route("/api/admin/agent-logs", get(list_agent_logs_api))
         .route("/api/admin/agent-logs/{id}", delete(delete_agent_log_api))
         .route(
@@ -5767,4 +5771,64 @@ async fn delete_rest_bridge_api(
             .into_response();
     }
     Json(json!({ "deleted": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct TestRestBridgeReq {
+    #[serde(default)]
+    arguments: serde_json::Map<String, serde_json::Value>,
+}
+
+async fn test_rest_bridge_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<TestRestBridgeReq>,
+) -> impl IntoResponse {
+    if !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+        .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: 插件「协议桥接网关」已停用" })),
+        )
+            .into_response();
+    }
+    let rb = {
+        let cfg = state.config.read().await;
+        cfg.rest_bridges.iter().find(|r| r.id == id).cloned()
+    };
+    let Some(rb) = rb else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("REST 工具 '{}' 不存在", id) })),
+        )
+            .into_response();
+    };
+    let started = std::time::Instant::now();
+    match crate::protocol_bridge::execute_rest_bridge_tool_detailed(&rb, &req.arguments).await {
+        Ok((rendered_url, status, raw_text)) => {
+            let redaction_cfg = state.config.read().await.security.redaction.clone();
+            let (result, redacted_hits) = crate::redaction::redact_text(&raw_text, &redaction_cfg);
+            Json(json!({
+                "ok": true,
+                "status": status,
+                "rendered_url": rendered_url,
+                "duration_ms": started.elapsed().as_millis(),
+                "redacted_hits": redacted_hits,
+                "result": result,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "duration_ms": started.elapsed().as_millis(),
+                "error": e.to_string(),
+            })),
+        )
+            .into_response(),
+    }
 }

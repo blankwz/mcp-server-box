@@ -163,16 +163,17 @@ fn substitute_url_template(template: &str, args: &JsonObject) -> Result<String> 
     Ok(parsed.to_string())
 }
 
-pub async fn execute_rest_bridge_tool(
+pub async fn execute_rest_bridge_tool_detailed(
     cfg: &RestBridgeToolConfig,
     args: &JsonObject,
-) -> Result<String> {
+) -> Result<(String, u16, String)> {
     let url = substitute_url_template(&cfg.url_template, args)?;
     let method_str = cfg.method.trim().to_uppercase();
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|_| anyhow!("invalid HTTP method '{}'", method_str))?;
 
     let client = reqwest::Client::builder()
+        .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(cfg.timeout_secs.clamp(3, 120)))
         .build()?;
 
@@ -195,10 +196,18 @@ pub async fn execute_rest_bridge_tool(
     let text = resp.text().await.unwrap_or_default();
     let truncated: String = text.chars().take(16_000).collect();
     if status.is_success() {
-        Ok(truncated)
+        Ok((url, status.as_u16(), truncated))
     } else {
-        Err(anyhow!("HTTP {}: {}", status.as_u16(), truncated))
+        Err(anyhow!("HTTP {} ({}): {}", status.as_u16(), url, truncated))
     }
+}
+
+pub async fn execute_rest_bridge_tool(
+    cfg: &RestBridgeToolConfig,
+    args: &JsonObject,
+) -> Result<String> {
+    let (_, _, body) = execute_rest_bridge_tool_detailed(cfg, args).await?;
+    Ok(body)
 }
 
 // ---------------------------------------------------------------------------
@@ -353,7 +362,7 @@ async fn openapi_call_tool_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(tool_name): Path<String>,
-    Json(body): Json<Value>,
+    body: Option<Json<Value>>,
 ) -> impl IntoResponse {
     if let Err(resp) = check_bridge_enabled(&state).await {
         return resp.into_response();
@@ -362,7 +371,9 @@ async fn openapi_call_tool_handler(
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
-    let args = body.as_object().cloned().unwrap_or_default();
+    let args = body
+        .and_then(|Json(v)| v.as_object().cloned())
+        .unwrap_or_default();
     let args_summary = serde_json::to_string(&args).unwrap_or_else(|_| "{}".to_string());
     let started = Instant::now();
 
@@ -603,6 +614,17 @@ async fn openapi_docs_html(State(state): State<Arc<AppState>>) -> impl IntoRespo
   <div id="list"></div>
 </div>
 <script>
+window.addEventListener('DOMContentLoaded', () => {
+  const hash = window.location.hash || '';
+  if (hash.startsWith('#token=')) {
+    const t = decodeURIComponent(hash.slice('#token='.length));
+    if (t) {
+      document.getElementById('tok').value = t;
+      history.replaceState(null, '', window.location.pathname);
+      loadSpec();
+    }
+  }
+});
 async function loadSpec() {
   const tok = document.getElementById('tok').value.trim();
   const list = document.getElementById('list');

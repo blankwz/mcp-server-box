@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
   Button,
   Card,
   Empty,
@@ -20,10 +21,12 @@ import {
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
+  ExperimentOutlined,
   ExportOutlined,
+  PlayCircleOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
-import { apiFetch } from '../api';
+import { TokenItem, apiFetch } from '../api';
 
 interface RestBridgeItem {
   id: string;
@@ -38,21 +41,122 @@ interface RestBridgeItem {
   timeout_secs: number;
 }
 
+interface PresetExample {
+  label: string;
+  item: RestBridgeItem;
+  sampleArgs: Record<string, string>;
+}
+
+function buildPresets(origin: string): PresetExample[] {
+  return [
+    {
+      label: '本地离线测试（OAuth 元数据）',
+      item: {
+        id: 'local_oauth_meta',
+        description: '查询本机 mcp-server-box 的 OAuth 元数据（100% 离线必通测试案例）',
+        method: 'GET',
+        url_template: `${origin}/.well-known/oauth-protected-resource`,
+        headers: {},
+        params: [],
+        body_template: '',
+        enabled: true,
+        read_only_hint: true,
+        timeout_secs: 10,
+      },
+      sampleArgs: {},
+    },
+    {
+      label: '公网 GET 路径参数测试（Todo）',
+      item: {
+        id: 'demo_todo_get',
+        description: '查询 JSONPlaceholder 待办条目，验证 {id} 路径参数替换',
+        method: 'GET',
+        url_template: 'https://jsonplaceholder.typicode.com/todos/{id}',
+        headers: {},
+        params: ['id'],
+        body_template: '',
+        enabled: true,
+        read_only_hint: true,
+        timeout_secs: 15,
+      },
+      sampleArgs: { id: '1' },
+    },
+    {
+      label: '公网 POST JSON 模板测试（Httpbin）',
+      item: {
+        id: 'demo_httpbin_post',
+        description: '向 httpbin.org 发送 POST JSON 请求，验证 {msg} 请求体模板替换',
+        method: 'POST',
+        url_template: 'https://httpbin.org/post',
+        headers: {},
+        params: ['msg'],
+        body_template: '{"message": "{msg}", "source": "mcp-server-box"}',
+        enabled: true,
+        read_only_hint: true,
+        timeout_secs: 20,
+      },
+      sampleArgs: { msg: 'hello from mcp-server-box' },
+    },
+  ];
+}
+
+function extractPlaceholders(item: RestBridgeItem): string[] {
+  const set = new Set<string>(item.params || []);
+  const re = /\{([a-zA-Z0-9_]+)\}/g;
+  for (const src of [item.url_template, item.body_template]) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(src || '')) !== null) {
+      set.add(m[1]);
+    }
+  }
+  return Array.from(set);
+}
+
 export const ProtocolBridgePage: React.FC = () => {
   const [bridges, setBridges] = useState<RestBridgeItem[]>([]);
+  const [tokens, setTokens] = useState<TokenItem[]>([]);
+  const [selectedTokenId, setSelectedTokenId] = useState<string>('');
+  const [openApiTestOutput, setOpenApiTestOutput] = useState<string>('');
+  const [openApiTesting, setOpenApiTesting] = useState(false);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [addingPresets, setAddingPresets] = useState(false);
   const [form] = Form.useForm();
+
+  const [testTarget, setTestTarget] = useState<RestBridgeItem | null>(null);
+  const [testArgsJson, setTestArgsJson] = useState<string>('{}');
+  const [testRunning, setTestRunning] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    status?: number;
+    rendered_url?: string;
+    duration_ms?: number;
+    result?: string;
+    error?: string;
+  } | null>(null);
 
   const origin = window.location.origin;
   const openApiUrl = `${origin}/api/openapi/openapi.json`;
   const docsUrl = `${origin}/api/openapi/docs`;
+  const presets = buildPresets(origin);
+
+  const activeTokens = tokens.filter((t) => !t.revoked && t.token);
+  const selectedToken = activeTokens.find((t) => t.id === selectedTokenId)?.token || '';
 
   const load = useCallback(async () => {
     try {
-      const list = await apiFetch<RestBridgeItem[]>('/api/admin/protocol-bridge/rest-tools');
+      const [list, tokList] = await Promise.all([
+        apiFetch<RestBridgeItem[]>('/api/admin/protocol-bridge/rest-tools'),
+        apiFetch<TokenItem[]>('/api/admin/tokens'),
+      ]);
       setBridges(list || []);
+      setTokens(tokList || []);
+      const valid = (tokList || []).filter((t) => !t.revoked && t.token);
+      if (valid.length > 0) {
+        setSelectedTokenId((prev) => prev || valid[0].id);
+      }
     } catch (e: any) {
       message.error(e.message);
     }
@@ -62,13 +166,76 @@ export const ProtocolBridgePage: React.FC = () => {
     load();
   }, [load]);
 
+  const handleQuickOpenApiTest = async () => {
+    if (!selectedToken) {
+      message.warning('请先在「权限 → 连接」创建一个有效的 MCP 令牌');
+      return;
+    }
+    setOpenApiTesting(true);
+    setOpenApiTestOutput('');
+    try {
+      const res = await fetch('/api/openapi/tools/workspace_list', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${selectedToken}`,
+        },
+        body: '{}',
+      });
+      const data = await res.json();
+      setOpenApiTestOutput(JSON.stringify(data, null, 2));
+      if (res.ok) {
+        message.success('OpenAPI 桥接测试成功（已调用 workspace_list）');
+      } else {
+        message.error(data.error || `HTTP ${res.status}`);
+      }
+    } catch (e: any) {
+      setOpenApiTestOutput(String(e?.message || e));
+      message.error('调用失败');
+    } finally {
+      setOpenApiTesting(false);
+    }
+  };
+
+  const handleOpenDocsWithToken = () => {
+    const target = selectedToken
+      ? `${docsUrl}#token=${encodeURIComponent(selectedToken)}`
+      : docsUrl;
+    window.open(target, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleInstallPresets = async () => {
+    setAddingPresets(true);
+    let added = 0;
+    try {
+      for (const p of presets) {
+        if (bridges.some((b) => b.id === p.item.id)) continue;
+        await apiFetch('/api/admin/protocol-bridge/rest-tools', {
+          method: 'POST',
+          body: JSON.stringify(p.item),
+        });
+        added += 1;
+      }
+      if (added > 0) {
+        message.success(`已添加 ${added} 个可直接运行的测试案例，点击右侧「测试」即可验证`);
+      } else {
+        message.info('3 个内置测试案例均已存在');
+      }
+      load();
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setAddingPresets(false);
+    }
+  };
+
   const openCreate = () => {
     setEditingId(null);
     form.setFieldsValue({
       id: '',
       description: '',
       method: 'GET',
-      url_template: 'http://127.0.0.1:8080/api/items/{id}',
+      url_template: 'https://jsonplaceholder.typicode.com/todos/{id}',
       body_template: '',
       enabled: true,
       read_only_hint: true,
@@ -81,6 +248,51 @@ export const ProtocolBridgePage: React.FC = () => {
     setEditingId(item.id);
     form.setFieldsValue(item);
     setModalOpen(true);
+  };
+
+  const openTestModal = (item: RestBridgeItem) => {
+    setTestTarget(item);
+    setTestResult(null);
+    const preset = presets.find((p) => p.item.id === item.id);
+    if (preset) {
+      setTestArgsJson(JSON.stringify(preset.sampleArgs, null, 2));
+    } else {
+      const ph = extractPlaceholders(item);
+      const initObj: Record<string, string> = {};
+      ph.forEach((k) => {
+        initObj[k] = '';
+      });
+      setTestArgsJson(JSON.stringify(initObj, null, 2));
+    }
+  };
+
+  const handleRunRestTest = async () => {
+    if (!testTarget) return;
+    let parsedArgs: Record<string, any> = {};
+    try {
+      parsedArgs = JSON.parse(testArgsJson || '{}');
+    } catch {
+      message.error('参数必须是合法的 JSON 对象');
+      return;
+    }
+    setTestRunning(true);
+    setTestResult(null);
+    try {
+      const res = await apiFetch<any>(
+        `/api/admin/protocol-bridge/rest-tools/${encodeURIComponent(testTarget.id)}/test`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ arguments: parsedArgs }),
+        }
+      );
+      setTestResult(res);
+      message.success(`请求成功 (HTTP ${res.status}, ${res.duration_ms} ms)`);
+    } catch (e: any) {
+      setTestResult({ ok: false, error: e.message });
+      message.error(e.message);
+    } finally {
+      setTestRunning(false);
+    }
   };
 
   const handleSave = async () => {
@@ -137,12 +349,35 @@ export const ProtocolBridgePage: React.FC = () => {
           </Space>
         }
       >
-        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
           <div className="text-12 text-secondary">
-            自动将当前令牌权限允许的所有 MCP 工具映射为标准 OpenAPI 3.1 POST 接口，完整继承策略校验、实时审批与出参脱敏。
+            自动将当前 MCP 令牌权限允许的所有工具映射为标准 OpenAPI 3.1 POST 接口（注意：需要用「权限 → 连接」里的 <strong>MCP 令牌</strong>，不是管理员登录密码）。
           </div>
           <Space wrap size={10}>
-            <Typography.Text code>{openApiUrl}</Typography.Text>
+            <Select
+              size="small"
+              style={{ minWidth: 180 }}
+              value={selectedTokenId || undefined}
+              placeholder="选择测试用 MCP 令牌"
+              options={activeTokens.map((t) => ({ label: t.name, value: t.id }))}
+              onChange={setSelectedTokenId}
+            />
+            <Button
+              size="small"
+              type="primary"
+              icon={<PlayCircleOutlined />}
+              loading={openApiTesting}
+              onClick={handleQuickOpenApiTest}
+            >
+              一键实测调用 (workspace_list)
+            </Button>
+            <Button
+              size="small"
+              icon={<ExportOutlined />}
+              onClick={handleOpenDocsWithToken}
+            >
+              打开调试页并自动填入令牌
+            </Button>
             <Button
               size="small"
               icon={<CopyOutlined />}
@@ -153,31 +388,48 @@ export const ProtocolBridgePage: React.FC = () => {
             >
               复制 Schema URL
             </Button>
-            <Button
-              size="small"
-              type="primary"
-              icon={<ExportOutlined />}
-              onClick={() => window.open(docsUrl, '_blank', 'noopener,noreferrer')}
-            >
-              打开交互式调试文档 (/api/openapi/docs)
-            </Button>
           </Space>
+          {openApiTestOutput && (
+            <pre
+              style={{
+                margin: 0,
+                padding: 10,
+                borderRadius: 6,
+                background: 'var(--bg-subtle, rgba(0,0,0,0.04))',
+                maxHeight: 220,
+                overflow: 'auto',
+                fontSize: 12,
+              }}
+            >
+              {openApiTestOutput}
+            </pre>
+          )}
         </Space>
       </Card>
 
       <Card
         size="small"
-        title="方向二：REST API → MCP 工具（零代码将内部 HTTP 接口包装为 rest__<id>）"
+        title="方向二：REST API → MCP 工具（零代码将外部/内部 HTTP 接口包装为 rest__<id>）"
         extra={
-          <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreate}>
-            新增 REST 工具
-          </Button>
+          <Space size={8}>
+            <Button
+              size="small"
+              icon={<ExperimentOutlined />}
+              loading={addingPresets}
+              onClick={handleInstallPresets}
+            >
+              一键添加 3 个测试案例
+            </Button>
+            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreate}>
+              新增 REST 工具
+            </Button>
+          </Space>
         }
       >
         {bridges.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="暂无声明式 REST 工具。添加后将自动以 rest__<id> 暴露给所有连接的 MCP 客户端。"
+            description="暂无声明式 REST 工具。可点击右上角「一键添加 3 个测试案例」立即体验本地离线与公网 GET/POST 桥接。"
           />
         ) : (
           <Space direction="vertical" size={10} style={{ width: '100%' }}>
@@ -210,6 +462,15 @@ export const ProtocolBridgePage: React.FC = () => {
                   {b.description && <div className="text-12 text-secondary">{b.description}</div>}
                 </Space>
                 <Space size={6}>
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    icon={<PlayCircleOutlined />}
+                    onClick={() => openTestModal(b)}
+                  >
+                    在线测试
+                  </Button>
                   <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(b)}>
                     编辑
                   </Button>
@@ -227,6 +488,75 @@ export const ProtocolBridgePage: React.FC = () => {
       </Card>
 
       <Modal
+        title={testTarget ? `在线测试 REST 桥接：rest__${testTarget.id}` : '在线测试'}
+        open={!!testTarget}
+        onCancel={() => setTestTarget(null)}
+        footer={[
+          <Button key="close" onClick={() => setTestTarget(null)}>
+            关闭
+          </Button>,
+          <Button
+            key="run"
+            type="primary"
+            icon={<PlayCircleOutlined />}
+            loading={testRunning}
+            onClick={handleRunRestTest}
+          >
+            发送测试请求
+          </Button>,
+        ]}
+        width={640}
+      >
+        {testTarget && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <div className="text-12 text-secondary font-mono">
+              {testTarget.method.toUpperCase()} {testTarget.url_template}
+            </div>
+            <div>
+              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                调用参数（JSON 对象，对应 URL / Body 中的 {'{param}'} 占位符）：
+              </div>
+              <Input.TextArea
+                rows={4}
+                style={{ fontFamily: 'monospace' }}
+                value={testArgsJson}
+                onChange={(e) => setTestArgsJson(e.target.value)}
+              />
+            </div>
+            {testResult && (
+              <>
+                <Alert
+                  type={testResult.ok ? 'success' : 'error'}
+                  showIcon
+                  message={
+                    testResult.ok
+                      ? `HTTP ${testResult.status} · 耗时 ${testResult.duration_ms} ms`
+                      : `调用失败：${testResult.error}`
+                  }
+                  description={testResult.rendered_url && <code>{testResult.rendered_url}</code>}
+                />
+                {testResult.result && (
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: 10,
+                      borderRadius: 6,
+                      background: 'var(--bg-subtle, rgba(0,0,0,0.04))',
+                      maxHeight: 260,
+                      overflow: 'auto',
+                      fontSize: 12,
+                    }}
+                  >
+                    {testResult.result}
+                  </pre>
+                )}
+              </>
+            )}
+          </Space>
+        )}
+      </Modal>
+
+      <Modal
         title={editingId ? `编辑 REST 工具 (rest__${editingId})` : '新增声明式 REST → MCP 工具'}
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
@@ -238,12 +568,12 @@ export const ProtocolBridgePage: React.FC = () => {
           <Form.Item
             name="id"
             label="工具 ID（暴露为 rest__<id>）"
-            rules={[{ required: true, message: '请输入英文 ID，如 weather_now' }]}
+            rules={[{ required: true, message: '请输入英文 ID，如 demo_todo_get' }]}
           >
-            <Input disabled={!!editingId} placeholder="例如 internal_health 或 query_order" />
+            <Input disabled={!!editingId} placeholder="例如 demo_todo_get" />
           </Form.Item>
           <Form.Item name="description" label="工具描述（展示给 AI）">
-            <Input placeholder="例如 查询内部订单系统状态" />
+            <Input placeholder="例如 查询待办条目详情" />
           </Form.Item>
           <Space size={12} style={{ width: '100%' }}>
             <Form.Item name="method" label="HTTP 方法" style={{ width: 120 }}>
@@ -263,10 +593,10 @@ export const ProtocolBridgePage: React.FC = () => {
             label="URL 模板（支持 {param} 自动提取为 MCP 参数）"
             rules={[{ required: true, message: '请输入目标 URL' }]}
           >
-            <Input placeholder="http://127.0.0.1:8080/api/orders/{order_id}" />
+            <Input placeholder="https://jsonplaceholder.typicode.com/todos/{id}" />
           </Form.Item>
           <Form.Item name="body_template" label="JSON 请求体模板（可选，支持 {param} 替换）">
-            <Input.TextArea rows={3} placeholder='{"id": "{order_id}", "action": "{action}"}' />
+            <Input.TextArea rows={3} placeholder='{"message": "{msg}", "source": "mcp-server-box"}' />
           </Form.Item>
           <Space size={24}>
             <Form.Item name="enabled" label="启用" valuePropName="checked">
