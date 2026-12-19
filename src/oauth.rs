@@ -595,9 +595,9 @@ fn verify_pkce(verifier: &str, challenge: &str, method: Option<&str>) -> bool {
             let mut hasher = Sha256::new();
             hasher.update(verifier.as_bytes());
             let computed = URL_SAFE_NO_PAD.encode(hasher.finalize());
-            computed == challenge
+            crate::crypto::ct_eq(computed.as_bytes(), challenge.as_bytes())
         }
-        "plain" => verifier == challenge,
+        "plain" => crate::crypto::ct_eq(verifier.as_bytes(), challenge.as_bytes()),
         _ => false,
     }
 }
@@ -689,7 +689,7 @@ async fn token_endpoint(
     if let Some(expected_hash) = &client.client_secret_hash {
         let provided_ok = client_secret
             .as_deref()
-            .map(|s| sha256_hex(s) == *expected_hash)
+            .map(|s| crate::crypto::ct_eq(sha256_hex(s).as_bytes(), expected_hash.as_bytes()))
             .unwrap_or(false);
         if !provided_ok {
             return oauth_token_error(
@@ -738,7 +738,7 @@ async fn token_endpoint(
                     Some("client_id mismatch"),
                 );
             }
-            if !redirect_uri.is_empty() && record.redirect_uri != redirect_uri {
+            if !record.redirect_uri.is_empty() && record.redirect_uri != redirect_uri {
                 return oauth_token_error(
                     StatusCode::BAD_REQUEST,
                     &client.client_id,

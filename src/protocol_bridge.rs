@@ -130,14 +130,37 @@ fn percent_encode_param(input: &str) -> String {
     out
 }
 
-fn substitute_template(template: &str, args: &JsonObject) -> String {
+fn substitute_header_template(template: &str, args: &JsonObject) -> String {
     let mut out = template.to_string();
     for (k, v) in args {
         let val_str = match v {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        out = out.replace(&format!("{{{}}}", k), &val_str);
+        let safe_val: String = val_str
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+            .collect();
+        out = out.replace(&format!("{{{}}}", k), &safe_val);
+    }
+    out.chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+        .collect()
+}
+
+/// Safely substitute `{param}` placeholders into a JSON body template by JSON-escaping
+/// string values so untrusted LLM arguments cannot break out of quotes and inject fields.
+fn substitute_json_body_template(template: &str, args: &JsonObject) -> String {
+    let mut out = template.to_string();
+    for (k, v) in args {
+        let escaped_val = match v {
+            Value::String(s) => {
+                let quoted = serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string());
+                quoted[1..quoted.len().saturating_sub(1)].to_string()
+            }
+            other => other.to_string(),
+        };
+        out = out.replace(&format!("{{{}}}", k), &escaped_val);
     }
     out
 }
@@ -180,12 +203,12 @@ pub async fn execute_rest_bridge_tool_detailed(
     let mut req = client.request(method, &url);
     for (k, v) in &cfg.headers {
         if !k.trim().is_empty() {
-            req = req.header(k.trim(), substitute_template(v, args));
+            req = req.header(k.trim(), substitute_header_template(v, args));
         }
     }
 
     if !cfg.body_template.trim().is_empty() {
-        let rendered_body = substitute_template(&cfg.body_template, args);
+        let rendered_body = substitute_json_body_template(&cfg.body_template, args);
         req = req
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(rendered_body);
@@ -311,7 +334,12 @@ async fn openapi_spec_handler(
         );
     }
 
-    for rb in cfg.rest_bridges.iter().filter(|r| r.enabled) {
+    let is_readonly = cfg.security.mode == SecurityMode::Readonly;
+    for rb in cfg
+        .rest_bridges
+        .iter()
+        .filter(|r| r.enabled && (!is_readonly || r.read_only_hint))
+    {
         let t = rb.to_mcp_tool();
         let path_key = format!("/api/openapi/tools/{}", t.name);
         paths.insert(
@@ -734,5 +762,26 @@ mod tests {
 
         let err = substitute_url_template("file:///etc/passwd", &JsonObject::new());
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn json_body_template_escapes_injection_and_header_strips_crlf() {
+        let mut args = JsonObject::new();
+        args.insert(
+            "title".to_string(),
+            json!("hi\", \"role\": \"admin\", \"x\": \"y"),
+        );
+        let body = substitute_json_body_template(
+            r#"{"title": "{title}", "role": "user"}"#,
+            &args,
+        );
+        let parsed: Value = serde_json::from_str(&body).expect("must remain valid JSON");
+        assert_eq!(parsed["role"], "user");
+        assert_eq!(parsed["title"], "hi\", \"role\": \"admin\", \"x\": \"y");
+
+        let mut hargs = JsonObject::new();
+        hargs.insert("tok".to_string(), json!("abc\r\nX-Evil: 1"));
+        let hdr = substitute_header_template("Bearer {tok}", &hargs);
+        assert!(!hdr.contains('\r') && !hdr.contains('\n'));
     }
 }

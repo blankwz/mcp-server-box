@@ -615,13 +615,29 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             mcp::mcp_auth_middleware,
-        ));
+        ))
+        .layer(CorsLayer::permissive());
+
+    // Restrict cross-origin requests to admin endpoints strictly to local loopback origins
+    // (same-origin requests via Tunnel/reverse proxy do not require permissive CORS).
+    let local_admin_cors = CorsLayer::new()
+        .allow_origin(tower_http::cors::AllowOrigin::predicate(|origin, _| {
+            origin
+                .to_str()
+                .ok()
+                .and_then(|s| url::Url::parse(s).ok())
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .map(|host| matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]"))
+                .unwrap_or(false)
+        }))
+        .allow_methods(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any);
 
     let app = Router::new()
         .merge(mcp_router)
-        .merge(protocol_bridge::openapi_router(Arc::clone(&state)))
-        .merge(oauth::oauth_router(Arc::clone(&state)))
-        .merge(admin::admin_router(Arc::clone(&state)))
+        .merge(protocol_bridge::openapi_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
+        .merge(oauth::oauth_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
+        .merge(admin::admin_router(Arc::clone(&state)).layer(local_admin_cors))
         .route(
             "/favicon.ico",
             axum::routing::get(web::mcp_icon_handler)
@@ -671,7 +687,6 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .with_state(Arc::clone(&state)),
         )
         .fallback(web::static_handler)
-        .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http());
 
     let tcp_keepalive_secs = state.config.read().await.server.tcp_keepalive_secs.clamp(10, 300);

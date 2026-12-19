@@ -1083,6 +1083,23 @@ impl AppConfig {
         for ws in &mut cfg.workspaces {
             ws.path = normalize_display_path(&ws.path);
         }
+        // Transparently decrypt at-rest secrets (backward-compatible with legacy plaintext values)
+        for tok in &mut cfg.tokens {
+            if let Some(ref val) = tok.token_value {
+                if !val.is_empty() {
+                    let dec = crate::crypto::decrypt_secret(path, val);
+                    if !dec.is_empty() {
+                        tok.token_value = Some(dec);
+                    }
+                }
+            }
+        }
+        if !cfg.security.approval.webhook_url.is_empty() {
+            let dec = crate::crypto::decrypt_secret(path, &cfg.security.approval.webhook_url);
+            if !dec.is_empty() {
+                cfg.security.approval.webhook_url = dec;
+            }
+        }
         Ok(cfg)
     }
 
@@ -1111,7 +1128,20 @@ impl AppConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let content = toml::to_string_pretty(self).context("failed to serialize config to TOML")?;
+        let mut to_save = self.clone();
+        for tok in &mut to_save.tokens {
+            if let Some(ref val) = tok.token_value {
+                if !val.is_empty() {
+                    tok.token_value = Some(crate::crypto::encrypt_secret(path, val));
+                }
+            }
+        }
+        if !to_save.security.approval.webhook_url.is_empty() {
+            to_save.security.approval.webhook_url =
+                crate::crypto::encrypt_secret(path, &to_save.security.approval.webhook_url);
+        }
+        let content =
+            toml::to_string_pretty(&to_save).context("failed to serialize config to TOML")?;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;

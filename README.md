@@ -2,7 +2,7 @@
 
 跨平台单文件二进制 HTTP MCP 服务端（Rust + 嵌入式 React / Ant Design 5 管理控制台 + SQLite 审计与快照存储），让远端与本地 AI 客户端（Google Gemini、Claude Desktop、Claude Code、Cursor、VS Code Copilot 等）在严格安全边界内高效操控本机或服务器。
 
-## 核心架构（v0.18.1）
+## 核心架构（v0.18.2）
 
 ### 一、核心能力（Core）
 - **权限与安全加固（Permissions & Crypto）**

@@ -340,12 +340,13 @@ async fn admin_initial_setup(
     }
 
     let session_token = generate_secret("adm_", 24);
-    let expires_at = Utc::now() + Duration::hours(ttl_hours as i64);
-    state
-        .admin_sessions
-        .write()
-        .await
-        .insert(session_token.clone(), expires_at);
+    let now = Utc::now();
+    let expires_at = now + Duration::hours(ttl_hours as i64);
+    {
+        let mut sessions = state.admin_sessions.write().await;
+        sessions.retain(|_, exp| *exp > now);
+        sessions.insert(session_token.clone(), expires_at);
+    }
 
     (
         StatusCode::OK,
@@ -493,12 +494,13 @@ async fn admin_login(
     }
 
     let session_token = generate_secret("adm_", 24);
-    let expires_at = Utc::now() + Duration::hours(ttl_hours as i64);
-    state
-        .admin_sessions
-        .write()
-        .await
-        .insert(session_token.clone(), expires_at);
+    let now = Utc::now();
+    let expires_at = now + Duration::hours(ttl_hours as i64);
+    {
+        let mut sessions = state.admin_sessions.write().await;
+        sessions.retain(|_, exp| *exp > now);
+        sessions.insert(session_token.clone(), expires_at);
+    }
 
     (
         StatusCode::OK,
@@ -5992,16 +5994,43 @@ async fn totp_enable_api(
     State(state): State<Arc<AppState>>,
     Json(req): Json<TotpEnableReq>,
 ) -> impl IntoResponse {
-    if !crate::crypto::verify_totp(req.secret.trim(), req.code.trim()) {
+    if state.config.read().await.admin.totp_enabled {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "TOTP 2FA 已启用，请先验证管理员密码与当前动态码停用后再重新绑定" })),
+        )
+            .into_response();
+    }
+    let clean_secret: String = req
+        .secret
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '='))
+        .collect();
+    if clean_secret.len() < 26 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "TOTP Base32 密钥长度不足（至少 128-bit / 26 位 Base32）" })),
+        )
+            .into_response();
+    }
+    if !crate::crypto::verify_totp(&clean_secret, req.code.trim()) {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "6 位动态验证码不正确，请检查手机时间同步与密钥后重试" })),
         )
             .into_response();
     }
-    let encrypted = crate::crypto::encrypt_secret(&state.config_path, req.secret.trim());
+    let encrypted = crate::crypto::encrypt_secret(&state.config_path, &clean_secret);
     {
         let mut cfg = state.config.write().await;
+        if cfg.admin.totp_enabled {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "TOTP 2FA 已启用，请先停用后再重新绑定" })),
+            )
+                .into_response();
+        }
         cfg.admin.totp_enabled = true;
         cfg.admin.totp_secret = Some(encrypted);
     }
