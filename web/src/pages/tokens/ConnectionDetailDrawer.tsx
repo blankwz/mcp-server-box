@@ -54,7 +54,7 @@ import {
 
 export type UnifiedConnection =
   | { kind: 'token'; item: TokenItem }
-  | { kind: 'oauth'; item: OAuthClientItem };
+  | { kind: 'oauth'; item: OAuthClientItem; linkedTokens?: TokenItem[] };
 
 export interface ConnectionDetailDrawerProps {
   connection: UnifiedConnection | null;
@@ -65,6 +65,11 @@ export interface ConnectionDetailDrawerProps {
   onClose: () => void;
   onChangePolicy: (tokenId: string, policyId: string) => Promise<void>;
   onChangeWorkspaces: (tokenId: string, allowedWorkspaces: string[]) => Promise<void>;
+  onChangeOAuthConfig?: (
+    clientId: string,
+    patch: { default_policy_id?: string; allowed_workspaces?: string[] }
+  ) => Promise<void>;
+  onRevokeToken?: (tokenId: string) => Promise<void>;
   onRestoreToken?: (tokenId: string) => Promise<void>;
   onReload: () => void;
 }
@@ -78,6 +83,8 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
   onClose,
   onChangePolicy,
   onChangeWorkspaces,
+  onChangeOAuthConfig,
+  onRevokeToken,
   onRestoreToken,
   onReload,
 }) => {
@@ -97,6 +104,14 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
   const [savingExpires, setSavingExpires] = useState(false);
 
   const isOAuth = connection?.kind === 'oauth';
+  const linkedTokens = connection?.kind === 'oauth' ? connection.linkedTokens || [] : [];
+  const primaryLinkedToken = useMemo(() => {
+    if (!isOAuth || linkedTokens.length === 0) return null;
+    return linkedTokens.find((t) => !t.revoked) || linkedTokens[0];
+  }, [isOAuth, linkedTokens]);
+  const activeRuntimeToken: TokenItem | null =
+    connection?.kind === 'token' ? connection.item : primaryLinkedToken;
+
   const connName = connection ? connection.item.name : '';
   const policyId = connection
     ? connection.kind === 'token'
@@ -104,7 +119,10 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
       : connection.item.default_policy_id
     : 'low';
   const allowedWs = connection ? connection.item.allowed_workspaces || [] : [];
-  const isDisabled = connection?.kind === 'token' ? connection.item.revoked : false;
+  const isDisabled =
+    connection?.kind === 'token'
+      ? connection.item.revoked
+      : Boolean(primaryLinkedToken && primaryLinkedToken.revoked);
 
   const activeClient: ClientKind = isOAuth ? 'gemini_web' : clientKind;
   const clientMeta = getClientMeta(activeClient);
@@ -119,10 +137,10 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
     [policies, policyId]
   );
 
-  const recentRecords = useMemo(
-    () => audits.filter((a) => a.token_name === connName).slice(0, 10),
-    [audits, connName]
-  );
+  const recentRecords = useMemo(() => {
+    const matchNames = isOAuth ? new Set([connName, `oauth:${connName}`]) : new Set([connName]);
+    return audits.filter((a) => matchNames.has(a.token_name)).slice(0, 10);
+  }, [audits, connName, isOAuth]);
 
   const secretText =
     connection?.kind === 'token'
@@ -148,10 +166,10 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
   };
 
   const handleUpdateExpires = async (days: number | null) => {
-    if (!connection || connection.kind !== 'token') return;
+    if (!activeRuntimeToken) return;
     setSavingExpires(true);
     try {
-      await apiFetch(`/api/admin/tokens/${connection.item.id}/expires`, {
+      await apiFetch(`/api/admin/tokens/${activeRuntimeToken.id}/expires`, {
         method: 'PUT',
         body: JSON.stringify({ expires_in_days: days }),
       });
@@ -269,12 +287,12 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
           )
         }
         extra={
-          connection?.kind === 'token' && isDisabled && onRestoreToken ? (
+          activeRuntimeToken && isDisabled && onRestoreToken ? (
             <Button
               type="primary"
               size="small"
               icon={<RedoOutlined />}
-              onClick={() => onRestoreToken(connection.item.id)}
+              onClick={() => onRestoreToken(activeRuntimeToken.id)}
             >
               重新启用
             </Button>
@@ -300,10 +318,14 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                     <Select
                       style={{ width: '100%' }}
                       value={policyId}
-                      disabled={isDisabled || isOAuth}
-                      onChange={(v) =>
-                        connection.kind === 'token' && onChangePolicy(connection.item.id, v)
-                      }
+                      disabled={isDisabled}
+                      onChange={(v) => {
+                        if (connection.kind === 'token') {
+                          onChangePolicy(connection.item.id, v);
+                        } else if (onChangeOAuthConfig) {
+                          onChangeOAuthConfig(connection.item.client_id, { default_policy_id: v });
+                        }
+                      }}
                       options={policies.map((p) => ({
                         value: p.id,
                         label: getPolicyDisplayName(p.id, p.name),
@@ -319,10 +341,14 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                       style={{ width: '100%' }}
                       placeholder="全部本机项目文件夹"
                       value={allowedWs}
-                      disabled={isDisabled || isOAuth}
-                      onChange={(vals) =>
-                        connection.kind === 'token' && onChangeWorkspaces(connection.item.id, vals)
-                      }
+                      disabled={isDisabled}
+                      onChange={(vals) => {
+                        if (connection.kind === 'token') {
+                          onChangeWorkspaces(connection.item.id, vals);
+                        } else if (onChangeOAuthConfig) {
+                          onChangeOAuthConfig(connection.item.client_id, { allowed_workspaces: vals });
+                        }
+                      }}
                       options={workspaces.map((w) => ({
                         value: w.name,
                         label: `${w.name}（${w.permission === 'RW' ? '可修改' : '只读'}）`,
@@ -599,14 +625,55 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                       <Descriptions.Item label="创建时间">
                         <RelativeTime value={connection.item.created_at} className="text-12 text-primary" />
                       </Descriptions.Item>
-                      {connection.kind === 'token' && (
+                      {connection.kind === 'oauth' && (
+                        <Descriptions.Item label="授权状态">
+                          <Space size={8} wrap>
+                            {primaryLinkedToken ? (
+                              <>
+                                <Tag color={primaryLinkedToken.revoked ? 'default' : 'green'} style={{ margin: 0 }}>
+                                  {primaryLinkedToken.revoked ? '已停用授权' : '已授权运行中'}
+                                </Tag>
+                                <span className="text-12 text-secondary font-mono">
+                                  {primaryLinkedToken.name}
+                                </span>
+                                {!primaryLinkedToken.revoked && onRevokeToken && (
+                                  <Button
+                                    size="small"
+                                    danger
+                                    type="link"
+                                    style={{ padding: 0, height: 'auto' }}
+                                    onClick={() => onRevokeToken(primaryLinkedToken.id)}
+                                  >
+                                    停用授权
+                                  </Button>
+                                )}
+                                {primaryLinkedToken.revoked && onRestoreToken && (
+                                  <Button
+                                    size="small"
+                                    type="link"
+                                    style={{ padding: 0, height: 'auto' }}
+                                    onClick={() => onRestoreToken(primaryLinkedToken.id)}
+                                  >
+                                    重新启用
+                                  </Button>
+                                )}
+                              </>
+                            ) : (
+                              <Tag color="blue" style={{ margin: 0 }}>
+                                待授权（在网页端完成 OAuth 授权后自动签发令牌）
+                              </Tag>
+                            )}
+                          </Space>
+                        </Descriptions.Item>
+                      )}
+                      {activeRuntimeToken && (
                         <>
                           <Descriptions.Item label="过期时间">
                             <Space direction="vertical" size={8} style={{ width: '100%' }}>
                               <div>
-                                {connection.item.expires_at ? (
+                                {activeRuntimeToken.expires_at ? (
                                   <RelativeTime
-                                    value={connection.item.expires_at}
+                                    value={activeRuntimeToken.expires_at}
                                     className="text-12 text-primary"
                                   />
                                 ) : (
@@ -656,8 +723,8 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                             </Space>
                           </Descriptions.Item>
                           <Descriptions.Item label="IP 限制">
-                            {connection.item.ip_whitelist?.length
-                              ? connection.item.ip_whitelist.join(', ')
+                            {activeRuntimeToken.ip_whitelist?.length
+                              ? activeRuntimeToken.ip_whitelist.join(', ')
                               : '不限制'}
                           </Descriptions.Item>
                         </>

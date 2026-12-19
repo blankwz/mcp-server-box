@@ -91,8 +91,13 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus }) => {
     loadAll();
   }, [loadAll]);
 
+  const oauthTokenNameSet = useMemo(
+    () => new Set(oauthClients.map((c) => `oauth:${c.name}`)),
+    [oauthClients]
+  );
   const activeConnCount =
-    tokens.filter((t) => !t.revoked).length + oauthClients.length;
+    tokens.filter((t) => !t.revoked && !oauthTokenNameSet.has(t.name)).length +
+    oauthClients.length;
   const pendingUndoCount = snapshots.filter((s) => !s.rolled_back).length;
 
   const needsWizard =

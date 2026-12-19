@@ -110,13 +110,18 @@ export const TokensPage: React.FC = () => {
     }
   }, [params.action]);
 
-  const rawConnections = useMemo<UnifiedConnection[]>(
-    () => [
-      ...tokens.map((item) => ({ kind: 'token' as const, item })),
-      ...oauthClients.map((item) => ({ kind: 'oauth' as const, item })),
-    ],
-    [tokens, oauthClients]
-  );
+  const rawConnections = useMemo<UnifiedConnection[]>(() => {
+    const oauthLinkedNames = new Set(oauthClients.map((c) => `oauth:${c.name}`));
+    const standaloneTokens = tokens
+      .filter((t) => !oauthLinkedNames.has(t.name))
+      .map((item) => ({ kind: 'token' as const, item }));
+    const mergedOAuth = oauthClients.map((item) => ({
+      kind: 'oauth' as const,
+      item,
+      linkedTokens: tokens.filter((t) => t.name === `oauth:${item.name}`),
+    }));
+    return [...mergedOAuth, ...standaloneTokens];
+  }, [tokens, oauthClients]);
 
   const allConnections = useMemo<UnifiedConnection[]>(() => {
     const kw = searchKw.trim().toLowerCase();
@@ -143,10 +148,14 @@ export const TokensPage: React.FC = () => {
     if (params.policy) navigate('connections');
   };
 
-  // Open detail drawer automatically if ?conn=name is in URL
+  // Open detail drawer automatically if ?conn=name is in URL (supports both 'Name' and 'oauth:Name')
   useEffect(() => {
     if (!params.conn || allConnections.length === 0) return;
-    const match = allConnections.find((c) => c.item.name === params.conn);
+    const match = allConnections.find(
+      (c) =>
+        c.item.name === params.conn ||
+        (c.kind === 'oauth' && `oauth:${c.item.name}` === params.conn)
+    );
     if (match) setSelectedConn(match);
   }, [params.conn, allConnections]);
 
@@ -180,17 +189,28 @@ export const TokensPage: React.FC = () => {
     return map;
   }, [audits]);
 
-  const isExpired = (c: UnifiedConnection) => {
-    if (c.kind !== 'token' || !c.item.expires_at) return false;
-    return new Date(c.item.expires_at).getTime() < Date.now();
+  const isTokenExpired = (t: TokenItem) =>
+    Boolean(t.expires_at && new Date(t.expires_at).getTime() < Date.now());
+
+  const getPrimaryOAuthToken = (c: UnifiedConnection): TokenItem | null => {
+    if (c.kind !== 'oauth' || !c.linkedTokens?.length) return null;
+    return c.linkedTokens.find((t) => !t.revoked && !isTokenExpired(t)) || c.linkedTokens[0];
   };
 
-  const activeConns = allConnections.filter(
-    (c) => !(c.kind === 'token' && c.item.revoked) && !isExpired(c)
-  );
-  const inactiveConns = allConnections.filter(
-    (c) => (c.kind === 'token' && c.item.revoked) || isExpired(c)
-  );
+  const isExpired = (c: UnifiedConnection) => {
+    if (c.kind === 'token') return isTokenExpired(c.item);
+    const linked = getPrimaryOAuthToken(c);
+    return Boolean(linked && !linked.revoked && isTokenExpired(linked));
+  };
+
+  const isRevoked = (c: UnifiedConnection) => {
+    if (c.kind === 'token') return c.item.revoked;
+    const linked = getPrimaryOAuthToken(c);
+    return Boolean(linked && linked.revoked);
+  };
+
+  const activeConns = allConnections.filter((c) => !isRevoked(c) && !isExpired(c));
+  const inactiveConns = allConnections.filter((c) => isRevoked(c) || isExpired(c));
 
   const handleChangePolicy = async (tokenId: string, policyId: string) => {
     try {
@@ -212,6 +232,22 @@ export const TokensPage: React.FC = () => {
         body: JSON.stringify({ allowed_workspaces: allowedWorkspaces }),
       });
       message.success('已更新可访问的项目文件夹');
+      load();
+    } catch (e: any) {
+      message.error(e.message);
+    }
+  };
+
+  const handleChangeOAuthConfig = async (
+    clientId: string,
+    patch: { default_policy_id?: string; allowed_workspaces?: string[] }
+  ) => {
+    try {
+      await apiFetch(`/api/admin/oauth-clients/${encodeURIComponent(clientId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      });
+      message.success('已同步更新网页版连接权限配置');
       load();
     } catch (e: any) {
       message.error(e.message);
@@ -286,8 +322,20 @@ export const TokensPage: React.FC = () => {
     const name = conn.item.name;
     const pid = isOAuth ? conn.item.default_policy_id : conn.item.policy_id;
     const wsList = conn.item.allowed_workspaces || [];
-    const usage = usageByConn[name] || { todayCount: 0 };
+    const linkedToken = getPrimaryOAuthToken(conn);
+    const directUsage = usageByConn[name];
+    const oauthUsage = isOAuth ? usageByConn[`oauth:${name}`] : undefined;
+    const usage = {
+      todayCount: (directUsage?.todayCount || 0) + (oauthUsage?.todayCount || 0),
+      lastUsed:
+        directUsage?.lastUsed && oauthUsage?.lastUsed
+          ? new Date(directUsage.lastUsed).getTime() >= new Date(oauthUsage.lastUsed).getTime()
+            ? directUsage.lastUsed
+            : oauthUsage.lastUsed
+          : directUsage?.lastUsed || oauthUsage?.lastUsed,
+    };
     const cardKey = isOAuth ? `oauth:${conn.item.client_id}` : `tok:${conn.item.id}`;
+    const runtimeToken = conn.kind === 'token' ? conn.item : linkedToken;
 
     const menuItems: MenuProps['items'] = [
       {
@@ -295,19 +343,23 @@ export const TokensPage: React.FC = () => {
         icon: <CopyOutlined />,
         label: '复制配置',
         onClick: () => {
-          const secret =
-            conn.kind === 'token' ? conn.item.token || '<YOUR_KEY>' : conn.item.client_secret || '';
-          navigator.clipboard?.writeText(buildMcpConfigJson('cursor', mcpUrl, secret));
+          if (conn.kind === 'oauth') {
+            const text = `MCP 地址：${mcpUrl}\nClient ID：${conn.item.client_id}\nClient Secret：${conn.item.client_secret || ''}`;
+            navigator.clipboard?.writeText(text);
+          } else {
+            const secret = conn.item.token || '<YOUR_KEY>';
+            navigator.clipboard?.writeText(buildMcpConfigJson('cursor', mcpUrl, secret));
+          }
           message.success('已复制接入配置');
         },
       },
-      ...(!isOAuth && !conn.item.revoked
+      ...(runtimeToken && !runtimeToken.revoked
         ? [
             {
               key: 'revoke',
               icon: <StopOutlined />,
-              label: '停用连接',
-              onClick: () => handleRevoke(conn.item.id),
+              label: isOAuth ? '停用授权' : '停用连接',
+              onClick: () => handleRevoke(runtimeToken.id),
             },
           ]
         : []),
@@ -373,24 +425,30 @@ export const TokensPage: React.FC = () => {
               onClick={(e) => e.stopPropagation()}
             >
               <StatusDot
-                status={inactive ? 'idle' : 'ok'}
+                status={inactive ? 'idle' : isOAuth && !linkedToken ? 'idle' : 'ok'}
                 label={
-                  conn.kind === 'token' && conn.item.revoked
-                    ? '已停用'
+                  isRevoked(conn)
+                    ? isOAuth
+                      ? '已停用授权'
+                      : '已停用'
                     : isExpired(conn)
                       ? '已过期'
-                      : '正常'
+                      : isOAuth
+                        ? linkedToken
+                          ? '已授权'
+                          : '待授权'
+                        : '正常'
                 }
                 muted
               />
               {inactive ? (
                 <Space size={4}>
-                  {conn.kind === 'token' && conn.item.revoked && (
+                  {runtimeToken && runtimeToken.revoked && (
                     <Button
                       size="small"
                       type="link"
                       icon={<RedoOutlined />}
-                      onClick={() => handleRestore(conn.item.id)}
+                      onClick={() => handleRestore(runtimeToken.id)}
                     >
                       启用
                     </Button>
@@ -567,6 +625,8 @@ export const TokensPage: React.FC = () => {
         }}
         onChangePolicy={handleChangePolicy}
         onChangeWorkspaces={handleChangeWorkspaces}
+        onChangeOAuthConfig={handleChangeOAuthConfig}
+        onRevokeToken={handleRevoke}
         onRestoreToken={handleRestore}
         onReload={load}
       />

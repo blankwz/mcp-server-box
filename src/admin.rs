@@ -83,7 +83,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/tokens/{id}/restore", post(restore_token))
         .route("/api/admin/tokens/{id}", delete(delete_token))
         .route("/api/admin/oauth-clients", get(list_oauth_clients).post(create_oauth_client))
-        .route("/api/admin/oauth-clients/{client_id}", delete(delete_oauth_client))
+        .route(
+            "/api/admin/oauth-clients/{client_id}",
+            put(update_oauth_client).delete(delete_oauth_client),
+        )
         .route("/api/admin/fs/browse", get(browse_fs))
         .route("/api/admin/audits", get(list_audits))
         .route("/api/admin/audits/purge", post(purge_audits))
@@ -1417,22 +1420,86 @@ async fn create_oauth_client(
         .into_response()
 }
 
-async fn delete_oauth_client(
+#[derive(Deserialize)]
+struct UpdateOAuthClientReq {
+    #[serde(default)]
+    default_policy_id: Option<String>,
+    #[serde(default)]
+    allowed_workspaces: Option<Vec<String>>,
+}
+
+async fn update_oauth_client(
     State(state): State<Arc<AppState>>,
     Path(client_id): Path<String>,
+    Json(req): Json<UpdateOAuthClientReq>,
 ) -> impl IntoResponse {
+    let synced_tokens;
     {
         let mut cfg = state.config.write().await;
-        let before = cfg.oauth_clients.len();
-        cfg.oauth_clients.retain(|c| c.client_id != client_id);
-        if cfg.oauth_clients.len() == before {
-            return (StatusCode::NOT_FOUND, Json(json!({ "error": "oauth client not found" }))).into_response();
+        if let Some(ref pid) = req.default_policy_id {
+            if cfg.get_policy(pid).is_none() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("policy '{}' not found", pid) })),
+                )
+                    .into_response();
+            }
         }
+        let Some(client) = cfg.oauth_clients.iter_mut().find(|c| c.client_id == client_id) else {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "oauth client not found" }))).into_response();
+        };
+        if let Some(ref pid) = req.default_policy_id {
+            client.default_policy_id = pid.clone();
+        }
+        if let Some(ref ws) = req.allowed_workspaces {
+            client.allowed_workspaces = ws.clone();
+        }
+        let linked_token_name = format!("oauth:{}", client.name);
+        let mut count = 0usize;
+        for tok in &mut cfg.tokens {
+            if tok.name == linked_token_name {
+                if let Some(ref pid) = req.default_policy_id {
+                    tok.policy_id = pid.clone();
+                }
+                if let Some(ref ws) = req.allowed_workspaces {
+                    tok.allowed_workspaces = ws.clone();
+                }
+                count += 1;
+            }
+        }
+        synced_tokens = count;
     }
     if let Err(e) = state.persist_config().await {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
     }
-    Json(json!({ "deleted": client_id })).into_response()
+    Json(json!({ "updated": client_id, "synced_tokens": synced_tokens })).into_response()
+}
+
+async fn delete_oauth_client(
+    State(state): State<Arc<AppState>>,
+    Path(client_id): Path<String>,
+) -> impl IntoResponse {
+    let removed_tokens;
+    {
+        let mut cfg = state.config.write().await;
+        let deleted_name = cfg
+            .oauth_clients
+            .iter()
+            .find(|c| c.client_id == client_id)
+            .map(|c| c.name.clone());
+        let Some(name) = deleted_name else {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "oauth client not found" }))).into_response();
+        };
+        cfg.oauth_clients.retain(|c| c.client_id != client_id);
+        let linked_token_name = format!("oauth:{}", name);
+        let tok_before = cfg.tokens.len();
+        cfg.tokens.retain(|t| t.name != linked_token_name);
+        removed_tokens = tok_before - cfg.tokens.len();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    Json(json!({ "deleted": client_id, "removed_tokens": removed_tokens })).into_response()
 }
 
 // =========================================================================
