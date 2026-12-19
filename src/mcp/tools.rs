@@ -3280,14 +3280,30 @@ async fn tool_local_http_probe(args: &JsonObject) -> Result<String> {
         req = req.body(body.to_string());
     }
 
-    let resp = req.send().await?;
+    let mut resp = req.send().await?;
     let status = resp.status();
     let headers: HashMap<String, String> = resp
         .headers()
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
-    let body_text = resp.text().await.unwrap_or_default();
+    // Stream response body with a strict 512 KiB cap to prevent OOM on large/infinite endpoints
+    const MAX_PROBE_BYTES: usize = 512 * 1024;
+    let mut buf = Vec::new();
+    let mut truncated = false;
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = MAX_PROBE_BYTES.saturating_sub(buf.len());
+        if chunk.len() > remaining {
+            buf.extend_from_slice(&chunk[..remaining]);
+            truncated = true;
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let mut body_text = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        body_text.push_str("\n... [truncated at 512 KiB]");
+    }
 
     let summary = json!({
         "status": status.as_u16(),

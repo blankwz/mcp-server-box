@@ -1103,6 +1103,22 @@ impl PluginManager {
         mirrors_cn: bool,
         custom_reg: &str,
     ) -> Result<()> {
+        let spec_trimmed = spec.trim();
+        if spec_trimmed.is_empty()
+            || spec_trimmed.starts_with('-')
+            || spec_trimmed
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ';' | '&' | '|' | '`' | '$' | '>' | '<'))
+        {
+            return Err(anyhow!("INVALID_PLUGIN_SPEC: 插件包名 '{}' 包含非法字符或以 '-' 开头", spec));
+        }
+        if !custom_reg.trim().is_empty() {
+            let parsed = url::Url::parse(custom_reg.trim())
+                .map_err(|_| anyhow!("INVALID_REGISTRY_URL: 自定义镜像地址格式无效"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(anyhow!("INVALID_REGISTRY_URL: 自定义镜像仅支持 http:// 或 https://"));
+            }
+        }
         tokio::fs::create_dir_all(&self.plugins_dir).await?;
         let pkg_json = self.plugins_dir.join("package.json");
         if !pkg_json.exists() {
@@ -1133,7 +1149,7 @@ impl PluginManager {
                 if let Some(r) = reg {
                     cmd.arg("--registry").arg(r);
                 }
-                cmd.arg(spec);
+                cmd.arg("--").arg(spec_trimmed);
                 let out = cmd.output().await.context("执行 bun add 失败")?;
                 if out.status.success() {
                     return Ok(());
@@ -1149,7 +1165,7 @@ impl PluginManager {
                 if let Some(r) = reg {
                     cmd.arg(format!("--registry={}", r));
                 }
-                cmd.arg(spec);
+                cmd.arg("--").arg(spec_trimmed);
                 let out = cmd
                     .output()
                     .await

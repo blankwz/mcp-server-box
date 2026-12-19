@@ -214,9 +214,20 @@ pub async fn execute_rest_bridge_tool_detailed(
             .body(rendered_body);
     }
 
-    let resp = req.send().await?;
+    let mut resp = req.send().await?;
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    // Stream response body with a strict 256 KiB cap to prevent OOM on large endpoints
+    const MAX_BRIDGE_BYTES: usize = 256 * 1024;
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = MAX_BRIDGE_BYTES.saturating_sub(buf.len());
+        if chunk.len() > remaining {
+            buf.extend_from_slice(&chunk[..remaining]);
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&buf);
     let truncated: String = text.chars().take(16_000).collect();
     if status.is_success() {
         Ok((url, status.as_u16(), truncated))

@@ -523,23 +523,32 @@ async fn admin_ws_handler(
     Query(q): Query<WsQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let valid = match q.token.as_deref() {
-        Some(t) => validate_admin_session(&state, t).await,
-        None => false,
+    let token = match q.token.as_deref() {
+        Some(t) if validate_admin_session(&state, t).await => t.to_string(),
+        _ => return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
     };
-    if !valid {
-        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
-    }
-    ws.on_upgrade(move |socket| handle_ws(socket, state))
+    ws.on_upgrade(move |socket| handle_ws(socket, state, token))
 }
 
-async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>) {
+async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>, session_token: String) {
     let mut rx = state.audit_tx.subscribe();
+    let mut auth_check = tokio::time::interval(std::time::Duration::from_secs(30));
+    auth_check.tick().await;
     loop {
         tokio::select! {
+            _ = auth_check.tick() => {
+                if !validate_admin_session(&state, &session_token).await {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+            }
             res = rx.recv() => {
                 match res {
                     Ok(rec) => {
+                        if !validate_admin_session(&state, &session_token).await {
+                            let _ = socket.send(Message::Close(None)).await;
+                            break;
+                        }
                         if let Ok(text) = serde_json::to_string(&rec) {
                             if socket.send(Message::Text(text.into())).await.is_err() {
                                 break;
@@ -3803,10 +3812,19 @@ struct UsageRequestsQuery {
 }
 
 fn csv_escape(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    // Neutralize Excel/spreadsheet formula injection (=, +, -, @, tab, CR)
+    let neutralized = match s.chars().next() {
+        Some('=' | '+' | '-' | '@' | '\t' | '\r') => format!("'{}", s),
+        _ => s.to_string(),
+    };
+    if neutralized.contains(',')
+        || neutralized.contains('"')
+        || neutralized.contains('\n')
+        || neutralized.contains('\r')
+    {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
     } else {
-        s.to_string()
+        neutralized
     }
 }
 

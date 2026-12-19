@@ -1100,6 +1100,34 @@ impl AppConfig {
                 cfg.security.approval.webhook_url = dec;
             }
         }
+        for up in &mut cfg.upstreams {
+            if let Some(ref tok) = up.auth_token {
+                if !tok.is_empty() {
+                    let dec = crate::crypto::decrypt_secret(path, tok);
+                    if !dec.is_empty() {
+                        up.auth_token = Some(dec);
+                    }
+                }
+            }
+            for v in up.env.values_mut() {
+                if v.starts_with("enc:v1:") {
+                    let dec = crate::crypto::decrypt_secret(path, v);
+                    if !dec.is_empty() {
+                        *v = dec;
+                    }
+                }
+            }
+        }
+        for rb in &mut cfg.rest_bridges {
+            for v in rb.headers.values_mut() {
+                if v.starts_with("enc:v1:") {
+                    let dec = crate::crypto::decrypt_secret(path, v);
+                    if !dec.is_empty() {
+                        *v = dec;
+                    }
+                }
+            }
+        }
         Ok(cfg)
     }
 
@@ -1139,6 +1167,34 @@ impl AppConfig {
         if !to_save.security.approval.webhook_url.is_empty() {
             to_save.security.approval.webhook_url =
                 crate::crypto::encrypt_secret(path, &to_save.security.approval.webhook_url);
+        }
+        let is_sensitive_key = |k: &str| {
+            let u = k.to_ascii_uppercase();
+            u.contains("KEY")
+                || u.contains("SECRET")
+                || u.contains("TOKEN")
+                || u.contains("AUTH")
+                || u.contains("PASS")
+                || u.contains("COOKIE")
+        };
+        for up in &mut to_save.upstreams {
+            if let Some(ref tok) = up.auth_token {
+                if !tok.is_empty() {
+                    up.auth_token = Some(crate::crypto::encrypt_secret(path, tok));
+                }
+            }
+            for (k, v) in &mut up.env {
+                if !v.is_empty() && is_sensitive_key(k) {
+                    *v = crate::crypto::encrypt_secret(path, v);
+                }
+            }
+        }
+        for rb in &mut to_save.rest_bridges {
+            for (k, v) in &mut rb.headers {
+                if !v.is_empty() && is_sensitive_key(k) {
+                    *v = crate::crypto::encrypt_secret(path, v);
+                }
+            }
         }
         let content =
             toml::to_string_pretty(&to_save).context("failed to serialize config to TOML")?;
