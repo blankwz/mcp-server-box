@@ -327,10 +327,8 @@ fn redirect_uri_allowed(client: &OAuthClientConfig, uri: &str) -> bool {
     if !client.redirect_uris.is_empty() {
         return client.redirect_uris.iter().any(|u| u == uri);
     }
-    // If no explicit redirect_uris configured, permit HTTPS or localhost callbacks
-    uri.starts_with("https://")
-        || uri.starts_with("http://127.0.0.1")
-        || uri.starts_with("http://localhost")
+    // If no explicit redirect_uris configured, permit strictly validated HTTPS or loopback callbacks
+    is_safe_oauth_redirect_uri(uri)
 }
 
 async fn authorize_get(
@@ -945,16 +943,20 @@ async fn revoke_endpoint(
     let params = parse_form_urlencoded(&body);
     if let Some(tok) = params.get("token") {
         let digest = sha256_hex(tok);
+        let mut changed = false;
         {
             let mut cfg = state.config.write().await;
             for t in &mut cfg.tokens {
-                if t.token_hash == digest {
+                if crate::crypto::ct_eq(t.token_hash.as_bytes(), digest.as_bytes()) && !t.revoked {
                     t.revoked = true;
+                    changed = true;
                 }
             }
         }
         let _ = state.db.delete_oauth_refresh(&digest);
-        let _ = state.persist_config().await;
+        if changed {
+            let _ = state.persist_config().await;
+        }
     }
     StatusCode::OK
 }
@@ -990,5 +992,26 @@ mod tests {
         let resp = oauth_token_response(StatusCode::OK, json!({ "ok": true }));
         assert_eq!(resp.headers().get(http::header::CACHE_CONTROL).unwrap(), "no-store");
         assert_eq!(resp.headers().get(http::header::PRAGMA).unwrap(), "no-cache");
+    }
+
+    #[test]
+    fn redirect_uri_allowed_blocks_localhost_prefix_spoofing() {
+        let client = OAuthClientConfig {
+            client_id: "cid".into(),
+            name: "test".into(),
+            client_secret_hash: None,
+            client_secret_prefix: None,
+            client_secret: None,
+            default_policy_id: "low".into(),
+            allowed_workspaces: vec![],
+            redirect_uris: vec![],
+            created_at: Utc::now(),
+        };
+        assert!(redirect_uri_allowed(&client, "http://localhost:8787/cb"));
+        assert!(redirect_uri_allowed(&client, "http://127.0.0.1:3000/cb"));
+        assert!(redirect_uri_allowed(&client, "https://example.com/cb"));
+        assert!(!redirect_uri_allowed(&client, "http://localhost.evil.com/cb"));
+        assert!(!redirect_uri_allowed(&client, "http://127.0.0.1.evil.com/cb"));
+        assert!(!redirect_uri_allowed(&client, "javascript:alert(1)"));
     }
 }

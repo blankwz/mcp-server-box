@@ -107,6 +107,9 @@ impl AppState {
             &abs_path.to_string_lossy(),
         ));
         let mut map = self.file_locks.lock().unwrap();
+        if map.len() > 1024 && !map.contains_key(&key) {
+            map.retain(|_, v| Arc::strong_count(v) > 1);
+        }
         Arc::clone(map.entry(key).or_insert_with(|| Arc::new(AsyncMutex::new(()))))
     }
 
@@ -114,6 +117,9 @@ impl AppState {
     /// `model_ask` calls on the same worker thread from overwriting each other's message history.
     pub fn thread_lock(&self, thread_id: &str) -> Arc<AsyncMutex<()>> {
         let mut map = self.thread_locks.lock().unwrap();
+        if map.len() > 1024 && !map.contains_key(thread_id) {
+            map.retain(|_, v| Arc::strong_count(v) > 1);
+        }
         Arc::clone(
             map.entry(thread_id.to_string())
                 .or_insert_with(|| Arc::new(AsyncMutex::new(()))),

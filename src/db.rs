@@ -383,6 +383,7 @@ pub struct UsageOverview {
 
 #[derive(Debug, Clone)]
 pub struct OAuthRefreshRow {
+    #[allow(dead_code)]
     pub token_hash: String,
     pub client_id: String,
     pub policy_id: String,

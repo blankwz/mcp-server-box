@@ -281,9 +281,14 @@ pub fn is_mcpignored(root: &Path, abs_path: &Path, is_dir: bool) -> bool {
     false
 }
 
-/// Gate 5a: Token-level workspace allowlist check
+/// Gate 5a: Token-level workspace allowlist check (normalizes `<workspace>@<task_id>` worktree syntax)
 pub fn check_workspace_access(allowed_workspaces: &[String], workspace_name: &str) -> Result<()> {
-    if !allowed_workspaces.is_empty() && !allowed_workspaces.iter().any(|w| w == workspace_name) {
+    let base_name = workspace_name
+        .split_once('@')
+        .map(|(b, _)| b.trim())
+        .filter(|b| !b.is_empty())
+        .unwrap_or(workspace_name);
+    if !allowed_workspaces.is_empty() && !allowed_workspaces.iter().any(|w| w == base_name) {
         bail!(
             "WORKSPACE_FORBIDDEN: token is not permitted to access workspace '{}'",
             workspace_name
@@ -521,6 +526,8 @@ pub fn check_dangerous_command(command: &str, custom_blocked: &[String]) -> Resu
         ("git clean -df", "destructive git clean"),
         // Sensitive host/server secrets & system files
         ("config.toml", "access to mcp-server-box config/secrets"),
+        (".master.key", "access to mcp-server-box master encryption key"),
+        ("plugin-auth.json", "access to mcp-server-box plugin credentials"),
         ("mcp-server-box.db", "access to mcp-server-box SQLite database"),
         (".ssh/id_rsa", "SSH private key access"),
         (".ssh\\id_rsa", "SSH private key access"),

@@ -30,26 +30,13 @@ struct ManagedProcessEntry {
 
 pub struct ProcessPool {
     processes: RwLock<HashMap<String, ManagedProcessEntry>>,
-    shell_killers: Mutex<HashMap<String, oneshot::Sender<()>>>,
 }
 
 impl ProcessPool {
     pub fn new() -> Self {
         Self {
             processes: RwLock::new(HashMap::new()),
-            shell_killers: Mutex::new(HashMap::new()),
         }
-    }
-
-    pub async fn register_shell_killer(&self) -> (String, oneshot::Receiver<()>) {
-        let id = uuid::Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel();
-        self.shell_killers.lock().await.insert(id.clone(), tx);
-        (id, rx)
-    }
-
-    pub async fn unregister_shell_killer(&self, id: &str) {
-        self.shell_killers.lock().await.remove(id);
     }
 
     pub async fn get_process_workspace(&self, proc_id: &str) -> Option<String> {
@@ -255,13 +242,6 @@ impl ProcessPool {
                     entry.info.status = "killed".to_string();
                     count += 1;
                 }
-            }
-        }
-        {
-            let mut killers = self.shell_killers.lock().await;
-            for (_, tx) in killers.drain() {
-                let _ = tx.send(());
-                count += 1;
             }
         }
         count

@@ -11,6 +11,7 @@ interface ApprovalsListResponse {
 
 export const GlobalApprovalBanner: React.FC = () => {
   const [pending, setPending] = useState<PendingApprovalItem[]>([]);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
 
   const poll = useCallback(async () => {
     try {
@@ -23,13 +24,28 @@ export const GlobalApprovalBanner: React.FC = () => {
 
   useEffect(() => {
     poll();
-    const timer = window.setInterval(poll, 2500);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        poll();
+      }
+    }, 2500);
+    const onVisibility = () => {
+      if (!document.hidden) {
+        poll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [poll]);
 
   const decide = async (id: string, decision: 'approve_once' | 'approve_session' | 'deny') => {
+    if (decidingId === id) return;
+    setDecidingId(id);
     try {
-      await apiFetch(`/api/admin/approvals/${id}/decide`, {
+      await apiFetch(`/api/admin/approvals/${encodeURIComponent(id)}/decide`, {
         method: 'POST',
         body: JSON.stringify({ decision }),
       });
@@ -37,6 +53,8 @@ export const GlobalApprovalBanner: React.FC = () => {
       poll();
     } catch (e: any) {
       message.error(e.message);
+    } finally {
+      setDecidingId((cur) => (cur === id ? null : cur));
     }
   };
 
@@ -72,12 +90,15 @@ export const GlobalApprovalBanner: React.FC = () => {
                 size="small"
                 type="primary"
                 icon={<CheckOutlined />}
+                loading={decidingId === item.id}
+                disabled={decidingId === item.id}
                 onClick={() => decide(item.id, 'approve_once')}
               >
                 放行本次
               </Button>
               <Button
                 size="small"
+                disabled={decidingId === item.id}
                 onClick={() => decide(item.id, 'approve_session')}
               >
                 本会话放行
@@ -86,6 +107,7 @@ export const GlobalApprovalBanner: React.FC = () => {
                 size="small"
                 danger
                 icon={<CloseOutlined />}
+                disabled={decidingId === item.id}
                 onClick={() => decide(item.id, 'deny')}
               >
                 拒绝

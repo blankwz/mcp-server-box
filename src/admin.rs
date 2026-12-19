@@ -1827,7 +1827,7 @@ async fn update_account(
         .0
     {
         return (
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             Json(json!({ "error": "当前管理员密码不正确" })),
         )
             .into_response();
@@ -2077,7 +2077,7 @@ async fn purge_audits(
         .0
     {
         return (
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             Json(json!({ "error": "管理员密码验证失败，已拒绝清除日志" })),
         )
             .into_response();
@@ -6032,12 +6032,18 @@ async fn totp_enable_api(
         )
             .into_response();
     }
-    if !crate::crypto::verify_totp(&clean_secret, req.code.trim()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "6 位动态验证码不正确，请检查手机时间同步与密钥后重试" })),
-        )
-            .into_response();
+    match crate::crypto::verify_totp_step(&clean_secret, req.code.trim()) {
+        Some(step) => {
+            // Consume the setup time-step so the same 6-digit code cannot be replayed immediately after enabling
+            let _ = state.rate_limiter.consume_totp_step(step);
+        }
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "6 位动态验证码不正确，请检查手机时间同步与密钥后重试" })),
+            )
+                .into_response();
+        }
     }
     let encrypted = crate::crypto::encrypt_secret(&state.config_path, &clean_secret);
     {
@@ -6086,7 +6092,7 @@ async fn totp_disable_api(
         .0
     {
         return (
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             Json(json!({ "error": "管理员密码不正确" })),
         )
             .into_response();

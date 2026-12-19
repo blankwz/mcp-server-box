@@ -120,7 +120,7 @@ export const SecurityGuardsSection: React.FC = () => {
 
   const handleDecide = async (id: string, decision: 'approve_once' | 'approve_session' | 'deny') => {
     try {
-      await apiFetch(`/api/admin/approvals/${id}/decide`, {
+      await apiFetch(`/api/admin/approvals/${encodeURIComponent(id)}/decide`, {
         method: 'POST',
         body: JSON.stringify({ decision }),
       });

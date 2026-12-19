@@ -112,7 +112,9 @@ pub async fn mcp_icon_handler(State(state): State<Arc<AppState>>) -> Response {
 }
 
 fn serve_icon_bytes(mime: &str, bytes: Vec<u8>) -> Response {
-    let etag = format!("\"{}\"", &crate::config::sha256_hex(&String::from_utf8_lossy(&bytes))[..16]);
+    use sha2::{Digest, Sha256};
+    let digest = hex::encode(Sha256::digest(&bytes));
+    let etag = format!("\"{}\"", &digest[..16]);
     let mut res = (StatusCode::OK, bytes).into_response();
     let headers = res.headers_mut();
     if let Ok(ct) = HeaderValue::from_str(mime) {

@@ -393,9 +393,15 @@ fn resolve_shell(override_shell: Option<&str>) -> (String, Vec<String>, bool) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        match override_shell.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            Some(s) => (s.to_string(), vec![], false),
-            None => {
+        match override_shell
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("bash") | Some("/bin/bash") => ("/bin/bash".to_string(), vec![], false),
+            Some("sh") | Some("/bin/sh") => ("/bin/sh".to_string(), vec![], false),
+            Some("zsh") | Some("/bin/zsh") => ("/bin/zsh".to_string(), vec![], false),
+            Some("fish") | Some("/usr/bin/fish") => ("/usr/bin/fish".to_string(), vec![], false),
+            _ => {
                 if Path::new("/bin/bash").exists() {
                     ("/bin/bash".to_string(), vec![], false)
                 } else {

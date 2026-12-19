@@ -13,6 +13,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, RwLock};
 
+pub const UPSTREAM_READONLY_SUFFIX: &str =
+    " [Currently blocked by global READONLY mode; switch server to READWRITE to execute]";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UpstreamToolSummary {
     pub name: String,
@@ -106,7 +109,9 @@ impl UpstreamMcpPool {
         let maybe_sess = self.stdio_sessions.lock().await.remove(upstream_id);
         if let Some(sess) = maybe_sess {
             let mut guard = sess.lock().await;
+            crate::proc_pool::kill_process_tree(guard.child.id());
             let _ = guard.child.kill().await;
+            let _ = guard.child.wait().await;
         }
     }
 
@@ -119,7 +124,9 @@ impl UpstreamMcpPool {
         let count = drained.len();
         for (_, sess) in drained {
             let mut guard = sess.lock().await;
+            crate::proc_pool::kill_process_tree(guard.child.id());
             let _ = guard.child.kill().await;
+            let _ = guard.child.wait().await;
         }
         count
     }
@@ -144,7 +151,9 @@ impl UpstreamMcpPool {
             let maybe = self.stdio_sessions.lock().await.remove(&id);
             if let Some(sess) = maybe {
                 let mut guard = sess.lock().await;
+                crate::proc_pool::kill_process_tree(guard.child.id());
                 let _ = guard.child.kill().await;
+                let _ = guard.child.wait().await;
                 reaped += 1;
             }
         }
@@ -275,7 +284,7 @@ impl UpstreamMcpPool {
                 let base_desc = proxied.description.as_deref().unwrap_or("");
                 let mut desc = format!("[Upstream: {}] {}", upstream.name, base_desc);
                 if mode == SecurityMode::Readonly && !readonly {
-                    desc.push_str(" [Currently blocked by global READONLY mode; switch server to READWRITE to execute]");
+                    desc.push_str(UPSTREAM_READONLY_SUFFIX);
                 }
                 proxied.description = Some(desc.into());
                 crate::mcp::tools::sanitize_tool_schema_for_gemini(&mut proxied);

@@ -201,7 +201,8 @@ impl PersistentToolHost {
         cmd.arg(script)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
         let mut child = cmd.spawn().context("启动常驻插件宿主进程失败")?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("missing host stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("missing host stdout"))?;
@@ -244,7 +245,9 @@ impl PersistentToolHost {
     }
 
     async fn kill(&mut self) {
+        crate::proc_pool::kill_process_tree(self.child.id());
         let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
     }
 }
 

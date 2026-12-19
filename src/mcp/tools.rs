@@ -2442,7 +2442,11 @@ pub fn apply_eol_normalized_patch_fuzzy(
                 if had_trailing_nl {
                     lines.pop();
                 }
-                let replacement_lines: Vec<&str> = new_lf.trim_end_matches('\n').split('\n').collect();
+                let replacement_lines: Vec<&str> = if new_lf.is_empty() {
+                    Vec::new()
+                } else {
+                    new_lf.trim_end_matches('\n').split('\n').collect()
+                };
                 let mut rebuilt: Vec<&str> = Vec::with_capacity(lines.len());
                 rebuilt.extend_from_slice(&lines[..start_line]);
                 rebuilt.extend_from_slice(&replacement_lines);

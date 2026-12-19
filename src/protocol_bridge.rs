@@ -201,17 +201,23 @@ pub async fn execute_rest_bridge_tool_detailed(
         .build()?;
 
     let mut req = client.request(method, &url);
+    let mut has_content_type = false;
     for (k, v) in &cfg.headers {
-        if !k.trim().is_empty() {
-            req = req.header(k.trim(), substitute_header_template(v, args));
+        let key = k.trim();
+        if !key.is_empty() {
+            if key.eq_ignore_ascii_case("content-type") {
+                has_content_type = true;
+            }
+            req = req.header(key, substitute_header_template(v, args));
         }
     }
 
     if !cfg.body_template.trim().is_empty() {
         let rendered_body = substitute_json_body_template(&cfg.body_template, args);
-        req = req
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(rendered_body);
+        if !has_content_type {
+            req = req.header(reqwest::header::CONTENT_TYPE, "application/json");
+        }
+        req = req.body(rendered_body);
     }
 
     let mut resp = req.send().await?;
@@ -564,13 +570,37 @@ async fn openapi_call_tool_handler(
             .into_response();
     }
 
+    let audit_ws = args
+        .get("workspace")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("openapi")
+        .to_string();
+
     // Built-in tool execution with policy gate, HITL approval, and redaction
     let gate_res = {
         let cfg = state.config.read().await;
         check_tool_gate(&cfg, &client.policy_id, &tool_name)
     };
     if let Err(e) = gate_res {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": e.to_string() }))).into_response();
+        let msg = e.to_string();
+        let dur = started.elapsed().as_millis() as i64;
+        if let Ok(rec) = state.db.insert_audit_with_context(
+            &client.token_name,
+            &client.client_ip,
+            &audit_ws,
+            "",
+            "OpenAPI Bridge",
+            &tool_name,
+            &args_summary,
+            dur,
+            "blocked",
+            Some(&msg),
+        ) {
+            state.emit_audit(rec);
+        }
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
     }
 
     let approval_cfg = state.config.read().await.security.approval.clone();
@@ -586,13 +616,28 @@ async fn openapi_call_tool_handler(
                 &approval_cfg,
                 &client.token_name,
                 &client.client_ip,
-                "openapi",
+                &audit_ws,
                 &tool_name,
                 &args_summary,
                 &reason,
             )
             .await
         {
+            let dur = started.elapsed().as_millis() as i64;
+            if let Ok(rec) = state.db.insert_audit_with_context(
+                &client.token_name,
+                &client.client_ip,
+                &audit_ws,
+                "",
+                "OpenAPI Bridge",
+                &tool_name,
+                &args_summary,
+                dur,
+                "blocked",
+                Some(&msg),
+            ) {
+                state.emit_audit(rec);
+            }
             return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
         }
     }
@@ -605,7 +650,7 @@ async fn openapi_call_tool_handler(
             if let Ok(rec) = state.db.insert_audit_with_context(
                 &client.token_name,
                 &client.client_ip,
-                "openapi",
+                &audit_ws,
                 "",
                 "OpenAPI Bridge",
                 &tool_name,
@@ -625,7 +670,25 @@ async fn openapi_call_tool_handler(
             }))
             .into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => {
+            let msg = e.to_string();
+            let dur = started.elapsed().as_millis() as i64;
+            if let Ok(rec) = state.db.insert_audit_with_context(
+                &client.token_name,
+                &client.client_ip,
+                &audit_ws,
+                "",
+                "OpenAPI Bridge",
+                &tool_name,
+                &args_summary,
+                dur,
+                "error",
+                Some(&msg),
+            ) {
+                state.emit_audit(rec);
+            }
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+        }
     }
 }
 

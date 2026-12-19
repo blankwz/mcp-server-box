@@ -132,28 +132,58 @@ pub fn verify_password(password: &str, stored: &str) -> (bool, bool) {
 const ENC_PREFIX: &str = "enc:v1:";
 
 fn load_or_create_master_key(config_path: &Path) -> [u8; 32] {
+    static MASTER_KEY_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = MASTER_KEY_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
     let dir = config_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let key_path = dir.join(".master.key");
-    if let Ok(raw) = std::fs::read_to_string(&key_path) {
-        if let Ok(bytes) = hex::decode(raw.trim()) {
-            if bytes.len() == 32 {
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&bytes);
-                return key;
-            }
+    let read_existing = |p: &Path| -> Option<[u8; 32]> {
+        let raw = std::fs::read_to_string(p).ok()?;
+        let bytes = hex::decode(raw.trim()).ok()?;
+        if bytes.len() == 32 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&bytes);
+            Some(key)
+        } else {
+            None
         }
+    };
+    if let Some(key) = read_existing(&key_path) {
+        return key;
     }
     let mut key = [0u8; 32];
     rand::rng().fill_bytes(&mut key);
     let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(&key_path, hex::encode(key));
-    #[cfg(unix)]
+    let encoded = hex::encode(key);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&key_path)
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+        Ok(mut f) => {
+            use std::io::Write;
+            let _ = f.write_all(encoded.as_bytes());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if let Some(existing) = read_existing(&key_path) {
+                return existing;
+            }
+            let _ = std::fs::write(&key_path, encoded);
+        }
+        Err(_) => {
+            let _ = std::fs::write(&key_path, encoded);
+        }
     }
     key
 }
@@ -273,6 +303,9 @@ fn base32_decode(s: &str) -> Option<Vec<u8>> {
     for ch in s.chars() {
         if ch == '=' || ch == ' ' || ch == '-' {
             continue;
+        }
+        if !ch.is_ascii() {
+            return None;
         }
         let c = ch.to_ascii_uppercase() as u8;
         let val = match c {
@@ -414,9 +447,10 @@ pub fn verify_totp(secret_b32: &str, code: &str) -> bool {
 }
 
 pub fn build_totp_uri(username: &str, secret_b32: &str) -> String {
+    let encoded_user: String = url::form_urlencoded::byte_serialize(username.as_bytes()).collect();
     format!(
         "otpauth://totp/mcp-server-box:{}?secret={}&issuer=mcp-server-box&digits=6&period=30",
-        username, secret_b32
+        encoded_user, secret_b32
     )
 }
 

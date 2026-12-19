@@ -346,7 +346,12 @@ impl ServerHandler for McpBoxHandler {
             .await;
         for ut in upstream_tools {
             let schema_str = serde_json::to_string(ut.input_schema.as_ref()).unwrap_or_default();
-            let desc_str = ut.description.as_deref().unwrap_or("");
+            // Strip server-injected READONLY hint suffix so toggling global Readonly <-> Readwrite
+            // never causes false-positive Rug-Pull quarantine on upstream tools.
+            let raw_desc = ut.description.as_deref().unwrap_or("");
+            let desc_str = raw_desc
+                .strip_suffix(crate::upstream_mcp::UPSTREAM_READONLY_SUFFIX)
+                .unwrap_or(raw_desc);
             let pin_key = format!("upstream:{}", ut.name);
             if self.state.tool_pins.verify_or_pin(
                 &pin_key,
@@ -506,7 +511,10 @@ impl ServerHandler for McpBoxHandler {
                 .await;
             for ut in up_tools {
                 let schema_str = serde_json::to_string(ut.input_schema.as_ref()).unwrap_or_default();
-                let desc_str = ut.description.as_deref().unwrap_or("");
+                let raw_desc = ut.description.as_deref().unwrap_or("");
+                let desc_str = raw_desc
+                    .strip_suffix(crate::upstream_mcp::UPSTREAM_READONLY_SUFFIX)
+                    .unwrap_or(raw_desc);
                 let pin_key = format!("upstream:{}", ut.name);
                 if self.state.tool_pins.verify_or_pin(
                     &pin_key,
