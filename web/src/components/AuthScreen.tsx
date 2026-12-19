@@ -14,7 +14,7 @@ interface AuthScreenProps {
   version?: string;
   loading: boolean;
   onSetup: (vals: { username: string; password: string; confirm_password: string }) => void;
-  onLogin: (vals: { username?: string; password: string }) => void;
+  onLogin: (vals: { username?: string; password: string; totp_code?: string }) => void;
 }
 
 const RESET_CMD = 'mcp-server-box reset-password';

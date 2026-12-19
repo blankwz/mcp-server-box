@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 const LOGIN_MAX_FAILURES: usize = 5;
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const LOGIN_LOCKOUT: Duration = Duration::from_secs(15 * 60);
+const MAX_TRACKED_KEYS: usize = 10_000;
 
 struct LoginAttemptState {
     failures: VecDeque<Instant>,
@@ -14,6 +15,8 @@ struct LoginAttemptState {
 pub struct RateLimiter {
     login_attempts: Mutex<HashMap<String, LoginAttemptState>>,
     token_hits: Mutex<HashMap<String, VecDeque<Instant>>>,
+    /// Last accepted 30s TOTP time-step counter to prevent 90s-window code replay.
+    last_totp_step: Mutex<u64>,
 }
 
 impl RateLimiter {
@@ -21,7 +24,18 @@ impl RateLimiter {
         Self {
             login_attempts: Mutex::new(HashMap::new()),
             token_hits: Mutex::new(HashMap::new()),
+            last_totp_step: Mutex::new(0),
         }
+    }
+
+    /// Enforce single-use TOTP per 30s time-step (prevents replay within the ±30s tolerance window).
+    pub fn consume_totp_step(&self, step: u64) -> bool {
+        let mut last = self.last_totp_step.lock().unwrap();
+        if step <= *last {
+            return false;
+        }
+        *last = step;
+        true
     }
 
     /// Check if `ip` is currently locked out from admin login. Returns `Err(retry_after_secs)`.
@@ -44,6 +58,21 @@ impl RateLimiter {
     pub fn record_login_failure(&self, ip: &str) -> Option<u64> {
         let now = Instant::now();
         let mut map = self.login_attempts.lock().unwrap();
+        if map.len() >= MAX_TRACKED_KEYS && !map.contains_key(ip) {
+            map.retain(|_, st| {
+                st.locked_until.map(|u| u > now).unwrap_or(false)
+                    || st
+                        .failures
+                        .back()
+                        .map(|&f| now.duration_since(f) <= LOGIN_WINDOW)
+                        .unwrap_or(false)
+            });
+            if map.len() >= MAX_TRACKED_KEYS {
+                if let Some(evict_key) = map.keys().next().cloned() {
+                    map.remove(&evict_key);
+                }
+            }
+        }
         let st = map.entry(ip.to_string()).or_insert_with(|| LoginAttemptState {
             failures: VecDeque::new(),
             locked_until: None,
@@ -76,6 +105,18 @@ impl RateLimiter {
         let now = Instant::now();
         let window = Duration::from_secs(60);
         let mut map = self.token_hits.lock().unwrap();
+        if map.len() >= MAX_TRACKED_KEYS && !map.contains_key(token_name) {
+            map.retain(|_, q| {
+                q.back()
+                    .map(|&t| now.duration_since(t) < window)
+                    .unwrap_or(false)
+            });
+            if map.len() >= MAX_TRACKED_KEYS {
+                if let Some(evict_key) = map.keys().next().cloned() {
+                    map.remove(&evict_key);
+                }
+            }
+        }
         let q = map.entry(token_name.to_string()).or_default();
         while let Some(&front) = q.front() {
             if now.duration_since(front) >= window {
@@ -117,5 +158,11 @@ mod tests {
         assert!(rl.check_token_rpm("tok1", 2).is_ok());
         assert!(rl.check_token_rpm("tok1", 2).is_ok());
         assert!(rl.check_token_rpm("tok1", 2).is_err());
+
+        // TOTP replay protection
+        assert!(rl.consume_totp_step(100));
+        assert!(!rl.consume_totp_step(100));
+        assert!(!rl.consume_totp_step(99));
+        assert!(rl.consume_totp_step(101));
     }
 }

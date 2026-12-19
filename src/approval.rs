@@ -286,24 +286,50 @@ impl ApprovalManager {
     }
 }
 
+fn sanitize_toast_text(input: &str, max_chars: usize) -> String {
+    input
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+#[cfg(target_os = "windows")]
+static LAST_TOAST_AT: std::sync::OnceLock<Mutex<Option<std::time::Instant>>> =
+    std::sync::OnceLock::new();
+
 fn spawn_desktop_approval_toast(view: &PendingApprovalView) {
     #[cfg(target_os = "windows")]
     {
-        let title = format!("MCP 高危调用待审批: {}", view.tool_name).replace('\'', "");
-        let body = format!(
-            "来源: {} | 参数: {}",
-            view.token_name,
-            view.args_summary.chars().take(120).collect::<String>()
-        )
-        .replace('\'', "");
-        let ps = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Warning; $n.Visible = $true; $n.ShowBalloonTip(8000, '{}', '{}', [System.Windows.Forms.ToolTipIcon]::Warning); Start-Sleep -Seconds 9; $n.Dispose()",
-            title, body
+        // Throttle desktop notifications to at most 1 per 3 seconds to avoid PowerShell process storms
+        let lock = LAST_TOAST_AT.get_or_init(|| Mutex::new(None));
+        {
+            let mut last = lock.lock().unwrap();
+            let now = std::time::Instant::now();
+            if let Some(prev) = *last {
+                if now.duration_since(prev) < std::time::Duration::from_secs(3) {
+                    return;
+                }
+            }
+            *last = Some(now);
+        }
+
+        let title = sanitize_toast_text(&format!("MCP 高危调用待审批: {}", view.tool_name), 80);
+        let body = sanitize_toast_text(
+            &format!("来源: {} | 参数: {}", view.token_name, view.args_summary),
+            160,
         );
+        // Constant PowerShell script reading untrusted text strictly from environment variables
+        // (zero string interpolation -> immune to command/quote injection).
+        const PS_SCRIPT: &str = "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Warning; $n.Visible = $true; $n.ShowBalloonTip(8000, $env:MCPBOX_TOAST_TITLE, $env:MCPBOX_TOAST_BODY, [System.Windows.Forms.ToolTipIcon]::Warning); Start-Sleep -Seconds 9; $n.Dispose()";
         tokio::spawn(async move {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             let _ = tokio::process::Command::new("powershell")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", PS_SCRIPT])
+                .env("MCPBOX_TOAST_TITLE", title)
+                .env("MCPBOX_TOAST_BODY", body)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
         });

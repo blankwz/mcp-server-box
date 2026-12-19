@@ -80,6 +80,21 @@ pub fn hash_password(password: &str) -> String {
     )
 }
 
+/// Async wrapper for `hash_password` executed on Tokio's blocking thread pool so
+/// 600,000-iteration PBKDF2 never stalls async worker threads.
+pub async fn hash_password_async(password: String) -> String {
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .unwrap_or_default()
+}
+
+/// Async wrapper for `verify_password` executed on Tokio's blocking thread pool.
+pub async fn verify_password_async(password: String, stored: String) -> (bool, bool) {
+    tokio::task::spawn_blocking(move || verify_password(&password, &stored))
+        .await
+        .unwrap_or((false, false))
+}
+
 /// Verify a password against either PBKDF2-HMAC-SHA256 or legacy bare SHA-256.
 /// Returns `(matched, needs_upgrade)`.
 pub fn verify_password(password: &str, stored: &str) -> (bool, bool) {
@@ -375,21 +390,27 @@ pub fn totp_code_at(secret_b32: &str, unix_secs: u64) -> Option<String> {
     Some(format!("{:06}", bin_code % 1_000_000))
 }
 
-pub fn verify_totp(secret_b32: &str, code: &str) -> bool {
+/// Verify a 6-digit TOTP code within ±1 time-step (30s) and return the matched time-step counter
+/// so callers can enforce single-use replay protection.
+pub fn verify_totp_step(secret_b32: &str, code: &str) -> Option<u64> {
     let clean: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
     if clean.len() != 6 {
-        return false;
+        return None;
     }
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     for delta in [-30i64, 0, 30] {
         let ts = (now as i64 + delta).max(0) as u64;
         if let Some(expected) = totp_code_at(secret_b32, ts) {
             if ct_eq(clean.as_bytes(), expected.as_bytes()) {
-                return true;
+                return Some(ts / 30);
             }
         }
     }
-    false
+    None
+}
+
+pub fn verify_totp(secret_b32: &str, code: &str) -> bool {
+    verify_totp_step(secret_b32, code).is_some()
 }
 
 pub fn build_totp_uri(username: &str, secret_b32: &str) -> String {
@@ -439,6 +460,21 @@ mod tests {
         let now = chrono::Utc::now().timestamp() as u64;
         let code = totp_code_at(&gen, now).unwrap();
         assert!(verify_totp(&gen, &code));
+        assert_eq!(verify_totp_step(&gen, &code), Some(now / 30));
         assert!(!verify_totp(&gen, "000000"));
+    }
+
+    #[tokio::test]
+    async fn async_pbkdf2_wrappers_work() {
+        let h = hash_password_async("AsyncPass#2026".to_string()).await;
+        assert!(h.starts_with("$pbkdf2-sha256$"));
+        assert_eq!(
+            verify_password_async("AsyncPass#2026".to_string(), h.clone()).await,
+            (true, false)
+        );
+        assert_eq!(
+            verify_password_async("wrong".to_string(), h).await,
+            (false, false)
+        );
     }
 }

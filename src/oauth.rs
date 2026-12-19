@@ -296,7 +296,7 @@ async fn authorize_get(
         return (StatusCode::BAD_REQUEST, "unsupported response_type (expected 'code')").into_response();
     }
 
-    let (client_opt, policies) = {
+    let (client_opt, policies, totp_enabled) = {
         let cfg = state.config.read().await;
         (
             cfg.oauth_clients
@@ -304,6 +304,7 @@ async fn authorize_get(
                 .find(|c| c.client_id == q.client_id)
                 .cloned(),
             cfg.policies.clone(),
+            cfg.admin.totp_enabled,
         )
     };
 
@@ -380,8 +381,8 @@ async fn authorize_get(
       <select name="policy_id">{options_html}</select>
 
       <label>管理员密码（验证你是服务器所有者）</label>
-      <input type="password" name="password" required autofocus placeholder="输入 init 时生成的管理员密码" />
-
+      <input type="password" name="password" required autofocus placeholder="输入管理员密码" />
+{totp_html}
       <div class="btns">
         <button type="submit" name="decision" value="deny" class="deny" formnovalidate>拒绝</button>
         <button type="submit" name="decision" value="allow" class="allow">确认授权</button>
@@ -398,6 +399,13 @@ async fn authorize_get(
         code_challenge_method = html_escape(&q.code_challenge_method),
         scope = html_escape(&q.scope),
         options_html = options_html,
+        totp_html = if totp_enabled {
+            r#"
+      <label>双因素动态码（TOTP 2FA）</label>
+      <input type="text" name="totp_code" required maxlength="8" autocomplete="one-time-code" placeholder="输入 6 位 TOTP 验证码" />"#
+        } else {
+            ""
+        },
     );
 
     Html(page).into_response()
@@ -427,9 +435,26 @@ fn append_query_params(base: &str, params: &[(&str, &str)]) -> String {
 
 async fn authorize_post(
     State(state): State<Arc<AppState>>,
+    extensions: http::Extensions,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let client_ip = crate::security::extract_client_ip(&headers, &peer_ip);
+    if let Err(retry_secs) = state.rate_limiter.check_login_allowed(&client_ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Html(format!(
+                "<h3>验证失败次数过多</h3><p>当前 IP 已被临时锁定，请 {} 秒后重试。</p>",
+                retry_secs
+            )),
+        )
+            .into_response();
+    }
+
     let form = parse_form_urlencoded(&body);
     let client_id = form.get("client_id").cloned().unwrap_or_default();
     let redirect_uri = form.get("redirect_uri").cloned().unwrap_or_default();
@@ -441,13 +466,16 @@ async fn authorize_post(
         .filter(|s| !s.is_empty());
     let decision = form.get("decision").cloned().unwrap_or_default();
     let password = form.get("password").cloned().unwrap_or_default();
+    let totp_code = form.get("totp_code").cloned().unwrap_or_default();
     let requested_policy = form.get("policy_id").cloned().unwrap_or_else(|| "low".to_string());
 
-    let (bind, expected_pw_hash, client_opt, policy_exists) = {
+    let (bind, expected_pw_hash, totp_enabled, totp_secret_enc, client_opt, policy_exists) = {
         let cfg = state.config.read().await;
         (
             cfg.server.bind.clone(),
             cfg.admin.password_hash.clone(),
+            cfg.admin.totp_enabled,
+            cfg.admin.totp_secret.clone(),
             cfg.oauth_clients
                 .iter()
                 .find(|c| c.client_id == client_id)
@@ -477,12 +505,50 @@ async fn authorize_post(
         return Redirect::to(&loc).into_response();
     }
 
-    if sha256_hex(&password) != expected_pw_hash {
+    let (pw_ok, needs_upgrade) =
+        crate::crypto::verify_password_async(password.clone(), expected_pw_hash).await;
+    if !pw_ok {
+        state.rate_limiter.record_login_failure(&client_ip);
         return (
             StatusCode::UNAUTHORIZED,
             Html("<h3>管理员密码错误</h3><p>请返回上一页重新输入正确的管理员密码。</p>"),
         )
             .into_response();
+    }
+
+    if totp_enabled {
+        let secret = totp_secret_enc
+            .as_deref()
+            .map(|s| crate::crypto::decrypt_secret(&state.config_path, s))
+            .unwrap_or_default();
+        if secret.is_empty() {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Html("<h3>TOTP 密钥解密失败</h3><p>.master.key 缺失或已损坏，请执行 <code>mcp-server-box reset-password</code> 恢复。</p>"),
+            )
+                .into_response();
+        }
+        match crate::crypto::verify_totp_step(&secret, totp_code.trim()) {
+            Some(step) if state.rate_limiter.consume_totp_step(step) => {}
+            _ => {
+                state.rate_limiter.record_login_failure(&client_ip);
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Html("<h3>TOTP 验证码错误或已使用</h3><p>请返回上一页输入最新的 6 位双因素验证码。</p>"),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    state.rate_limiter.record_login_success(&client_ip);
+    if needs_upgrade {
+        let upgraded = crate::crypto::hash_password_async(password).await;
+        {
+            let mut cfg = state.config.write().await;
+            cfg.admin.password_hash = upgraded;
+        }
+        let _ = state.persist_config().await;
     }
 
     let policy_id = if policy_exists {

@@ -1357,11 +1357,20 @@ impl ServerHandler for McpBoxHandler {
                 .collect();
             serde_json::to_string_pretty(&list).unwrap_or_else(|_| "[]".to_string())
         } else if uri == "mcpbox://audits/recent" {
-            let rows = self
+            let rows: Vec<_> = self
                 .state
                 .db
-                .query_audits(None, None, None, None, 20)
-                .unwrap_or_default();
+                .query_audits(None, None, None, None, 100)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| {
+                    r.token_name == client.token_name
+                        && (client.allowed_workspaces.is_empty()
+                            || r.workspace.is_empty()
+                            || client.allowed_workspaces.iter().any(|w| w == &r.workspace))
+                })
+                .take(20)
+                .collect();
             serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".to_string())
         } else if let Some(rest) = uri.strip_prefix("mcpbox://workspace/") {
             if let Some(ws_name) = rest.strip_suffix("/tasks") {

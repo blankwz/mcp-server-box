@@ -306,6 +306,17 @@ async fn admin_initial_setup(
             .into_response();
     }
 
+    {
+        let cfg = state.config.read().await;
+        if !cfg.admin.password_hash.trim().is_empty() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "管理员账号已初始化，请使用登录接口" })),
+            )
+                .into_response();
+        }
+    }
+    let hashed = crate::crypto::hash_password_async(req.password.clone()).await;
     let ttl_hours = {
         let mut cfg = state.config.write().await;
         if !cfg.admin.password_hash.trim().is_empty() {
@@ -316,7 +327,7 @@ async fn admin_initial_setup(
                 .into_response();
         }
         cfg.admin.username = username.clone();
-        cfg.admin.password_hash = crate::crypto::hash_password(&req.password);
+        cfg.admin.password_hash = hashed;
         cfg.admin.session_ttl_hours
     };
 
@@ -405,7 +416,8 @@ async fn admin_login(
                 .into_response();
         }
     }
-    let (pw_ok, needs_upgrade) = crate::crypto::verify_password(&req.password, &expected_hash);
+    let (pw_ok, needs_upgrade) =
+        crate::crypto::verify_password_async(req.password.clone(), expected_hash.clone()).await;
     if !pw_ok {
         let locked = state.rate_limiter.record_login_failure(&client_ip);
         let msg = if let Some(secs) = locked {
@@ -421,19 +433,40 @@ async fn admin_login(
             .as_deref()
             .map(|s| crate::crypto::decrypt_secret(&state.config_path, s))
             .unwrap_or_default();
-        if !secret.is_empty() {
-            let code = req.totp_code.as_deref().unwrap_or("").trim();
-            if code.is_empty() {
+        if secret.is_empty() {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "TOTP 密钥解密失败（.master.key 缺失或已损坏），请执行 mcp-server-box reset-password 恢复"
+                })),
+            )
+                .into_response();
+        }
+        let code = req.totp_code.as_deref().unwrap_or("").trim();
+        if code.is_empty() {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "需要输入 6 位 TOTP 双因素验证码",
+                    "totp_required": true
+                })),
+            )
+                .into_response();
+        }
+        match crate::crypto::verify_totp_step(&secret, code) {
+            Some(step) if state.rate_limiter.consume_totp_step(step) => {}
+            Some(_) => {
+                state.rate_limiter.record_login_failure(&client_ip);
                 return (
                     StatusCode::UNAUTHORIZED,
                     Json(json!({
-                        "error": "需要输入 6 位 TOTP 双因素验证码",
+                        "error": "该 TOTP 动态码已被使用，请等待下一组 6 位验证码",
                         "totp_required": true
                     })),
                 )
                     .into_response();
             }
-            if !crate::crypto::verify_totp(&secret, code) {
+            None => {
                 state.rate_limiter.record_login_failure(&client_ip);
                 return (
                     StatusCode::UNAUTHORIZED,
@@ -451,9 +484,10 @@ async fn admin_login(
 
     // Transparently upgrade legacy bare SHA-256 password hash to PBKDF2-HMAC-SHA256
     if needs_upgrade {
+        let upgraded = crate::crypto::hash_password_async(req.password.clone()).await;
         {
             let mut cfg = state.config.write().await;
-            cfg.admin.password_hash = crate::crypto::hash_password(&req.password);
+            cfg.admin.password_hash = upgraded;
         }
         let _ = state.persist_config().await;
     }
@@ -1776,15 +1810,35 @@ async fn update_account(
     Json(req): Json<UpdateAccountReq>,
 ) -> impl IntoResponse {
     let mut password_changed = false;
+    let current_hash = state.config.read().await.admin.password_hash.clone();
+    if !crate::crypto::verify_password_async(req.current_password.clone(), current_hash)
+        .await
+        .0
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "当前管理员密码不正确" })),
+        )
+            .into_response();
+    }
+    let new_hash = if let Some(pw) = req.new_password.as_deref() {
+        if !pw.is_empty() {
+            if pw.len() < 6 {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "新密码长度至少需要 6 位" })),
+                )
+                    .into_response();
+            }
+            Some(crate::crypto::hash_password_async(pw.to_string()).await)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     {
         let mut cfg = state.config.write().await;
-        if !crate::crypto::verify_password(&req.current_password, &cfg.admin.password_hash).0 {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "当前管理员密码不正确" })),
-            )
-                .into_response();
-        }
         if let Some(u) = req.new_username.as_deref().map(str::trim) {
             if u.is_empty() || u.len() > 64 {
                 return (
@@ -1795,18 +1849,9 @@ async fn update_account(
             }
             cfg.admin.username = u.to_string();
         }
-        if let Some(pw) = req.new_password.as_deref() {
-            if !pw.is_empty() {
-                if pw.len() < 6 {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({ "error": "新密码长度至少需要 6 位" })),
-                    )
-                        .into_response();
-                }
-                cfg.admin.password_hash = crate::crypto::hash_password(pw);
-                password_changed = true;
-            }
+        if let Some(h) = new_hash {
+            cfg.admin.password_hash = h;
+            password_changed = true;
         }
         if let Some(ttl) = req.session_ttl_hours {
             cfg.admin.session_ttl_hours = ttl.clamp(1, 720);
@@ -2016,7 +2061,10 @@ async fn purge_audits(
         let cfg = state.config.read().await;
         (cfg.admin.username.clone(), cfg.admin.password_hash.clone())
     };
-    if !crate::crypto::verify_password(&req.password, &expected_hash).0 {
+    if !crate::crypto::verify_password_async(req.password.clone(), expected_hash)
+        .await
+        .0
+    {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "管理员密码验证失败，已拒绝清除日志" })),
@@ -5978,27 +6026,58 @@ async fn totp_disable_api(
     State(state): State<Arc<AppState>>,
     Json(req): Json<TotpDisableReq>,
 ) -> impl IntoResponse {
+    let (expected_hash, totp_enabled, totp_secret_enc) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.admin.password_hash.clone(),
+            cfg.admin.totp_enabled,
+            cfg.admin.totp_secret.clone(),
+        )
+    };
+    if !crate::crypto::verify_password_async(req.password.clone(), expected_hash)
+        .await
+        .0
     {
-        let mut cfg = state.config.write().await;
-        if !crate::crypto::verify_password(&req.password, &cfg.admin.password_hash).0 {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "管理员密码不正确" })),
+        )
+            .into_response();
+    }
+    if totp_enabled {
+        let sec = totp_secret_enc
+            .as_deref()
+            .map(|enc| crate::crypto::decrypt_secret(&state.config_path, enc))
+            .unwrap_or_default();
+        if sec.is_empty() {
             return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "管理员密码不正确" })),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "TOTP 密钥解密失败（.master.key 缺失或已损坏），请执行 mcp-server-box reset-password 恢复"
+                })),
             )
                 .into_response();
         }
-        if cfg.admin.totp_enabled {
-            if let Some(ref enc) = cfg.admin.totp_secret {
-                let sec = crate::crypto::decrypt_secret(&state.config_path, enc);
-                if !sec.is_empty() && !crate::crypto::verify_totp(&sec, req.code.trim()) {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({ "error": "当前 TOTP 验证码不正确" })),
-                    )
-                        .into_response();
-                }
+        match crate::crypto::verify_totp_step(&sec, req.code.trim()) {
+            Some(step) if state.rate_limiter.consume_totp_step(step) => {}
+            Some(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "该 TOTP 动态码已被使用，请等待下一组 6 位验证码" })),
+                )
+                    .into_response();
+            }
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "当前 TOTP 验证码不正确" })),
+                )
+                    .into_response();
             }
         }
+    }
+    {
+        let mut cfg = state.config.write().await;
         cfg.admin.totp_enabled = false;
         cfg.admin.totp_secret = None;
     }

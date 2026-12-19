@@ -2,14 +2,17 @@
 
 跨平台单文件二进制 HTTP MCP 服务端（Rust + 嵌入式 React / Ant Design 5 管理控制台 + SQLite 审计与快照存储），让远端与本地 AI 客户端（Google Gemini、Claude Desktop、Claude Code、Cursor、VS Code Copilot 等）在严格安全边界内高效操控本机或服务器。
 
-## 核心架构（v0.17.3）
+## 核心架构（v0.18.1）
 
 ### 一、核心能力（Core）
-- **权限与连接（Permissions）**
-  - **多凭证与 OAuth 2.1**：支持 Bearer Token、OAuth 2.1（PKCE + 令牌轮换宽限期）、LAN IP 白名单、全局只读/读写模式与一键急停（Kill Switch）。
+- **权限与安全加固（Permissions & Crypto）**
+  - **强密钥派生与双因素认证（TOTP 2FA）**：管理员密码采用 **PBKDF2-HMAC-SHA256（600,000 次迭代 + 16 字节随机盐）** 并兼容旧 SHA-256 登录自动无感迁移；支持 RFC 6238 TOTP 2FA（Fail-Closed + 单次时间步防重放 + `.master.key` 认证加密落盘）；`mcp-server-box reset-password` 可一键重置密码与 2FA。
+  - **防爆破与限流**：管理员登录与 OAuth 授权入口均接入同 IP 连续失败 5 次自动锁定 15 分钟（HTTP 429）；支持单令牌每分钟请求上限（滑动窗口 RPM 限流，覆盖 `/mcp`、`/mcp/g/{group}` 与 `/api/openapi/*`）。
+  - **多凭证与 OAuth 2.1**：支持 Bearer Token（常量时间比对）、OAuth 2.1（PKCE + 令牌轮换宽限期 + TOTP 校验）、LAN IP 白名单、全局只读/读写模式与一键急停（Kill Switch）。
   - **一键同步本机客户端配置**：自动检测 Claude Desktop、Cursor、Claude Code、VS Code 配置文件，写入前自动时间戳备份，安全合并配置项。
-  - **运行时出参脱敏（Secret / PII Redaction）**：统一在内置工具、外部插件、上游 MCP 与 OpenAPI 出口拦截，自动掩码 AWS/GitHub/OpenAI/Anthropic/Slack/Google Key、PEM 私钥、`.env` 凭据与可选 PII，支持自定义正则与白名单。
-  - **高危操作实时人工审批（HITL Approval）**：命中高危工具或危险关键词时挂起调用，Web 控制台顶部全局横幅支持「放行本次 / 本会话放行 / 拒绝」（超时自动拒绝；只读内置工具免误伤）。
+  - **运行时出参脱敏（Secret / PII Redaction）**：统一在内置工具、外部插件、上游 MCP、MCP Resources 与 OpenAPI 出口拦截，自动掩码 AWS/GitHub/OpenAI/Anthropic/Slack/Google Key、PEM 私钥、`.env` 凭据与可选 PII，支持自定义正则与白名单。
+  - **高危操作实时人工审批（HITL Approval）**：命中高危工具或危险关键词时挂起调用，支持 **Windows 原生桌面托盘弹窗通知**（环境变量隔离传参 + 节流）与 **远端 Webhook 告警**（兼容飞书 / 钉钉 / 企业微信 / Slack），Web 控制台顶部全局横幅一键「放行本次 / 本会话放行 / 拒绝」（超时自动拒绝；只读内置工具免误伤）。
+  - **MCP Resources 原生只读上下文**：内置 `mcpbox://workspaces`、`mcpbox://workspace/{name}/tasks`、`mcpbox://audits/recent`（严格按 Token 与工作区白名单隔离并经出参脱敏），客户端可零工具调用开销按需读取。
   - **虚拟工具分组端点（Tool Groups）与 3 元工具懒加载**：通过 `/mcp/g/{group}` 或 `/mcp?group={group}` 按场景拆分工具子集（排除优先）；开启 `lazy_mode` 后仅暴露 `mcp_tool_list` / `mcp_tool_schema` / `mcp_tool_invoke` 三个元工具，大幅节省 LLM 上下文 Token。
   - **外部工具 SHA-256 哈希钉扎（防 Rug-Pull）**：首次加载外部插件与上游 MCP 工具时自动钉扎描述与 Schema 哈希，检测到静默篡改立即隔离阻断并在控制台展示差异供人工复核。
   - **上游 MCP 代理**：支持纳管外部 `stdio` / `Streamable HTTP` MCP Server，空闲 `stdio` 进程 15 分钟自动休眠释放内存。

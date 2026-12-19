@@ -193,9 +193,11 @@ async fn main() -> Result<()> {
         Some(Commands::ResetPassword { config }) => {
             let mut cfg = config::AppConfig::load(&config)?;
             cfg.admin.password_hash.clear();
+            cfg.admin.totp_enabled = false;
+            cfg.admin.totp_secret = None;
             cfg.save(&config)?;
             println!(
-                "Admin password cleared in '{}'. Open the Web UI to set a new admin username & password.",
+                "Admin password and TOTP 2FA cleared in '{}'. Open the Web UI to set a new admin username & password.",
                 config.display()
             );
             Ok(())
