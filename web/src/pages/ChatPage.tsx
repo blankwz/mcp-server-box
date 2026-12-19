@@ -1,12 +1,16 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
   Card,
-  Empty,
+  Col,
+  Collapse,
+  Drawer,
   Input,
   Modal,
+  Popconfirm,
   Popover,
+  Row,
   Segmented,
   Select,
   Space,
@@ -17,26 +21,36 @@ import {
   message,
 } from 'antd';
 import {
+  BulbOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
   CloudServerOutlined,
+  CopyOutlined,
+  DeleteOutlined,
   EditOutlined,
   FileTextOutlined,
   FolderOutlined,
+  HistoryOutlined,
+  MessageOutlined,
   PlusOutlined,
+  RedoOutlined,
   ReloadOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
+  SearchOutlined,
   SendOutlined,
   SettingOutlined,
+  StopOutlined,
   ThunderboltOutlined,
   ToolOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch } from '../api';
-import { PageHeader } from '../components/ui';
+import { PageHeader, RelativeTime } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
+import { useResponsive } from '../utils/responsive';
 import { ProjectTaskSummary, ProjectTasksResp } from './workspaces/ProjectTasksTab';
+import { ChatMarkdown } from './chat/ChatMarkdown';
 
 interface MagpieModelItem {
   id: string;
@@ -97,6 +111,43 @@ interface ChatTurnMessage {
   };
 }
 
+interface StoredChatSession {
+  id: string;
+  title: string;
+  workspace: string;
+  mode: 'ask' | 'agent';
+  model: string;
+  sessionKey: string;
+  threadId: string;
+  updatedAt: string;
+  messages: ChatTurnMessage[];
+}
+
+const STORAGE_KEY = 'mcp_box_chat_sessions_v1';
+const MAX_STORED_SESSIONS = 30;
+
+function loadStoredSessions(): StoredChatSession[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredSessions(list: StoredChatSession[]) {
+  try {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify(list.slice(0, MAX_STORED_SESSIONS))
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
 function fmtTokens(n?: number): string {
   if (!n || n <= 0) return '0';
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -104,14 +155,52 @@ function fmtTokens(n?: number): string {
   return String(n);
 }
 
+const QUICK_PROMPTS: { title: string; mode: 'ask' | 'agent'; prompt: string }[] = [
+  {
+    title: '梳理项目结构与核心模块',
+    mode: 'agent',
+    prompt: '请先查看当前项目空间的目录结构，帮我简要梳理核心模块和入口文件。',
+  },
+  {
+    title: '查看待办任务并给实现建议',
+    mode: 'agent',
+    prompt: '请列出当前项目空间里状态为 todo 或 in_progress 的任务，并给出优先级建议。',
+  },
+  {
+    title: '排查最近错误与潜在风险',
+    mode: 'agent',
+    prompt: '请检查当前项目最近的改动或常见配置，帮我指出可能存在的风险点。',
+  },
+  {
+    title: '纯问答：设计方案讨论',
+    mode: 'ask',
+    prompt: '我想给当前项目加一个新功能，请先和我讨论架构方案和权衡点。',
+  },
+];
+
 export const ChatPage: React.FC = () => {
   const { navigate } = useNavigation();
-  const [mode, setMode] = useState<'ask' | 'agent'>('ask');
+  const { isMobile } = useResponsive();
+
+  const [sessions, setSessions] = useState<StoredChatSession[]>(() => loadStoredSessions());
+  const [activeChatId, setActiveChatId] = useState<string>(() => {
+    const existing = loadStoredSessions();
+    return existing[0]?.id || `chat_${Date.now()}`;
+  });
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+
+  const initialSession = useMemo(
+    () => loadStoredSessions()[0] || null,
+    []
+  );
+
+  const [mode, setMode] = useState<'ask' | 'agent'>(initialSession?.mode || 'ask');
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
-  const [workspace, setWorkspace] = useState<string>('');
+  const [workspace, setWorkspace] = useState<string>(initialSession?.workspace || '');
   const [models, setModels] = useState<MagpieModelItem[]>([]);
   const [cliProviders, setCliProviders] = useState<CliProviderItem[]>([]);
-  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [selectedModel, setSelectedModel] = useState<string>(initialSession?.model || '');
   const [magpieOk, setMagpieOk] = useState<boolean>(true);
   const [magpieError, setMagpieError] = useState<string | null>(null);
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -121,9 +210,9 @@ export const ChatPage: React.FC = () => {
   const [instDraft, setInstDraft] = useState('');
   const [savingInst, setSavingInst] = useState(false);
 
-  const [sessionKey, setSessionKey] = useState<string>('');
-  const [threadId, setThreadId] = useState<string>('');
-  const [messages, setMessages] = useState<ChatTurnMessage[]>([]);
+  const [sessionKey, setSessionKey] = useState<string>(initialSession?.sessionKey || '');
+  const [threadId, setThreadId] = useState<string>(initialSession?.threadId || '');
+  const [messages, setMessages] = useState<ChatTurnMessage[]>(initialSession?.messages || []);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
 
@@ -133,6 +222,32 @@ export const ChatPage: React.FC = () => {
   const [wsTasks, setWsTasks] = useState<ProjectTaskSummary[]>([]);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Persist current session whenever messages / keys change
+  useEffect(() => {
+    if (messages.length === 0) return;
+    const firstUserMsg = messages.find((m) => m.role === 'user')?.content || '新对话';
+    const title = firstUserMsg.replace(/\s+/g, ' ').trim().slice(0, 28) || '新对话';
+    const nowIso = new Date().toISOString();
+    setSessions((prev) => {
+      const updated: StoredChatSession = {
+        id: activeChatId,
+        title,
+        workspace,
+        mode,
+        model: selectedModel,
+        sessionKey,
+        threadId,
+        updatedAt: nowIso,
+        messages,
+      };
+      const others = prev.filter((s) => s.id !== activeChatId);
+      const next = [updated, ...others].slice(0, MAX_STORED_SESSIONS);
+      saveStoredSessions(next);
+      return next;
+    });
+  }, [activeChatId, messages, sessionKey, threadId, workspace, mode, selectedModel]);
 
   const loadProviders = useCallback(async () => {
     setRefreshingModels(true);
@@ -142,7 +257,6 @@ export const ChatPage: React.FC = () => {
       setMagpieError(res.magpie_error || null);
       setCliProviders(res.cli_providers || []);
       setCustomInstructions(res.custom_instructions || '');
-      // Motty rule: keep existing model list on failure, and never overwrite an explicitly selected model
       if (res.models && res.models.length > 0) {
         setModels(res.models);
       }
@@ -186,11 +300,49 @@ export const ChatPage: React.FC = () => {
   }, [messages, sending]);
 
   const startNewChat = () => {
+    abortRef.current?.abort();
+    setSending(false);
+    setActiveChatId(`chat_${Date.now()}`);
     setSessionKey('');
     setThreadId('');
     setMessages([]);
     setMentionFiles([]);
     setMentionTasks([]);
+    setHistoryDrawerOpen(false);
+  };
+
+  const selectSession = (s: StoredChatSession) => {
+    abortRef.current?.abort();
+    setSending(false);
+    setActiveChatId(s.id);
+    setSessionKey(s.sessionKey || '');
+    setThreadId(s.threadId || '');
+    setMessages(s.messages || []);
+    if (s.workspace) setWorkspace(s.workspace);
+    if (s.mode) setMode(s.mode);
+    if (s.model) setSelectedModel(s.model);
+    setMentionFiles([]);
+    setMentionTasks([]);
+    setHistoryDrawerOpen(false);
+  };
+
+  const deleteSession = (id: string) => {
+    setSessions((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      saveStoredSessions(next);
+      return next;
+    });
+    if (id === activeChatId) {
+      startNewChat();
+    }
+    message.success('已删除该本地对话记录');
+  };
+
+  const handleStopSending = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setSending(false);
+    message.info('已中止当前等待');
   };
 
   const handleSaveInstructions = async () => {
@@ -213,7 +365,11 @@ export const ChatPage: React.FC = () => {
     }
   };
 
-  const sendMessage = async (overridePrompt?: string, overrideMode?: 'ask' | 'agent') => {
+  const sendMessage = async (
+    overridePrompt?: string,
+    overrideMode?: 'ask' | 'agent',
+    skipAppendUser?: boolean
+  ) => {
     const prompt = (overridePrompt ?? inputText).trim();
     if (!prompt || sending) return;
     if (!selectedModel) {
@@ -221,11 +377,16 @@ export const ChatPage: React.FC = () => {
       return;
     }
     const activeMode = overrideMode ?? mode;
+    if (overrideMode && overrideMode !== mode) {
+      setMode(overrideMode);
+    }
     const filesCopy = [...mentionFiles];
     const tasksCopy = [...mentionTasks];
 
-    if (!overridePrompt) {
-      setInputText('');
+    if (!skipAppendUser) {
+      if (!overridePrompt) {
+        setInputText('');
+      }
       setMentionFiles([]);
       setMentionTasks([]);
       setMessages((prev) => [
@@ -240,10 +401,13 @@ export const ChatPage: React.FC = () => {
       ]);
     }
 
+    const controller = new AbortController();
+    abortRef.current = controller;
     setSending(true);
     try {
       const res = await apiFetch<any>('/api/admin/chat/send', {
         method: 'POST',
+        signal: controller.signal,
         body: JSON.stringify({
           session_key: sessionKey,
           thread_id: threadId,
@@ -274,14 +438,21 @@ export const ChatPage: React.FC = () => {
         },
       ]);
     } catch (e: any) {
-      message.error(`发送失败：${e.message}`);
+      if (e?.name !== 'AbortError') {
+        message.error(`发送失败：${e.message}`);
+      }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setSending(false);
     }
   };
 
   const handleApproveTool = async (msgId: string, approval: PendingApproval, approved: boolean) => {
     if (!threadId || sending) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setSending(true);
     setMessages((prev) =>
       prev.map((m) => (m.id === msgId ? { ...m, pending_approval: undefined } : m))
@@ -289,6 +460,7 @@ export const ChatPage: React.FC = () => {
     try {
       const res = await apiFetch<any>('/api/admin/chat/approve', {
         method: 'POST',
+        signal: controller.signal,
         body: JSON.stringify({
           thread_id: threadId,
           tool_call_id: approval.tool_call_id,
@@ -325,11 +497,43 @@ export const ChatPage: React.FC = () => {
         },
       ]);
     } catch (e: any) {
-      message.error(`审批执行失败：${e.message}`);
+      if (e?.name !== 'AbortError') {
+        message.error(`审批执行失败：${e.message}`);
+      }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setSending(false);
     }
   };
+
+  const sessionStats = useMemo(() => {
+    let totalTokens = 0;
+    let totalCost = 0;
+    let hitRates: number[] = [];
+    for (const m of messages) {
+      if (m.usage?.all_tokens) totalTokens += m.usage.all_tokens;
+      if (m.usage?.cost_usd) totalCost += m.usage.cost_usd;
+      if (m.usage?.hit_rate !== null && m.usage?.hit_rate !== undefined) {
+        hitRates.push(m.usage.hit_rate);
+      }
+    }
+    const avgHitRate =
+      hitRates.length > 0 ? hitRates.reduce((a, b) => a + b, 0) / hitRates.length : null;
+    return { totalTokens, totalCost, avgHitRate };
+  }, [messages]);
+
+  const filteredSessions = useMemo(() => {
+    const kw = historySearch.trim().toLowerCase();
+    if (!kw) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(kw) ||
+        s.workspace.toLowerCase().includes(kw) ||
+        s.model.toLowerCase().includes(kw)
+    );
+  }, [sessions, historySearch]);
 
   const modelOptions = models.map((m) => ({
     value: m.id,
@@ -401,13 +605,102 @@ export const ChatPage: React.FC = () => {
     </Space>
   );
 
+  const historyListNode = (
+    <Space direction="vertical" size={10} style={{ width: '100%' }}>
+      <Button type="primary" block icon={<PlusOutlined />} onClick={startNewChat}>
+        新建对话
+      </Button>
+      <Input
+        size="small"
+        allowClear
+        prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+        placeholder="搜索历史对话..."
+        value={historySearch}
+        onChange={(e) => setHistorySearch(e.target.value)}
+      />
+      {filteredSessions.length === 0 ? (
+        <div className="text-12 text-secondary" style={{ textAlign: 'center', padding: '20px 8px' }}>
+          暂无历史对话
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: '62vh', overflowY: 'auto' }}>
+          {filteredSessions.map((s) => {
+            const active = s.id === activeChatId;
+            return (
+              <div
+                key={s.id}
+                onClick={() => selectSession(s)}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  cursor: 'pointer',
+                  border: `1px solid ${active ? 'var(--color-primary)' : 'var(--border-secondary)'}`,
+                  background: active ? 'var(--color-primary-bg)' : 'var(--bg-container)',
+                  transition: 'all 150ms ease',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                  <span
+                    className="text-12 fw-600 text-primary"
+                    style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      flex: 1,
+                    }}
+                  >
+                    {s.title}
+                  </span>
+                  <Popconfirm
+                    title="删除这条本地对话记录？"
+                    okText="删除"
+                    cancelText="取消"
+                    onConfirm={(e) => {
+                      e?.stopPropagation();
+                      deleteSession(s.id);
+                    }}
+                  >
+                    <Button
+                      size="small"
+                      type="text"
+                      danger
+                      icon={<DeleteOutlined />}
+                      onClick={(e) => e.stopPropagation()}
+                      style={{ width: 22, height: 22, padding: 0 }}
+                    />
+                  </Popconfirm>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, gap: 4 }}>
+                  <Space size={4}>
+                    <Tag color={s.mode === 'agent' ? 'purple' : 'blue'} style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}>
+                      {s.mode.toUpperCase()}
+                    </Tag>
+                    {s.workspace && (
+                      <span className="text-11 text-secondary">{s.workspace}</span>
+                    )}
+                  </Space>
+                  <RelativeTime value={s.updatedAt} className="text-11 text-tertiary" />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Space>
+  );
+
   return (
     <Space direction="vertical" size={14} style={{ width: '100%' }}>
       <PageHeader
         title="AI 聊天"
-        description="借鉴 Motty 的 Ask / Agent 双模式与风险分级审批门，直连本机 Magpie 网关并自动统计真实 Token 与缓存命中率"
+        description="Ask / Agent 双模式与风险分级审批门，直连本机 Magpie 网关，支持历史会话持久化、Markdown 代码块与工具明细查看"
         extra={
           <Space wrap size={8}>
+            {isMobile && (
+              <Button icon={<HistoryOutlined />} onClick={() => setHistoryDrawerOpen(true)}>
+                历史 ({sessions.length})
+              </Button>
+            )}
             <Button icon={<PlusOutlined />} onClick={startNewChat}>
               新对话
             </Button>
@@ -439,292 +732,495 @@ export const ChatPage: React.FC = () => {
         />
       )}
 
-      <Card size="small">
-        <Space wrap size={10} style={{ width: '100%', justifyContent: 'space-between' }}>
-          <Space wrap size={10}>
-            <Segmented
-              value={mode}
-              onChange={(v) => setMode(v as 'ask' | 'agent')}
-              options={[
-                { label: 'Ask（只读问答）', value: 'ask' },
-                { label: 'Agent（工具执行 + 审批门）', value: 'agent' },
-              ]}
-            />
-            <Select
-              placeholder="选择项目空间"
-              style={{ width: 170 }}
-              value={workspace || undefined}
-              onChange={(v) => {
-                setWorkspace(v || '');
-                setMentionFiles([]);
-                setMentionTasks([]);
-              }}
-              suffixIcon={<FolderOutlined />}
-              options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
-            />
-            <Select
-              showSearch
-              placeholder="选择 Magpie 模型 / 路由组"
-              style={{ width: 260 }}
-              value={selectedModel || undefined}
-              onChange={setSelectedModel}
-              options={modelOptions}
-            />
-            <Tooltip title="后台刷新 Magpie 模型列表（失败保留旧列表，不覆盖当前已选模型）">
-              <Button
-                icon={<ReloadOutlined />}
-                loading={refreshingModels}
-                onClick={loadProviders}
-              />
-            </Tooltip>
-          </Space>
+      <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
+        {/* Left History Sidebar on Desktop */}
+        {!isMobile && (
+          <Card
+            size="small"
+            title={
+              <Space size={6}>
+                <HistoryOutlined />
+                <span className="text-13">历史对话 ({sessions.length})</span>
+              </Space>
+            }
+            style={{ width: 248, flexShrink: 0 }}
+          >
+            {historyListNode}
+          </Card>
+        )}
 
-          <Space size={6} wrap>
-            {cliProviders.map((cli) => (
-              <Tooltip
-                key={cli.id}
-                title={
-                  cli.installed
-                    ? `本机已安装 ${cli.label} (${cli.path || ''}) · 授权命令：${cli.login_command}`
-                    : `未检测到 ${cli.bin}`
-                }
-              >
-                <Tag
-                  color={cli.installed ? 'green' : 'default'}
-                  icon={<CloudServerOutlined />}
-                  style={{ margin: 0, fontSize: 11 }}
+        {/* Main Chat Area */}
+        <Space direction="vertical" size={12} style={{ flex: 1, minWidth: 0 }}>
+          {/* Top Controls & Session Usage Summary */}
+          <Card size="small">
+            <Space wrap size={10} style={{ width: '100%', justifyContent: 'space-between' }}>
+              <Space wrap size={8}>
+                <Segmented
+                  value={mode}
+                  onChange={(v) => setMode(v as 'ask' | 'agent')}
+                  options={[
+                    { label: 'Ask（只读问答）', value: 'ask' },
+                    { label: 'Agent（工具执行 + 审批门）', value: 'agent' },
+                  ]}
+                />
+                <Select
+                  placeholder="选择项目空间"
+                  style={{ width: 160 }}
+                  value={workspace || undefined}
+                  onChange={(v) => {
+                    setWorkspace(v || '');
+                    setMentionFiles([]);
+                    setMentionTasks([]);
+                  }}
+                  suffixIcon={<FolderOutlined />}
+                  options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
+                />
+                <Select
+                  showSearch
+                  placeholder="选择 Magpie 模型 / 路由组"
+                  style={{ width: 240 }}
+                  value={selectedModel || undefined}
+                  onChange={setSelectedModel}
+                  options={modelOptions}
+                />
+                <Tooltip title="后台刷新 Magpie 模型列表（失败保留旧列表，不覆盖当前已选模型）">
+                  <Button
+                    icon={<ReloadOutlined />}
+                    loading={refreshingModels}
+                    onClick={loadProviders}
+                  />
+                </Tooltip>
+              </Space>
+
+              <Space size={6} wrap>
+                {sessionStats.totalTokens > 0 && (
+                  <Tooltip title="当前对话累计消耗（点击前往会话与用量详情）">
+                    <Tag
+                      color="geekblue"
+                      icon={<ThunderboltOutlined />}
+                      style={{ margin: 0, cursor: 'pointer', fontSize: 11 }}
+                      onClick={() => navigate('sessions')}
+                    >
+                      累计 {fmtTokens(sessionStats.totalTokens)} tok
+                      {sessionStats.avgHitRate !== null
+                        ? ` · 命中 ${(sessionStats.avgHitRate * 100).toFixed(0)}%`
+                        : ''}
+                      {sessionStats.totalCost > 0 ? ` · $${sessionStats.totalCost.toFixed(4)}` : ''}
+                    </Tag>
+                  </Tooltip>
+                )}
+                {cliProviders.map((cli) => (
+                  <Tooltip
+                    key={cli.id}
+                    title={
+                      cli.installed
+                        ? `本机已安装 ${cli.label} (${cli.path || ''}) · 授权命令：${cli.login_command}`
+                        : `未检测到 ${cli.bin}`
+                    }
+                  >
+                    <Tag
+                      color={cli.installed ? 'green' : 'default'}
+                      icon={<CloudServerOutlined />}
+                      style={{ margin: 0, fontSize: 11 }}
+                    >
+                      {cli.bin}
+                    </Tag>
+                  </Tooltip>
+                ))}
+              </Space>
+            </Space>
+          </Card>
+
+          {/* Message List */}
+          <Card
+            styles={{
+              body: {
+                minHeight: 420,
+                maxHeight: 'calc(100vh - 330px)',
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+              },
+            }}
+          >
+            {messages.length === 0 ? (
+              <div style={{ margin: 'auto', width: '100%', maxWidth: 640, padding: '16px 8px' }}>
+                <div style={{ textAlign: 'center', marginBottom: 18 }}>
+                  <MessageOutlined className="text-accent" style={{ fontSize: 28 }} />
+                  <div className="text-16 fw-600 text-primary" style={{ marginTop: 8 }}>
+                    开始新的 AI 协作对话
+                  </div>
+                  <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+                    Ask 模式纯问答；Agent 模式自动执行只读工具，并在写文件或运行命令前弹出审批门。
+                  </div>
+                </div>
+                <Row gutter={[10, 10]}>
+                  {QUICK_PROMPTS.map((qp) => (
+                    <Col xs={24} sm={12} key={qp.title}>
+                      <Card
+                        size="small"
+                        className="clickable-card"
+                        onClick={() => sendMessage(qp.prompt, qp.mode)}
+                      >
+                        <Space size={6} style={{ marginBottom: 4 }}>
+                          <Tag color={qp.mode === 'agent' ? 'purple' : 'blue'} style={{ margin: 0, fontSize: 10 }}>
+                            {qp.mode.toUpperCase()}
+                          </Tag>
+                          <span className="text-13 fw-600 text-primary">{qp.title}</span>
+                        </Space>
+                        <div className="text-12 text-secondary" style={{ lineHeight: 1.45 }}>
+                          {qp.prompt}
+                        </div>
+                      </Card>
+                    </Col>
+                  ))}
+                </Row>
+              </div>
+            ) : (
+              messages.map((m) => (
+                <div
+                  key={m.id}
+                  style={{
+                    alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
+                    maxWidth: '92%',
+                    width: m.role === 'assistant' ? '92%' : 'auto',
+                  }}
                 >
-                  {cli.bin}
-                </Tag>
-              </Tooltip>
-            ))}
-          </Space>
-        </Space>
-      </Card>
-
-      <Card
-        styles={{
-          body: {
-            minHeight: 420,
-            maxHeight: '56vh',
-            overflowY: 'auto',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-          },
-        }}
-      >
-        {messages.length === 0 ? (
-          <Empty
-            style={{ margin: 'auto' }}
-            description="输入问题开始对话：Ask 模式纯问答，Agent 模式自动执行只读工具并对写文件/命令弹出审批卡片"
-          />
-        ) : (
-          messages.map((m) => (
-            <div
-              key={m.id}
-              style={{
-                alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-                maxWidth: '88%',
-                width: m.role === 'assistant' ? '88%' : 'auto',
-              }}
-            >
-              <Card
-                size="small"
-                type={m.role === 'user' ? undefined : 'inner'}
-                title={
-                  <Space size={6}>
-                    {m.role === 'user' ? <UserOutlined /> : <RobotOutlined />}
-                    <span>{m.role === 'user' ? '你' : m.model || 'AI 助手'}</span>
-                    {m.mode && (
-                      <Tag color={m.mode === 'agent' ? 'purple' : 'blue'} style={{ margin: 0 }}>
-                        {m.mode.toUpperCase()}
-                      </Tag>
-                    )}
-                  </Space>
-                }
-                extra={
-                  m.usage ? (
-                    <Space size={6}>
-                      <Tag icon={<ThunderboltOutlined />} style={{ margin: 0, fontSize: 11 }}>
-                        {fmtTokens(m.usage.all_tokens)} tok
-                      </Tag>
-                      {m.usage.hit_rate !== null && m.usage.hit_rate !== undefined && (
-                        <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-                          命中 {(m.usage.hit_rate * 100).toFixed(1)}%
-                        </Tag>
-                      )}
-                    </Space>
-                  ) : null
-                }
-              >
-                {m.mentions && (m.mentions.files.length > 0 || m.mentions.task_ids.length > 0) && (
-                  <Space size={4} wrap style={{ marginBottom: 8 }}>
-                    {m.mentions.files.map((f) => (
-                      <Tag key={f} icon={<FileTextOutlined />} color="geekblue">
-                        @{f}
-                      </Tag>
-                    ))}
-                    {m.mentions.task_ids.map((t) => (
-                      <Tag key={t} color="purple">
-                        @{t}
-                      </Tag>
-                    ))}
-                  </Space>
-                )}
-
-                {m.executed_tools && m.executed_tools.length > 0 && (
-                  <Space direction="vertical" size={4} style={{ width: '100%', marginBottom: 8 }}>
-                    {m.executed_tools.map((et, idx) => (
-                      <Tag key={idx} icon={<ToolOutlined />} color="cyan" style={{ whiteSpace: 'normal' }}>
-                        {et.tool_name}
-                        {et.auto_approved ? '（只读自动放行）' : ''}
-                      </Tag>
-                    ))}
-                  </Space>
-                )}
-
-                {m.content && (
-                  <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-                    {m.content}
-                  </Typography.Paragraph>
-                )}
-
-                {m.pending_mode_upgrade && (
-                  <Alert
-                    style={{ marginTop: 10 }}
-                    type="info"
-                    showIcon
-                    message="助手请求切换到 Agent 模式"
-                    description={m.pending_mode_upgrade.reason}
-                    action={
-                      <Space>
-                        <Button
-                          size="small"
-                          type="primary"
-                          onClick={() => {
-                            setMode('agent');
-                            sendMessage(m.pending_mode_upgrade!.original_prompt, 'agent');
-                          }}
-                        >
-                          批准并切换重试
-                        </Button>
+                  <Card
+                    size="small"
+                    type={m.role === 'user' ? undefined : 'inner'}
+                    title={
+                      <Space size={6}>
+                        {m.role === 'user' ? <UserOutlined /> : <RobotOutlined />}
+                        <span>{m.role === 'user' ? '你' : m.model || 'AI 助手'}</span>
+                        {m.mode && (
+                          <Tag color={m.mode === 'agent' ? 'purple' : 'blue'} style={{ margin: 0 }}>
+                            {m.mode.toUpperCase()}
+                          </Tag>
+                        )}
                       </Space>
                     }
-                  />
-                )}
+                    extra={
+                      <Space size={4}>
+                        {m.usage && (
+                          <>
+                            <Tag icon={<ThunderboltOutlined />} style={{ margin: 0, fontSize: 11 }}>
+                              {fmtTokens(m.usage.all_tokens)} tok
+                            </Tag>
+                            {m.usage.hit_rate !== null && m.usage.hit_rate !== undefined && (
+                              <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                                命中 {(m.usage.hit_rate * 100).toFixed(1)}%
+                              </Tag>
+                            )}
+                            {m.usage.duration_ms ? (
+                              <span className="text-11 text-tertiary">
+                                {(m.usage.duration_ms / 1000).toFixed(1)}s
+                              </span>
+                            ) : null}
+                          </>
+                        )}
+                        {m.role === 'assistant' && m.content && (
+                          <Tooltip title="复制回复全文">
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<CopyOutlined />}
+                              onClick={() => {
+                                navigator.clipboard?.writeText(m.content);
+                                message.success('已复制回复');
+                              }}
+                            />
+                          </Tooltip>
+                        )}
+                        {m.role === 'user' && (
+                          <Tooltip title="重新发送此消息">
+                            <Button
+                              size="small"
+                              type="text"
+                              disabled={sending}
+                              icon={<RedoOutlined />}
+                              onClick={() => sendMessage(m.content, m.mode || mode, true)}
+                            />
+                          </Tooltip>
+                        )}
+                      </Space>
+                    }
+                  >
+                    {m.mentions && (m.mentions.files.length > 0 || m.mentions.task_ids.length > 0) && (
+                      <Space size={4} wrap style={{ marginBottom: 8 }}>
+                        {m.mentions.files.map((f) => (
+                          <Tag key={f} icon={<FileTextOutlined />} color="geekblue">
+                            @{f}
+                          </Tag>
+                        ))}
+                        {m.mentions.task_ids.map((t) => (
+                          <Tag key={t} color="purple">
+                            @{t}
+                          </Tag>
+                        ))}
+                      </Space>
+                    )}
 
-                {m.pending_approval && (
-                  <Alert
-                    style={{ marginTop: 10 }}
-                    type="warning"
-                    showIcon
-                    icon={<SafetyCertificateOutlined />}
-                    message={`审批门：助手请求执行 ${m.pending_approval.tool_name}`}
-                    description={
-                      <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                        <div>{m.pending_approval.risk_note}</div>
-                        <pre
-                          style={{
-                            margin: 0,
-                            padding: 8,
-                            borderRadius: 6,
-                            fontSize: 11,
-                            maxHeight: 160,
-                            overflow: 'auto',
-                            background: 'rgba(0,0,0,0.06)',
-                          }}
-                        >
-                          {m.pending_approval.arguments}
-                        </pre>
-                        <Space>
+                    {/* Reasoning Process (Collapsible) */}
+                    {m.reasoning && (
+                      <Collapse
+                        size="small"
+                        style={{ marginBottom: 8 }}
+                        items={[
+                          {
+                            key: 'reasoning',
+                            label: (
+                              <Space size={6} className="text-12 text-secondary">
+                                <BulbOutlined />
+                                <span>思考过程（{m.reasoning.length} 字）</span>
+                              </Space>
+                            ),
+                            children: (
+                              <div
+                                className="text-12 text-secondary"
+                                style={{ whiteSpace: 'pre-wrap', lineHeight: 1.55 }}
+                              >
+                                {m.reasoning}
+                              </div>
+                            ),
+                          },
+                        ]}
+                      />
+                    )}
+
+                    {/* Executed Tools with Expandable Args & Preview */}
+                    {m.executed_tools && m.executed_tools.length > 0 && (
+                      <Collapse
+                        size="small"
+                        style={{ marginBottom: 8 }}
+                        items={m.executed_tools.map((et, idx) => ({
+                          key: `tool-${idx}`,
+                          label: (
+                            <Space size={6}>
+                              <ToolOutlined className="text-accent" />
+                              <span className="font-mono text-12">{et.tool_name}</span>
+                              {et.auto_approved && (
+                                <Tag color="cyan" style={{ margin: 0, fontSize: 10 }}>
+                                  只读自动放行
+                                </Tag>
+                              )}
+                            </Space>
+                          ),
+                          children: (
+                            <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                              {et.arguments && (
+                                <div>
+                                  <div className="text-11 text-secondary">参数：</div>
+                                  <pre
+                                    className="font-mono"
+                                    style={{
+                                      margin: '2px 0 0',
+                                      padding: 6,
+                                      borderRadius: 4,
+                                      fontSize: 11,
+                                      maxHeight: 120,
+                                      overflow: 'auto',
+                                      background: 'var(--bg-subtle)',
+                                    }}
+                                  >
+                                    {et.arguments}
+                                  </pre>
+                                </div>
+                              )}
+                              {et.preview && (
+                                <div>
+                                  <div className="text-11 text-secondary">返回预览：</div>
+                                  <pre
+                                    className="font-mono"
+                                    style={{
+                                      margin: '2px 0 0',
+                                      padding: 6,
+                                      borderRadius: 4,
+                                      fontSize: 11,
+                                      maxHeight: 160,
+                                      overflow: 'auto',
+                                      background: 'var(--bg-subtle)',
+                                    }}
+                                  >
+                                    {et.preview}
+                                  </pre>
+                                </div>
+                              )}
+                            </Space>
+                          ),
+                        }))}
+                      />
+                    )}
+
+                    {/* Main Message Content */}
+                    {m.content &&
+                      (m.role === 'assistant' ? (
+                        <ChatMarkdown content={m.content} />
+                      ) : (
+                        <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
+                          {m.content}
+                        </Typography.Paragraph>
+                      ))}
+
+                    {m.pending_mode_upgrade && (
+                      <Alert
+                        style={{ marginTop: 10 }}
+                        type="info"
+                        showIcon
+                        message="助手请求切换到 Agent 模式"
+                        description={m.pending_mode_upgrade.reason}
+                        action={
                           <Button
                             size="small"
                             type="primary"
-                            icon={<CheckCircleOutlined />}
-                            onClick={() => handleApproveTool(m.id, m.pending_approval!, true)}
+                            onClick={() => {
+                              setMode('agent');
+                              sendMessage(m.pending_mode_upgrade!.original_prompt, 'agent', true);
+                            }}
                           >
-                            批准执行
+                            批准并切换重试
                           </Button>
-                          <Button
-                            size="small"
-                            danger
-                            icon={<CloseCircleOutlined />}
-                            onClick={() => handleApproveTool(m.id, m.pending_approval!, false)}
-                          >
-                            拒绝
-                          </Button>
-                        </Space>
-                      </Space>
-                    }
-                  />
-                )}
-              </Card>
-            </div>
-          ))
-        )}
-        {sending && (
-          <Space>
-            <Spin size="small" />
-            <Typography.Text type="secondary">模型思考 / 工具执行中...</Typography.Text>
-          </Space>
-        )}
-        <div ref={bottomRef} />
-      </Card>
+                        }
+                      />
+                    )}
 
-      <Card size="small">
-        <Space direction="vertical" size={8} style={{ width: '100%' }}>
-          {(mentionFiles.length > 0 || mentionTasks.length > 0) && (
-            <Space size={4} wrap>
-              {mentionFiles.map((f) => (
-                <Tag
-                  key={f}
-                  closable
-                  color="geekblue"
-                  onClose={() => setMentionFiles((p) => p.filter((x) => x !== f))}
-                >
-                  @{f}
-                </Tag>
-              ))}
-              {mentionTasks.map((t) => (
-                <Tag
-                  key={t}
-                  closable
-                  color="purple"
-                  onClose={() => setMentionTasks((p) => p.filter((x) => x !== t))}
-                >
-                  @{t}
-                </Tag>
-              ))}
+                    {m.pending_approval && (
+                      <Alert
+                        style={{ marginTop: 10 }}
+                        type="warning"
+                        showIcon
+                        icon={<SafetyCertificateOutlined />}
+                        message={`审批门：助手请求执行 ${m.pending_approval.tool_name}`}
+                        description={
+                          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                            <div>{m.pending_approval.risk_note}</div>
+                            <pre
+                              className="font-mono"
+                              style={{
+                                margin: 0,
+                                padding: 8,
+                                borderRadius: 6,
+                                fontSize: 11,
+                                maxHeight: 160,
+                                overflow: 'auto',
+                                background: 'rgba(0,0,0,0.06)',
+                              }}
+                            >
+                              {m.pending_approval.arguments}
+                            </pre>
+                            <Space>
+                              <Button
+                                size="small"
+                                type="primary"
+                                icon={<CheckCircleOutlined />}
+                                onClick={() => handleApproveTool(m.id, m.pending_approval!, true)}
+                              >
+                                批准执行
+                              </Button>
+                              <Button
+                                size="small"
+                                danger
+                                icon={<CloseCircleOutlined />}
+                                onClick={() => handleApproveTool(m.id, m.pending_approval!, false)}
+                              >
+                                拒绝
+                              </Button>
+                            </Space>
+                          </Space>
+                        }
+                      />
+                    )}
+                  </Card>
+                </div>
+              ))
+            )}
+            {sending && (
+              <Space>
+                <Spin size="small" />
+                <Typography.Text type="secondary">模型思考 / 工具执行中...</Typography.Text>
+              </Space>
+            )}
+            <div ref={bottomRef} />
+          </Card>
+
+          {/* Input Composer */}
+          <Card size="small">
+            <Space direction="vertical" size={8} style={{ width: '100%' }}>
+              {(mentionFiles.length > 0 || mentionTasks.length > 0) && (
+                <Space size={4} wrap>
+                  {mentionFiles.map((f) => (
+                    <Tag
+                      key={f}
+                      closable
+                      color="geekblue"
+                      onClose={() => setMentionFiles((p) => p.filter((x) => x !== f))}
+                    >
+                      @{f}
+                    </Tag>
+                  ))}
+                  {mentionTasks.map((t) => (
+                    <Tag
+                      key={t}
+                      closable
+                      color="purple"
+                      onClose={() => setMentionTasks((p) => p.filter((x) => x !== t))}
+                    >
+                      @{t}
+                    </Tag>
+                  ))}
+                </Space>
+              )}
+              <Space.Compact style={{ width: '100%' }}>
+                <Popover content={mentionPopover} trigger="click" placement="topLeft">
+                  <Button icon={<FileTextOutlined />}>@提及</Button>
+                </Popover>
+                <Input.TextArea
+                  autoSize={{ minRows: 1, maxRows: 5 }}
+                  placeholder="输入消息（Enter 发送，Shift+Enter 换行；支持中文输入法防误发与 @提及 文件/任务）"
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === 'Enter' &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing &&
+                      e.keyCode !== 229
+                    ) {
+                      e.preventDefault();
+                      sendMessage();
+                    }
+                  }}
+                />
+                {sending ? (
+                  <Button danger icon={<StopOutlined />} onClick={handleStopSending}>
+                    停止
+                  </Button>
+                ) : (
+                  <Button
+                    type="primary"
+                    icon={<SendOutlined />}
+                    onClick={() => sendMessage()}
+                  >
+                    发送
+                  </Button>
+                )}
+              </Space.Compact>
             </Space>
-          )}
-          <Space.Compact style={{ width: '100%' }}>
-            <Popover content={mentionPopover} trigger="click" placement="topLeft">
-              <Button icon={<FileTextOutlined />}>@提及</Button>
-            </Popover>
-            <Input.TextArea
-              autoSize={{ minRows: 1, maxRows: 5 }}
-              placeholder="输入消息（Enter 发送，Shift+Enter 换行；可点击左侧 @提及 挂载文件或任务）"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  sendMessage();
-                }
-              }}
-            />
-            <Button
-              type="primary"
-              icon={<SendOutlined />}
-              loading={sending}
-              onClick={() => sendMessage()}
-            >
-              发送
-            </Button>
-          </Space.Compact>
+          </Card>
         </Space>
-      </Card>
+      </div>
+
+      {/* Mobile History Drawer */}
+      <Drawer
+        title={`历史对话 (${sessions.length})`}
+        open={historyDrawerOpen}
+        onClose={() => setHistoryDrawerOpen(false)}
+        placement="left"
+        width={300}
+      >
+        {historyListNode}
+      </Drawer>
 
       <Modal
         title="本机自定义指令（Custom Instructions）"
