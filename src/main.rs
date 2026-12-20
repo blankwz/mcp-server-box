@@ -655,7 +655,25 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .with_state(Arc::clone(&state)),
         )
         .route(
+            "/favicon.png",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/favicon.svg",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
             "/apple-touch-icon.png",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/apple-touch-icon-precomposed.png",
             axum::routing::get(web::mcp_icon_handler)
                 .head(web::mcp_icon_handler)
                 .with_state(Arc::clone(&state)),
@@ -1920,6 +1938,110 @@ mod tests {
         assert!(crate::web::validate_mcp_icon_url("https://example.com/icon.png").is_ok());
         assert!(crate::web::validate_mcp_icon_url("javascript:alert(1)").is_err());
         assert!(crate::web::validate_mcp_icon_url("data:text/html;base64,PGh0bWw+").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_gemini_mcp_icon_routes_headers_and_server_info() {
+        use axum::extract::State;
+        use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+        use base64::Engine;
+        use rmcp::ServerHandler;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = AppConfig::new_default("admin123", "tok-icon-test", dir.path());
+        cfg.server.allowed_hosts = vec!["home.example.com".to_string()];
+        let db = Arc::new(crate::db::Database::open(&dir.path().join("icon.db")).unwrap());
+        let state = crate::state::AppState::new(cfg_path, cfg, db);
+
+        // 1. Default ServerInfo: ProtocolVersion::LATEST + PNG first, SVG second, via allowed_hosts fallback
+        let handler = crate::mcp::McpBoxHandler::new(Arc::clone(&state));
+        let info = handler.get_info();
+        assert_eq!(info.protocol_version, rmcp::model::ProtocolVersion::LATEST);
+        let icons = info.server_info.icons.expect("server_info.icons should be present");
+        assert_eq!(icons.len(), 2);
+        assert_eq!(icons[0].src, "https://home.example.com/favicon.png");
+        assert_eq!(icons[0].mime_type.as_deref(), Some("image/png"));
+        assert_eq!(icons[0].sizes.as_deref(), Some(&["192x192".to_string()][..]));
+        assert_eq!(icons[1].src, "https://home.example.com/favicon.svg");
+        assert_eq!(icons[1].mime_type.as_deref(), Some("image/svg+xml"));
+
+        // 2. /favicon.png & /apple-touch-icon.png must return image/png without CSP sandbox
+        let png_resp = crate::web::mcp_icon_handler(
+            State(Arc::clone(&state)),
+            "/favicon.png".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(png_resp.status(), StatusCode::OK);
+        assert_eq!(
+            png_resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert!(
+            png_resp.headers().get(header::CONTENT_SECURITY_POLICY).is_none(),
+            "icon response must not send Content-Security-Policy: sandbox"
+        );
+        assert_eq!(
+            png_resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+        let etag = png_resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("missing ETag")
+            .to_string();
+        assert!(png_resp.headers().get(header::CONTENT_LENGTH).is_some());
+
+        // 3. Conditional GET with matching If-None-Match returns 304 Not Modified
+        let mut inm_headers = HeaderMap::new();
+        inm_headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());
+        let not_mod = crate::web::mcp_icon_handler(
+            State(Arc::clone(&state)),
+            "/favicon.png".parse::<Uri>().unwrap(),
+            inm_headers,
+        )
+        .await;
+        assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+
+        // 4. Custom PNG data URI on /favicon.ico wraps PNG inside a valid ICO header (00 00 01 00)
+        let tiny_png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        let ico_wrapped = crate::web::wrap_png_as_ico(tiny_png);
+        assert_eq!(&ico_wrapped[0..4], &[0, 0, 1, 0]);
+        assert_eq!(&ico_wrapped[22..], tiny_png);
+
+        {
+            let mut guard = state.config.write().await;
+            guard.server.mcp_icon_url = Some(format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(tiny_png)
+            ));
+        }
+        let ico_resp = crate::web::mcp_icon_handler(
+            State(Arc::clone(&state)),
+            "/favicon.ico".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(ico_resp.status(), StatusCode::OK);
+        assert_eq!(
+            ico_resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/x-icon")
+        );
+
+        // 5. /favicon.svg always returns SVG MIME
+        let svg_resp = crate::web::mcp_icon_handler(
+            State(Arc::clone(&state)),
+            "/favicon.svg".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(svg_resp.status(), StatusCode::OK);
+        assert_eq!(
+            svg_resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/svg+xml; charset=utf-8")
+        );
     }
 
     #[test]

@@ -121,7 +121,7 @@ fn extract_route_info(context: &RequestContext<RoleServer>) -> RequestRouteInfo 
 impl ServerHandler for McpBoxHandler {
     fn get_info(&self) -> ServerInfo {
         let mut info = ServerInfo::default();
-        info.protocol_version = ProtocolVersion::V_2025_03_26;
+        info.protocol_version = ProtocolVersion::LATEST;
         info.capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_prompts()
@@ -163,7 +163,28 @@ impl ServerHandler for McpBoxHandler {
                 .lock()
                 .ok()
                 .and_then(|g| g.clone())
-                .or_else(|| self.state.tunnel.try_cached_tray_info().1);
+                .or_else(|| self.state.tunnel.try_cached_tray_info().1)
+                .or_else(|| {
+                    cfg.server
+                        .allowed_hosts
+                        .iter()
+                        .map(|h| h.trim().trim_end_matches('/'))
+                        .find(|h| {
+                            !h.is_empty()
+                                && !h.contains('*')
+                                && !h.eq_ignore_ascii_case("localhost")
+                                && !h.starts_with("localhost:")
+                                && !h.starts_with("127.0.0.1")
+                                && !h.starts_with("[::1]")
+                        })
+                        .map(|h| {
+                            if h.starts_with("http://") || h.starts_with("https://") {
+                                h.to_string()
+                            } else {
+                                format!("https://{}", h)
+                            }
+                        })
+                });
 
             if let Some(icon_url) = cfg
                 .server
@@ -176,7 +197,11 @@ impl ServerHandler for McpBoxHandler {
                     let mime = infer_icon_mime(icon_url);
                     let mut ic = Icon::new(icon_url);
                     ic.mime_type = Some(mime.to_string());
-                    ic.sizes = Some(vec!["128x128".to_string()]);
+                    ic.sizes = Some(vec![if mime == "image/svg+xml" {
+                        "any".to_string()
+                    } else {
+                        "192x192".to_string()
+                    }]);
                     icons.push(ic);
                 } else if let Some((mime, _)) = crate::web::decode_data_uri_icon(icon_url) {
                     let ver = &crate::config::sha256_hex(icon_url)[..8];
@@ -184,33 +209,40 @@ impl ServerHandler for McpBoxHandler {
                     // Advertise ONLY clean HTTPS URL with extension + cache-busting hash when public_origin is known
                     // (cloud clients like Gemini reject `data:` URIs or cache extensionless URLs indefinitely).
                     if let Some(ref origin) = public_origin {
-                        let mut ic = Icon::new(format!(
-                            "{}/mcp-icon.{}?v={}",
-                            origin.trim_end_matches('/'),
-                            ext,
-                            ver
-                        ));
+                        let base = origin.trim_end_matches('/');
+                        let is_svg = mime == "image/svg+xml";
+                        let mut ic = Icon::new(format!("{}/mcp-icon.{}?v={}", base, ext, ver));
                         ic.mime_type = Some(mime);
-                        ic.sizes = Some(vec!["128x128".to_string()]);
+                        ic.sizes = Some(vec![if is_svg {
+                            "any".to_string()
+                        } else {
+                            "192x192".to_string()
+                        }]);
                         icons.push(ic);
+                        if is_svg {
+                            let mut png_fallback = Icon::new(format!("{}/favicon.png", base));
+                            png_fallback.mime_type = Some("image/png".to_string());
+                            png_fallback.sizes = Some(vec!["192x192".to_string()]);
+                            icons.push(png_fallback);
+                        }
                     } else {
                         let mut data_ic = Icon::new(icon_url);
                         data_ic.mime_type = Some(mime);
-                        data_ic.sizes = Some(vec!["128x128".to_string()]);
+                        data_ic.sizes = Some(vec!["192x192".to_string()]);
                         icons.push(data_ic);
                     }
                 }
             } else if let Some(ref origin) = public_origin {
-                let mime = crate::web::default_icon_mime();
-                let ext = crate::web::icon_ext_for_mime(mime);
-                let mut ic = Icon::new(format!(
-                    "{}/mcp-icon.{}",
-                    origin.trim_end_matches('/'),
-                    ext
-                ));
-                ic.mime_type = Some(mime.to_string());
-                ic.sizes = Some(vec!["64x64".to_string()]);
-                icons.push(ic);
+                let base = origin.trim_end_matches('/');
+                let mut png_ic = Icon::new(format!("{}/favicon.png", base));
+                png_ic.mime_type = Some("image/png".to_string());
+                png_ic.sizes = Some(vec!["192x192".to_string()]);
+                icons.push(png_ic);
+
+                let mut svg_ic = Icon::new(format!("{}/favicon.svg", base));
+                svg_ic.mime_type = Some("image/svg+xml".to_string());
+                svg_ic.sizes = Some(vec!["any".to_string()]);
+                icons.push(svg_ic);
             }
             if !icons.is_empty() {
                 info.server_info.icons = Some(icons);
