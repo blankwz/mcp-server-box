@@ -1,78 +1,201 @@
 # mcp-server-box
 
-跨平台单文件二进制 HTTP MCP 服务端（Rust + 嵌入式 React / Ant Design 5 管理控制台 + SQLite 审计与快照存储），让远端与本地 AI 客户端（Google Gemini、Claude Desktop、Claude Code、Cursor、VS Code Copilot 等）在严格安全边界内高效操控本机或服务器。
+**把你自己的电脑，变成云端和本地 AI 安全可控的“远程工作台”。**
 
-## 核心架构（v0.20.0）
+平时用 Gemini、Claude、Cursor 等 AI 助手时，它们很聪明，但往往只能“纸上谈兵”——看不到你电脑里的项目文件，帮不了你跑命令、查日志，也没办法把生成好的图片直接存进你的本地素材库。
 
-### 一、核心能力（Core）
-- **权限与安全加固（Permissions & Crypto）**
-  - **强密钥派生与双因素认证（TOTP 2FA）**：管理员密码采用 **PBKDF2-HMAC-SHA256（600,000 次迭代 + 16 字节随机盐）** 并兼容旧 SHA-256 登录自动无感迁移；支持 RFC 6238 TOTP 2FA（Fail-Closed + 单次时间步防重放 + `.master.key` 认证加密落盘）；`mcp-server-box reset-password` 可一键重置密码与 2FA。
-  - **防爆破与限流**：管理员登录与 OAuth 授权入口均接入同 IP 连续失败 5 次自动锁定 15 分钟（HTTP 429）；支持单令牌每分钟请求上限（滑动窗口 RPM 限流，覆盖 `/mcp`、`/mcp/g/{group}` 与 `/api/openapi/*`）。
-  - **多凭证与 OAuth 2.1**：支持 Bearer Token（常量时间比对）、OAuth 2.1（PKCE + 令牌轮换宽限期 + TOTP 校验）、LAN IP 白名单、全局只读/读写模式与一键急停（Kill Switch）。
-  - **一键同步本机客户端配置**：自动检测 Claude Desktop、Cursor、Claude Code、VS Code 配置文件，写入前自动时间戳备份，安全合并配置项。
-  - **运行时出参脱敏（Secret / PII Redaction）**：统一在内置工具、外部插件、上游 MCP、MCP Resources 与 OpenAPI 出口拦截，自动掩码 AWS/GitHub/OpenAI/Anthropic/Slack/Google Key、PEM 私钥、`.env` 凭据与可选 PII，支持自定义正则与白名单。
-  - **高危操作实时人工审批（HITL Approval）**：命中高危工具或危险关键词时挂起调用，支持 **Windows 原生桌面托盘弹窗通知**（环境变量隔离传参 + 节流）与 **远端 Webhook 告警**（兼容飞书 / 钉钉 / 企业微信 / Slack），Web 控制台顶部全局横幅一键「放行本次 / 本会话放行 / 拒绝」（超时自动拒绝；只读内置工具免误伤）。
-  - **MCP Resources 原生只读上下文**：内置 `mcpbox://workspaces`、`mcpbox://workspace/{name}/tasks`、`mcpbox://audits/recent`（严格按 Token 与工作区白名单隔离并经出参脱敏），客户端可零工具调用开销按需读取。
-  - **虚拟工具分组端点（Tool Groups）与 3 元工具懒加载**：通过 `/mcp/g/{group}` 或 `/mcp?group={group}` 按场景拆分工具子集（排除优先）；开启 `lazy_mode` 后仅暴露 `mcp_tool_list` / `mcp_tool_schema` / `mcp_tool_invoke` 三个元工具，大幅节省 LLM 上下文 Token。
-  - **外部工具 SHA-256 哈希钉扎（防 Rug-Pull）**：首次加载外部插件与上游 MCP 工具时自动钉扎描述与 Schema 哈希，检测到静默篡改立即隔离阻断并在控制台展示差异供人工复核。
-  - **上游 MCP 代理**：支持纳管外部 `stdio` / `Streamable HTTP` MCP Server，空闲 `stdio` 进程 15 分钟自动休眠释放内存。
-- **项目与代码操控（Projects）**
-  - 工作区路径沙箱（RO/RW 独立授权）、单文件/批量写入自动 SQLite 快照与一键回滚。
-  - **二进制文件与图片资产双向传输**：
-    - `fs_create_transfer_url`：生成短时效（30~900s）、一次性/限次 HMAC 签名下载/上传 URL（`/api/transfer/download`、`/api/transfer/upload`），零 LLM Token 消耗，不泄露主 Bearer Token，支持单文件体积上限、扩展名白名单、SHA-256 校验与覆盖快照。
-    - `fs_write_binary`：纯 MCP 协议分片 base64 二进制原子写入（`.part` 暂存 + `finalize` 时 SHA-256 校验与原子替换）。
-    - `fs_extract_zip`：安全解压工作区 `.zip` 压缩包（内置 Zip Slip、符号链接、文件数与解压炸弹总字节防护）。
-    - `fs_read_image`：在返回 MCP image 内容块的同时附带 `width`、`height`、`format`、`color_mode`、`size_bytes`、`sha256` 完整元信息。
-  - `fs_patch` 支持多 hunk 原子编辑、失败行号+字符级 Diff 诊断及 `fuzzy=true` 高置信度模糊回退。
-  - 内置 Git Worktree 并发隔离、持久交互式终端（`term_open`/`term_send`/`term_close`）、受控 Shell 与后台进程池、Windows UIA 桌面自动化（含隐私应用遮罩与密码框保护）。
-- **任务与记录（Tasks & Records）**
-  - 项目级 Markdown 任务看板（`<workspace>/.mcp-server-box/tasks/T-NNN.md`）。
-  - 实时活动审计流、远端对话归档（`agent_log`）、一键导出 **CSV / JSONL (SIEM)** 审计日志。
-- **运维体检（Doctor）**：支持 CLI `mcp-server-box doctor` 与 Web 控制台「系统设置 → 关于」一键环境体检。
+`mcp-server-box` 就是一个装在你自己电脑上的轻量级单文件工具（Rust 编写，自带中文网页控制台和系统托盘）。它负责在 AI 和你的电脑之间架起一座**安全、透明、随时可撤回**的桥梁：
 
-### 二、Magpie 兼容插件体系（Plugins Hub）
-完全兼容 [`yetone/magpie`](https://github.com/yetone/magpie) 插件规范（`plugins.json`、`plugins/`、`plugin-auth.json`、`magpie.page` 严格沙箱 iframe + `bridge.js`、`magpie-community/plugins` 插件市场及 OpenCode `tool` 钩子桥接），同时支持将本机独立页面插件（`plugins/mcpbox-page-usage`、`plugins/mcpbox-page-quick-phrases`）直接放进 Magpie 使用。
+- **你来定规矩**：只开放你勾选的项目文件夹，未授权目录 AI 根本看不到。
+- **改坏能反悔**：AI 每次改文件或删文件前，系统会自动做快照，点一下就能回滚。
+- **零环境折腾**：下载单个可执行文件即可运行，不需要先装 Python、Node.js 或 Docker。
 
-内置 6 个可按需开关的插件：
-1. **`builtin:ai-chat`（AI 聊天）**：三栏工作台、SSE 流式对话与工具审批。
-2. **`builtin:sessions-usage`（会话与用量）**：多模型调用会话、Token 与缓存命中率统计。
-3. **`builtin:magpie-gateway`（Magpie 网关）**：接入本机 Magpie 多模型路由（控制 `model_list` / `model_ask` / `session_list`）。
-4. **`builtin:quick-phrases`（常用短语）**：Windows 全局快捷键呼出悬浮短语选择器。
-5. **`builtin:tunnel`（内网穿透）**：内嵌 `tunnel-gui` 边车管理公网 HTTPS 隧道。
-6. **`builtin:protocol-bridge`（协议桥接网关）**：
-   - **MCP → OpenAPI 3.1 REST**：自动映射已授权工具为标准 REST 接口并提供零外部依赖的 `/api/openapi/docs` 交互调试页（支持 Open WebUI / Dify / n8n / 苹果快捷指令）。
-   - **REST API → MCP**：零代码声明外部/内网 HTTP 接口，以 `rest__<id>` 暴露给 AI，内置 3 个一键测试案例与在线实时测试器，并带 `? 使用场景流程图` 说明。
+---
 
-## 快速开始
+## 它能帮你做什么？（常见使用场景）
+
+1. **出门在外，用云端 AI 远程改家里电脑的代码**
+   电脑在家开着，配合内置内网穿透插件，在手机或公司电脑上打开 Gemini / Claude，直接让它帮你读代码、修 Bug、跑编译测试，就像人在电脑前一样。
+2. **让 AI 生成的图片和大文件直接落盘到本地**
+   AI 画好设计图或处理完素材后，不需要你一张张右键另存为，通过一次性安全传输链接，AI 可直接把高清图片或压缩包写进指定目录，也能反向读取你本地的图片进行分析。
+3. **在常用的聊天软件里指挥本机 AI 干活**
+   接入 Telegram、飞书、钉钉、企业微信、Discord、Slack 或 QQ 后，在手机上发一条消息就能查家里电脑的运行日志、记录待办任务，或者让 AI 帮你跑一次巡检。
+4. **半夜自动巡检日志，异常直接发邮件告警**
+   用内置的“运维工具箱”配好定时任务，每天定时让 AI 检查磁盘空间、服务日志或端口状态，把巡检报告自动发到你的邮箱或群聊；涉及清理、重启等高危脚本时，先等你人工审批再执行。
+5. **让 Dify、Coze、快捷指令也能调用本机能力**
+   即使你常用的工作流工具不支持 MCP 协议，也可以打开“协议桥接”插件，一键把本机能力转成标准的 OpenAPI 3.1 / REST 接口直接调用。
+
+---
+
+## 六大特色功能
+
+### 1. 项目工作台与《愿景说明》
+
+把电脑里的不同文件夹添加成独立的“项目工作区”，每个项目都有清晰的**显示名称**和一键复制按钮，发给 AI 就能准确锁定目录。卡片首页只保留最关心的**待办 / 进行中 / 完成**三个任务状态，不堆杂乱信息。
+
+进入项目后，还可以在项目目录中维护一份专属的《愿景说明》（`.mcp-server-box/VISION.md`），记录“项目为什么出现、解决了什么问题、最终形态和待做事项”。以后不管换哪个 AI 接手，读一遍愿景说明就能立刻进入状态。
+
+![项目工作台与愿景说明](assets/readme/01-projects-vision.svg)
+
+### 2. 四重安全护栏与一键回滚
+
+把电脑交给 AI 最怕“手滑改坏”或“泄露隐私”。`mcp-server-box` 内置了四道防护机制：
+
+- **目录白名单与只读/可写隔离**：AI 只能在授权目录内活动，敏感文件可通过 `.mcpignore` 自动隐藏。
+- **命令白名单与超时保护**：只允许执行预设的安全命令，卡死会自动熔断，不会把电脑拖死。
+- **修改前自动快照**：AI 每次写入、补丁或删除文件前，都会在本地 SQLite 中自动保存原文件快照，出问题一键恢复。
+- **令牌分级与会话审计**：可给不同 AI 客户端分配不同权限的访问令牌，所有操作记录和用量一目了然。
+
+![四重安全护栏与一键回滚](assets/readme/02-safety-rollback.svg)
+
+### 3. 图片与大文件双向直传
+
+普通 MCP 工具传图片往往要转成冗长的文本，既慢又费 Token。`mcp-server-box` 内置了带签名的一次性 HTTPS 传输通道，支持图片、压缩包、文档等二进制文件高速双向传输：
+
+- **AI 读本机图**：直接读取项目里的设计稿、截图供多模态模型审图。
+- **AI 存图到本机**：把生成好的高清图或素材包直接落盘到指定文件夹，不走第三方云盘中转。
+
+![图片与大文件双向直传](assets/readme/03-binary-transfer.svg)
+
+### 4. 运维工具箱：AI 定时巡检与审批脚本
+
+把日常重复的排查和维护交给内置的 `运维工具箱` 插件，支持两种任务模式：
+
+- **AI 提示词巡检**：按 Cron 定时计划自动运行，让 AI 结合本机工具检查日志、端口、磁盘并输出中文结论。
+- **人工审批脚本**：需要执行清理、重启或发布等高风险脚本时，先进入待审批列表，等你核对参数点击批准后再执行。
+
+所有执行记录都会持久留档，并可通过 SMTP 邮件或 Webhook 主动推送巡检结果。
+
+![运维工具箱](assets/readme/04-ops-toolbox.svg)
+
+### 5. 多渠道中心：在常用聊天软件里指挥本机 AI
+
+内置 `多渠道中心` 插件，原生支持 **Telegram、飞书、钉钉、企业微信、Discord、Slack、QQ（OneBot 11）** 七大平台，并站内集成了 Magpie 渠道插件市场。
+
+配置好机器人后，你在手机上像和朋友聊天一样发消息，请求就会安全路由到你电脑上的 AI 助手执行，全程运行在你自己的设备上，不依赖第三方托管中转。
+
+![多渠道中心](assets/readme/05-channels-hub.svg)
+
+### 6. 9 大内置插件、本地元搜索与协议桥接
+
+单个可执行文件已经内置了 9 个常用插件，全部可以在网页控制台里按需一键开启或关闭：
+
+- **RustXNG 本地隐私元搜索**：免申请付费 API Key，直接给 AI 提供实时联网检索能力，也自带清爽的本地搜索网页。
+- **协议桥接网关**：自动把 MCP 工具映射为标准 OpenAPI 3.1 / REST 接口和在线文档，方便 Dify、Coze、Apple 快捷指令或自写脚本无缝调用。
+- **常用短语悬浮窗、内网穿透、Magpie 网关、AI 聊天、会话与用量**：从远程访问到日常效率一应俱全。
+
+![9 大内置插件、本地元搜索与协议桥接](assets/readme/06-plugins-bridge.svg)
+
+---
+
+## 3 分钟快速上手
+
+### 第一步：下载并启动
+
+从 Releases 页面下载对应你系统的单个可执行文件（例如 Windows 的 `mcp-server-box-v0.23.1-windows-x64.exe`）。
+
+- **Windows 桌面用户**：直接双击运行，或在终端执行：
 
 ```bash
-# 1. 初始化默认配置、管理员密码与首个 MCP Bearer Token
-./mcp-server-box init --config config.toml --workspace /path/to/project
-
-# 2. 启动服务端（默认仅监听 127.0.0.1:8787；Windows 可加 --tray --open）
-./mcp-server-box run --config config.toml
-
-# 3. 环境健康体检
-./mcp-server-box doctor --config config.toml
-
-# 4. 隔离开发/测试实例（独立端口 18787+ 与数据目录，不干扰生产）
-./mcp-server-box dev
-
-# 5. 注册/卸载系统服务（Linux systemd / Windows Service）
-./mcp-server-box service install --config config.toml
-./mcp-server-box service uninstall
+mcp-server-box run --tray --open
 ```
 
-## 端点说明
-- **MCP Streamable HTTP（全量）**：`http://127.0.0.1:8787/mcp`（携带 `Authorization: Bearer <MCP_TOKEN>`）
-- **MCP 虚拟工具分组**：`http://127.0.0.1:8787/mcp/g/<group_id>`（或 `/mcp?group=<group_id>`）
-- **OpenAPI 3.1 桥接**：`http://127.0.0.1:8787/api/openapi/openapi.json` 与交互调试页 `http://127.0.0.1:8787/api/openapi/docs`
-- **嵌入式 Web 控制台**：`http://127.0.0.1:8787/`（使用管理员密码登录，与 MCP Token 严格隔离）
-- **短时签名资产传输**：`GET /api/transfer/download` 与 `PUT|POST /api/transfer/upload`（通过 `fs_create_transfer_url` 签发，无需主 Bearer Token）
-- **标准探针与离线预检**：`GET /healthz`、`GET /readyz` 及 `mcp-server-box check-config`
+程序会自动常驻系统托盘，并在浏览器中打开中文管理控制台：`http://127.0.0.1:8787/`。首次启动时，按页面提示设置管理员登录密码即可。
 
-## 跨平台构建
-- Linux 静态编译（musl）：`bash scripts/build-linux-musl.sh`
-- Windows 独立可执行文件（MSVC）：`powershell -File scripts/build-windows.ps1`
-- macOS 构建：`bash scripts/build-macos.sh`
-- CI 自动构建：`.github/workflows/release.yml`
+### 第二步：添加第一个项目文件夹
+
+1. 在控制台左侧点击 **项目**，再点击 **添加项目文件夹**。
+2. 第一栏填写 **显示名称**（例如 `my_notes` 或 `my_web_app`，用来让 AI 识别这个文件夹）。
+3. 第二栏填写或选择本机文件夹路径，权限默认是 **允许修改**（如果只想让 AI 查阅，可切换为只读）。
+4. 保存后，在项目卡片上点击复制图标，就能快速复制显示名称发给 AI。
+
+### 第三步：连接你的 AI 客户端
+
+在控制台左侧进入 **接入与令牌** 页面，复制 MCP 服务地址和专属令牌，填入你常用的 AI 客户端（如 Gemini、Claude Desktop、Cursor 等）：
+
+- **本机直连地址**：`http://127.0.0.1:8787/mcp`
+- **远程公网访问**：如果你希望在手机或云端 AI 上随时连接家里电脑，打开内置的 **内网穿透** 插件即可获得安全的 HTTPS 公网地址。
+
+### 第四步：像正常说话一样下指令
+
+连好之后，你就可以直接对 AI 说：
+
+- “帮我看看 `my_web_app` 项目里最近改了什么，总结一下现在的进度。”
+- “先帮我给 `my_web_app` 补一份愿景说明，不清楚的地方可以问我。”
+- “把刚才生成的三张封面图直接保存到 `my_web_app/assets` 目录下。”
+
+---
+
+## 常见问题
+
+**1. 把电脑连给 AI，会不会不小心把我重要文件删了？**
+不会失控。第一，AI 只能访问你明确添加的项目目录，系统盘和其他个人文件夹完全不可见；第二，如果只是让 AI 读资料，可以把文件夹设为“只读”；第三，哪怕是允许修改的目录，AI 每次改动和删除前系统都会自动留存快照，在控制台的历史快照里随时可以一键恢复。
+
+**2. 家里没有公网 IP，也能让云端 AI 连上我的电脑吗？**
+可以。控制台内置了“内网穿透”插件，配置好隧道后，不需要改路由器端口映射，也能安全地把本机服务映射到你的专属 HTTPS 域名上。
+
+**3. 只支持 Windows 吗？Mac 或 Linux 服务器能用吗？**
+Windows、macOS 和 Linux 都支持。桌面端可以带系统托盘运行，Linux 服务器可以直接作为后台服务（`systemd`）静默运行。
+
+**4. 我忘记了网页控制台的登录密码怎么办？**
+在电脑本机终端运行 `mcp-server-box reset-password` 即可直接重置管理员密码，不需要重装程序，也不会丢失任何配置或快照。
+
+---
+
+## 进阶参考（开发者与高级用户）
+
+### 内置插件一览（v0.23.1）
+
+| 插件标识 | 中文名称 | 核心能力 |
+| --- | --- | --- |
+| `builtin:ai-chat` | AI 聊天 | 在网页控制台直接与本地工具联动对话 |
+| `builtin:sessions-usage` | 会话与用量 | 统计多模型会话记录、Token 消耗与估算费用 |
+| `builtin:magpie-gateway` | Magpie 网关 | 统一管理和路由多路 LLM 模型网关 |
+| `builtin:quick-phrases` | 常用短语 | 桌面快捷短语与提示词悬浮窗 |
+| `builtin:tunnel` | 内网穿透 | 内置隧道边车，提供安全的公网 HTTPS 入口 |
+| `builtin:protocol-bridge` | 协议桥接 | 将 MCP 工具自动转换为 OpenAPI 3.1 / REST 接口 |
+| `builtin:rustxng` | RustXNG | 免 API Key 的本地隐私元搜索引擎 |
+| `builtin:ops-toolbox` | 运维工具箱 | AI 提示词巡检、人工审批脚本、Cron 定时与邮件/Webhook 报告 |
+| `builtin:channels` | 多渠道中心 | 7 大 IM 平台原生网关与站内 Magpie 渠道插件市场 |
+
+### 常用命令行指令
+
+```bash
+mcp-server-box init                 # 初始化默认配置文件
+mcp-server-box run --tray --open    # 启动服务、显示托盘图标并打开控制台
+mcp-server-box doctor               # 检查运行环境与配置健康状态
+mcp-server-box check-config         # 校验配置文件语法与路径权限
+mcp-server-box reset-password       # 重置 Web 控制台管理员密码
+mcp-server-box service install      # 注册为开机自启系统服务
+```
+
+### 核心 HTTP 端点
+
+| 端点路径 | 说明 |
+| --- | --- |
+| `http://127.0.0.1:8787/` | 中文 Web 管理控制台 |
+| `http://127.0.0.1:8787/mcp` | MCP Streamable HTTP 主入口（工具分组：`/mcp/g/<group_id>`） |
+| `http://127.0.0.1:8787/api/openapi/docs` | 协议桥接自动生成的 OpenAPI 3.1 在线文档 |
+| `http://127.0.0.1:8787/healthz` | 存活健康检查 |
+| `http://127.0.0.1:8787/readyz` | 就绪状态检查 |
+
+### 从源码自行构建
+
+前置依赖：Rust 1.85+ 与 Node.js 20+。
+
+```bash
+# 1. 构建前端控制台资源（会自动内嵌到 Rust 可执行文件中）
+cd web && npm install && npm run build && cd ..
+
+# 2. 编译 Release 单文件（Linux / macOS）
+cargo build --release
+
+# 3. 编译 Windows 托盘版单文件（含隐藏控制台窗口与内嵌图标）
+cargo build --release --features tray
+```
+
+---
+
+## 开源协议
+
+本项目基于 MIT License 开源，详见 `LICENSE` 文件。

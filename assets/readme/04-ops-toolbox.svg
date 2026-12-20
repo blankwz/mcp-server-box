@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 380" width="860" height="380">
+  <defs>
+    <linearGradient id="bg4" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f0fdf4"/>
+    </linearGradient>
+    <filter id="sh4" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.07"/>
+    </filter>
+  </defs>
+  <rect width="860" height="380" rx="16" fill="url(#bg4)"/>
+  <text x="36" y="42" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" fill="#0f172a">运维工具箱：AI 巡检、审批脚本与定时推送</text>
+  <text x="36" y="64" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" fill="#64748b">把重复排查和日常巡检交给定时任务，高风险脚本先审批再放行，结果自动发到邮箱或群聊</text>
+
+  <!-- Left Card: Two Task Modes -->
+  <g filter="url(#sh4)">
+    <rect x="36" y="88" width="388" height="256" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <text x="56" y="118" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700" fill="#0f172a">双模式任务编排</text>
+  <rect x="322" y="103" width="82" height="20" rx="10" fill="#e6f4ff"/>
+  <text x="363" y="117" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#1677ff">内置插件</text>
+
+  <!-- Mode 1 -->
+  <rect x="56" y="136" width="348" height="90" rx="8" fill="#f8fafc" stroke="#dbeafe" stroke-width="1.2"/>
+  <rect x="70" y="150" width="90" height="22" rx="4" fill="#1677ff"/>
+  <text x="115" y="165" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#ffffff">AI 提示词巡检</text>
+  <text x="172" y="165" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1e293b">每日服务日志异常排查</text>
+  <text x="70" y="190" font-family="system-ui, sans-serif" font-size="11.5" fill="#475569">自动调用本地工具检查磁盘、端口和错误日志，</text>
+  <text x="70" y="210" font-family="system-ui, sans-serif" font-size="11.5" fill="#475569">提炼根因并整理成易读的中文巡检小结。</text>
+
+  <!-- Mode 2 -->
+  <rect x="56" y="238" width="348" height="90" rx="8" fill="#fffbeb" stroke="#fde68a" stroke-width="1.2"/>
+  <rect x="70" y="252" width="90" height="22" rx="4" fill="#d97706"/>
+  <text x="115" y="267" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#ffffff">人工审批脚本</text>
+  <text x="172" y="267" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1e293b">清理缓存 / 重启服务</text>
+  <text x="70" y="292" font-family="system-ui, sans-serif" font-size="11.5" fill="#78350f">高危命令默认进入待审批状态，核对参数无误后</text>
+  <text x="70" y="312" font-family="system-ui, sans-serif" font-size="11.5" fill="#78350f">点击“批准执行”，全程留痕可追溯。</text>
+
+  <!-- Arrow between left and right -->
+  <path d="M430 216 L456 216" stroke="#16a34a" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M450 210 L458 216 L450 222" fill="none" stroke="#16a34a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Right Card: Schedule & Notification -->
+  <g filter="url(#sh4)">
+    <rect x="464" y="88" width="360" height="256" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <text x="484" y="118" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700" fill="#0f172a">定时调度与报告触达</text>
+
+  <!-- Step 1 -->
+  <rect x="484" y="136" width="320" height="54" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <circle cx="506" cy="163" r="11" fill="#1677ff"/>
+  <text x="506" y="167" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#ffffff">1</text>
+  <text x="528" y="159" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Cron 定时触发</text>
+  <text x="528" y="177" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#64748b">0 8 * * *  每天早 8 点自动巡检</text>
+
+  <!-- Step 2 -->
+  <rect x="484" y="202" width="320" height="54" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <circle cx="506" cy="229" r="11" fill="#059669"/>
+  <text x="506" y="233" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#ffffff">2</text>
+  <text x="528" y="225" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">历史记录与执行明细</text>
+  <text x="528" y="243" font-family="system-ui, sans-serif" font-size="11" fill="#64748b">每次运行的耗时、状态、输出日志持久归档</text>
+
+  <!-- Step 3 -->
+  <rect x="484" y="268" width="320" height="58" rx="8" fill="#f0fdf4" stroke="#bbf7d0"/>
+  <circle cx="506" cy="297" r="11" fill="#16a34a"/>
+  <text x="506" y="301" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#ffffff">3</text>
+  <text x="528" y="292" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#14532d">多通道主动通知</text>
+  <text x="528" y="311" font-family="system-ui, sans-serif" font-size="11" fill="#166534">支持 SMTP 邮件 / 企业 Webhook / 飞书钉钉推送</text>
+</svg>

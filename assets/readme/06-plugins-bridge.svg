@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 380" width="860" height="380">
+  <defs>
+    <linearGradient id="bg6" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#ecfeff"/>
+    </linearGradient>
+    <filter id="sh6" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.07"/>
+    </filter>
+  </defs>
+  <rect width="860" height="380" rx="16" fill="url(#bg6)"/>
+  <text x="36" y="42" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" fill="#0f172a">9 大内置插件、本地元搜索与协议桥接</text>
+  <text x="36" y="64" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" fill="#64748b">单个程序开箱即用，既能给 AI 提供免费免 Key 联网搜索，也能一键转成标准 REST / OpenAPI 接口</text>
+
+  <!-- Left: 9 Built-in Plugins Grid -->
+  <g filter="url(#sh6)">
+    <rect x="36" y="88" width="424" height="256" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <text x="56" y="116" font-family="system-ui, sans-serif" font-size="14" font-weight="700" fill="#0f172a">9 大开箱即用内置插件（按需启停）</text>
+
+  <!-- Row 1 -->
+  <rect x="56" y="132" width="120" height="54" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="116" y="155" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">AI 聊天</text>
+  <text x="116" y="173" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#64748b">直连本地工具对话</text>
+
+  <rect x="188" y="132" width="120" height="54" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="248" y="155" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">会话与用量</text>
+  <text x="248" y="173" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#64748b">Token 与费用统计</text>
+
+  <rect x="320" y="132" width="120" height="54" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="380" y="155" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Magpie 网关</text>
+  <text x="380" y="173" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#64748b">多模型统一路由</text>
+
+  <!-- Row 2 -->
+  <rect x="56" y="198" width="120" height="54" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="116" y="221" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">常用短语</text>
+  <text x="116" y="239" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#64748b">桌面悬浮快捷输入</text>
+
+  <rect x="188" y="198" width="120" height="54" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="248" y="221" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">内网穿透</text>
+  <text x="248" y="239" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#64748b">公网安全远程连接</text>
+
+  <rect x="320" y="198" width="120" height="54" rx="8" fill="#ecfeff" stroke="#67e8f9"/>
+  <text x="380" y="221" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#0e7490">协议桥接</text>
+  <text x="380" y="239" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#0891b2">MCP 转 OpenAPI</text>
+
+  <!-- Row 3 -->
+  <rect x="56" y="264" width="120" height="54" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="116" y="287" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1d4ed8">RustXNG</text>
+  <text x="116" y="305" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#2563eb">本地隐私元搜索</text>
+
+  <rect x="188" y="264" width="120" height="54" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="248" y="287" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#15803d">运维工具箱</text>
+  <text x="248" y="305" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#16a34a">巡检与审批脚本</text>
+
+  <rect x="320" y="264" width="120" height="54" rx="8" fill="#f5f3ff" stroke="#c4b5fd"/>
+  <text x="380" y="287" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#5b21b6">多渠道中心</text>
+  <text x="380" y="305" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#7c3aed">7 大 IM 与市场</text>
+
+  <!-- Right Top: RustXNG -->
+  <g filter="url(#sh6)">
+    <rect x="480" y="88" width="344" height="120" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <rect x="500" y="106" width="84" height="22" rx="4" fill="#1d4ed8"/>
+  <text x="542" y="121" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#ffffff">RustXNG</text>
+  <text x="596" y="121" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">免 API Key 本地元搜索</text>
+  <text x="500" y="148" font-family="system-ui, sans-serif" font-size="11.5" fill="#475569">内置聚合搜索引擎，无需申请付费搜索 API。</text>
+  <text x="500" y="168" font-family="system-ui, sans-serif" font-size="11.5" fill="#475569">同时提供简洁网页搜索界面与 MCP 工具接口，</text>
+  <text x="500" y="188" font-family="system-ui, sans-serif" font-size="11.5" fill="#475569">让本地模型与云端助手随时查到最新公开资料。</text>
+
+  <!-- Right Bottom: Protocol Bridge -->
+  <g filter="url(#sh6)">
+    <rect x="480" y="224" width="344" height="120" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <rect x="500" y="242" width="84" height="22" rx="4" fill="#0891b2"/>
+  <text x="542" y="257" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#ffffff">协议桥接</text>
+  <text x="596" y="257" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">MCP 一键转 OpenAPI 3.1</text>
+  <text x="500" y="284" font-family="system-ui, sans-serif" font-size="11.5" fill="#475569">不支持 MCP 的平台也没关系：自动生成标准</text>
+  <text x="500" y="304" font-family="system-ui, sans-serif" font-size="11.5" fill="#475569">REST API 与在线文档，直接接入 Dify、Coze、</text>
+  <text x="500" y="324" font-family="system-ui, sans-serif" font-size="11.5" fill="#475569">Apple 快捷指令或任意自动化工作流。</text>
+</svg>

@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 380" width="860" height="380">
+  <defs>
+    <linearGradient id="bg5" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f5f3ff"/>
+    </linearGradient>
+    <filter id="sh5" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.07"/>
+    </filter>
+  </defs>
+  <rect width="860" height="380" rx="16" fill="url(#bg5)"/>
+  <text x="36" y="42" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" fill="#0f172a">多渠道中心：在常用聊天软件里指挥本机 AI</text>
+  <text x="36" y="64" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" fill="#64748b">原生接入 7 大主流 IM 平台，出门在外发一条消息就能查本机日志、写任务或触发运维</text>
+
+  <!-- Left: 7 IM Platforms -->
+  <g filter="url(#sh5)">
+    <rect x="36" y="88" width="250" height="256" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <text x="56" y="116" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">7 大 IM 平台原生接入</text>
+
+  <rect x="56" y="132" width="100" height="30" rx="6" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="106" y="151" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#1d4ed8">Telegram</text>
+
+  <rect x="166" y="132" width="100" height="30" rx="6" fill="#ecfeff" stroke="#a5f3fc"/>
+  <text x="216" y="151" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#0e7490">飞书 Feishu</text>
+
+  <rect x="56" y="172" width="100" height="30" rx="6" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="106" y="191" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#2563eb">钉钉 DingTalk</text>
+
+  <rect x="166" y="172" width="100" height="30" rx="6" fill="#f0fdf4" stroke="#bbf7d0"/>
+  <text x="216" y="191" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#15803d">企业微信</text>
+
+  <rect x="56" y="212" width="100" height="30" rx="6" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="106" y="231" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#4338ca">Discord</text>
+
+  <rect x="166" y="212" width="100" height="30" rx="6" fill="#fdf2f8" stroke="#fbcfe8"/>
+  <text x="216" y="231" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#be185d">Slack</text>
+
+  <rect x="56" y="252" width="210" height="30" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="161" y="271" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#334155">QQ（OneBot 11 协议）</text>
+
+  <text x="56" y="310" font-family="system-ui, sans-serif" font-size="11" fill="#64748b">支持白名单鉴权与会话隔离</text>
+  <text x="56" y="328" font-family="system-ui, sans-serif" font-size="11" fill="#64748b">无需逐个平台手写胶水脚本</text>
+
+  <!-- Arrow 1 -->
+  <path d="M292 216 L322 216" stroke="#6366f1" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M316 210 L324 216 L316 222" fill="none" stroke="#6366f1" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Center: Unified Gateway -->
+  <g filter="url(#sh5)">
+    <rect x="330" y="108" width="206" height="216" rx="12" fill="#1e293b"/>
+  </g>
+  <rect x="348" y="126" width="170" height="24" rx="12" fill="#334155"/>
+  <text x="433" y="142" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#93c5fd">builtin:channels</text>
+  <text x="433" y="176" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" font-weight="700" fill="#ffffff">统一渠道网关</text>
+  <text x="433" y="200" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#cbd5e1">消息收发 · 签名校验</text>
+  <text x="433" y="220" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#cbd5e1">自动路由到 AI 模型</text>
+  <rect x="350" y="242" width="166" height="62" rx="8" fill="#0f172a" stroke="#475569"/>
+  <text x="433" y="264" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#a5b4fc">站内 Magpie 渠道市场</text>
+  <text x="433" y="284" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#94a3b8">一键浏览、安装与启停</text>
+  <text x="433" y="298" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#94a3b8">扩展渠道插件</text>
+
+  <!-- Arrow 2 -->
+  <path d="M542 216 L572 216" stroke="#6366f1" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M566 210 L574 216 L566 222" fill="none" stroke="#6366f1" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Right: Chat Demo -->
+  <g filter="url(#sh5)">
+    <rect x="580" y="88" width="244" height="256" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  </g>
+  <text x="600" y="116" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">手机远程对话示例</text>
+
+  <!-- User bubble -->
+  <rect x="636" y="132" width="170" height="46" rx="8" fill="#1677ff"/>
+  <text x="648" y="151" font-family="system-ui, sans-serif" font-size="11.5" fill="#ffffff">帮我看看家里电脑的</text>
+  <text x="648" y="168" font-family="system-ui, sans-serif" font-size="11.5" fill="#ffffff">备份脚本今天跑完没？</text>
+
+  <!-- AI bubble -->
+  <rect x="598" y="190" width="192" height="84" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+  <text x="610" y="210" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#0f172a">本机 AI 助手</text>
+  <text x="610" y="229" font-family="system-ui, sans-serif" font-size="11" fill="#334155">已检查最近一次运行日志：</text>
+  <text x="610" y="246" font-family="system-ui, sans-serif" font-size="11" fill="#15803d">状态：成功（耗时 42 秒）</text>
+  <text x="610" y="263" font-family="system-ui, sans-serif" font-size="11" fill="#475569">共归档 128 个文件，无报错。</text>
+
+  <rect x="598" y="288" width="208" height="38" rx="6" fill="#f5f3ff" stroke="#ddd6fe"/>
+  <text x="702" y="305" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#5b21b6">全程在自己电脑上本地执行</text>
+  <text x="702" y="320" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" fill="#6d28d9">数据不经过第三方中转平台</text>
+</svg>

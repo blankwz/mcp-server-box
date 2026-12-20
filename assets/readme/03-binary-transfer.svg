@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 360" width="860" height="360">
+  <defs>
+    <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f0f9ff"/>
+      <stop offset="100%" stop-color="#f8fafc"/>
+    </linearGradient>
+    <filter id="sh3" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.07"/>
+    </filter>
+  </defs>
+  <rect width="860" height="360" rx="16" fill="url(#bg3)"/>
+  <text x="36" y="42" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700" fill="#0f172a">图片与大文件双向直传</text>
+  <text x="36" y="64" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" fill="#64748b">云端 AI 生成的图片/压缩包直接落盘到本地，本地参考图原图直传云端，零 Token 消耗</text>
+
+  <!-- Left Node: Cloud AI -->
+  <g filter="url(#sh3)">
+    <rect x="36" y="102" width="210" height="214" rx="12" fill="#ffffff" stroke="#bae6fd"/>
+  </g>
+  <rect x="56" y="122" width="88" height="22" rx="4" fill="#e0f2fe"/>
+  <text x="100" y="137" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#0284c7">云端 AI 客户端</text>
+  <text x="56" y="170" font-family="system-ui, sans-serif" font-size="14" font-weight="700" fill="#0f172a">Gemini / Claude 等</text>
+  <text x="56" y="196" font-family="system-ui, sans-serif" font-size="12" fill="#475569">- 生成高清设计图 / 素材</text>
+  <text x="56" y="218" font-family="system-ui, sans-serif" font-size="12" fill="#475569">- 批量打包 ZIP 产物</text>
+  <text x="56" y="240" font-family="system-ui, sans-serif" font-size="12" fill="#475569">- 拉取本地原图做编辑</text>
+  <rect x="56" y="264" width="170" height="32" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="141" y="284" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#64748b">不占对话上下文 Token</text>
+
+  <!-- Middle: Transfer Channel -->
+  <g filter="url(#sh3)">
+    <rect x="292" y="96" width="276" height="226" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+  </g>
+  <text x="430" y="124" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" font-weight="700" fill="#0f172a">短时一次性签名直传通道</text>
+  <rect x="312" y="140" width="236" height="44" rx="8" fill="#e6f4ff" stroke="#91caff"/>
+  <text x="430" y="159" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#1677ff">上传到本机  PUT /api/transfer/upload</text>
+  <text x="430" y="175" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#475569">HMAC 签名 + 300s 过期 + 用完即废</text>
+
+  <rect x="312" y="196" width="236" height="44" rx="8" fill="#f6ffed" stroke="#b7eb8f"/>
+  <text x="430" y="215" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#389e0d">从本机下载  GET /api/transfer/download</text>
+  <text x="430" y="231" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#475569">不暴露主密钥，严格限制工作区目录</text>
+
+  <rect x="312" y="252" width="236" height="52" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="430" y="272" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#334155">无公网兜底与批量解压</text>
+  <text x="430" y="292" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#64748b">分片写入 + SHA-256 校验 + 安全解压 ZIP</text>
+
+  <!-- Arrows -->
+  <line x1="246" y1="162" x2="288" y2="162" stroke="#1677ff" stroke-width="2.5"/>
+  <polygon points="292,162 284,157 284,167" fill="#1677ff"/>
+  <line x1="292" y1="218" x2="250" y2="218" stroke="#389e0d" stroke-width="2.5"/>
+  <polygon points="246,218 254,213 254,223" fill="#389e0d"/>
+
+  <line x1="568" y1="162" x2="610" y2="162" stroke="#1677ff" stroke-width="2.5"/>
+  <polygon points="614,162 606,157 606,167" fill="#1677ff"/>
+  <line x1="614" y1="218" x2="572" y2="218" stroke="#389e0d" stroke-width="2.5"/>
+  <polygon points="568,218 576,213 576,223" fill="#389e0d"/>
+
+  <!-- Right Node: Local Workspace -->
+  <g filter="url(#sh3)">
+    <rect x="614" y="102" width="210" height="214" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+  </g>
+  <rect x="634" y="122" width="88" height="22" rx="4" fill="#f1f5f9"/>
+  <text x="678" y="137" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#334155">本机项目文件夹</text>
+  <text x="634" y="170" font-family="system-ui, sans-serif" font-size="14" font-weight="700" fill="#0f172a">自动落盘与验收</text>
+  <text x="634" y="196" font-family="system-ui, sans-serif" font-size="12" fill="#475569">- 自动创建父目录</text>
+  <text x="634" y="218" font-family="system-ui, sans-serif" font-size="12" fill="#475569">- 覆盖前自动快照备份</text>
+  <text x="634" y="240" font-family="system-ui, sans-serif" font-size="12" fill="#475569">- 自动读取图片宽高/格式</text>
+  <rect x="634" y="264" width="170" height="32" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="719" y="284" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#475569">1920x1080 PNG · SHA256</text>
+</svg>
