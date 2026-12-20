@@ -1,4 +1,4 @@
-import React, { createContext, useContext } from 'react';
+import { createContext, useContext } from 'react';
 import { LoadedPlugin, ServerStatus } from '../api';
 
 export type PageKey =
@@ -10,7 +10,8 @@ export type PageKey =
   | 'activity'
   | 'plugins'
   | 'plugin'
-  | 'settings';
+  | 'settings'
+  | '__ui';
 
 export type NavParams = Record<string, string | undefined>;
 
@@ -24,6 +25,7 @@ const VALID_PAGES: Set<string> = new Set([
   'plugins',
   'plugin',
   'settings',
+  '__ui',
 ]);
 
 const LEGACY_MAP: Record<string, { page: PageKey; params?: NavParams }> = {
@@ -97,7 +99,7 @@ export function focusElementById(focusId?: string) {
       el.classList.remove('focus-highlight');
       void el.offsetWidth;
       el.classList.add('focus-highlight');
-      window.setTimeout(() => el.classList.remove('focus-highlight'), 2100);
+      window.setTimeout(() => el.classList.remove('focus-highlight'), 2000);
       return;
     }
     attempts += 1;
@@ -114,10 +116,12 @@ export interface NavigationContextValue {
   navigate: (target: string, params?: NavParams) => void;
   status: ServerStatus | null;
   plugins: LoadedPlugin[];
+  restartRequiredBind: string | null;
   refreshStatus: () => void;
   refreshPlugins: () => Promise<void>;
   setGlobalWriteMode: (mode: 'readonly' | 'readwrite') => Promise<void>;
   resumeAllAI: () => Promise<void>;
+  requestPauseAllAI: () => void;
 }
 
 export const NavigationContext = createContext<NavigationContextValue>({
@@ -126,10 +130,12 @@ export const NavigationContext = createContext<NavigationContextValue>({
   navigate: () => {},
   status: null,
   plugins: [],
+  restartRequiredBind: null,
   refreshStatus: () => {},
   refreshPlugins: async () => {},
   setGlobalWriteMode: async () => {},
   resumeAllAI: async () => {},
+  requestPauseAllAI: () => {},
 });
 
 export function useNavigation(): NavigationContextValue {

@@ -1,0 +1,247 @@
+import React, { useState } from 'react';
+import { Button, Popover, Segmented } from 'antd';
+import {
+  LogoutOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
+  SettingOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+import { LoadedPlugin, ServerStatus } from '../../api';
+import { useThemeMode } from '../../theme/ThemeContext';
+import type { ThemeMode } from '../../theme/tokens';
+import { NavParams, PageKey } from '../../utils/navigation';
+import { PageHelp } from '../ui';
+import styles from './shell.module.css';
+
+interface CrumbItem {
+  label: string;
+  onClick?: () => void;
+}
+
+const FOLDER_TAB_LABEL: Record<string, string> = {
+  overview: '概览',
+  kanban: '看板',
+  tasks: '任务',
+  timeline: '时间线',
+  skills: 'Skills',
+  settings: '设置',
+};
+
+const SETTINGS_TAB_LABEL: Record<string, string> = {
+  general: '通用',
+  mcp_identity: '名称与图标',
+  network: '服务地址',
+  security: '账号与安全',
+  account: '账号与密码',
+  mobile_security: '移动端',
+  data: '数据',
+  purge: '清理记录',
+  about: '关于',
+  plugin_panels: '插件面板',
+};
+
+function buildBreadcrumbs(
+  page: PageKey,
+  params: NavParams,
+  plugins: LoadedPlugin[],
+  onNavigate: (target: string, params?: NavParams) => void
+): CrumbItem[] {
+  if (page === 'home') return [{ label: '首页' }];
+  if (page === 'tasks') return [{ label: '任务' }];
+  if (page === 'connections') return [{ label: '连接 AI' }];
+  if (page === 'policies') return [{ label: '权限方案' }];
+  if (page === 'activity') return [{ label: '活动记录' }];
+  if (page === 'plugins') return [{ label: '插件中心' }];
+  if (page === '__ui') return [{ label: '组件库展示' }];
+
+  if (page === 'folders') {
+    if (!params.folder) return [{ label: '项目' }];
+    const items: CrumbItem[] = [{ label: '项目', onClick: () => onNavigate('folders') }];
+    const tabLabel = params.tab ? FOLDER_TAB_LABEL[params.tab] : undefined;
+    items.push({
+      label: params.folder,
+      onClick: tabLabel ? () => onNavigate('folders', { folder: params.folder }) : undefined,
+    });
+    if (tabLabel) {
+      items.push({ label: tabLabel });
+    }
+    return items;
+  }
+
+  if (page === 'plugin') {
+    const active = plugins.find((p) => p.id === params.id || p.spec === params.id);
+    const title = active ? active.page?.titles?.zh || active.page?.title || active.name : '插件';
+    return [{ label: '插件中心', onClick: () => onNavigate('plugins') }, { label: title }];
+  }
+
+  if (page === 'settings') {
+    const sub = SETTINGS_TAB_LABEL[params.tab || 'mcp_identity'] || '通用';
+    return [{ label: '设置', onClick: () => onNavigate('settings') }, { label: sub }];
+  }
+
+  return [{ label: '首页' }];
+}
+
+export interface TopBarProps {
+  page: PageKey;
+  params: NavParams;
+  plugins: LoadedPlugin[];
+  status: ServerStatus | null;
+  username: string;
+  isMobile: boolean;
+  pauseSubmitting: boolean;
+  onNavigate: (target: string, params?: NavParams) => void;
+  onPauseClick: () => void;
+  onResumeClick: () => void;
+  onLogout: () => void;
+  onOpenMobileStatus: () => void;
+}
+
+export function TopBar({
+  page,
+  params,
+  plugins,
+  status,
+  username,
+  isMobile,
+  pauseSubmitting,
+  onNavigate,
+  onPauseClick,
+  onResumeClick,
+  onLogout,
+  onOpenMobileStatus,
+}: TopBarProps) {
+  const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
+  const [accountOpen, setAccountOpen] = useState(false);
+
+  const crumbs = buildBreadcrumbs(page, params, plugins, onNavigate);
+  const lastCrumb = crumbs[crumbs.length - 1];
+  const paused = !!status?.kill_switch;
+
+  return (
+    <header className={isMobile ? `${styles.topBar} ${styles.topBarMobile}` : styles.topBar}>
+      <div className={styles.topBarLeft}>
+        {isMobile ? (
+          <span className={styles.crumbCurrent}>{lastCrumb.label}</span>
+        ) : (
+          <nav className={styles.breadcrumb} aria-label="页面位置">
+            {crumbs.map((c, idx) => {
+              const isLast = idx === crumbs.length - 1;
+              return (
+                <React.Fragment key={`${c.label}-${idx}`}>
+                  {idx > 0 && <span className={styles.crumbSep}>/</span>}
+                  {isLast || !c.onClick ? (
+                    <span className={styles.crumbCurrent}>{c.label}</span>
+                  ) : (
+                    <button type="button" className={styles.crumbLink} onClick={c.onClick}>
+                      {c.label}
+                    </button>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </nav>
+        )}
+        <PageHelp page={page} />
+      </div>
+
+      <div className={styles.topBarRight}>
+        {isMobile ? (
+          <button
+            type="button"
+            className={styles.mobileStatusBtn}
+            onClick={onOpenMobileStatus}
+            aria-label="查看服务状态"
+          >
+            <span
+              className={`${styles.statusDot} ${
+                paused ? styles.statusDotDanger : status ? styles.statusDotOk : styles.statusDotIdle
+              }`}
+            />
+            <span>{paused ? '已暂停' : '运行中'}</span>
+          </button>
+        ) : (
+          <>
+            <Button
+              type="default"
+              icon={
+                paused ? (
+                  <PlayCircleOutlined className={styles.resumeIcon} />
+                ) : (
+                  <PauseCircleOutlined className={styles.pauseIcon} />
+                )
+              }
+              loading={pauseSubmitting}
+              onClick={paused ? onResumeClick : onPauseClick}
+            >
+              {paused ? '恢复所有 AI' : '暂停所有 AI'}
+            </Button>
+
+            <Popover
+              trigger="click"
+              placement="bottomRight"
+              open={accountOpen}
+              onOpenChange={setAccountOpen}
+              content={
+                <div className={styles.accountMenu}>
+                  <div className={styles.accountHeader}>
+                    <span className={styles.accountLabel}>当前管理员</span>
+                    <span className={styles.accountName}>{username}</span>
+                  </div>
+
+                  <div className={styles.themeBlock}>
+                    <span className={styles.accountLabel}>外观主题</span>
+                    <Segmented
+                      block
+                      size="small"
+                      value={themeMode}
+                      onChange={(val) => setThemeMode(val as ThemeMode)}
+                      options={[
+                        { label: '亮色', value: 'light' },
+                        { label: '暗色', value: 'dark' },
+                        { label: '跟随系统', value: 'system' },
+                      ]}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    className={styles.accountAction}
+                    onClick={() => {
+                      setAccountOpen(false);
+                      onNavigate('settings');
+                    }}
+                  >
+                    <SettingOutlined />
+                    <span>系统设置</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`${styles.accountAction} ${styles.accountActionDanger}`}
+                    onClick={() => {
+                      setAccountOpen(false);
+                      onLogout();
+                    }}
+                  >
+                    <LogoutOutlined />
+                    <span>退出登录</span>
+                  </button>
+                </div>
+              }
+            >
+              <button
+                type="button"
+                className={styles.avatarBtn}
+                aria-label={`账号菜单：${username}`}
+              >
+                <UserOutlined />
+              </button>
+            </Popover>
+          </>
+        )}
+      </div>
+    </header>
+  );
+}

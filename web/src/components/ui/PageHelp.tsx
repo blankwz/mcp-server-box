@@ -75,6 +75,13 @@ const HELP_CONTENT: Record<PageKey, { node: string; lines: string[] }> = {
       '可在这里查看版本、系统环境并复制本地数据库路径。',
     ],
   },
+  __ui: {
+    node: '开发模式组件验收',
+    lines: [
+      '仅在 DEV 模式下开放的设计系统与公共组件展示页。',
+      '支持在顶栏头像菜单中切换亮色 / 暗色主题逐项核验对比度与状态。',
+    ],
+  },
 };
 
 const STORAGE_PREFIX = 'mcp_box_help_seen_';

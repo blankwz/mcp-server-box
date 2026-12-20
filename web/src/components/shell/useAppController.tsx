@@ -1,0 +1,373 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, Space, message } from 'antd';
+import {
+  AuditRecord,
+  LoadedPlugin,
+  ServerStatus,
+  SystemSettings,
+  apiFetch,
+  getAdminToken,
+  setAdminToken,
+} from '../../api';
+import {
+  NavParams,
+  PageKey,
+  buildHash,
+  focusElementById,
+  normalizeNavTarget,
+  parseHash,
+} from '../../utils/navigation';
+
+export function useAppController() {
+  const [authed, setAuthed] = useState<boolean>(!!getAdminToken());
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [needsSetup, setNeedsSetup] = useState<boolean>(false);
+  const [defaultUsername, setDefaultUsername] = useState<string>('admin');
+  const [serverVersion, setServerVersion] = useState<string>('');
+
+  const initialRoute = useMemo(
+    () => parseHash(typeof window !== 'undefined' ? window.location.hash : ''),
+    []
+  );
+  const [page, setPage] = useState<PageKey>(initialRoute.page);
+  const [params, setParams] = useState<NavParams>(initialRoute.params);
+
+  const [status, setStatus] = useState<ServerStatus | null>(null);
+  const [plugins, setPlugins] = useState<LoadedPlugin[]>([]);
+  const [recentBlockedCount, setRecentBlockedCount] = useState<number>(0);
+  const [restartRequiredBind, setRestartRequiredBind] = useState<string | null>(null);
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [pauseModalOpen, setPauseModalOpen] = useState(false);
+  const [pauseSubmitting, setPauseSubmitting] = useState(false);
+  const [modeSwitching, setModeSwitching] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+
+  const navigate = useCallback((target: string, nextParams?: NavParams) => {
+    if (target === 'settings' && nextParams?.tab) {
+      if (nextParams.tab === 'tunnel') {
+        target = 'plugin';
+        nextParams = { id: 'tunnel' };
+      } else if (nextParams.tab === 'magpie') {
+        target = 'plugin';
+        nextParams = { id: 'magpie-gateway' };
+      } else if (nextParams.tab === 'quick_phrases') {
+        target = 'plugin';
+        nextParams = { id: 'quick-phrases' };
+      }
+    }
+    const { page: normalized, params: mergedParams } = normalizeNavTarget(target, nextParams);
+    const nextHash = buildHash(normalized, mergedParams);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+    setPage(normalized);
+    setParams(mergedParams);
+    if (mergedParams?.focus) {
+      focusElementById(mergedParams.focus);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHash(window.location.hash);
+      setPage(parsed.page);
+      setParams(parsed.params);
+      if (parsed.params.focus) {
+        focusElementById(parsed.params.focus);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const checkAuthStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/auth-status');
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (!data) return;
+        setNeedsSetup(!data.initialized);
+        if (data.username) setDefaultUsername(data.username);
+        if (data.version) setServerVersion(String(data.version));
+        if (!data.initialized) {
+          setAdminToken(null);
+          setAuthed(false);
+        }
+      }
+    } catch {
+      // ignore transient probe errors
+    } finally {
+      setAuthChecked(true);
+    }
+  }, []);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const [s, audits, settings] = await Promise.all([
+        apiFetch<ServerStatus>('/api/admin/status'),
+        apiFetch<AuditRecord[]>('/api/admin/audits?limit=60').catch(() => [] as AuditRecord[]),
+        apiFetch<SystemSettings>('/api/admin/settings').catch(() => null),
+      ]);
+      setStatus(s);
+      setRestartRequiredBind(settings?.restart_required ? settings.bind : null);
+      const oneHourAgo = Date.now() - 3600 * 1000;
+      const blocked = audits.filter((a) => {
+        if (a.status !== 'blocked') return false;
+        if (
+          a.tool_name === 'mcp_http_auth' &&
+          (a.error_message || '').includes('missing Bearer token')
+        ) {
+          return false;
+        }
+        const ts = new Date(a.timestamp).getTime();
+        return !Number.isNaN(ts) && ts >= oneHourAgo;
+      }).length;
+      setRecentBlockedCount(blocked);
+    } catch (e: unknown) {
+      if (e instanceof Error && e.message === 'UNAUTHORIZED') {
+        setAuthed(false);
+        void checkAuthStatus();
+      }
+    }
+  }, [checkAuthStatus]);
+
+  const loadPlugins = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ plugins: LoadedPlugin[] }>('/api/admin/plugins');
+      setPlugins(res.plugins || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkAuthStatus();
+  }, [checkAuthStatus]);
+
+  useEffect(() => {
+    if (!authed) return;
+    void loadStatus();
+    void loadPlugins();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadStatus();
+      }
+    }, 10000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [authed, loadStatus, loadPlugins]);
+
+  const handleInitialSetup = async (vals: {
+    username: string;
+    password: string;
+    confirm_password: string;
+  }) => {
+    if (vals.password !== vals.confirm_password) {
+      message.error('两次输入的密码不一致');
+      return;
+    }
+    setLoginLoading(true);
+    try {
+      const res = await fetch('/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: vals.username, password: vals.password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `无法连接后端服务（HTTP ${res.status}）`);
+      }
+      setAdminToken(data.token);
+      setNeedsSetup(false);
+      setDefaultUsername(data.username || vals.username);
+      setAuthed(true);
+      navigate('home', { wizard: '1' });
+      message.success('管理员账号已创建');
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '初始化失败');
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleLogin = async (vals: { username?: string; password: string; totp_code?: string }) => {
+    setLoginLoading(true);
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: vals.username,
+          password: vals.password,
+          totp_code: vals.totp_code?.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `无法连接后端服务（HTTP ${res.status}）`);
+      }
+      setAdminToken(data.token);
+      if (vals.username) setDefaultUsername(vals.username);
+      setAuthed(true);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '登录失败');
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleModeChange = useCallback(
+    async (mode: 'readonly' | 'readwrite', isUndo = false) => {
+      const prevMode: 'readonly' | 'readwrite' = mode === 'readwrite' ? 'readonly' : 'readwrite';
+      setModeSwitching(true);
+      try {
+        await apiFetch('/api/admin/mode', {
+          method: 'PUT',
+          body: JSON.stringify({ mode }),
+        });
+        await loadStatus();
+        const key = 'global_mode_toast';
+        if (isUndo) {
+          message.info({ key, content: mode === 'readwrite' ? '已恢复开启修改权限' : '已恢复只读状态' });
+        } else {
+          message.success({
+            key,
+            duration: 5,
+            content: (
+              <Space size={8}>
+                <span>
+                  {mode === 'readwrite'
+                    ? '已开启「允许 AI 修改」，AI 无需重新连接'
+                    : '已关闭「允许 AI 修改」，当前所有文件夹均为只读'}
+                </span>
+                <Button
+                  type="link"
+                  size="small"
+                  onClick={() => {
+                    message.destroy(key);
+                    void handleModeChange(prevMode, true);
+                  }}
+                >
+                  撤销
+                </Button>
+              </Space>
+            ),
+          });
+        }
+      } catch (e: unknown) {
+        message.error(e instanceof Error ? e.message : '模式切换失败');
+      } finally {
+        setModeSwitching(false);
+      }
+    },
+    [loadStatus]
+  );
+
+  const executePauseAll = useCallback(
+    async (enabled: boolean) => {
+      setPauseSubmitting(true);
+      try {
+        const res = await apiFetch<{ kill_switch: boolean; killed_processes: number }>(
+          '/api/admin/kill-switch',
+          {
+            method: 'POST',
+            body: JSON.stringify({ enabled }),
+          }
+        );
+        if (res.kill_switch) {
+          message.warning(`已暂停所有 AI，并结束了 ${res.killed_processes} 个运行中的后台程序`);
+        } else {
+          message.success('已恢复服务，AI 可以重新调用');
+        }
+        setPauseModalOpen(false);
+        await loadStatus();
+      } catch (e: unknown) {
+        message.error(e instanceof Error ? e.message : '操作失败');
+      } finally {
+        setPauseSubmitting(false);
+      }
+    },
+    [loadStatus]
+  );
+
+  const handleLogout = useCallback(() => {
+    setAdminToken(null);
+    setAuthed(false);
+  }, []);
+
+  const navCtxValue = useMemo(
+    () => ({
+      page,
+      params,
+      navigate,
+      status,
+      plugins,
+      restartRequiredBind,
+      refreshStatus: loadStatus,
+      refreshPlugins: loadPlugins,
+      setGlobalWriteMode: (mode: 'readonly' | 'readwrite') => handleModeChange(mode, false),
+      resumeAllAI: () => executePauseAll(false),
+      requestPauseAllAI: () => setPauseModalOpen(true),
+    }),
+    [
+      page,
+      params,
+      navigate,
+      status,
+      plugins,
+      restartRequiredBind,
+      loadStatus,
+      loadPlugins,
+      handleModeChange,
+      executePauseAll,
+    ]
+  );
+
+  return {
+    authed,
+    authChecked,
+    needsSetup,
+    defaultUsername,
+    serverVersion,
+    page,
+    params,
+    status,
+    plugins,
+    recentBlockedCount,
+    restartRequiredBind,
+    loginLoading,
+    pauseModalOpen,
+    setPauseModalOpen,
+    pauseSubmitting,
+    modeSwitching,
+    cmdOpen,
+    setCmdOpen,
+    navigate,
+    loadStatus,
+    handleInitialSetup,
+    handleLogin,
+    handleModeChange,
+    executePauseAll,
+    handleLogout,
+    navCtxValue,
+  };
+}

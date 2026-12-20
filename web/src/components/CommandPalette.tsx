@@ -4,22 +4,21 @@ import type { InputRef } from 'antd';
 import {
   ApiOutlined,
   AppstoreOutlined,
+  BgColorsOutlined,
   CheckSquareOutlined,
-  CloudServerOutlined,
-  CopyOutlined,
+  CompassOutlined,
   DeleteOutlined,
   DesktopOutlined,
+  EditOutlined,
   FolderOutlined,
-  GlobalOutlined,
   HomeOutlined,
   InfoCircleOutlined,
-  MessageOutlined,
   MobileOutlined,
   MoonOutlined,
-  RobotOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
   SafetyOutlined,
   SearchOutlined,
-  SettingOutlined,
   SunOutlined,
   ThunderboltOutlined,
   UnorderedListOutlined,
@@ -28,24 +27,34 @@ import {
 import { WorkspaceItem, apiFetch } from '../api';
 import { useThemeMode } from '../theme/ThemeContext';
 import { useNavigation } from '../utils/navigation';
+import styles from './CommandPalette.module.css';
 
 interface CommandItem {
   id: string;
   group: string;
   label: string;
   hint?: string;
+  guardLabel?: string;
+  guardTone?: 'neutral' | 'ok' | 'warn' | 'danger';
   keywords?: string;
   icon: React.ReactNode;
   action: () => void;
 }
 
-interface CommandPaletteProps {
+export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
 }
 
-export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
-  const { navigate, plugins } = useNavigation();
+export function CommandPalette({ open, onClose }: CommandPaletteProps) {
+  const {
+    navigate,
+    plugins,
+    status,
+    setGlobalWriteMode,
+    resumeAllAI,
+    requestPauseAllAI,
+  } = useNavigation();
   const { resolved, setMode } = useThemeMode();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
@@ -58,10 +67,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
       setActiveIdx(0);
       return;
     }
-    window.setTimeout(() => inputRef.current?.focus(), 40);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 40);
     apiFetch<WorkspaceItem[]>('/api/admin/workspaces')
       .then((list) => setWorkspaces(list || []))
       .catch(() => {});
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   const items = useMemo<CommandItem[]>(() => {
@@ -70,22 +80,103 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
       navigate(target, params);
     };
 
+    const allowWrite = status?.mode === 'readwrite';
+    const paused = !!status?.kill_switch;
+
     const base: CommandItem[] = [
-      { id: 'nav-home', group: '核心页面', label: '首页', hint: '全局总览', icon: <HomeOutlined />, action: go('home') },
-      { id: 'nav-folders', group: '核心页面', label: '项目文件夹', hint: '工作空间与权限', keywords: 'workspace project', icon: <FolderOutlined />, action: go('folders') },
-      { id: 'nav-tasks', group: '核心页面', label: '项目任务', hint: '跨项目看板', keywords: 'kanban todo markdown task', icon: <CheckSquareOutlined />, action: go('tasks') },
-      { id: 'nav-connections', group: '核心页面', label: '连接 AI', hint: 'Token 与 OAuth', keywords: 'token oauth gemini claude cursor', icon: <ThunderboltOutlined />, action: go('connections') },
-      { id: 'nav-policies', group: '核心页面', label: '权限方案', hint: '工具开关与命令白名单', keywords: 'policy tools skill mcp', icon: <SafetyOutlined />, action: go('policies') },
-      { id: 'nav-activity', group: '核心页面', label: '活动记录', hint: '审计与文件回滚', keywords: 'audit log rollback diff', icon: <UnorderedListOutlined />, action: go('activity') },
-      { id: 'nav-plugins', group: '核心页面', label: '插件中心', hint: '管理内置扩展与 Magpie 社区插件', keywords: 'plugin magpie market discover install', icon: <AppstoreOutlined />, action: go('plugins') },
-      { id: 'act-connect', group: '快捷操作', label: '连接新的 AI', hint: '打开配置向导', keywords: 'new token add ai', icon: <ThunderboltOutlined />, action: go('connections', { action: 'new' }) },
-      { id: 'act-undo', group: '快捷操作', label: '查看可撤销的文件改动', hint: '跳转活动记录', keywords: 'undo rollback snapshot', icon: <UnorderedListOutlined />, action: go('activity', { filter: 'undoable' }) },
-      { id: 'act-blocked', group: '快捷操作', label: '查看被拦下的操作', hint: '排查权限拦截', keywords: 'blocked denied error', icon: <SafetyOutlined />, action: go('activity', { filter: 'blocked' }) },
+      { id: 'nav-home', group: '导航', label: '首页', hint: '状态与待处理', icon: <HomeOutlined />, action: go('home') },
+      { id: 'nav-folders', group: '导航', label: '项目', hint: '项目文件夹与工作台', keywords: 'workspace project folder', icon: <FolderOutlined />, action: go('folders') },
+      { id: 'nav-tasks', group: '导航', label: '任务', hint: '跨项目任务与看板', keywords: 'kanban todo markdown task', icon: <CheckSquareOutlined />, action: go('tasks') },
+      { id: 'nav-connections', group: '接入与安全', label: '连接 AI', hint: '管理 AI 应用接入', keywords: 'token oauth gemini claude cursor', icon: <ThunderboltOutlined />, action: go('connections') },
+      { id: 'nav-policies', group: '接入与安全', label: '权限方案', hint: '只看 / 可修改 / 完全控制', keywords: 'policy tools skill mcp', icon: <SafetyOutlined />, action: go('policies') },
+      { id: 'nav-activity', group: '接入与安全', label: '活动记录', hint: '调用历史与撤销改动', keywords: 'audit log rollback diff', icon: <UnorderedListOutlined />, action: go('activity') },
+      { id: 'nav-plugins', group: '扩展', label: '插件中心', hint: '启用或管理插件', keywords: 'plugin magpie market', icon: <AppstoreOutlined />, action: go('plugins') },
+    ];
+
+    if (status?.dev_mode) {
+      base.push({
+        id: 'nav-ui-showcase',
+        group: '开发调试',
+        label: '组件库展示页 (#/__ui)',
+        hint: 'v3 设计系统验收',
+        keywords: 'ui tokens components dev showcase',
+        icon: <BgColorsOutlined />,
+        action: go('__ui'),
+      });
+    }
+
+    const controls: CommandItem[] = [
+      {
+        id: 'act-connect',
+        group: '控制与动作',
+        label: '连接新的 AI',
+        hint: '创建接入配置',
+        keywords: 'new token add ai',
+        icon: <ThunderboltOutlined />,
+        action: go('connections', { action: 'new' }),
+      },
+      {
+        id: 'act-wizard',
+        group: '控制与动作',
+        label: '打开首次使用向导',
+        hint: '分步配置文件夹与 AI',
+        keywords: 'wizard guide setup onboarding',
+        icon: <CompassOutlined />,
+        action: go('home', { wizard: '1' }),
+      },
+      {
+        id: 'act-write-mode',
+        group: '控制与动作',
+        label: allowWrite ? '关闭「允许 AI 修改」（切回全局只读）' : '开启「允许 AI 修改」',
+        guardLabel: allowWrite ? '当前：允许修改' : '当前：全局只读',
+        guardTone: allowWrite ? 'ok' : 'neutral',
+        keywords: 'readonly readwrite write mode guard',
+        icon: <EditOutlined />,
+        action: () => {
+          onClose();
+          void setGlobalWriteMode(allowWrite ? 'readonly' : 'readwrite');
+        },
+      },
+      {
+        id: 'act-pause-resume',
+        group: '控制与动作',
+        label: paused ? '恢复所有 AI 服务' : '暂停所有 AI…',
+        guardLabel: paused ? '已暂停（被拦）' : '需确认',
+        guardTone: paused ? 'danger' : 'warn',
+        keywords: 'pause resume stop emergency',
+        icon: paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />,
+        action: () => {
+          onClose();
+          if (paused) {
+            void resumeAllAI();
+          } else {
+            requestPauseAllAI();
+          }
+        },
+      },
+      {
+        id: 'act-undo',
+        group: '控制与动作',
+        label: '查看并撤销文件改动',
+        hint: '审阅差异后恢复',
+        keywords: 'undo rollback snapshot diff',
+        icon: <UnorderedListOutlined />,
+        action: go('activity', { filter: 'undoable' }),
+      },
+      {
+        id: 'act-blocked',
+        group: '控制与动作',
+        label: '查看被拦下的操作',
+        hint: '排查拦截原因',
+        keywords: 'blocked denied error',
+        icon: <SafetyOutlined />,
+        action: go('activity', { filter: 'blocked' }),
+      },
       {
         id: 'act-theme',
-        group: '快捷操作',
-        label: resolved === 'dark' ? '切换到亮色模式' : '切换到暗色模式',
-        hint: '外观主题',
+        group: '控制与动作',
+        label: resolved === 'dark' ? '切换到亮色主题' : '切换到暗色主题',
+        hint: '外观',
         keywords: 'theme dark light',
         icon: resolved === 'dark' ? <SunOutlined /> : <MoonOutlined />,
         action: () => {
@@ -93,42 +184,69 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
           onClose();
         },
       },
-      { id: 'act-theme-sys', group: '快捷操作', label: '主题跟随系统', hint: '自动适配', keywords: 'system auto theme', icon: <DesktopOutlined />, action: () => { setMode('system'); onClose(); } },
+      {
+        id: 'act-theme-sys',
+        group: '控制与动作',
+        label: '主题跟随系统',
+        hint: '自动适配',
+        keywords: 'system auto theme',
+        icon: <DesktopOutlined />,
+        action: () => {
+          setMode('system');
+          onClose();
+        },
+      },
     ];
 
-    const wsItems: CommandItem[] = workspaces.map((ws) => ({
-      id: `ws-${ws.name}`,
-      group: '项目文件夹',
-      label: ws.name,
-      hint: ws.permission === 'RW' ? '可修改 · 进入待办' : '只读 · 进入待办',
-      keywords: [ws.path, ws.description || '', ...(ws.aliases || [])].join(' '),
-      icon: <FolderOutlined />,
-      action: go('folders', { folder: ws.name, tab: 'tasks' }),
-    }));
+    const wsItems: CommandItem[] = workspaces.map((ws) => {
+      const canModify = allowWrite && ws.permission === 'RW' && !paused;
+      return {
+        id: `ws-${ws.name}`,
+        group: '项目',
+        label: ws.name,
+        guardLabel: paused ? '已暂停' : canModify ? '允许修改' : '只读保护',
+        guardTone: paused ? 'danger' : canModify ? 'ok' : 'neutral',
+        hint: ws.path,
+        keywords: [ws.path, ws.description || '', ...(ws.aliases || [])].join(' '),
+        icon: <FolderOutlined />,
+        action: go('folders', { folder: ws.name }),
+      };
+    });
 
     const pluginItems: CommandItem[] = plugins
       .filter((p) => p.enabled)
       .map((p) => ({
         id: `plugin-${p.id}`,
-        group: '已启用插件',
+        group: '插件',
         label: p.page?.titles?.zh || p.page?.title || p.name,
-        hint: p.builtin ? '内置插件' : p.page ? 'Magpie 页面插件' : `Magpie ${p.kind} 插件`,
+        hint: p.builtin ? '内置' : '扩展',
         keywords: `${p.id} ${p.spec} ${p.name} ${p.summary_zh}`,
         icon: <AppstoreOutlined />,
         action: go('plugin', { id: p.id }),
       }));
 
     const settingsItems: CommandItem[] = [
-      { id: 'set-identity', group: '系统设置', label: 'MCP 名称与图标', icon: <AppstoreOutlined />, action: go('settings', { tab: 'mcp_identity' }) },
-      { id: 'set-account', group: '系统设置', label: '账号与密码', icon: <UserOutlined />, action: go('settings', { tab: 'account' }) },
-      { id: 'set-network', group: '系统设置', label: '服务地址', icon: <ApiOutlined />, action: go('settings', { tab: 'network' }) },
-      { id: 'set-mobile', group: '系统设置', label: '移动端', icon: <MobileOutlined />, action: go('settings', { tab: 'mobile_security' }) },
-      { id: 'set-about', group: '系统设置', label: '关于', icon: <InfoCircleOutlined />, action: go('settings', { tab: 'about' }) },
-      { id: 'set-purge', group: '系统设置', label: '清理记录', icon: <DeleteOutlined />, action: go('settings', { tab: 'purge' }) },
+      { id: 'set-identity', group: '设置', label: '设置 · MCP 名称与图标', icon: <AppstoreOutlined />, action: go('settings', { tab: 'mcp_identity' }) },
+      { id: 'set-network', group: '设置', label: '设置 · 服务地址', icon: <ApiOutlined />, action: go('settings', { tab: 'network' }) },
+      { id: 'set-account', group: '设置', label: '设置 · 账号与密码', icon: <UserOutlined />, action: go('settings', { tab: 'account' }) },
+      { id: 'set-mobile', group: '设置', label: '设置 · 移动端', icon: <MobileOutlined />, action: go('settings', { tab: 'mobile_security' }) },
+      { id: 'set-purge', group: '设置', label: '设置 · 清理记录', icon: <DeleteOutlined />, action: go('settings', { tab: 'purge' }) },
+      { id: 'set-about', group: '设置', label: '设置 · 关于', icon: <InfoCircleOutlined />, action: go('settings', { tab: 'about' }) },
     ];
 
-    return [...base, ...pluginItems, ...wsItems, ...settingsItems];
-  }, [workspaces, resolved, setMode, navigate, onClose, plugins]);
+    return [...base, ...controls, ...pluginItems, ...wsItems, ...settingsItems];
+  }, [
+    workspaces,
+    resolved,
+    setMode,
+    navigate,
+    onClose,
+    plugins,
+    status,
+    setGlobalWriteMode,
+    resumeAllAI,
+    requestPauseAllAI,
+  ]);
 
   const filtered = useMemo(() => {
     const kw = query.trim().toLowerCase();
@@ -159,61 +277,76 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
     }
   };
 
+  const guardClass = (tone?: CommandItem['guardTone']) => {
+    if (tone === 'ok') return `${styles.itemStatus} ${styles.itemStatusOk}`;
+    if (tone === 'warn') return `${styles.itemStatus} ${styles.itemStatusWarn}`;
+    if (tone === 'danger') return `${styles.itemStatus} ${styles.itemStatusDanger}`;
+    return styles.itemStatus;
+  };
+
   return (
     <Modal
       open={open}
       onCancel={onClose}
       footer={null}
       closable={false}
-      width={540}
-      styles={{ body: { padding: 0 } }}
-      className="cmd-palette-modal"
+      width={560}
+      className={styles.modal}
     >
-      <div className="cmd-palette-input-wrap">
-        <SearchOutlined style={{ color: 'var(--text-tertiary)', fontSize: 15 }} />
+      <div className={styles.inputWrap}>
+        <SearchOutlined className={styles.searchIcon} />
         <Input
           ref={inputRef}
           variant="borderless"
-          placeholder="搜索页面、项目文件夹或快捷操作..."
+          placeholder="搜索页面、项目或控制动作…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
-          aria-label="快速跳转搜索"
+          aria-label="搜索或快速跳转"
         />
-        <kbd className="cmd-kbd">Esc</kbd>
+        <kbd className={styles.kbd}>Esc</kbd>
       </div>
-      <div className="cmd-palette-list" role="listbox" aria-label="跳转结果">
+      <div className={styles.list} role="listbox" aria-label="搜索与跳转结果">
         {filtered.length === 0 ? (
-          <div className="cmd-palette-empty">没有找到匹配「{query}」的项目</div>
+          <div className={styles.empty}>未找到匹配「{query}」的条目</div>
         ) : (
           filtered.map((item, idx) => {
             const showGroup = idx === 0 || filtered[idx - 1].group !== item.group;
             const active = idx === activeIdx;
             return (
               <React.Fragment key={item.id}>
-                {showGroup && <div className="cmd-palette-group">{item.group}</div>}
+                {showGroup && <div className={styles.group}>{item.group}</div>}
                 <button
                   type="button"
                   role="option"
                   aria-selected={active}
-                  className={`cmd-palette-item${active ? ' active' : ''}`}
+                  className={active ? `${styles.item} ${styles.itemActive}` : styles.item}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={item.action}
                 >
-                  <span className="cmd-palette-item-icon">{item.icon}</span>
-                  <span className="cmd-palette-item-label">{item.label}</span>
-                  {item.hint && <span className="cmd-palette-item-hint">{item.hint}</span>}
+                  <span className={styles.itemIcon}>{item.icon}</span>
+                  <span className={styles.itemLabel}>{item.label}</span>
+                  {item.guardLabel && (
+                    <span className={guardClass(item.guardTone)}>{item.guardLabel}</span>
+                  )}
+                  {item.hint && <span className={styles.itemHint}>{item.hint}</span>}
                 </button>
               </React.Fragment>
             );
           })
         )}
       </div>
-      <div className="cmd-palette-footer">
-        <span><kbd className="cmd-kbd">↑↓</kbd> 选择</span>
-        <span><kbd className="cmd-kbd">Enter</kbd> 打开</span>
-        <span><kbd className="cmd-kbd">Esc</kbd> 关闭</span>
+      <div className={styles.footer}>
+        <span className={styles.footerHint}>
+          <kbd className={styles.kbd}>↑↓</kbd> 选择
+        </span>
+        <span className={styles.footerHint}>
+          <kbd className={styles.kbd}>Enter</kbd> 执行
+        </span>
+        <span className={styles.footerHint}>
+          <kbd className={styles.kbd}>Esc</kbd> 关闭
+        </span>
       </div>
     </Modal>
   );
-};
+}

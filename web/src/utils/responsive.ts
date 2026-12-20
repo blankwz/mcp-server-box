@@ -31,9 +31,11 @@ const MOBILE_ADV_NAV_EVENT = 'mcp-box-mobile-adv-nav-change';
 
 export function readMobileShowAdvancedNav(): boolean {
   try {
-    return localStorage.getItem(MOBILE_ADV_NAV_KEY) === 'true';
+    const val = localStorage.getItem(MOBILE_ADV_NAV_KEY);
+    if (val === 'false') return false;
+    return true;
   } catch {
-    return false;
+    return true;
   }
 }
 

@@ -1,15 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Space, Tag, Typography, message } from 'antd';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, message } from 'antd';
 import { CheckOutlined, CloseOutlined, ExclamationCircleOutlined } from '@ant-design/icons';
 import { apiFetch } from '../api';
 import type { PendingApprovalItem } from './SecurityGuardsSection';
+import styles from './shell/shell.module.css';
 
 interface ApprovalsListResponse {
   enabled: boolean;
   pending: PendingApprovalItem[];
 }
 
-export const GlobalApprovalBanner: React.FC = () => {
+export function usePendingApprovals(enabled = true) {
   const [pending, setPending] = useState<PendingApprovalItem[]>([]);
   const [decidingId, setDecidingId] = useState<string | null>(null);
 
@@ -18,20 +19,21 @@ export const GlobalApprovalBanner: React.FC = () => {
       const res = await apiFetch<ApprovalsListResponse>('/api/admin/approvals');
       setPending(res.pending || []);
     } catch {
-      // ignore polling errors
+      // ignore background polling errors
     }
   }, []);
 
   useEffect(() => {
-    poll();
+    if (!enabled) return;
+    void poll();
     const timer = window.setInterval(() => {
       if (!document.hidden) {
-        poll();
+        void poll();
       }
     }, 2500);
     const onVisibility = () => {
       if (!document.hidden) {
-        poll();
+        void poll();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -39,83 +41,89 @@ export const GlobalApprovalBanner: React.FC = () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [poll]);
+  }, [enabled, poll]);
 
-  const decide = async (id: string, decision: 'approve_once' | 'approve_session' | 'deny') => {
-    if (decidingId === id) return;
-    setDecidingId(id);
-    try {
-      await apiFetch(`/api/admin/approvals/${encodeURIComponent(id)}/decide`, {
-        method: 'POST',
-        body: JSON.stringify({ decision }),
-      });
-      message.success(decision === 'deny' ? '已拒绝该高危调用' : '已放行该高危调用');
-      poll();
-    } catch (e: any) {
-      message.error(e.message);
-    } finally {
-      setDecidingId((cur) => (cur === id ? null : cur));
-    }
-  };
+  const decide = useCallback(
+    async (id: string, decision: 'approve_once' | 'approve_session' | 'deny') => {
+      if (decidingId === id) return;
+      setDecidingId(id);
+      try {
+        await apiFetch(`/api/admin/approvals/${encodeURIComponent(id)}/decide`, {
+          method: 'POST',
+          body: JSON.stringify({ decision }),
+        });
+        message.success(decision === 'deny' ? '已拒绝该高危调用' : '已放行该高危调用');
+        await poll();
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : '操作失败';
+        message.error(msg);
+      } finally {
+        setDecidingId((cur) => (cur === id ? null : cur));
+      }
+    },
+    [decidingId, poll]
+  );
+
+  return { pending, decidingId, decide };
+}
+
+export interface GlobalApprovalBannerProps {
+  pending?: PendingApprovalItem[];
+  decidingId?: string | null;
+  onDecide?: (id: string, decision: 'approve_once' | 'approve_session' | 'deny') => void;
+}
+
+export function GlobalApprovalBanner(props: GlobalApprovalBannerProps) {
+  const internal = usePendingApprovals(props.pending === undefined);
+  const pending = props.pending ?? internal.pending;
+  const decidingId = props.decidingId ?? internal.decidingId;
+  const decide = props.onDecide ?? internal.decide;
 
   if (pending.length === 0) return null;
+  const item = pending[0];
+  const extraCount = pending.length - 1;
 
   return (
-    <Space direction="vertical" size={8} style={{ width: '100%', marginBottom: 16 }}>
-      {pending.map((item) => (
-        <Alert
-          key={item.id}
-          type="warning"
-          banner
-          showIcon
-          icon={<ExclamationCircleOutlined />}
-          style={{ borderRadius: 8, border: '1px solid #faad14' }}
-          message={
-            <Space wrap size={6}>
-              <strong>高危 MCP 调用待人工审批：</strong>
-              <Tag color="volcano">{item.tool_name}</Tag>
-              <Tag>{item.token_name}</Tag>
-              {item.workspace && <Tag color="blue">{item.workspace}</Tag>}
-              <span className="text-12 text-secondary">{item.reason}</span>
-            </Space>
-          }
-          description={
-            <Typography.Text code style={{ fontSize: 12, wordBreak: 'break-all' }}>
-              {item.args_summary}
-            </Typography.Text>
-          }
-          action={
-            <Space size={6} wrap>
-              <Button
-                size="small"
-                type="primary"
-                icon={<CheckOutlined />}
-                loading={decidingId === item.id}
-                disabled={decidingId === item.id}
-                onClick={() => decide(item.id, 'approve_once')}
-              >
-                放行本次
-              </Button>
-              <Button
-                size="small"
-                disabled={decidingId === item.id}
-                onClick={() => decide(item.id, 'approve_session')}
-              >
-                本会话放行
-              </Button>
-              <Button
-                size="small"
-                danger
-                icon={<CloseOutlined />}
-                disabled={decidingId === item.id}
-                onClick={() => decide(item.id, 'deny')}
-              >
-                拒绝
-              </Button>
-            </Space>
-          }
-        />
-      ))}
-    </Space>
+    <div className={`${styles.globalBanner} ${styles.globalBannerWarn}`} role="region" aria-label="待人工审批提醒">
+      <div className={styles.bannerMain}>
+        <ExclamationCircleOutlined />
+        <span className="mb-fw-600">
+          待审批操作{extraCount > 0 ? `（共 ${pending.length} 项）` : ''}：
+        </span>
+        <span>
+          {item.token_name} 请求执行 {item.tool_name}
+          {item.workspace ? `（${item.workspace}）` : ''}
+        </span>
+        {item.args_summary && <code className={styles.bannerCode}>{item.args_summary}</code>}
+      </div>
+      <div className={styles.bannerActions}>
+        <Button
+          size="small"
+          type="primary"
+          icon={<CheckOutlined />}
+          loading={decidingId === item.id}
+          disabled={decidingId === item.id}
+          onClick={() => decide(item.id, 'approve_once')}
+        >
+          放行本次
+        </Button>
+        <Button
+          size="small"
+          disabled={decidingId === item.id}
+          onClick={() => decide(item.id, 'approve_session')}
+        >
+          本会话放行
+        </Button>
+        <Button
+          size="small"
+          danger
+          icon={<CloseOutlined />}
+          disabled={decidingId === item.id}
+          onClick={() => decide(item.id, 'deny')}
+        >
+          拒绝
+        </Button>
+      </div>
+    </div>
   );
-};
+}
