@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Input, Modal } from 'antd';
+import styles from './ui.module.css';
 
 export interface ConfirmDangerProps {
   open: boolean;
@@ -12,7 +13,7 @@ export interface ConfirmDangerProps {
   onConfirm: () => void;
 }
 
-export const ConfirmDanger: React.FC<ConfirmDangerProps> = ({
+export function ConfirmDanger({
   open,
   title,
   description,
@@ -21,7 +22,7 @@ export const ConfirmDanger: React.FC<ConfirmDangerProps> = ({
   loading = false,
   onCancel,
   onConfirm,
-}) => {
+}: ConfirmDangerProps) {
   const [input, setInput] = useState('');
 
   useEffect(() => {
@@ -45,10 +46,10 @@ export const ConfirmDanger: React.FC<ConfirmDangerProps> = ({
       onOk={onConfirm}
       destroyOnClose
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="text-13 text-secondary">{description}</div>
-        <div className="text-13">
-          请输入 <code className="font-mono fw-600 text-error">{confirmWord}</code> 以确认此操作：
+      <div className={styles.confirmStack}>
+        <div className="mb-text-sm mb-muted">{description}</div>
+        <div className="mb-text-sm">
+          请输入 <code className="mb-mono mb-fw-600 mb-danger">{confirmWord}</code> 以确认此操作：
         </div>
         <Input
           value={input}
@@ -64,4 +65,4 @@ export const ConfirmDanger: React.FC<ConfirmDangerProps> = ({
       </div>
     </Modal>
   );
-};
+}

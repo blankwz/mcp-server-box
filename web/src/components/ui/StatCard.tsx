@@ -1,5 +1,5 @@
 import React from 'react';
-import { Card, Skeleton } from 'antd';
+import { MetricInline } from './MetricInline';
 
 export interface StatCardProps {
   label: string;
@@ -10,32 +10,22 @@ export interface StatCardProps {
   onClick?: () => void;
 }
 
-export const StatCard: React.FC<StatCardProps> = ({
+export function StatCard({
   label,
   value,
   icon,
   trend,
   loading = false,
   onClick,
-}) => {
+}: StatCardProps) {
   return (
-    <Card
-      className={onClick ? 'clickable-card' : undefined}
+    <MetricInline
+      label={label}
+      value={value}
+      icon={icon}
+      hint={trend}
+      loading={loading}
       onClick={onClick}
-      styles={{ body: { padding: 20 } }}
-    >
-      {loading ? (
-        <Skeleton active paragraph={{ rows: 1 }} title={{ width: '50%' }} />
-      ) : (
-        <div className="stat-card-body">
-          <div className="stat-card-top">
-            <span className="stat-card-label">{label}</span>
-            {icon && <span className="stat-card-icon">{icon}</span>}
-          </div>
-          <div className="stat-card-value">{value}</div>
-          {trend && <div className="stat-card-trend">{trend}</div>}
-        </div>
-      )}
-    </Card>
+    />
   );
-};
+}

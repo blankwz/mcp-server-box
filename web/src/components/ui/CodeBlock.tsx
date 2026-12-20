@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Button, Tooltip, message } from 'antd';
+import { useState } from 'react';
+import { Button, Tooltip } from 'antd';
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
+import styles from './ui.module.css';
 
 export interface CodeBlockProps {
   code: string;
@@ -9,33 +10,33 @@ export interface CodeBlockProps {
   maxHeight?: number;
 }
 
-export const CodeBlock: React.FC<CodeBlockProps> = ({
+export function CodeBlock({
   code,
   language,
   title,
   maxHeight,
-}) => {
+}: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(code);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      window.setTimeout(() => setCopied(false), 1500);
     } catch {
-      message.error('复制失败，请手动复制');
+      // silent
     }
   };
 
   return (
-    <div className="code-block">
-      <div className="code-block-header">
-        <span className="font-mono">{title || language || 'code'}</span>
+    <div className={styles.codeBlock}>
+      <div className={styles.codeHeader}>
+        <span className="mb-mono">{title || language || 'code'}</span>
         <Tooltip title={copied ? '已复制' : '复制'}>
           <Button
             type="text"
             size="small"
-            icon={copied ? <CheckOutlined className="text-success" /> : <CopyOutlined />}
+            icon={copied ? <CheckOutlined className="mb-success" /> : <CopyOutlined />}
             onClick={handleCopy}
           >
             {copied ? '已复制' : '复制'}
@@ -43,11 +44,11 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
         </Tooltip>
       </div>
       <pre
-        className="code-block-pre"
+        className={styles.codePre}
         style={maxHeight ? { maxHeight, overflowY: 'auto' } : undefined}
       >
         {code}
       </pre>
     </div>
   );
-};
+}

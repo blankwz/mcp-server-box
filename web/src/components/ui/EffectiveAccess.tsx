@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Button, Popover, Space, message } from 'antd';
 import {
   CheckCircleOutlined,
@@ -10,6 +10,7 @@ import {
 import { PolicyProfile, TokenItem, WorkspaceItem, apiFetch } from '../../api';
 import { useNavigation } from '../../utils/navigation';
 import { AccessDecision, computeFolderAccess } from '../../utils/terminology';
+import styles from './ui.module.css';
 
 export interface EffectiveAccessProps {
   mode: 'by-folder' | 'by-connection';
@@ -20,14 +21,14 @@ export interface EffectiveAccessProps {
   onUpdated?: () => void;
 }
 
-export const EffectiveAccess: React.FC<EffectiveAccessProps> = ({
+export function EffectiveAccess({
   mode,
   folders,
   policy,
   policies = [],
   connections = [],
   onUpdated,
-}) => {
+}: EffectiveAccessProps) {
   const { status, navigate, setGlobalWriteMode } = useNavigation();
   const [fixingKey, setFixingKey] = useState<string | null>(null);
   const globalMode = status?.mode || 'readonly';
@@ -62,8 +63,8 @@ export const EffectiveAccess: React.FC<EffectiveAccessProps> = ({
           focus: 'policy-group-exec',
         });
       }
-    } catch (e: any) {
-      message.error(e.message);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '修复失败');
     } finally {
       setFixingKey(null);
     }
@@ -78,7 +79,7 @@ export const EffectiveAccess: React.FC<EffectiveAccessProps> = ({
   ) => {
     if (decision.allowed) {
       return (
-        <span className="text-success" title={`允许${actionName}`}>
+        <span className="mb-success" title={`允许${actionName}`}>
           <CheckCircleOutlined />
         </span>
       );
@@ -87,36 +88,34 @@ export const EffectiveAccess: React.FC<EffectiveAccessProps> = ({
       <Popover
         trigger="hover"
         content={
-          <div style={{ maxWidth: 260 }}>
-            <div className="text-12 fw-600 text-primary" style={{ marginBottom: 4 }}>
-              无法{actionName}
-            </div>
-            <div className="text-12 text-secondary" style={{ marginBottom: 8 }}>
-              {decision.reason}
-            </div>
+          <div className={styles.accessPopover}>
+            <div className="mb-text-xs mb-fw-600 mb-text">无法{actionName}</div>
+            <div className="mb-text-xs mb-muted">{decision.reason}</div>
             {decision.fixLabel && (
-              <Button
-                size="small"
-                type="primary"
-                loading={fixingKey === cellKey}
-                onClick={() => handleFix(decision, folder, rowPolicy, cellKey)}
-              >
-                {decision.fixLabel}
-              </Button>
+              <div>
+                <Button
+                  size="small"
+                  type="primary"
+                  loading={fixingKey === cellKey}
+                  onClick={() => void handleFix(decision, folder, rowPolicy, cellKey)}
+                >
+                  {decision.fixLabel}
+                </Button>
+              </div>
             )}
           </div>
         }
       >
-        <span className="text-tertiary" style={{ cursor: 'pointer' }}>
+        <button type="button" className={styles.accessStopBtn} aria-label={`查看无法${actionName}的原因`}>
           <StopOutlined />
-        </span>
+        </button>
       </Popover>
     );
   };
 
   if (mode === 'by-folder') {
     if (folders.length === 0) {
-      return <div className="text-12 text-secondary">暂未关联任何项目文件夹</div>;
+      return <div className="mb-text-xs mb-muted">暂未关联任何项目文件夹</div>;
     }
     return (
       <table className="effective-access-table">
@@ -152,7 +151,6 @@ export const EffectiveAccess: React.FC<EffectiveAccessProps> = ({
                   <Button
                     type="link"
                     size="small"
-                    style={{ padding: 0 }}
                     onClick={() => navigate('folders', { folder: folder.name })}
                   >
                     {folder.name}
@@ -171,7 +169,7 @@ export const EffectiveAccess: React.FC<EffectiveAccessProps> = ({
 
   const targetFolder = folders[0];
   if (!targetFolder || connections.length === 0) {
-    return <div className="text-12 text-secondary">暂无可访问此文件夹的 AI 连接</div>;
+    return <div className="mb-text-xs mb-muted">暂无可访问此文件夹的 AI 连接</div>;
   }
 
   return (
@@ -209,7 +207,6 @@ export const EffectiveAccess: React.FC<EffectiveAccessProps> = ({
                 <Button
                   type="link"
                   size="small"
-                  style={{ padding: 0 }}
                   onClick={() => navigate('connections', { conn: conn.name })}
                 >
                   {conn.name}
@@ -224,4 +221,4 @@ export const EffectiveAccess: React.FC<EffectiveAccessProps> = ({
       </tbody>
     </table>
   );
-};
+}

@@ -1,4 +1,3 @@
-import React from 'react';
 import { Tooltip } from 'antd';
 
 export function formatRelativeTime(isoOrDate?: string | null): {
@@ -32,11 +31,11 @@ export interface RelativeTimeProps {
   className?: string;
 }
 
-export const RelativeTime: React.FC<RelativeTimeProps> = ({ value, className }) => {
+export function RelativeTime({ value, className }: RelativeTimeProps) {
   const { relative, absolute } = formatRelativeTime(value);
   return (
     <Tooltip title={absolute}>
-      <span className={className || 'text-12 text-secondary'}>{relative}</span>
+      <span className={className || 'mb-text-xs mb-tertiary mb-tabular'}>{relative}</span>
     </Tooltip>
   );
-};
+}

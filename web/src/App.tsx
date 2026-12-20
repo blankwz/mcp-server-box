@@ -12,6 +12,7 @@ import { TasksPage } from './pages/TasksPage';
 import { TokensPage } from './pages/TokensPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
+import { UiShowcasePage } from './pages/__ui/UiShowcasePage';
 import { NavigationContext } from './utils/navigation';
 
 export default function App() {
@@ -86,6 +87,7 @@ export default function App() {
             onNavigate={(target) => navigate(target)}
           />
         )}
+        {page === '__ui' && status?.dev_mode && <UiShowcasePage />}
         {page === 'tasks' && <TasksPage />}
         {page === 'folders' && <WorkspacesPage />}
         {page === 'policies' && <ToolsPage />}

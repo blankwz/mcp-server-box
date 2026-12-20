@@ -1,4 +1,5 @@
 import React from 'react';
+import styles from './ui.module.css';
 
 export type StatusDotVariant = 'ok' | 'warn' | 'error' | 'idle';
 
@@ -8,15 +9,18 @@ export interface StatusDotProps {
   muted?: boolean;
 }
 
-export const StatusDot: React.FC<StatusDotProps> = ({ status, label, muted = false }) => {
+const DOT_CLASS: Record<StatusDotVariant, string> = {
+  ok: styles.dotOk,
+  warn: styles.dotWarn,
+  error: styles.dotError,
+  idle: styles.dotIdle,
+};
+
+export function StatusDot({ status, label, muted = false }: StatusDotProps) {
   return (
-    <span className="status-dot-wrap">
-      <span className={`status-dot status-dot-${status}`} />
-      {label !== undefined && (
-        <span className={muted ? 'text-12 text-secondary' : 'text-13 text-primary'}>
-          {label}
-        </span>
-      )}
+    <span className={muted ? `${styles.statusDotWrap} ${styles.statusDotMuted}` : styles.statusDotWrap}>
+      <span className={`${styles.statusDot} ${DOT_CLASS[status]}`} />
+      {label !== undefined && <span>{label}</span>}
     </span>
   );
-};
+}
