@@ -1,0 +1,355 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Collapse, Input, message } from 'antd';
+import {
+  AppstoreOutlined,
+  CopyOutlined,
+  LinkOutlined,
+  PlayCircleOutlined,
+  SaveOutlined,
+} from '@ant-design/icons';
+import { LoadedPlugin, apiFetch } from '../../api';
+import { Banner, ListSkeleton, PageHeader, Section, StatusChip } from '../../components/ui';
+import { useNavigation } from '../../utils/navigation';
+import { MagpieSandboxFrame } from './MagpieSandboxFrame';
+import styles from './plugins.module.css';
+
+interface PluginDetailResp {
+  spec: string;
+  version: string;
+  description: string;
+  homepage?: string | null;
+  repo_url?: string | null;
+  permissions: string[];
+  default_options: Record<string, unknown>;
+  tools: Array<{
+    plugin_id: string;
+    tool_name: string;
+    full_name: string;
+    description: string;
+    input_schema: Record<string, unknown>;
+  }>;
+  readme: string;
+}
+
+export interface ExternalPluginWorkbenchProps {
+  plugin: LoadedPlugin;
+}
+
+export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps) {
+  const { refreshPlugins, navigate } = useNavigation();
+  const [detail, setDetail] = useState<PluginDetailResp | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [optionsText, setOptionsText] = useState(JSON.stringify(plugin.options || {}, null, 2));
+  const [savingOpts, setSavingOpts] = useState(false);
+  const [toolArgsMap, setToolArgsMap] = useState<Record<string, string>>({});
+  const [toolResultMap, setToolResultMap] = useState<Record<string, string>>({});
+  const [runningTool, setRunningTool] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<{
+    configured: boolean;
+    masked_key: string;
+    auth_key_id: string;
+  } | null>(null);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [savingAuth, setSavingAuth] = useState(false);
+
+  const loadAuth = useCallback(() => {
+    apiFetch<{ configured: boolean; masked_key: string; auth_key_id: string }>(
+      `/api/admin/plugins/${encodeURIComponent(plugin.id)}/auth`
+    )
+      .then((res) => setAuthStatus(res))
+      .catch(() => setAuthStatus(null));
+  }, [plugin.id]);
+
+  useEffect(() => {
+    setOptionsText(JSON.stringify(plugin.options || {}, null, 2));
+    setLoading(true);
+    loadAuth();
+    apiFetch<PluginDetailResp>(`/api/admin/plugins/detail?spec=${encodeURIComponent(plugin.spec)}`)
+      .then((d) => setDetail(d))
+      .catch(() => setDetail(null))
+      .finally(() => setLoading(false));
+  }, [plugin.id, plugin.spec, plugin.options, loadAuth]);
+
+  const handleSaveApiKey = async () => {
+    if (!apiKeyInput.trim()) {
+      message.warning('请输入 API Key');
+      return;
+    }
+    setSavingAuth(true);
+    try {
+      const res = await apiFetch<{ configured: boolean; masked_key: string; auth_key_id: string }>(
+        `/api/admin/plugins/${encodeURIComponent(plugin.id)}/auth`,
+        { method: 'PUT', body: JSON.stringify({ api_key: apiKeyInput.trim() }) }
+      );
+      setAuthStatus(res);
+      setApiKeyInput('');
+      message.success('API Key 已保存到 plugin-auth.json 并重载插件');
+      await refreshPlugins();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      setSavingAuth(false);
+    }
+  };
+
+  const handleDeleteApiKey = async () => {
+    setSavingAuth(true);
+    try {
+      const res = await apiFetch<{ configured: boolean; masked_key: string; auth_key_id: string }>(
+        `/api/admin/plugins/${encodeURIComponent(plugin.id)}/auth`,
+        { method: 'DELETE' }
+      );
+      setAuthStatus(res);
+      message.success('已清除该插件的 API Key');
+      await refreshPlugins();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '清除失败');
+    } finally {
+      setSavingAuth(false);
+    }
+  };
+
+  const handleSaveOpts = async () => {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(optionsText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        message.error('Options 必须是 JSON 对象');
+        return;
+      }
+    } catch {
+      message.error('JSON 格式无效');
+      return;
+    }
+    setSavingOpts(true);
+    try {
+      await apiFetch(`/api/admin/plugins/${encodeURIComponent(plugin.id)}/options`, {
+        method: 'PUT',
+        body: JSON.stringify({ options: parsed }),
+      });
+      message.success('插件选项已保存并重载');
+      await refreshPlugins();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      setSavingOpts(false);
+    }
+  };
+
+  const handleRunTool = async (fullName: string) => {
+    const rawArgs = toolArgsMap[fullName] || '{}';
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawArgs);
+    } catch {
+      message.error('调用参数不是合法 JSON');
+      return;
+    }
+    setRunningTool(fullName);
+    try {
+      const res = await apiFetch<{ ok: boolean; result?: unknown; error?: string }>(
+        `/api/admin/plugins/${encodeURIComponent(plugin.id)}/tools/${encodeURIComponent(fullName)}/call`,
+        { method: 'POST', body: JSON.stringify({ args: parsed }) }
+      );
+      setToolResultMap((prev) => ({
+        ...prev,
+        [fullName]:
+          typeof res.result === 'string'
+            ? res.result
+            : JSON.stringify(res.result ?? res, null, 2),
+      }));
+    } catch (e: unknown) {
+      setToolResultMap((prev) => ({
+        ...prev,
+        [fullName]: `ERROR: ${e instanceof Error ? e.message : '调用失败'}`,
+      }));
+    } finally {
+      setRunningTool(null);
+    }
+  };
+
+  const tools = detail?.tools || [];
+
+  return (
+    <div className={styles.workbenchWrap}>
+      <PageHeader
+        breadcrumb={[
+          { label: '插件中心', onClick: () => navigate('plugins') },
+          { label: plugin.name },
+        ]}
+        title={
+          <span className="mb-row-wrap">
+            <span>{plugin.name}</span>
+            <StatusChip tone="accent">{plugin.kind}</StatusChip>
+            <StatusChip tone="neutral">v{plugin.version}</StatusChip>
+          </span>
+        }
+        description={plugin.summary_zh || plugin.description || plugin.spec}
+        actions={
+          <>
+            {detail?.homepage && (
+              <Button size="small" icon={<LinkOutlined />} href={detail.homepage} target="_blank">
+                主页
+              </Button>
+            )}
+            {detail?.repo_url && (
+              <Button size="small" icon={<LinkOutlined />} href={detail.repo_url} target="_blank">
+                源码
+              </Button>
+            )}
+            <Button size="small" icon={<AppstoreOutlined />} onClick={() => navigate('plugins')}>
+              插件中心
+            </Button>
+          </>
+        }
+      />
+
+      {plugin.load_error && <Banner tone="danger">{plugin.load_error}</Banner>}
+
+      {Array.isArray(plugin.panel_urls) && plugin.panel_urls.length > 0 && (
+        <div className="mb-stack-16">
+          {plugin.panel_urls.map((pn) => {
+            const pTitle = pn.titles?.zh || pn.title || plugin.name;
+            return (
+              <Section key={`panel-${pn.index}`} title={pTitle}>
+                <div className="mb-surface" style={{ padding: 16 }}>
+                  <MagpieSandboxFrame plugin={plugin} src={pn.url} title={pTitle} isPanel />
+                </div>
+              </Section>
+            );
+          })}
+        </div>
+      )}
+
+      {loading ? (
+        <ListSkeleton rows={3} />
+      ) : tools.length > 0 ? (
+        <Section
+          title={`已暴露的 MCP 工具 (${tools.length})`}
+          description="AI 客户端可直接调用，也可在此填入 JSON 参数进行本地调试。"
+        >
+          <Collapse
+            items={tools.map((t) => ({
+              key: t.full_name,
+              label: (
+                <div className="mb-row-wrap">
+                  <code className="mb-mono mb-fw-600">{t.full_name}</code>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<CopyOutlined />}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void navigator.clipboard?.writeText(t.full_name);
+                      message.success(`已复制 MCP 工具名：${t.full_name}`);
+                    }}
+                  />
+                  <span className="mb-text-xs mb-muted">{t.description}</span>
+                </div>
+              ),
+              children: (
+                <div className="mb-stack-12">
+                  <div className="mb-stack-4">
+                    <span className="mb-text-xs mb-muted">参数 Schema：</span>
+                    <pre className={styles.monoPre}>
+                      {JSON.stringify(t.input_schema || {}, null, 2)}
+                    </pre>
+                  </div>
+                  <div className="mb-stack-4">
+                    <span className="mb-text-xs mb-muted">调试参数 (JSON)：</span>
+                    <Input.TextArea
+                      rows={3}
+                      value={toolArgsMap[t.full_name] ?? '{}'}
+                      onChange={(e) =>
+                        setToolArgsMap((prev) => ({ ...prev, [t.full_name]: e.target.value }))
+                      }
+                      className={styles.monoTextarea}
+                    />
+                  </div>
+                  <div>
+                    <Button
+                      size="small"
+                      icon={<PlayCircleOutlined />}
+                      loading={runningTool === t.full_name}
+                      onClick={() => void handleRunTool(t.full_name)}
+                    >
+                      运行测试
+                    </Button>
+                  </div>
+                  {toolResultMap[t.full_name] !== undefined && (
+                    <pre className={styles.monoPre}>{toolResultMap[t.full_name]}</pre>
+                  )}
+                </div>
+              ),
+            }))}
+          />
+        </Section>
+      ) : (
+        <Banner tone="info">
+          {plugin.kind === 'tools'
+            ? '该工具插件当前未导出可调用工具（可能需要先配置 Options / API Key 或安装运行时依赖）。'
+            : `该插件类型为「${plugin.kind}」，可在下方编辑插件选项或查阅说明文档。`}
+        </Banner>
+      )}
+
+      {(plugin.kind === 'tools' || plugin.kind === 'provider') && (
+        <Section
+          title="API Key 凭证配置"
+          description={`以兼容 Magpie 的格式保存在本地 plugin-auth.json（键名：${authStatus?.auth_key_id || plugin.id}）。`}
+          actions={
+            authStatus?.configured ? (
+              <StatusChip tone="success">已配置 {authStatus.masked_key}</StatusChip>
+            ) : undefined
+          }
+        >
+          <div className={styles.authRow}>
+            <Input.Password
+              placeholder="输入该插件所需的 API Key…"
+              value={apiKeyInput}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              onPressEnter={() => void handleSaveApiKey()}
+            />
+            <Button loading={savingAuth} onClick={() => void handleSaveApiKey()}>
+              保存凭证
+            </Button>
+            {authStatus?.configured && (
+              <Button danger loading={savingAuth} onClick={() => void handleDeleteApiKey()}>
+                清除
+              </Button>
+            )}
+          </div>
+        </Section>
+      )}
+
+      <Section
+        title="插件选项 (plugins.json options)"
+        actions={
+          <Button
+            size="small"
+            type="primary"
+            icon={<SaveOutlined />}
+            loading={savingOpts}
+            onClick={() => void handleSaveOpts()}
+          >
+            保存并重载
+          </Button>
+        }
+      >
+        <Input.TextArea
+          rows={6}
+          value={optionsText}
+          onChange={(e) => setOptionsText(e.target.value)}
+          className={styles.monoTextarea}
+        />
+      </Section>
+
+      {detail?.readme && (
+        <Section title="插件说明文档 (README)">
+          <div className="mb-surface" style={{ padding: 16 }}>
+            <pre className={styles.readmeBox}>{detail.readme}</pre>
+          </div>
+        </Section>
+      )}
+    </div>
+  );
+}

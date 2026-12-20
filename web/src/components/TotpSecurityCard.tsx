@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Card, Input, Modal, Space, Tag, Typography, message } from 'antd';
-import { LockOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Input, Modal, message } from 'antd';
+import { LockOutlined } from '@ant-design/icons';
 import { apiFetch } from '../api';
+import { CopyText, KeyValueList, StatusChip } from './ui';
 
-export const TotpSecurityCard: React.FC = () => {
+export function TotpSecurityCard() {
   const [totpEnabled, setTotpEnabled] = useState(false);
   const [kdfLabel, setKdfLabel] = useState('PBKDF2-HMAC-SHA256 (600k)');
   const [setupOpen, setSetupOpen] = useState(false);
@@ -29,7 +30,7 @@ export const TotpSecurityCard: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const startSetup = async () => {
@@ -42,8 +43,8 @@ export const TotpSecurityCard: React.FC = () => {
       setOtpUri(res.otpauth_uri);
       setVerifyCode('');
       setSetupOpen(true);
-    } catch (e: any) {
-      message.error(e.message);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '初始化 2FA 失败');
     }
   };
 
@@ -56,9 +57,9 @@ export const TotpSecurityCard: React.FC = () => {
       });
       message.success('TOTP 双因素认证已启用（密钥已加密落盘）');
       setSetupOpen(false);
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '启用失败');
     } finally {
       setSubmitting(false);
     }
@@ -75,9 +76,9 @@ export const TotpSecurityCard: React.FC = () => {
       setDisableOpen(false);
       setDisablePw('');
       setDisableCode('');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '停用失败');
     } finally {
       setSubmitting(false);
     }
@@ -85,66 +86,63 @@ export const TotpSecurityCard: React.FC = () => {
 
   return (
     <>
-      <Card
-        size="small"
-        style={{ maxWidth: 460, marginTop: 16 }}
-        title={
-          <Space size={6}>
-            <SafetyCertificateOutlined />
-            <span>账号加密强度与双因素认证 (TOTP 2FA)</span>
-          </Space>
-        }
-      >
-        <Space direction="vertical" size={10} style={{ width: '100%' }}>
-          <Space size={8} wrap>
-            <span className="text-12 text-secondary">密码哈希算法：</span>
-            <Tag color="geekblue">{kdfLabel}</Tag>
-          </Space>
-          <Space size={8} wrap>
-            <span className="text-12 text-secondary">防爆破保护：</span>
-            <Tag color="green">同 IP 连续失败 5 次自动锁定 15 分钟</Tag>
-          </Space>
-          <Space size={8} wrap align="center">
-            <span className="text-12 text-secondary">TOTP 2FA：</span>
-            <Tag color={totpEnabled ? 'green' : 'default'}>
-              {totpEnabled ? '已启用（登录需 6 位动态码）' : '未启用'}
-            </Tag>
-            {totpEnabled ? (
-              <Button size="small" danger onClick={() => setDisableOpen(true)}>
-                停用 2FA
-              </Button>
-            ) : (
-              <Button size="small" type="primary" onClick={startSetup}>
-                开启 2FA
-              </Button>
-            )}
-          </Space>
-        </Space>
-      </Card>
+      <div className="mb-subtle-box mb-stack-12">
+        <KeyValueList
+          columns={1}
+          items={[
+            {
+              key: 'kdf',
+              label: '密码哈希算法',
+              value: <StatusChip tone="neutral">{kdfLabel}</StatusChip>,
+            },
+            {
+              key: 'lock',
+              label: '防爆破保护',
+              value: <StatusChip tone="success">同 IP 连续失败 5 次自动锁定 15 分钟</StatusChip>,
+            },
+            {
+              key: 'totp',
+              label: '两步验证 (TOTP 2FA)',
+              value: (
+                <div className="mb-row-wrap">
+                  <StatusChip tone={totpEnabled ? 'success' : 'neutral'} dot>
+                    {totpEnabled ? '已启用（登录需 6 位动态码）' : '未启用'}
+                  </StatusChip>
+                  {totpEnabled ? (
+                    <Button size="small" danger onClick={() => setDisableOpen(true)}>
+                      停用两步验证
+                    </Button>
+                  ) : (
+                    <Button size="small" onClick={() => void startSetup()}>
+                      开启两步验证
+                    </Button>
+                  )}
+                </div>
+              ),
+            },
+          ]}
+        />
+      </div>
 
       <Modal
-        title="开启 TOTP 双因素认证 (Authenticator)"
+        title="开启两步验证 (TOTP Authenticator)"
         open={setupOpen}
         onCancel={() => setSetupOpen(false)}
-        onOk={confirmEnable}
+        onOk={() => void confirmEnable()}
         confirmLoading={submitting}
         okText="验证并启用"
       >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div className="text-12 text-secondary">
-            在 Google Authenticator / 1Password / Microsoft Authenticator 中选择「输入设置密钥」，填入下方 Base32 密钥（或复制 otpauth URI）：
+        <div className="mb-stack-12">
+          <div className="mb-text-xs mb-muted">
+            在 Google Authenticator / 1Password / Microsoft Authenticator 中选择「输入设置密钥」，填入下方 Base32 密钥：
           </div>
-          <div>
-            <div className="text-12 text-secondary">Base32 密钥：</div>
-            <Typography.Text code copyable style={{ fontSize: 14 }}>
-              {secret}
-            </Typography.Text>
+          <div className="mb-stack-4">
+            <div className="mb-text-xs mb-muted">Base32 密钥：</div>
+            <CopyText text={secret} />
           </div>
-          <div>
-            <div className="text-12 text-secondary">otpauth URI：</div>
-            <Typography.Text code copyable style={{ fontSize: 11, wordBreak: 'break-all' }}>
-              {otpUri}
-            </Typography.Text>
+          <div className="mb-stack-4">
+            <div className="mb-text-xs mb-muted">otpauth URI：</div>
+            <CopyText text={otpUri} />
           </div>
           <Input
             prefix={<LockOutlined />}
@@ -153,19 +151,19 @@ export const TotpSecurityCard: React.FC = () => {
             onChange={(e) => setVerifyCode(e.target.value)}
             maxLength={8}
           />
-        </Space>
+        </div>
       </Modal>
 
       <Modal
-        title="停用 TOTP 双因素认证"
+        title="停用两步验证 (TOTP)"
         open={disableOpen}
         onCancel={() => setDisableOpen(false)}
-        onOk={confirmDisable}
+        onOk={() => void confirmDisable()}
         confirmLoading={submitting}
         okButtonProps={{ danger: true }}
         okText="确认停用"
       >
-        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+        <div className="mb-stack-12">
           <Input.Password
             placeholder="当前管理员密码"
             value={disablePw}
@@ -177,8 +175,8 @@ export const TotpSecurityCard: React.FC = () => {
             onChange={(e) => setDisableCode(e.target.value)}
             maxLength={8}
           />
-        </Space>
+        </div>
       </Modal>
     </>
   );
-};
+}

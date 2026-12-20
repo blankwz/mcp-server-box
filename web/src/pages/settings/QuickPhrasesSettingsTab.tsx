@@ -1,35 +1,30 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Checkbox,
-  Empty,
   Input,
   Modal,
   Pagination,
   Popconfirm,
   Select,
-  Skeleton,
-  Space,
   Switch,
-  Tag,
   Tooltip,
-  Typography,
   message,
 } from 'antd';
 import {
-  CloseCircleOutlined,
   CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
   EditOutlined,
   ImportOutlined,
   PlusOutlined,
-  SearchOutlined,
   StarFilled,
   StarOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { EmptyState, FilterBar, ListSkeleton, Section, StatusChip } from '../../components/ui';
 import { useResponsive } from '../../utils/responsive';
+import styles from './settings.module.css';
 
 export interface QuickPhraseItem {
   id: string;
@@ -55,7 +50,7 @@ const HOTKEY_OPTIONS = [
   { value: '', label: '禁用全局快捷键' },
 ];
 
-export const QuickPhrasesSettingsTab: React.FC = () => {
+export function QuickPhrasesSettingsTab() {
   const { isMobile } = useResponsive();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -91,15 +86,15 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
     try {
       const data = await apiFetch<QuickPhrasesConfig>('/api/admin/quick-phrases');
       setCfg(data);
-    } catch (e: any) {
-      message.error(`加载常用短语失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`加载常用短语失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const persist = async (next: QuickPhrasesConfig, okMsg?: string) => {
@@ -111,16 +106,17 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
       });
       setCfg(saved);
       if (okMsg) message.success(okMsg);
-    } catch (e: any) {
-      message.error(`保存失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`保存失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setSaving(false);
     }
   };
 
-  const sortedItems = useMemo(() => {
-    return [...cfg.items].sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  }, [cfg.items]);
+  const sortedItems = useMemo(
+    () => [...cfg.items].sort((a, b) => Number(b.pinned) - Number(a.pinned)),
+    [cfg.items]
+  );
 
   const filteredItems = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
@@ -141,14 +137,12 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
 
   const parsedBatch = useMemo(() => {
     if (!batchRaw.trim()) return [];
-    let parts: string[];
-    if (splitMode === 'newline') {
-      parts = batchRaw.split(/\r?\n/);
-    } else if (splitMode === 'blankline') {
-      parts = batchRaw.split(/\r?\n\s*\r?\n/);
-    } else {
-      parts = batchRaw.split(customDelim || '---');
-    }
+    const parts =
+      splitMode === 'newline'
+        ? batchRaw.split(/\r?\n/)
+        : splitMode === 'blankline'
+          ? batchRaw.split(/\r?\n\s*\r?\n/)
+          : batchRaw.split(customDelim || '---');
     return parts.map((s) => s.trim()).filter(Boolean);
   }, [batchRaw, splitMode, customDelim]);
 
@@ -188,12 +182,7 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
       const txt = applyPrefix(rawTxt, batchAutoPrefix).trim();
       if (batchDedup && seen.has(txt)) return;
       seen.add(txt);
-      base.push({
-        id: `qp_${now}_${idx}`,
-        text: txt,
-        label: '',
-        pinned: false,
-      });
+      base.push({ id: `qp_${now}_${idx}`, text: txt, label: '', pinned: false });
       added += 1;
     });
     setBatchOpen(false);
@@ -204,252 +193,188 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
   const handleOpenDesktopPicker = async () => {
     try {
       await apiFetch('/api/admin/quick-phrases/open-picker', { method: 'POST' });
-    } catch (e: any) {
-      message.error(`打开浮窗失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`打开浮窗失败：${e instanceof Error ? e.message : '未知错误'}`);
     }
   };
 
   if (loading) {
-    return <Skeleton active paragraph={{ rows: 5 }} />;
+    return <ListSkeleton rows={4} />;
   }
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%', maxWidth: 720 }}>
-      {/* Top Hotkey & Desktop Floating Picker Bar */}
-      <div
-        className="surface-subtle"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          flexWrap: 'wrap',
-          padding: '12px 16px',
-        }}
+    <div className={styles.pluginTabWrap}>
+      <Section
+        title="桌面常用短语浮窗"
+        description="在任意窗口按下全局快捷键或点击系统托盘唤起短语浮窗，↑↓ 选择后回车复制。"
+        actions={
+          !isMobile ? (
+            <Button
+              size="small"
+              icon={<DesktopOutlined />}
+              onClick={() => void handleOpenDesktopPicker()}
+            >
+              立即打开浮窗
+            </Button>
+          ) : undefined
+        }
       >
-        <div style={{ minWidth: 200, flex: 1 }}>
-          <div className="text-14 fw-600 text-primary">桌面常用短语浮窗（系统全局可用）</div>
-          <div className="text-12 text-secondary" style={{ marginTop: 3 }}>
-            在任意窗口按下全局快捷键或点击系统托盘「常用短语浮窗」，用 <code>↑↓</code> 选择、<code>Enter</code> 或 <code>1~9</code> / <code>Alt+1~9</code> 即可复制到剪贴板，支持 <code>{'{{date}}'}</code> / <code>{'{{time}}'}</code>。
+        <div className={styles.sectionCard}>
+          <div className="mb-row-between">
+            <div className="mb-row-wrap">
+              <span className="mb-text-sm mb-fw-500">全局唤起快捷键：</span>
+              <Select
+                size="small"
+                value={cfg.hotkey}
+                disabled={saving}
+                options={HOTKEY_OPTIONS}
+                onChange={(val) =>
+                  void persist(
+                    { ...cfg, hotkey: val },
+                    val ? `全局快捷键已更新为 ${val}` : '已禁用全局快捷键'
+                  )
+                }
+              />
+            </div>
+
+            <div className="mb-row-wrap">
+              <div className="mb-row">
+                <span className="mb-text-xs mb-muted">
+                  默认加 <code className="mb-mono">{mcpPrefix}</code> 前缀
+                </span>
+                <Switch
+                  size="small"
+                  checked={cfg.auto_prefix_mcp}
+                  disabled={saving}
+                  onChange={(checked) => {
+                    setBatchAutoPrefix(checked);
+                    void persist({ ...cfg, auto_prefix_mcp: checked });
+                  }}
+                />
+              </div>
+              <div className="mb-row">
+                <span className="mb-text-xs mb-muted">@提及补空格</span>
+                <Switch
+                  size="small"
+                  checked={cfg.append_space_for_mention}
+                  disabled={saving}
+                  onChange={(checked) =>
+                    void persist({ ...cfg, append_space_for_mention: checked }, '已保存设置')
+                  }
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className={styles.quickAddRow}>
+            <div className={styles.quickAddMain}>
+              <Input
+                addonBefore={
+                  cfg.auto_prefix_mcp ? (
+                    <span className="mb-mono mb-text-xs mb-accent mb-fw-600">{mcpPrefix}</span>
+                  ) : undefined
+                }
+                value={newText}
+                onChange={(e) => setNewText(e.target.value)}
+                onPressEnter={() => void handleAdd()}
+                placeholder={
+                  cfg.auto_prefix_mcp
+                    ? '输入短语内容，例如：继续刚才的任务'
+                    : '添加常用短语，例如：@McpHome 继续刚才的任务'
+                }
+              />
+            </div>
+            <Input
+              className={styles.quickAddTag}
+              value={newLabel}
+              onChange={(e) => setNewLabel(e.target.value)}
+              onPressEnter={() => void handleAdd()}
+              placeholder="标签(可选)"
+            />
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              loading={saving}
+              onClick={() => void handleAdd()}
+            >
+              添加
+            </Button>
+            <Button
+              icon={<ImportOutlined />}
+              onClick={() => {
+                setBatchAutoPrefix(cfg.auto_prefix_mcp);
+                setBatchOpen(true);
+              }}
+            >
+              批量导入
+            </Button>
           </div>
         </div>
-        {!isMobile && (
-          <Button
-            type="primary"
-            size="small"
-            icon={<DesktopOutlined />}
-            onClick={handleOpenDesktopPicker}
-          >
-            立即打开浮窗
-          </Button>
-        )}
-      </div>
+      </Section>
 
-      {/* Hotkey & Mention Space Config */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 14,
-          flexWrap: 'wrap',
+      <FilterBar
+        searchValue={keyword}
+        searchPlaceholder="搜索短语或标签…"
+        onSearchChange={(v) => {
+          setKeyword(v);
+          setPage(1);
         }}
-      >
-        <Space size={8} wrap>
-          <span className="text-13 fw-500">全局唤起快捷键：</span>
-          <Select
-            size="small"
-            style={{ width: 185 }}
-            value={cfg.hotkey}
-            disabled={saving}
-            options={HOTKEY_OPTIONS}
-            onChange={(val) =>
-              persist(
-                { ...cfg, hotkey: val },
-                val ? `全局快捷键已更新为 ${val}` : '已禁用全局快捷键'
-              )
-            }
-          />
-        </Space>
+        chips={[
+          { key: 'all', label: '全部', count: cfg.items.length },
+          {
+            key: 'pinned',
+            label: '仅看置顶',
+            count: cfg.items.filter((i) => i.pinned).length,
+          },
+        ]}
+        activeChip={pinnedOnly ? 'pinned' : 'all'}
+        onChipChange={(k) => {
+          setPinnedOnly(k === 'pinned');
+          setPage(1);
+        }}
+        hasActiveFilter={hasActiveFilters}
+        onClear={() => {
+          setKeyword('');
+          setPinnedOnly(false);
+          setPage(1);
+        }}
+        resultCount={filteredItems.length}
+        resultUnit="条短语"
+      />
 
-        <Space size={12} wrap>
-          <Tooltip title={`开启后，新增短语默认自动带上 ${mcpPrefix} 前缀，无需手动输入（已以 @ 开头的短语不会重复拼接）`}>
-            <Space size={6}>
-              <span className="text-12 text-secondary">
-                新增默认加 <code>{mcpPrefix}</code> 前缀
-              </span>
-              <Switch
-                size="small"
-                checked={cfg.auto_prefix_mcp}
-                disabled={saving}
-                onChange={(checked) => {
-                  setBatchAutoPrefix(checked);
-                  persist(
-                    { ...cfg, auto_prefix_mcp: checked },
-                    checked ? `已开启默认 ${mcpPrefix} 前缀` : '已关闭默认 MCP 前缀'
-                  );
-                }}
-              />
-            </Space>
-          </Tooltip>
-          <Space size={6}>
-            <span className="text-12 text-secondary">@提及自动补空格</span>
-            <Switch
-              size="small"
-              checked={cfg.append_space_for_mention}
-              disabled={saving}
-              onChange={(checked) =>
-                persist({ ...cfg, append_space_for_mention: checked }, '已保存设置')
-              }
-            />
-          </Space>
-        </Space>
-      </div>
-
-      {/* Quick Add Row */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
-        <Input
-          addonBefore={
-            cfg.auto_prefix_mcp ? (
-              <span className="font-mono text-12" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
-                {mcpPrefix}
-              </span>
-            ) : undefined
-          }
-          value={newText}
-          onChange={(e) => setNewText(e.target.value)}
-          onPressEnter={handleAdd}
-          placeholder={
-            cfg.auto_prefix_mcp
-              ? '只需输入后面的短语内容，例如：继续刚才的任务'
-              : '添加常用短语，例如：@McpHome 继续刚才的任务'
-          }
-          style={{ flex: 1, minWidth: 200 }}
-        />
-        <Input
-          value={newLabel}
-          onChange={(e) => setNewLabel(e.target.value)}
-          onPressEnter={handleAdd}
-          placeholder="标签(可选)"
-          style={{ width: isMobile ? 120 : 110 }}
-        />
-        <Button type="primary" icon={<PlusOutlined />} loading={saving} onClick={handleAdd}>
-          添加
-        </Button>
-        <Button
-          icon={<ImportOutlined />}
-          onClick={() => {
-            setBatchAutoPrefix(cfg.auto_prefix_mcp);
-            setBatchOpen(true);
-          }}
-        >
-          批量导入
-        </Button>
-      </div>
-
-      {/* Search & Filter */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-        <Space size={8} wrap style={{ flex: 1 }}>
-          <Input
-            allowClear
-            prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-            placeholder="搜索短语或标签..."
-            value={keyword}
-            onChange={(e) => {
-              setKeyword(e.target.value);
-              setPage(1);
-            }}
-            style={{ width: 260, maxWidth: '100%', borderRadius: 9999 }}
-          />
-          <Select
-            allowClear
-            placeholder="全部短语"
-            value={pinnedOnly ? 'pinned' : undefined}
-            onChange={(v) => {
-              setPinnedOnly(v === 'pinned');
-              setPage(1);
-            }}
-            style={{ width: 120 }}
-            options={[{ value: 'pinned', label: '仅看置顶' }]}
-          />
-          {hasActiveFilters && (
-            <Button
-              type="text"
-              size="small"
-              icon={<CloseCircleOutlined />}
-              onClick={() => {
-                setKeyword('');
-                setPinnedOnly(false);
-                setPage(1);
-              }}
-              style={{ color: 'var(--color-primary)' }}
-            >
-              重置筛选
-            </Button>
-          )}
-        </Space>
-        <span className="text-12 text-secondary">
-          {hasActiveFilters
-            ? `筛选命中 ${filteredItems.length} 条（共 ${cfg.items.length} 条）`
-            : `共 ${cfg.items.length} 条`}
-        </span>
-      </div>
-
-      {/* Phrase List */}
       {filteredItems.length === 0 ? (
-        <Empty
-          image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={hasActiveFilters ? '当前筛选条件下没有匹配的短语' : '暂无常用短语，点击上方添加或批量导入'}
-        >
-          {hasActiveFilters && (
-            <Button
-              onClick={() => {
-                setKeyword('');
-                setPinnedOnly(false);
-                setPage(1);
-              }}
-            >
-              重置筛选
-            </Button>
-          )}
-        </Empty>
+        <div className="mb-surface">
+          <EmptyState
+            title={hasActiveFilters ? '当前筛选条件下没有匹配的短语' : '暂无常用短语'}
+            description="可在上方输入添加，或点击「批量导入」一次性粘贴多条提示词。"
+          />
+        </div>
       ) : (
-        <>
-        <div className="task-snap-list">
+        <div className={styles.phraseList}>
           {pagedItems.map((item, idx) => (
-            <div key={item.id} className="task-snap-row">
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <Space size={6} wrap>
-                  <span className="font-mono text-12 text-tertiary">{(safePage - 1) * pageSize + idx + 1}.</span>
-                  {item.pinned && (
-                    <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
-                      置顶
-                    </Tag>
-                  )}
-                  {item.label && (
-                    <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-                      {item.label}
-                    </Tag>
-                  )}
-                  <Typography.Text style={{ fontSize: 13, wordBreak: 'break-all' }}>
-                    {item.text}
-                  </Typography.Text>
-                </Space>
+            <div key={item.id} className={styles.phraseRow}>
+              <div className="mb-row-wrap" style={{ minWidth: 0 }}>
+                <span className="mb-mono mb-text-xs mb-tertiary mb-tabular">
+                  {(safePage - 1) * pageSize + idx + 1}.
+                </span>
+                {item.pinned && <StatusChip tone="warning">置顶</StatusChip>}
+                {item.label && <StatusChip tone="accent">{item.label}</StatusChip>}
+                <span className="mb-text-sm">{item.text}</span>
               </div>
-              <Space size={2} style={{ flexShrink: 0 }}>
+              <div className="mb-row">
                 <Tooltip title={item.pinned ? '取消置顶' : '置顶到浮窗最前'}>
                   <Button
                     size="small"
                     type="text"
                     icon={
                       item.pinned ? (
-                        <StarFilled style={{ color: '#eab308' }} />
+                        <StarFilled className={styles.starPinned} />
                       ) : (
                         <StarOutlined />
                       )
                     }
                     onClick={() =>
-                      persist({
+                      void persist({
                         ...cfg,
                         items: cfg.items.map((x) =>
                           x.id === item.id ? { ...x, pinned: !x.pinned } : x
@@ -464,7 +389,7 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
                     type="text"
                     icon={<CopyOutlined />}
                     onClick={() => {
-                      navigator.clipboard?.writeText(item.text);
+                      void navigator.clipboard?.writeText(item.text);
                       message.success('已复制到剪贴板');
                     }}
                   />
@@ -487,7 +412,7 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
                   cancelText="取消"
                   okButtonProps={{ danger: true }}
                   onConfirm={() =>
-                    persist(
+                    void persist(
                       { ...cfg, items: cfg.items.filter((x) => x.id !== item.id) },
                       '已删除短语'
                     )
@@ -495,34 +420,33 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
                 >
                   <Button size="small" type="text" danger icon={<DeleteOutlined />} />
                 </Popconfirm>
-              </Space>
+              </div>
             </div>
           ))}
+
+          {filteredItems.length > pageSize && (
+            <div className={styles.paginationBar}>
+              <Pagination
+                current={safePage}
+                pageSize={pageSize}
+                total={filteredItems.length}
+                pageSizeOptions={['20', '50', '100']}
+                showSizeChanger
+                showTotal={(total, range) => `第 ${range[0]}-${range[1]} 条 / 共 ${total} 条`}
+                onChange={(nextPage, nextSize) => {
+                  if (nextSize !== pageSize) {
+                    setPageSize(nextSize);
+                    setPage(1);
+                  } else {
+                    setPage(nextPage);
+                  }
+                }}
+              />
+            </div>
+          )}
         </div>
-        {filteredItems.length > pageSize && (
-          <div className="audit-pagination-bar">
-            <Pagination
-              current={safePage}
-              pageSize={pageSize}
-              total={filteredItems.length}
-              pageSizeOptions={['20', '50', '100']}
-              showSizeChanger
-              showTotal={(total, range) => `第 ${range[0]}-${range[1]} 条 / 共 ${total} 条`}
-              onChange={(nextPage, nextSize) => {
-                if (nextSize !== pageSize) {
-                  setPageSize(nextSize);
-                  setPage(1);
-                } else {
-                  setPage(nextPage);
-                }
-              }}
-            />
-          </div>
-        )}
-        </>
       )}
 
-      {/* Edit Modal */}
       <Modal
         open={!!editItem}
         title="编辑常用短语"
@@ -544,11 +468,9 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
           );
         }}
       >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+        <div className="mb-stack-12">
           <div>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              短语内容
-            </div>
+            <div className={styles.fieldLabel}>短语内容</div>
             <Input.TextArea
               rows={3}
               value={editText}
@@ -556,33 +478,30 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
             />
           </div>
           <div>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              标签（可选）
-            </div>
+            <div className={styles.fieldLabel}>标签（可选）</div>
             <Input
               value={editLabel}
               onChange={(e) => setEditLabel(e.target.value)}
               placeholder="例如：@McpHome / 常用"
             />
           </div>
-        </Space>
+        </div>
       </Modal>
 
-      {/* Batch Import Modal */}
       <Modal
         open={batchOpen}
         title="批量导入常用短语"
         width={560}
         onCancel={() => setBatchOpen(false)}
         footer={
-          <Space>
+          <div className="mb-row">
             <Button onClick={() => setBatchOpen(false)}>取消</Button>
             <Popconfirm
               title={`确认用这 ${parsedBatch.length} 条覆盖现有全部短语？`}
               okText="覆盖导入"
               okButtonProps={{ danger: true }}
               cancelText="取消"
-              onConfirm={() => handleBatchImport(true)}
+              onConfirm={() => void handleBatchImport(true)}
             >
               <Button danger disabled={parsedBatch.length === 0}>
                 覆盖现有
@@ -592,24 +511,23 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
               type="primary"
               disabled={parsedBatch.length === 0}
               loading={saving}
-              onClick={() => handleBatchImport(false)}
+              onClick={() => void handleBatchImport(false)}
             >
               追加导入 ({parsedBatch.length})
             </Button>
-          </Space>
+          </div>
         }
       >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <Space size={8} wrap>
-            <span className="text-12 text-secondary">分割方式：</span>
+        <div className="mb-stack-12">
+          <div className="mb-row-wrap">
+            <span className="mb-text-xs mb-muted">分割方式：</span>
             <Select
               size="small"
               value={splitMode}
-              style={{ width: 220 }}
               onChange={(v) => setSplitMode(v)}
               options={[
-                { value: 'newline', label: '按换行符分割（每行 1 条，默认）' },
-                { value: 'blankline', label: '按空行分段（支持多行段落）' },
+                { value: 'newline', label: '按换行符分割（每行 1 条）' },
+                { value: 'blankline', label: '按空行分段' },
                 { value: 'custom', label: '自定义分隔符' },
               ]}
             />
@@ -618,37 +536,36 @@ export const QuickPhrasesSettingsTab: React.FC = () => {
                 size="small"
                 value={customDelim}
                 onChange={(e) => setCustomDelim(e.target.value)}
-                style={{ width: 90 }}
                 placeholder="---"
               />
             )}
-          </Space>
+          </div>
 
           <Input.TextArea
             rows={8}
             value={batchRaw}
             onChange={(e) => setBatchRaw(e.target.value)}
-            placeholder={`粘贴多条短语，默认每行一条：\n@McpHome \n@McpHome 继续刚才的任务\n@McpHome 检查报错并修复`}
+            placeholder="粘贴多条短语，默认每行一条…"
           />
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-            <span className="text-12 text-secondary">
-              {parsedBatch.length > 0 ? `已识别 ${parsedBatch.length} 条短语` : '等待输入...'}
+          <div className="mb-row-between">
+            <span className="mb-text-xs mb-muted">
+              {parsedBatch.length > 0 ? `已识别 ${parsedBatch.length} 条短语` : '等待输入…'}
             </span>
-            <Space size={12} wrap>
+            <div className="mb-row-wrap">
               <Checkbox
                 checked={batchAutoPrefix}
                 onChange={(e) => setBatchAutoPrefix(e.target.checked)}
               >
-                自动加 <code>{mcpPrefix}</code> 前缀
+                自动加 <code className="mb-mono">{mcpPrefix}</code> 前缀
               </Checkbox>
               <Checkbox checked={batchDedup} onChange={(e) => setBatchDedup(e.target.checked)}>
-                自动跳过重复短语
+                跳过重复短语
               </Checkbox>
-            </Space>
+            </div>
           </div>
-        </Space>
+        </div>
       </Modal>
-    </Space>
+    </div>
   );
-};
+}

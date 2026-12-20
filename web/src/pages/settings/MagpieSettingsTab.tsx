@@ -1,18 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import {
-  Alert,
-  Button,
-  Form,
-  Input,
-  InputNumber,
-  Select,
-  Skeleton,
-  Space,
-  Switch,
-  Tag,
-  Typography,
-  message,
-} from 'antd';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Form, Input, InputNumber, Select, Switch, message } from 'antd';
 import {
   ApiOutlined,
   CheckCircleOutlined,
@@ -20,6 +7,8 @@ import {
   SaveOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { Banner, ListSkeleton, Section, StatusChip } from '../../components/ui';
+import styles from './settings.module.css';
 
 interface MagpieConfigResponse {
   enabled: boolean;
@@ -40,7 +29,7 @@ interface MagpieModelItem {
   context_length?: number;
 }
 
-export const MagpieSettingsTab: React.FC = () => {
+export function MagpieSettingsTab() {
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -50,7 +39,7 @@ export const MagpieSettingsTab: React.FC = () => {
   const [models, setModels] = useState<MagpieModelItem[]>([]);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const loadConfig = async () => {
+  const loadConfig = useCallback(async () => {
     setLoading(true);
     try {
       const cfg = await apiFetch<MagpieConfigResponse>('/api/admin/magpie/config');
@@ -66,16 +55,16 @@ export const MagpieSettingsTab: React.FC = () => {
         max_tokens_per_session: cfg.max_tokens_per_session ?? 0,
         timeout_secs: cfg.timeout_secs ?? 300,
       });
-    } catch (e: any) {
-      message.error(`加载 Magpie 配置失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`加载 Magpie 配置失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setLoading(false);
     }
-  };
+  }, [form]);
 
   useEffect(() => {
-    loadConfig();
-  }, []);
+    void loadConfig();
+  }, [loadConfig]);
 
   const handleTest = async () => {
     const vals = form.getFieldsValue();
@@ -98,12 +87,10 @@ export const MagpieSettingsTab: React.FC = () => {
         text: `连接成功：已从 Magpie 拉取 ${res.count} 个可用模型/路由组`,
       });
       message.success(`Magpie 连通成功，共发现 ${res.count} 个模型`);
-    } catch (e: any) {
-      setTestResult({
-        ok: false,
-        text: `连接失败：${e.message}`,
-      });
-      message.error(`测试失败：${e.message}`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : '连接失败';
+      setTestResult({ ok: false, text: `连接失败：${msg}` });
+      message.error(`测试失败：${msg}`);
     } finally {
       setTesting(false);
     }
@@ -134,15 +121,15 @@ export const MagpieSettingsTab: React.FC = () => {
       setClearApiKey(false);
       form.setFieldValue('api_key', '');
       message.success('Magpie 网关配置已保存');
-    } catch (e: any) {
-      message.error(`保存失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`保存失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setSaving(false);
     }
   };
 
   if (loading) {
-    return <Skeleton active paragraph={{ rows: 6 }} />;
+    return <ListSkeleton rows={4} />;
   }
 
   const modelOptions = models.map((m) => ({
@@ -151,156 +138,147 @@ export const MagpieSettingsTab: React.FC = () => {
   }));
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%', maxWidth: 680 }}>
-      <Alert
-        type="info"
-        showIcon
-        message="Gemini 指挥多模型（经本机 Magpie 网关）"
-        description="开启后，远端 AI（如 Gemini）可通过 model_list / model_ask 工具调度本机 Magpie 中的其他模型与路由组。所有调用均自动透传 X-Magpie-Session: mcpbox:<workspace>:<session> 并精确记录供应商返回的 Token 与缓存命中率。"
-      />
+    <div className={styles.pluginTabWrap}>
+      <Banner tone="info">
+        开启后，远端 AI 可通过 <code className="mb-mono">model_list</code> /{' '}
+        <code className="mb-mono">model_ask</code> 工具调度本机 Magpie 中的其他模型与路由组。
+      </Banner>
 
       {testResult && (
-        <Alert
-          type={testResult.ok ? 'success' : 'error'}
-          showIcon
-          message={testResult.text}
-        />
+        <Banner tone={testResult.ok ? 'info' : 'danger'}>{testResult.text}</Banner>
       )}
 
-      <Form form={form} layout="vertical">
-        <Form.Item
-          name="enabled"
-          label="启用 Magpie 多模型调度"
-          valuePropName="checked"
-        >
-          <Switch checkedChildren="已启用" unCheckedChildren="未启用" />
-        </Form.Item>
+      <Section title="Magpie 多模型调度网关">
+        <div className={styles.sectionCard}>
+          <Form form={form} layout="vertical">
+            <Form.Item name="enabled" label="启用 Magpie 多模型调度" valuePropName="checked">
+              <Switch />
+            </Form.Item>
 
-        <Form.Item
-          name="base_url"
-          label="Magpie 网关地址"
-          rules={[{ required: true, message: '请输入 Magpie 网关地址' }]}
-          extra="默认本机端口为 http://127.0.0.1:3425"
-        >
-          <Input
-            prefix={<CloudServerOutlined />}
-            placeholder="http://127.0.0.1:3425"
-            addonAfter={
-              <Button
-                type="link"
-                size="small"
-                icon={<ApiOutlined />}
-                loading={testing}
-                onClick={handleTest}
-                style={{ padding: 0, height: 'auto' }}
-              >
-                测试并拉取模型
-              </Button>
-            }
-          />
-        </Form.Item>
-
-        <Form.Item
-          name="api_key"
-          label={
-            <Space size={6}>
-              <span>网关 API Key（可选）</span>
-              {hasApiKey && !clearApiKey && (
-                <>
-                  <Tag color="green" icon={<CheckCircleOutlined />}>
-                    已配置
-                  </Tag>
+            <Form.Item
+              name="base_url"
+              label="Magpie 网关地址"
+              rules={[{ required: true, message: '请输入 Magpie 网关地址' }]}
+              extra={<span className="mb-text-xs mb-muted">默认本机端口为 http://127.0.0.1:3425</span>}
+            >
+              <Input
+                prefix={<CloudServerOutlined />}
+                placeholder="http://127.0.0.1:3425"
+                addonAfter={
                   <Button
                     type="link"
                     size="small"
-                    danger
-                    style={{ padding: 0, height: 'auto' }}
-                    onClick={() => {
-                      setClearApiKey(true);
-                      form.setFieldValue('api_key', '');
-                    }}
+                    icon={<ApiOutlined />}
+                    loading={testing}
+                    onClick={() => void handleTest()}
                   >
-                    清除已保存 Key
+                    测试并拉取模型
                   </Button>
-                </>
+                }
+              />
+            </Form.Item>
+
+            <Form.Item
+              name="api_key"
+              label={
+                <div className="mb-row-wrap">
+                  <span>网关 API Key（可选）</span>
+                  {hasApiKey && !clearApiKey && (
+                    <>
+                      <StatusChip tone="success" icon={<CheckCircleOutlined />}>
+                        已配置
+                      </StatusChip>
+                      <Button
+                        type="link"
+                        size="small"
+                        danger
+                        onClick={() => {
+                          setClearApiKey(true);
+                          form.setFieldValue('api_key', '');
+                        }}
+                      >
+                        清除已保存 Key
+                      </Button>
+                    </>
+                  )}
+                  {clearApiKey && <StatusChip tone="warning">保存后将清除 Key</StatusChip>}
+                </div>
+              }
+              extra={
+                <span className="mb-text-xs mb-muted">
+                  本机默认网关通常无需 Key；留空保持原配置不变。
+                </span>
+              }
+            >
+              <Input.Password placeholder={hasApiKey ? '已保存（留空则保持不变）' : '可选'} />
+            </Form.Item>
+
+            <Form.Item
+              name="default_model"
+              label="默认调度模型 / 路由组"
+              extra={
+                <span className="mb-text-xs mb-muted">
+                  当主 AI 调用 model_ask 未指定 model 时使用
+                </span>
+              }
+            >
+              {modelOptions.length > 0 ? (
+                <Select
+                  allowClear
+                  showSearch
+                  placeholder="从 Magpie 实时列表中选择默认模型"
+                  options={modelOptions}
+                />
+              ) : (
+                <Input placeholder="例如 auto/glm-5.4（点击「测试并拉取模型」可下拉选择）" />
               )}
-              {clearApiKey && <Tag color="orange">保存后将清除 Key</Tag>}
-            </Space>
-          }
-          extra="本机默认网关通常无需 Key；如需鉴权请填写，留空保持原配置不变。"
-        >
-          <Input.Password placeholder={hasApiKey ? '已保存（留空则保持不变）' : '可选'} />
-        </Form.Item>
+            </Form.Item>
 
-        <Form.Item
-          name="default_model"
-          label="默认调度模型 / 路由组"
-          extra="当主 AI 调用 model_ask 未指定 model 时使用，例如 auto/glm-5.4 或 zhipu/glm-5.4"
-        >
-          {modelOptions.length > 0 ? (
-            <Select
-              allowClear
-              showSearch
-              placeholder="从 Magpie 实时列表中选择默认模型"
-              options={modelOptions}
-            />
-          ) : (
-            <Input placeholder="例如 auto/glm-5.4（点击上方「测试并拉取模型」可下拉选择）" />
-          )}
-        </Form.Item>
+            <Form.Item
+              name="allowed_models"
+              label="允许调度的模型白名单（留空表示不限制）"
+              extra={
+                <span className="mb-text-xs mb-muted">
+                  支持精确模型 ID 或前缀通配（如 auto/*）
+                </span>
+              }
+            >
+              <Select
+                mode="tags"
+                tokenSeparators={[',']}
+                placeholder="留空允许全部 Magpie 模型"
+                options={modelOptions}
+              />
+            </Form.Item>
 
-        <Form.Item
-          name="allowed_models"
-          label="允许调度的模型白名单（留空表示不限制）"
-          extra="支持精确模型 ID 或前缀通配（如 auto/*、zhipu/*）"
-        >
-          <Select
-            mode="tags"
-            tokenSeparators={[',']}
-            placeholder="留空允许全部 Magpie 模型；可输入如 auto/* 或选择具体模型"
-            options={modelOptions}
-          />
-        </Form.Item>
+            <div className={styles.fieldGrid3}>
+              <Form.Item name="max_turns_per_session" label="单会话最大调度次数">
+                <InputNumber min={1} max={500} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="max_tokens_per_session" label="单会话 Token 上限 (0=不限)">
+                <InputNumber min={0} step={100000} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="timeout_secs" label="单次调用超时（秒）">
+                <InputNumber min={10} max={1200} style={{ width: '100%' }} />
+              </Form.Item>
+            </div>
 
-        <Space size={16} wrap style={{ width: '100%' }}>
-          <Form.Item
-            name="max_turns_per_session"
-            label="单会话最大调度次数"
-            tooltip="防止多模型协作死循环，达到上限自动熔断"
-          >
-            <InputNumber min={1} max={500} style={{ width: 160 }} />
-          </Form.Item>
-
-          <Form.Item
-            name="max_tokens_per_session"
-            label="单会话 Token 熔断上限"
-            tooltip="0 表示不限制；按总 Token（含缓存）累计"
-          >
-            <InputNumber min={0} step={100000} style={{ width: 180 }} />
-          </Form.Item>
-
-          <Form.Item
-            name="timeout_secs"
-            label="单次调用超时（秒）"
-            tooltip="深度推理模型建议 180~300 秒"
-          >
-            <InputNumber min={10} max={1200} style={{ width: 150 }} />
-          </Form.Item>
-        </Space>
-
-        <Space>
-          <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>
-            保存 Magpie 配置
-          </Button>
-          <Button icon={<ApiOutlined />} loading={testing} onClick={handleTest}>
-            测试连接
-          </Button>
-        </Space>
-      </Form>
-
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        提示：权限方案中的 model_list / session_list 默认对只读方案开放，model_ask 默认对中级/高级方案开放，可在「权限方案」页按需微调。
-      </Typography.Text>
-    </Space>
+            <div className="mb-row">
+              <Button
+                type="primary"
+                icon={<SaveOutlined />}
+                loading={saving}
+                onClick={() => void handleSave()}
+              >
+                保存 Magpie 配置
+              </Button>
+              <Button icon={<ApiOutlined />} loading={testing} onClick={() => void handleTest()}>
+                测试连接
+              </Button>
+            </div>
+          </Form>
+        </div>
+      </Section>
+    </div>
   );
-};
+}

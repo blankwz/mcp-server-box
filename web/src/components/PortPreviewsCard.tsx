@@ -1,7 +1,14 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Card, Input, InputNumber, Popconfirm, Space, Tag, Typography, message } from 'antd';
-import { CopyOutlined, DeleteOutlined, ExportOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Input, InputNumber, Popconfirm, message } from 'antd';
+import {
+  CopyOutlined,
+  DeleteOutlined,
+  ExportOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons';
 import { PortPreviewItem, apiFetch } from '../api';
+import { Section, StatusChip } from './ui';
 
 function formatRemaining(secs: number): string {
   if (secs <= 0) return '已过期';
@@ -14,7 +21,7 @@ function formatRemaining(secs: number): string {
   return m > 0 ? `${m} 分 ${s} 秒` : `${s} 秒`;
 }
 
-export const PortPreviewsCard: React.FC = () => {
+export function PortPreviewsCard() {
   const [items, setItems] = useState<PortPreviewItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [port, setPort] = useState<number | null>(5173);
@@ -34,7 +41,7 @@ export const PortPreviewsCard: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleExpose = async () => {
@@ -69,67 +76,60 @@ export const PortPreviewsCard: React.FC = () => {
   };
 
   return (
-    <Card
-      size="small"
+    <Section
       title="活跃本地端口预览（expose_port）"
-      extra={
-        <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={load}>
+      description="仅限 127.0.0.1 端口临时预览，默认 30 分钟后自动过期。"
+      actions={
+        <Button
+          size="small"
+          icon={<ReloadOutlined />}
+          loading={loading}
+          onClick={() => void load()}
+        >
           刷新
         </Button>
       }
     >
-      <Space direction="vertical" style={{ width: '100%' }} size={12}>
-        <Space wrap>
+      <div className="mb-subtle-box mb-stack-12">
+        <div className="mb-row-wrap">
           <InputNumber
             min={1}
             max={65535}
             value={port}
             onChange={(v) => setPort(v)}
             placeholder="本地端口"
-            style={{ width: 120 }}
           />
           <Input
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder="备注（如 Vite 前端）"
-            style={{ width: 200 }}
           />
-          <Button type="primary" icon={<PlusOutlined />} loading={creating} onClick={handleExpose}>
+          <Button
+            icon={<PlusOutlined />}
+            loading={creating}
+            onClick={() => void handleExpose()}
+          >
             临时暴露端口
           </Button>
-        </Space>
+        </div>
 
         {items.length === 0 ? (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            暂无活跃的临时端口预览（仅限 127.0.0.1，默认 30 分钟后自动过期）。
-          </Typography.Text>
+          <div className="mb-text-xs mb-muted">暂无活跃的临时端口预览。</div>
         ) : (
-          <Space direction="vertical" style={{ width: '100%' }} size={8}>
+          <div className="mb-stack-8">
             {items.map((item) => (
-              <div
-                key={item.id}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                  padding: '8px 12px',
-                  borderRadius: 8,
-                  border: '1px solid var(--border-secondary)',
-                }}
-              >
-                <Space wrap size={8}>
-                  <Tag color="blue">:{item.port}</Tag>
-                  <Typography.Text strong>{item.label}</Typography.Text>
-                  <Tag>{formatRemaining(item.remaining_secs)}</Tag>
-                </Space>
-                <Space size={6}>
+              <div key={item.id} className="mb-surface mb-row-between" style={{ padding: 12 }}>
+                <div className="mb-row-wrap">
+                  <StatusChip tone="accent">:{item.port}</StatusChip>
+                  <span className="mb-text-sm mb-fw-500">{item.label}</span>
+                  <StatusChip tone="neutral">{formatRemaining(item.remaining_secs)}</StatusChip>
+                </div>
+                <div className="mb-row">
                   <Button
                     size="small"
                     icon={<CopyOutlined />}
                     onClick={() => {
-                      navigator.clipboard?.writeText(item.preview_url);
+                      void navigator.clipboard?.writeText(item.preview_url);
                       message.success('已复制预览链接');
                     }}
                   >
@@ -148,18 +148,18 @@ export const PortPreviewsCard: React.FC = () => {
                     title="确认立即撤销该端口预览？"
                     okText="撤销"
                     cancelText="取消"
-                    onConfirm={() => handleRevoke(item.id)}
+                    onConfirm={() => void handleRevoke(item.id)}
                   >
                     <Button size="small" danger icon={<DeleteOutlined />}>
                       撤销
                     </Button>
                   </Popconfirm>
-                </Space>
+                </div>
               </div>
             ))}
-          </Space>
+          </div>
         )}
-      </Space>
-    </Card>
+      </div>
+    </Section>
   );
-};
+}

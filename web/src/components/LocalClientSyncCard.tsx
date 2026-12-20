@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Card, Input, Select, Space, Tag, Typography, message } from 'antd';
-import { CheckCircleOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Input, Select, message } from 'antd';
+import { CheckCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { TokenItem, apiFetch } from '../api';
+import { Section, StatusChip } from './ui';
 
 interface DetectedClient {
   id: string;
@@ -12,12 +13,15 @@ interface DetectedClient {
   root_key: string;
 }
 
-interface Props {
+export interface LocalClientSyncCardProps {
   tokens: TokenItem[];
   defaultEndpointUrl: string;
 }
 
-export const LocalClientSyncCard: React.FC<Props> = ({ tokens, defaultEndpointUrl }) => {
+export function LocalClientSyncCard({
+  tokens,
+  defaultEndpointUrl,
+}: LocalClientSyncCardProps) {
   const [clients, setClients] = useState<DetectedClient[]>([]);
   const [serverName, setServerName] = useState('mcp-server-box');
   const [endpointUrl, setEndpointUrl] = useState(defaultEndpointUrl);
@@ -45,7 +49,7 @@ export const LocalClientSyncCard: React.FC<Props> = ({ tokens, defaultEndpointUr
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleSync = async (clientId: string) => {
@@ -68,109 +72,86 @@ export const LocalClientSyncCard: React.FC<Props> = ({ tokens, defaultEndpointUr
           token: tok,
         }),
       });
-      const bakMsg = res.result.backup_path ? `（原配置已自动备份）` : '';
+      const bakMsg = res.result.backup_path ? '（原配置已自动备份）' : '';
       message.success(`已写入 ${res.result.config_path}${bakMsg}`);
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '写入失败');
     } finally {
       setSyncingId(null);
     }
   };
 
   return (
-    <Card
-      size="small"
-      title={
-        <Space size={8}>
-          <SyncOutlined />
-          <span>一键同步本机 AI 客户端配置（自动备份原配置）</span>
-        </Space>
-      }
-      extra={
-        <Button size="small" icon={<ReloadOutlined />} onClick={load}>
+    <Section
+      title="一键同步本机 AI 客户端配置"
+      description="自动检测同机安装的 AI 客户端配置文件并安全写入（原配置自动备份）。"
+      actions={
+        <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>
           重新检测
         </Button>
       }
     >
-      <Space direction="vertical" size={12} style={{ width: '100%' }}>
-        <Space wrap size={12} style={{ width: '100%' }}>
-          <Space size={6}>
-            <span className="text-12 text-secondary">服务名：</span>
+      <div className="mb-surface">
+        <div className="mb-subtle-box mb-row-wrap">
+          <div className="mb-row">
+            <span className="mb-text-xs mb-muted">服务名：</span>
             <Input
               size="small"
-              style={{ width: 150 }}
               value={serverName}
               onChange={(e) => setServerName(e.target.value)}
             />
-          </Space>
-          <Space size={6}>
-            <span className="text-12 text-secondary">端点：</span>
+          </div>
+          <div className="mb-row">
+            <span className="mb-text-xs mb-muted">端点：</span>
             <Input
               size="small"
-              style={{ width: 260 }}
               value={endpointUrl}
               onChange={(e) => setEndpointUrl(e.target.value)}
               placeholder="可填 /mcp 或 /mcp/g/dev"
             />
-          </Space>
-          <Space size={6}>
-            <span className="text-12 text-secondary">令牌：</span>
+          </div>
+          <div className="mb-row">
+            <span className="mb-text-xs mb-muted">令牌：</span>
             <Select
               size="small"
-              style={{ minWidth: 180 }}
               value={selectedTokenId || undefined}
-              placeholder="选择令牌"
+              placeholder="选择有效令牌"
               options={activeTokens.map((t) => ({ label: t.name, value: t.id }))}
               onChange={setSelectedTokenId}
             />
-          </Space>
-        </Space>
+          </div>
+        </div>
 
-        <Space direction="vertical" size={8} style={{ width: '100%' }}>
+        <div className="mb-stack-8" style={{ padding: 16 }}>
           {clients.map((c) => (
-            <div
-              key={c.id}
-              style={{
-                padding: '8px 12px',
-                borderRadius: 8,
-                border: '1px solid var(--border-subtle, #f0f0f0)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 10,
-                flexWrap: 'wrap',
-              }}
-            >
-              <Space direction="vertical" size={2}>
-                <Space size={6}>
-                  <strong>{c.name}</strong>
+            <div key={c.id} className="mb-subtle-box mb-row-between">
+              <div className="mb-stack-4">
+                <div className="mb-row-wrap">
+                  <span className="mb-text-sm mb-fw-600">{c.name}</span>
                   {c.already_configured ? (
-                    <Tag color="green" icon={<CheckCircleOutlined />}>
+                    <StatusChip tone="success" icon={<CheckCircleOutlined />}>
                       已配置
-                    </Tag>
+                    </StatusChip>
                   ) : c.exists ? (
-                    <Tag color="blue">检测到配置文件</Tag>
+                    <StatusChip tone="accent">检测到配置文件</StatusChip>
                   ) : (
-                    <Tag>未创建（写入时自动新建）</Tag>
+                    <StatusChip tone="neutral">未创建（写入时自动新建）</StatusChip>
                   )}
-                </Space>
-                <Typography.Text type="secondary" style={{ fontSize: 12, fontFamily: 'monospace' }}>
-                  {c.config_path}
-                </Typography.Text>
-              </Space>
+                </div>
+                <span className="mb-mono mb-text-xs mb-muted">{c.config_path}</span>
+              </div>
               <Button
                 size="small"
-                type={c.already_configured ? 'default' : 'primary'}
                 loading={syncingId === c.id}
-                onClick={() => handleSync(c.id)}
+                onClick={() => void handleSync(c.id)}
               >
                 {c.already_configured ? '覆盖更新' : '一键写入'}
               </Button>
             </div>
           ))}
-        </Space>
-      </Space>
-    </Card>
+        </div>
+      </div>
+    </Section>
   );
-};
+}
