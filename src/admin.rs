@@ -158,6 +158,18 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/rustxng/start", post(start_rustxng_api))
         .route("/api/admin/rustxng/stop", post(stop_rustxng_api))
         .route("/api/admin/rustxng/test-search", post(test_rustxng_search_api))
+        .route("/api/admin/channels/overview", get(get_channels_overview_api))
+        .route("/api/admin/channels/items", post(create_channel_api))
+        .route(
+            "/api/admin/channels/items/{id}",
+            put(update_channel_api).delete(delete_channel_api),
+        )
+        .route("/api/admin/channels/items/{id}/send", post(send_channel_api))
+        .route(
+            "/api/admin/channels/messages",
+            get(list_channel_messages_api).delete(clear_channel_messages_api),
+        )
+        .route("/api/admin/channels/market", get(get_channels_market_api))
         .route("/api/admin/agent-logs", get(list_agent_logs_api))
         .route("/api/admin/agent-logs/{id}", delete(delete_agent_log_api))
         .route(
@@ -6292,4 +6304,339 @@ async fn test_rustxng_search_api(
         )
             .into_response(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Built-in Channels Plugin Admin API (`/api/admin/channels/*`)
+// ---------------------------------------------------------------------------
+
+fn mask_channel_for_ui(c: &crate::config::ChannelConfig) -> serde_json::Value {
+    json!({
+        "id": c.id,
+        "name": c.name,
+        "kind": c.kind,
+        "enabled": c.enabled,
+        "access_mode": c.access_mode,
+        "allowed_senders": c.allowed_senders,
+        "bot_token": "",
+        "has_bot_token": !c.bot_token.trim().is_empty(),
+        "app_id": c.app_id,
+        "app_secret": "",
+        "has_app_secret": !c.app_secret.trim().is_empty(),
+        "webhook_url": c.webhook_url,
+        "verify_token": c.verify_token,
+        "default_target": c.default_target,
+        "auto_reply": c.auto_reply,
+        "model": c.model,
+        "system_prompt": c.system_prompt,
+        "poll_enabled": c.poll_enabled,
+        "last_status": c.last_status,
+        "last_error": c.last_error,
+        "last_activity_at": c.last_activity_at,
+    })
+}
+
+async fn get_channels_overview_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let plugin_enabled = state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+        .await;
+    let (items, magpie_enabled, magpie_default_model, bind_addr, transfer_base) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.channels.items.clone(),
+            cfg.magpie.enabled,
+            cfg.magpie.default_model.clone(),
+            cfg.server.bind.clone(),
+            cfg.transfer.public_base_url.clone(),
+        )
+    };
+    let public_origin = if !transfer_base.trim().is_empty() {
+        transfer_base.trim().trim_end_matches('/').to_string()
+    } else if let (_, Some(u), _) = state.tunnel.try_cached_tray_info() {
+        u.trim_end_matches('/').to_string()
+    } else {
+        format!("http://{}", bind_addr)
+    };
+    let masked: Vec<serde_json::Value> = items.iter().map(mask_channel_for_ui).collect();
+    let messages = state.db.list_channel_messages(None, 80).unwrap_or_default();
+    let installed_plugins: Vec<_> = state
+        .plugins
+        .list_plugins()
+        .await
+        .into_iter()
+        .filter(|p| !p.builtin)
+        .collect();
+
+    Json(json!({
+        "plugin_enabled": plugin_enabled,
+        "magpie_enabled": magpie_enabled,
+        "magpie_default_model": magpie_default_model,
+        "public_origin": public_origin,
+        "items": masked,
+        "messages": messages,
+        "installed_plugins": installed_plugins,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UpsertChannelReq {
+    name: String,
+    #[serde(default)]
+    kind: crate::config::ChannelKind,
+    #[serde(default = "default_ch_true")]
+    enabled: bool,
+    #[serde(default)]
+    access_mode: crate::config::ChannelAccessMode,
+    #[serde(default)]
+    allowed_senders: Vec<String>,
+    #[serde(default)]
+    bot_token: String,
+    #[serde(default)]
+    app_id: String,
+    #[serde(default)]
+    app_secret: String,
+    #[serde(default)]
+    webhook_url: String,
+    #[serde(default)]
+    verify_token: String,
+    #[serde(default)]
+    default_target: String,
+    #[serde(default = "default_ch_true")]
+    auto_reply: bool,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    system_prompt: String,
+    #[serde(default)]
+    poll_enabled: bool,
+}
+
+fn default_ch_true() -> bool {
+    true
+}
+
+async fn create_channel_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertChannelReq>,
+) -> impl IntoResponse {
+    if req.name.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "渠道名称不能为空" })),
+        )
+            .into_response();
+    }
+    let id = format!("ch_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let bot_token = if req.bot_token.trim().is_empty() {
+        String::new()
+    } else {
+        crate::crypto::encrypt_secret(&state.config_path, req.bot_token.trim())
+    };
+    let app_secret = if req.app_secret.trim().is_empty() {
+        String::new()
+    } else {
+        crate::crypto::encrypt_secret(&state.config_path, req.app_secret.trim())
+    };
+    let allowed_senders: Vec<String> = req
+        .allowed_senders
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let ch = crate::config::ChannelConfig {
+        id,
+        name: req.name.trim().to_string(),
+        kind: req.kind,
+        enabled: req.enabled,
+        access_mode: req.access_mode,
+        allowed_senders,
+        bot_token,
+        app_id: req.app_id.trim().to_string(),
+        app_secret,
+        webhook_url: req.webhook_url.trim().to_string(),
+        verify_token: req.verify_token.trim().to_string(),
+        default_target: req.default_target.trim().to_string(),
+        auto_reply: req.auto_reply,
+        model: req.model.trim().to_string(),
+        system_prompt: req.system_prompt.trim().to_string(),
+        poll_enabled: req.poll_enabled,
+        last_status: "idle".to_string(),
+        last_error: None,
+        last_activity_at: None,
+    };
+    let masked = mask_channel_for_ui(&ch);
+    {
+        let mut cfg = state.config.write().await;
+        cfg.channels.items.push(ch);
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true, "item": masked })).into_response()
+}
+
+async fn update_channel_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpsertChannelReq>,
+) -> impl IntoResponse {
+    let masked = {
+        let mut cfg = state.config.write().await;
+        let Some(c) = cfg.channels.items.iter_mut().find(|c| c.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("渠道 '{}' 不存在", id) })),
+            )
+                .into_response();
+        };
+        c.name = req.name.trim().to_string();
+        c.kind = req.kind;
+        c.enabled = req.enabled;
+        c.access_mode = req.access_mode;
+        c.allowed_senders = req
+            .allowed_senders
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !req.bot_token.trim().is_empty() {
+            c.bot_token = crate::crypto::encrypt_secret(&state.config_path, req.bot_token.trim());
+        }
+        c.app_id = req.app_id.trim().to_string();
+        if !req.app_secret.trim().is_empty() {
+            c.app_secret = crate::crypto::encrypt_secret(&state.config_path, req.app_secret.trim());
+        }
+        c.webhook_url = req.webhook_url.trim().to_string();
+        c.verify_token = req.verify_token.trim().to_string();
+        c.default_target = req.default_target.trim().to_string();
+        c.auto_reply = req.auto_reply;
+        c.model = req.model.trim().to_string();
+        c.system_prompt = req.system_prompt.trim().to_string();
+        c.poll_enabled = req.poll_enabled;
+        mask_channel_for_ui(c)
+    };
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true, "item": masked })).into_response()
+}
+
+async fn delete_channel_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let removed = {
+        let mut cfg = state.config.write().await;
+        let before = cfg.channels.items.len();
+        cfg.channels.items.retain(|c| c.id != id);
+        cfg.channels.items.len() != before
+    };
+    if !removed {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("渠道 '{}' 不存在", id) })),
+        )
+            .into_response();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct SendChannelReq {
+    text: String,
+    target: Option<String>,
+}
+
+async fn send_channel_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<SendChannelReq>,
+) -> impl IntoResponse {
+    let ch_opt = {
+        let cfg = state.config.read().await;
+        cfg.channels.items.iter().find(|c| c.id == id).cloned()
+    };
+    let Some(ch) = ch_opt else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("渠道 '{}' 不存在", id) })),
+        )
+            .into_response();
+    };
+    match crate::channels::send_channel_message(&state, &ch, req.target.as_deref(), &req.text).await
+    {
+        Ok(rec) => Json(json!({ "ok": true, "message": rec })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ChannelMessagesQuery {
+    channel_id: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_channel_messages_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ChannelMessagesQuery>,
+) -> impl IntoResponse {
+    let lim = q.limit.unwrap_or(80).clamp(1, 500);
+    let list = state
+        .db
+        .list_channel_messages(q.channel_id.as_deref(), lim)
+        .unwrap_or_default();
+    Json(json!({ "messages": list }))
+}
+
+async fn clear_channel_messages_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ChannelMessagesQuery>,
+) -> impl IntoResponse {
+    let deleted = state
+        .db
+        .clear_channel_messages(q.channel_id.as_deref())
+        .unwrap_or(0);
+    Json(json!({ "ok": true, "deleted": deleted }))
+}
+
+async fn get_channels_market_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let (all_items, source) = state.plugins.discover_catalog().await;
+    let channel_items: Vec<_> = all_items
+        .iter()
+        .filter(|it| crate::channels::is_channel_related_discover_item(it))
+        .cloned()
+        .collect();
+    let installed_plugins: Vec<_> = state
+        .plugins
+        .list_plugins()
+        .await
+        .into_iter()
+        .filter(|p| !p.builtin)
+        .collect();
+    Json(json!({
+        "source": source,
+        "channel_items": channel_items,
+        "all_items": all_items,
+        "installed_plugins": installed_plugins,
+    }))
 }

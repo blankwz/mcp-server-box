@@ -414,6 +414,16 @@ impl ServerHandler for McpBoxHandler {
             filtered.extend(crate::rustxng::rustxng_mcp_tools());
         }
 
+        // Append built-in Channels tools when `builtin:channels` is enabled
+        if self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+            .await
+        {
+            filtered.extend(crate::channels::channel_mcp_tools());
+        }
+
         // Apply optional Tool Group filter & 3-meta-tool lazy-loading mode (`/mcp/g/{group}`)
         if let Some(group_id) = extract_tool_group(&context) {
             if let Some(group) = cfg
@@ -566,6 +576,14 @@ impl ServerHandler for McpBoxHandler {
             }
             if rustxng_plugin_on {
                 visible.extend(crate::rustxng::rustxng_mcp_tools());
+            }
+            if self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+                .await
+            {
+                visible.extend(crate::channels::channel_mcp_tools());
             }
             if let Some(ref g) = group_cfg_opt {
                 visible.retain(|t| g.matches_tool(t.name.as_ref()));
@@ -865,6 +883,196 @@ impl ServerHandler for McpBoxHandler {
             return Ok(CallToolResult::error(vec![Content::text(
                 "PLUGIN_DISABLED: 插件「Magpie 网关」已停用，请在 Web 控制台插件中心开启后再调用。",
             )]));
+        }
+
+        // Dispatch built-in Channels tools (`channel_list`, `channel_send`, `channel_history`)
+        if matches!(
+            tool_name.as_str(),
+            "channel_list" | "channel_send" | "channel_history"
+        ) {
+            if !self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+                .await
+            {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "PLUGIN_DISABLED: 插件「渠道」已停用，请在插件中心开启后再调用。",
+                )]));
+            }
+            let (approval_cfg, redaction_cfg, max_output_bytes) = {
+                let cfg = self.state.config.read().await;
+                if let Err(e) = crate::security::check_kill_switch(&cfg) {
+                    return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
+                }
+                (
+                    cfg.security.approval.clone(),
+                    cfg.security.redaction.clone(),
+                    cfg.security.max_output_bytes,
+                )
+            };
+            if let Some(reason) = self.state.approvals.check_requires_approval(
+                &approval_cfg,
+                &client.token_name,
+                &tool_name,
+                &args_summary,
+            ) {
+                if let Err(msg) = self
+                    .state
+                    .approvals
+                    .request_approval(
+                        &approval_cfg,
+                        &client.token_name,
+                        &client.client_ip,
+                        "channels",
+                        &tool_name,
+                        &args_summary,
+                        &reason,
+                    )
+                    .await
+                {
+                    return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                }
+            }
+
+            let exec_res: anyhow::Result<String> = match tool_name.as_str() {
+                "channel_list" => {
+                    let items: Vec<serde_json::Value> = {
+                        let cfg = self.state.config.read().await;
+                        cfg.channels
+                            .items
+                            .iter()
+                            .map(|c| {
+                                serde_json::json!({
+                                    "id": c.id,
+                                    "name": c.name,
+                                    "kind": c.kind,
+                                    "enabled": c.enabled,
+                                    "access_mode": c.access_mode,
+                                    "default_target": c.default_target,
+                                    "auto_reply": c.auto_reply,
+                                    "poll_enabled": c.poll_enabled,
+                                    "last_status": c.last_status,
+                                    "last_activity_at": c.last_activity_at,
+                                })
+                            })
+                            .collect()
+                    };
+                    Ok(serde_json::to_string_pretty(&serde_json::json!({ "channels": items }))
+                        .unwrap_or_default())
+                }
+                "channel_send" => {
+                    let cid = args
+                        .get("channel_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let text = args
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let target = args
+                        .get("target")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let ch_opt = {
+                        let cfg = self.state.config.read().await;
+                        cfg.channels
+                            .items
+                            .iter()
+                            .find(|c| c.id == cid || c.name.eq_ignore_ascii_case(&cid))
+                            .cloned()
+                    };
+                    match ch_opt {
+                        None => Err(anyhow::anyhow!("渠道 '{}' 不存在", cid)),
+                        Some(ch) if !ch.enabled => Err(anyhow::anyhow!("渠道 '{}' 已禁用", ch.name)),
+                        Some(ch) => crate::channels::send_channel_message(
+                            &self.state,
+                            &ch,
+                            target.as_deref(),
+                            &text,
+                        )
+                        .await
+                        .map(|rec| serde_json::to_string_pretty(&rec).unwrap_or_default()),
+                    }
+                }
+                "channel_history" => {
+                    let cid = args
+                        .get("channel_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let lim = args
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(20)
+                        .clamp(1, 100) as usize;
+                    self.state
+                        .db
+                        .list_channel_messages(cid.as_deref(), lim)
+                        .map(|list| {
+                            serde_json::to_string_pretty(&serde_json::json!({ "messages": list }))
+                                .unwrap_or_default()
+                        })
+                }
+                _ => Err(anyhow::anyhow!("unknown channel tool")),
+            };
+
+            let duration_ms = started.elapsed().as_millis() as i64;
+            return match exec_res {
+                Ok(out) => {
+                    let mut contents = vec![Content::text(out)];
+                    let hits = crate::redaction::redact_contents(&mut contents, &redaction_cfg);
+                    let truncated_budget =
+                        crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                    let mut final_summary = if hits > 0 {
+                        format!("{} [redacted:{}]", args_summary, hits)
+                    } else {
+                        args_summary.clone()
+                    };
+                    if truncated_budget {
+                        final_summary.push_str(" [truncated]");
+                    }
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        "channels",
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &final_summary,
+                        duration_ms,
+                        "ok",
+                        None,
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    Ok(CallToolResult::success(contents))
+                }
+                Err(e) => {
+                    let err_str = e.to_string();
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        "channels",
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        duration_ms,
+                        "error",
+                        Some(&err_str),
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    Ok(CallToolResult::error(vec![Content::text(err_str)]))
+                }
+            };
         }
 
         // Dispatch built-in RustXNG metasearch & grounding tools when `builtin:rustxng` is enabled

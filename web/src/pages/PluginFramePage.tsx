@@ -35,6 +35,7 @@ import { QuickPhrasesSettingsTab } from './settings/QuickPhrasesSettingsTab';
 import { TunnelSettingsTab } from './settings/TunnelSettingsTab';
 import { ProtocolBridgePage } from './ProtocolBridgePage';
 import { RustXngPage } from './RustXngPage';
+import { ChannelsPage } from './ChannelsPage';
 
 const { Text, Paragraph } = Typography;
 
@@ -741,6 +742,25 @@ export const PluginFramePage: React.FC<Props> = ({ pluginId }) => {
             </Button>
           </div>
           <RustXngPage />
+        </div>
+      );
+    }
+    if (plugin.id === 'channels') {
+      return (
+        <div style={{ maxWidth: 1180, margin: '0 auto' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <Tag color="blue">内置插件 · 渠道中心</Tag>
+            <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('plugins')}>
+              管理插件
+            </Button>
+          </div>
+          <ChannelsPage
+            renderSandboxFrame={(ext) =>
+              ext.page_url ? (
+                <MagpieSandboxFrame plugin={ext} src={ext.page_url} title={ext.name} />
+              ) : null
+            }
+          />
         </div>
       );
     }

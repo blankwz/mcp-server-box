@@ -128,7 +128,39 @@ CREATE INDEX IF NOT EXISTS idx_orch_calls_session   ON orchestrator_calls(sessio
 CREATE INDEX IF NOT EXISTS idx_orch_calls_thread    ON orchestrator_calls(thread_id);
 CREATE INDEX IF NOT EXISTS idx_orch_calls_workspace ON orchestrator_calls(workspace);
 CREATE INDEX IF NOT EXISTS idx_orch_calls_model     ON orchestrator_calls(model);
+
+CREATE TABLE IF NOT EXISTS channel_messages (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at    TEXT NOT NULL,
+    channel_id    TEXT NOT NULL,
+    channel_name  TEXT NOT NULL,
+    channel_kind  TEXT NOT NULL,
+    direction     TEXT NOT NULL,
+    peer_id       TEXT NOT NULL DEFAULT '',
+    sender_name   TEXT NOT NULL DEFAULT '',
+    content       TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'ok',
+    error_message TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_msgs_created ON channel_messages(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_channel_msgs_channel ON channel_messages(channel_id, id DESC);
 "#;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelMessageRecord {
+    pub id: i64,
+    pub created_at: String,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub channel_kind: String,
+    pub direction: String,
+    pub peer_id: String,
+    pub sender_name: String,
+    pub content: String,
+    pub status: String,
+    pub error_message: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditLogRecord {
@@ -2040,5 +2072,104 @@ impl Database {
             top_sessions,
             daily,
         })
+    }
+
+    pub fn insert_channel_message(&self, rec: &ChannelMessageRecord) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO channel_messages (
+                created_at, channel_id, channel_name, channel_kind, direction,
+                peer_id, sender_name, content, status, error_message
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                rec.created_at,
+                rec.channel_id,
+                rec.channel_name,
+                rec.channel_kind,
+                rec.direction,
+                rec.peer_id,
+                rec.sender_name,
+                rec.content,
+                rec.status,
+                rec.error_message,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_channel_messages(
+        &self,
+        channel_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ChannelMessageRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let lim = limit.clamp(1, 500) as i64;
+        let mut out = Vec::new();
+        if let Some(cid) = channel_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = conn.prepare(
+                "SELECT id, created_at, channel_id, channel_name, channel_kind, direction,
+                        peer_id, sender_name, content, status, error_message
+                 FROM channel_messages
+                 WHERE channel_id = ?1
+                 ORDER BY id DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![cid, lim], |row| {
+                Ok(ChannelMessageRecord {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    channel_id: row.get(2)?,
+                    channel_name: row.get(3)?,
+                    channel_kind: row.get(4)?,
+                    direction: row.get(5)?,
+                    peer_id: row.get(6)?,
+                    sender_name: row.get(7)?,
+                    content: row.get(8)?,
+                    status: row.get(9)?,
+                    error_message: row.get(10)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, created_at, channel_id, channel_name, channel_kind, direction,
+                        peer_id, sender_name, content, status, error_message
+                 FROM channel_messages
+                 ORDER BY id DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![lim], |row| {
+                Ok(ChannelMessageRecord {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    channel_id: row.get(2)?,
+                    channel_name: row.get(3)?,
+                    channel_kind: row.get(4)?,
+                    direction: row.get(5)?,
+                    peer_id: row.get(6)?,
+                    sender_name: row.get(7)?,
+                    content: row.get(8)?,
+                    status: row.get(9)?,
+                    error_message: row.get(10)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn clear_channel_messages(&self, channel_id: Option<&str>) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let n = if let Some(cid) = channel_id.map(str::trim).filter(|s| !s.is_empty()) {
+            conn.execute(
+                "DELETE FROM channel_messages WHERE channel_id = ?1",
+                params![cid],
+            )?
+        } else {
+            conn.execute("DELETE FROM channel_messages", [])?
+        };
+        Ok(n)
     }
 }
