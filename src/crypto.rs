@@ -207,6 +207,18 @@ fn xor_keystream(enc_key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Compute lowercase hex HMAC-SHA256 digest.
+pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    hex::encode(hmac_sha256(key, msg))
+}
+
+/// Derive a dedicated 32-byte HMAC signing key for short-lived presigned transfer URLs
+/// from the host's `.master.key` (isolated from Bearer tokens and encryption keys).
+pub fn derive_transfer_signing_key(config_path: &Path) -> [u8; 32] {
+    let master = load_or_create_master_key(config_path);
+    hmac_sha256(&master, b"mcp-server-box:transfer-sign-v1")
+}
+
 pub fn encrypt_secret(config_path: &Path, plaintext: &str) -> String {
     if plaintext.is_empty() || plaintext.starts_with(ENC_PREFIX) {
         return plaintext.to_string();

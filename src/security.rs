@@ -121,6 +121,8 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "worktree_finish"
             | "fs_patch"
             | "fs_write"
+            | "fs_write_binary"
+            | "fs_extract_zip"
             | "fs_delete"
             | "fs_move"
             | "fs_apply_edits"

@@ -25,6 +25,21 @@ ip_whitelist = []
 max_output_bytes = 32768
 shell_timeout_secs = 30
 
+[transfer]
+# Enable short-lived HMAC-signed download/upload transfer URLs (`/api/transfer/*`)
+enabled = true
+# Optional explicit public HTTPS base URL (e.g. "https://box.blank8.win"); empty = auto-detect from Tunnel/origin
+public_base_url = ""
+# Default TTL in seconds for presigned URLs (30..=900)
+default_ttl_secs = 300
+# Max upload file size in bytes (default: 50 MiB)
+max_upload_bytes = 52428800
+# Max base64 payload bytes per single fs_write_binary chunk call (default: 1.5 MiB)
+max_chunk_base64_bytes = 1500000
+# Max total decompressed bytes & file count for fs_extract_zip
+max_zip_extract_bytes = 209715200
+max_zip_extract_files = 2000
+
 # Three built-in security policy tiers bound to individual MCP Tokens:
 #   - "low"    : Read-only troubleshooting (10 tools)
 #   - "medium" : Daily development with auto-snapshot writes (13 tools)

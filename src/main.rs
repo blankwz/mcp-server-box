@@ -23,6 +23,7 @@ mod state;
 mod tasks;
 mod term_pool;
 mod tool_pinning;
+mod transfer;
 mod tray;
 mod tunnel;
 mod upstream_mcp;
@@ -641,6 +642,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             axum::routing::get(readyz_handler).with_state(Arc::clone(&state)),
         )
         .merge(mcp_router)
+        .merge(transfer::transfer_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(protocol_bridge::openapi_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(oauth::oauth_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(admin::admin_router(Arc::clone(&state)).layer(local_admin_cors))
@@ -1203,7 +1205,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 50);
+        assert_eq!(tools.len(), 53);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),
@@ -2932,5 +2934,172 @@ mod tests {
             crate::tray::sanitize_browser_url("http://[::]:8787/"),
             "http://[::1]:8787/"
         );
+    }
+
+    #[tokio::test]
+    async fn test_binary_transfer_chunked_write_ro_guard_and_image_metadata() {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+
+        let dir = tempfile::tempdir().unwrap();
+        let rw_dir = dir.path().join("rw_ws");
+        let ro_dir = dir.path().join("ro_ws");
+        std::fs::create_dir_all(&rw_dir).unwrap();
+        std::fs::create_dir_all(&ro_dir).unwrap();
+
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = AppConfig::new_default("Admin123!", "tok-secret-1", &rw_dir);
+        cfg.security.mode = SecurityMode::Readwrite;
+        cfg.workspaces[0].permission = WorkspacePermission::Rw;
+        cfg.workspaces.push(crate::config::WorkspaceConfig {
+            name: "readonly_ws".to_string(),
+            path: ro_dir.to_string_lossy().to_string(),
+            permission: WorkspacePermission::Ro,
+            description: String::new(),
+            aliases: vec![],
+        });
+        let db = Arc::new(crate::db::Database::open(&dir.path().join("test.db")).unwrap());
+        let state = crate::state::AppState::new(cfg_path, cfg, db);
+
+        let full_client = crate::security::AuthenticatedClient {
+            token_name: "full-tok".to_string(),
+            client_ip: "127.0.0.1".to_string(),
+            policy_id: "full".to_string(),
+            allowed_workspaces: vec![],
+        };
+        let low_client = crate::security::AuthenticatedClient {
+            token_name: "low-tok".to_string(),
+            client_ip: "127.0.0.1".to_string(),
+            policy_id: "low".to_string(),
+            allowed_workspaces: vec![],
+        };
+
+        // 1. Chunked fs_write_binary with valid SHA-256 -> writes minimal PNG
+        let mut png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.extend_from_slice(&24u32.to_be_bytes());
+        png.push(8);
+        png.push(2); // RGB
+        png.extend_from_slice(&[0, 0, 0]);
+        let full_sha = hex::encode(Sha256::digest(&png));
+
+        let part1 = STANDARD.encode(&png[..12]);
+        let part2 = STANDARD.encode(&png[12..]);
+
+        let mut args1 = rmcp::model::JsonObject::new();
+        args1.insert("workspace".into(), serde_json::json!("default"));
+        args1.insert("path".into(), serde_json::json!("imgs/test.png"));
+        args1.insert("data_base64".into(), serde_json::json!(part1));
+        args1.insert("mode".into(), serde_json::json!("overwrite"));
+        args1.insert("finalize".into(), serde_json::json!(false));
+        let r1 = crate::mcp::tools::dispatch_tool(&state, &full_client, "fs_write_binary", &args1)
+            .await
+            .unwrap();
+        assert!(r1[0].as_text().unwrap().text.contains("\"finalized\": false"));
+        assert!(!rw_dir.join("imgs/test.png").exists());
+
+        // Mismatched SHA-256 fails and cleans up staging file
+        let mut args_bad = rmcp::model::JsonObject::new();
+        args_bad.insert("workspace".into(), serde_json::json!("default"));
+        args_bad.insert("path".into(), serde_json::json!("imgs/test.png"));
+        args_bad.insert("data_base64".into(), serde_json::json!(part2.clone()));
+        args_bad.insert("mode".into(), serde_json::json!("append"));
+        args_bad.insert("finalize".into(), serde_json::json!(true));
+        args_bad.insert("expected_sha256".into(), serde_json::json!("0".repeat(64)));
+        let bad_res =
+            crate::mcp::tools::dispatch_tool(&state, &full_client, "fs_write_binary", &args_bad)
+                .await;
+        assert!(bad_res.unwrap_err().to_string().contains("SHA256_MISMATCH"));
+
+        // Re-upload part1 + part2 with exact SHA-256
+        crate::mcp::tools::dispatch_tool(&state, &full_client, "fs_write_binary", &args1)
+            .await
+            .unwrap();
+        args_bad.insert("expected_sha256".into(), serde_json::json!(full_sha.clone()));
+        let ok_res =
+            crate::mcp::tools::dispatch_tool(&state, &full_client, "fs_write_binary", &args_bad)
+                .await
+                .unwrap();
+        assert!(ok_res[0].as_text().unwrap().text.contains("\"finalized\": true"));
+        assert_eq!(std::fs::read(rw_dir.join("imgs/test.png")).unwrap(), png);
+
+        // 2. RO workspace & path traversal rejected on fs_write_binary
+        let mut ro_args = rmcp::model::JsonObject::new();
+        ro_args.insert("workspace".into(), serde_json::json!("readonly_ws"));
+        ro_args.insert("path".into(), serde_json::json!("a.bin"));
+        ro_args.insert("data_base64".into(), serde_json::json!(STANDARD.encode(b"hi")));
+        assert!(
+            crate::mcp::tools::dispatch_tool(&state, &full_client, "fs_write_binary", &ro_args)
+                .await
+                .is_err()
+        );
+
+        let mut trav_args = rmcp::model::JsonObject::new();
+        trav_args.insert("workspace".into(), serde_json::json!("default"));
+        trav_args.insert("path".into(), serde_json::json!("../outside.bin"));
+        trav_args.insert("data_base64".into(), serde_json::json!(STANDARD.encode(b"hi")));
+        assert!(
+            crate::mcp::tools::dispatch_tool(&state, &full_client, "fs_write_binary", &trav_args)
+                .await
+                .is_err()
+        );
+
+        // 3. Enhanced fs_read_image returns image + metadata JSON (width/height/format/color_mode/sha256)
+        let mut img_args = rmcp::model::JsonObject::new();
+        img_args.insert("workspace".into(), serde_json::json!("default"));
+        img_args.insert("path".into(), serde_json::json!("imgs/test.png"));
+        let img_res =
+            crate::mcp::tools::dispatch_tool(&state, &low_client, "fs_read_image", &img_args)
+                .await
+                .unwrap();
+        assert_eq!(img_res.len(), 2);
+        let meta_txt = img_res[1].as_text().unwrap().text.as_str();
+        assert!(meta_txt.contains("\"width\": 16"));
+        assert!(meta_txt.contains("\"height\": 24"));
+        assert!(meta_txt.contains("\"color_mode\": \"RGB\""));
+        assert!(meta_txt.contains(&full_sha));
+
+        // 4. fs_create_transfer_url: low policy allows download, denies upload
+        let mut dl_args = rmcp::model::JsonObject::new();
+        dl_args.insert("workspace".into(), serde_json::json!("default"));
+        dl_args.insert("path".into(), serde_json::json!("imgs/test.png"));
+        dl_args.insert("mode".into(), serde_json::json!("download"));
+        let dl_res = crate::mcp::tools::dispatch_tool(
+            &state,
+            &low_client,
+            "fs_create_transfer_url",
+            &dl_args,
+        )
+        .await
+        .unwrap();
+        assert!(dl_res[0].as_text().unwrap().text.contains("/api/transfer/download?nonce="));
+
+        let mut ul_args = rmcp::model::JsonObject::new();
+        ul_args.insert("workspace".into(), serde_json::json!("default"));
+        ul_args.insert("path".into(), serde_json::json!("imgs/new.png"));
+        ul_args.insert("mode".into(), serde_json::json!("upload"));
+        assert!(crate::mcp::tools::dispatch_tool(
+            &state,
+            &low_client,
+            "fs_create_transfer_url",
+            &ul_args
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("POLICY_DENIED"));
+
+        let ul_ok = crate::mcp::tools::dispatch_tool(
+            &state,
+            &full_client,
+            "fs_create_transfer_url",
+            &ul_args,
+        )
+        .await
+        .unwrap();
+        assert!(ul_ok[0].as_text().unwrap().text.contains("/api/transfer/upload?nonce="));
     }
 }

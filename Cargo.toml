@@ -1,6 +1,6 @@
 [package]
 name = "mcp-server-box"
-version = "0.19.2"
+version = "0.20.0"
 edition = "2021"
 description = "Cross-platform single-file HTTP MCP server with embedded Web UI"
 
@@ -18,11 +18,12 @@ socket2 = "0.6"
 http = "1"
 futures-util = "0.3"
 
-# Search, diff, path safety
+# Search, diff, path safety, archive extraction
 ignore = "0.4"
 similar = "2.7"
 dunce = "1.0"
 regex = "1.11"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # System & process info
 sysinfo = "0.33"
