@@ -35,6 +35,7 @@ import { QuickPhrasesSettingsTab } from './settings/QuickPhrasesSettingsTab';
 import { TunnelSettingsTab } from './settings/TunnelSettingsTab';
 import { ProtocolBridgePage } from './ProtocolBridgePage';
 import { RustXngPage } from './RustXngPage';
+import { OpsToolboxPage } from './OpsToolboxPage';
 
 const { Text, Paragraph } = Typography;
 
@@ -741,6 +742,19 @@ export const PluginFramePage: React.FC<Props> = ({ pluginId }) => {
             </Button>
           </div>
           <RustXngPage />
+        </div>
+      );
+    }
+    if (plugin.id === 'ops-toolbox') {
+      return (
+        <div style={{ maxWidth: 1180, margin: '0 auto' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <Tag color="blue">内置插件 · 运维工具箱</Tag>
+            <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('plugins')}>
+              管理插件
+            </Button>
+          </div>
+          <OpsToolboxPage />
         </div>
       );
     }
