@@ -934,3 +934,219 @@ pub fn truncate_output(mut text: String, max_bytes: usize) -> String {
     ));
     text
 }
+
+/// Normalize a `Host` / `X-Forwarded-Host` header value by stripping port (handling IPv6 `[::1]:8787`) and lowercasing.
+fn normalize_host_without_port(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return rest[..end].to_string();
+        }
+    }
+    // IPv4 or hostname with optional :port
+    if trimmed.matches(':').count() == 1 {
+        if let Some((host, _port)) = trimmed.rsplit_once(':') {
+            return host.to_string();
+        }
+    }
+    trimmed
+}
+
+/// Validate `request_host` against `server.allowed_hosts` (DNS Rebinding protection, inspired by RustXNG `mcp.allowed_hosts`).
+/// When `allowed_hosts` is empty, all hosts are allowed for backward compatibility with tunnels & reverse proxies.
+/// Supports exact hostnames (port-insensitive), `localhost`/`127.0.0.1`/`::1`, and wildcard subdomains (`*.example.com`).
+pub fn check_allowed_host(allowed_hosts: &[String], request_host: &str) -> Result<()> {
+    if allowed_hosts.is_empty() {
+        return Ok(());
+    }
+    let norm_req = normalize_host_without_port(request_host);
+    if norm_req.is_empty() {
+        bail!("HOST_NOT_ALLOWED: missing Host header while server.allowed_hosts is enforced");
+    }
+    for rule in allowed_hosts {
+        let r = rule.trim().to_ascii_lowercase();
+        if r.is_empty() {
+            continue;
+        }
+        if r == "*" {
+            return Ok(());
+        }
+        if let Some(suffix) = r.strip_prefix("*.") {
+            if norm_req == suffix || norm_req.ends_with(&format!(".{}", suffix)) {
+                return Ok(());
+            }
+        } else {
+            let norm_rule = normalize_host_without_port(&r);
+            if norm_req == norm_rule {
+                return Ok(());
+            }
+        }
+    }
+    bail!(
+        "HOST_NOT_ALLOWED: Host '{}' is not permitted by server.allowed_hosts",
+        request_host
+    )
+}
+
+/// Check whether an IP address is non-global (loopback, RFC1918 private, link-local, CGNAT, ULA, multicast,
+/// IPv4-mapped IPv6, NAT64 `64:ff9b::/96`, or 6to4 `2002::/16`) for SSRF defense.
+pub fn is_non_global_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                // CGNAT 100.64.0.0/10
+                || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+                // Benchmarking 198.18.0.0/15
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                // Reserved 240.0.0.0/4
+                || o[0] >= 240
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_non_global_ip(std::net::IpAddr::V4(mapped));
+            }
+            let segs = v6.segments();
+            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            // NAT64 well-known prefix 64:ff9b::/96
+            let is_nat64 = segs[0] == 0x0064
+                && segs[1] == 0xff9b
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0;
+            // 6to4 2002::/16
+            let is_6to4 = segs[0] == 0x2002;
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ula
+                || is_link_local
+                || is_nat64
+                || is_6to4
+        }
+    }
+}
+
+/// Validate an outbound URL for scheme (`http`/`https`) and optionally block localhost / non-global IPs (SSRF defense).
+pub fn validate_outbound_url(raw_url: &str, allow_private: bool) -> Result<url::Url> {
+    let parsed = url::Url::parse(raw_url.trim())
+        .map_err(|e| anyhow!("INVALID_URL: '{}' is not a valid URL ({})", raw_url, e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        bail!(
+            "INVALID_URL_SCHEME: only http:// and https:// are allowed (got '{}')",
+            parsed.scheme()
+        );
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("INVALID_URL: missing host in '{}'", raw_url))?;
+    if !allow_private {
+        let lower = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+        if lower == "localhost"
+            || lower.ends_with(".localhost")
+            || lower.ends_with(".local")
+            || lower.ends_with(".internal")
+        {
+            bail!(
+                "SSRF_BLOCKED: outbound request to local/internal hostname '{}' is forbidden",
+                host
+            );
+        }
+        if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+            if is_non_global_ip(ip) {
+                bail!(
+                    "SSRF_BLOCKED: outbound request to non-global IP '{}' is forbidden",
+                    ip
+                );
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+/// Enforce a global UTF-8 safe output byte budget across MCP text contents (preserves images untouched).
+/// Returns `true` if any content item was truncated.
+pub fn enforce_output_budget_contents(
+    contents: &mut [rmcp::model::Content],
+    max_bytes: usize,
+) -> bool {
+    if max_bytes == 0 {
+        return false;
+    }
+    let mut remaining = max_bytes;
+    let mut truncated_any = false;
+    for item in contents.iter_mut() {
+        if let rmcp::model::RawContent::Text(txt) = &mut item.raw {
+            if txt.text.len() > remaining {
+                truncated_any = true;
+                let total = txt.text.len();
+                let mut cut = remaining.saturating_sub(80);
+                while cut > 0 && !txt.text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                txt.text.truncate(cut);
+                txt.text.push_str(&format!(
+                    "\n... [OUTPUT_TRUNCATED: showing {} of {} bytes (global limit {} bytes)]",
+                    cut, total, max_bytes
+                ));
+                remaining = 0;
+            } else {
+                remaining = remaining.saturating_sub(txt.text.len());
+            }
+        }
+    }
+    truncated_any
+}
+
+#[cfg(test)]
+mod rustxng_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn allowed_hosts_enforces_exact_and_wildcard_matches() {
+        assert!(check_allowed_host(&[], "anything.example.com").is_ok());
+        let rules = vec![
+            "127.0.0.1".to_string(),
+            "localhost".to_string(),
+            "*.blank8.win".to_string(),
+        ];
+        assert!(check_allowed_host(&rules, "127.0.0.1:8787").is_ok());
+        assert!(check_allowed_host(&rules, "localhost:8787").is_ok());
+        assert!(check_allowed_host(&rules, "box.blank8.win").is_ok());
+        assert!(check_allowed_host(&rules, "blank8.win").is_ok());
+        assert!(check_allowed_host(&rules, "evil-blank8.win").is_err());
+        assert!(check_allowed_host(&rules, "attacker.com").is_err());
+    }
+
+    #[test]
+    fn outbound_url_blocks_ssrf_targets() {
+        assert!(validate_outbound_url("https://example.com/docs", false).is_ok());
+        assert!(validate_outbound_url("http://127.0.0.1:8787/admin", false).is_err());
+        assert!(validate_outbound_url("http://169.254.169.254/latest/meta-data", false).is_err());
+        assert!(validate_outbound_url("http://[::ffff:127.0.0.1]/", false).is_err());
+        assert!(validate_outbound_url("http://[64:ff9b::127.0.0.1]/", false).is_err());
+        assert!(validate_outbound_url("http://localhost:8080", false).is_err());
+        assert!(validate_outbound_url("file:///etc/passwd", false).is_err());
+        assert!(validate_outbound_url("http://127.0.0.1:8080/ok", true).is_ok());
+    }
+
+    #[test]
+    fn output_budget_truncates_utf8_safely() {
+        let big = "中文测试数据".repeat(200);
+        let mut items = vec![rmcp::model::Content::text(big)];
+        assert!(enforce_output_budget_contents(&mut items, 256));
+        let out = items[0].as_text().unwrap().text.as_str();
+        assert!(out.contains("OUTPUT_TRUNCATED"));
+    }
+}

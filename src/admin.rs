@@ -153,6 +153,11 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             "/api/admin/protocol-bridge/rest-tools/{id}/test",
             post(test_rest_bridge_api),
         )
+        .route("/api/admin/rustxng/status", get(get_rustxng_status_api))
+        .route("/api/admin/rustxng/config", put(update_rustxng_config_api))
+        .route("/api/admin/rustxng/start", post(start_rustxng_api))
+        .route("/api/admin/rustxng/stop", post(stop_rustxng_api))
+        .route("/api/admin/rustxng/test-search", post(test_rustxng_search_api))
         .route("/api/admin/agent-logs", get(list_agent_logs_api))
         .route("/api/admin/agent-logs/{id}", delete(delete_agent_log_api))
         .route(
@@ -5333,6 +5338,8 @@ async fn get_security_guards(State(state): State<Arc<AppState>>) -> impl IntoRes
         "redaction": cfg.security.redaction,
         "approval": cfg.security.approval,
         "max_requests_per_minute": cfg.security.max_requests_per_minute,
+        "allowed_hosts": cfg.server.allowed_hosts,
+        "max_output_bytes": cfg.security.max_output_bytes,
         "pending_approvals": pending,
         "session_approved": session_approved,
     }))
@@ -5343,6 +5350,8 @@ struct UpdateSecurityGuardsReq {
     redaction: Option<crate::redaction::RedactionConfig>,
     approval: Option<crate::approval::ApprovalConfig>,
     max_requests_per_minute: Option<u32>,
+    allowed_hosts: Option<Vec<String>>,
+    max_output_bytes: Option<usize>,
 }
 
 async fn update_security_guards(
@@ -5353,6 +5362,16 @@ async fn update_security_guards(
         let mut cfg = state.config.write().await;
         if let Some(rpm) = req.max_requests_per_minute {
             cfg.security.max_requests_per_minute = rpm.min(10_000);
+        }
+        if let Some(hosts) = req.allowed_hosts {
+            cfg.server.allowed_hosts = hosts
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        if let Some(max_bytes) = req.max_output_bytes {
+            cfg.security.max_output_bytes = max_bytes.clamp(4096, 512 * 1024);
         }
         if let Some(mut r) = req.redaction {
             r.custom_patterns = r
@@ -6142,4 +6161,130 @@ async fn totp_disable_api(
             .into_response();
     }
     Json(json!({ "ok": true, "totp_enabled": false })).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Built-in RustXNG Metasearch & Grounding Plugin Admin API (`/api/admin/rustxng/*`)
+// ---------------------------------------------------------------------------
+
+async fn get_rustxng_status_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.rustxng.clone();
+    let cfg_dir = state
+        .config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
+    let snapshot = state.rustxng.status(&cfg, &cfg_dir).await;
+    let enabled = state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_RUSTXNG)
+        .await;
+    Json(json!({
+        "plugin_enabled": enabled,
+        "config": cfg,
+        "status": snapshot,
+    }))
+}
+
+async fn update_rustxng_config_api(
+    State(state): State<Arc<AppState>>,
+    Json(mut req): Json<crate::config::RustXngConfig>,
+) -> impl IntoResponse {
+    req.profile = crate::rustxng::RustXngSidecarManager::normalize_profile(&req.profile).to_string();
+    req.bin_path = req.bin_path.trim().to_string();
+    req.external_url = req.external_url.trim().trim_end_matches('/').to_string();
+    req.config_path = req.config_path.trim().to_string();
+    if req.port == 0 {
+        req.port = 29483;
+    }
+    req.max_results = req.max_results.clamp(1, 10);
+    req.max_page_chars = req.max_page_chars.clamp(500, 20_000);
+
+    if !req.external_url.is_empty() {
+        if let Err(e) = crate::security::validate_outbound_url(&req.external_url, true) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("外部 URL 不合法: {}", e) })),
+            )
+                .into_response();
+        }
+    }
+
+    {
+        let mut cfg = state.config.write().await;
+        cfg.rustxng = req.clone();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true, "config": req })).into_response()
+}
+
+async fn start_rustxng_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.rustxng.clone();
+    let cfg_dir = state
+        .config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
+    match state.rustxng.start(&cfg, &cfg_dir).await {
+        Ok(pid) => {
+            let snap = state.rustxng.status(&cfg, &cfg_dir).await;
+            Json(json!({ "ok": true, "pid": pid, "status": snap })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn stop_rustxng_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let _ = state.rustxng.stop().await;
+    let cfg = state.config.read().await.rustxng.clone();
+    let cfg_dir = state
+        .config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
+    let snap = state.rustxng.status(&cfg, &cfg_dir).await;
+    Json(json!({ "ok": true, "status": snap })).into_response()
+}
+
+#[derive(Deserialize)]
+struct TestRustXngSearchReq {
+    query: String,
+    max_results: Option<u64>,
+}
+
+async fn test_rustxng_search_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TestRustXngSearchReq>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await.rustxng.clone();
+    let mut args = rmcp::model::JsonObject::new();
+    args.insert("query".to_string(), serde_json::Value::String(req.query));
+    if let Some(mr) = req.max_results {
+        args.insert("max_results".to_string(), serde_json::Value::Number(mr.into()));
+    }
+    match state.rustxng.execute_search(&cfg, &args).await {
+        Ok(text) => {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
+            Json(json!({ "ok": true, "result": parsed })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }

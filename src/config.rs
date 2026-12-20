@@ -40,6 +40,72 @@ pub struct AppConfig {
     /// Local Magpie LLM gateway configuration for multi-model orchestration & token/cache-hit tracking
     #[serde(default)]
     pub magpie: MagpieConfig,
+    /// Built-in RustXNG metasearch & web grounding sidecar plugin configuration
+    #[serde(default)]
+    pub rustxng: RustXngConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RustXngConfig {
+    /// Automatically start local rustxng sidecar when mcp-server-box launches
+    #[serde(default)]
+    pub auto_start: bool,
+    /// Path to rustxng executable (empty = auto-detect beside binary / bin / PATH)
+    #[serde(default)]
+    pub bin_path: String,
+    /// Optional external RustXNG base URL (e.g. "http://127.0.0.1:29483" for Docker). When non-empty, sidecar is not spawned.
+    #[serde(default)]
+    pub external_url: String,
+    /// Local loopback port for managed rustxng sidecar (default: 29483)
+    #[serde(default = "default_rustxng_port")]
+    pub port: u16,
+    /// RustXNG search profile: "standard" (default, keyless API/RSS/JSON), "clean" (local index only), or "full"
+    #[serde(default = "default_rustxng_profile")]
+    pub profile: String,
+    /// Optional custom settings.toml path passed via `--config`
+    #[serde(default)]
+    pub config_path: String,
+    /// Default max search results per call (1..=10, default: 5)
+    #[serde(default = "default_rustxng_max_results")]
+    pub max_results: usize,
+    /// Default character budget for rustxng_read_page / rustxng_scrape_page (500..=20000, default: 4000)
+    #[serde(default = "default_rustxng_max_page_chars")]
+    pub max_page_chars: usize,
+    /// Security guard (from RustXNG MCP design): only allow reading/scraping URLs returned by rustxng_search in the same session
+    #[serde(default = "default_true")]
+    pub session_url_guard: bool,
+}
+
+fn default_rustxng_port() -> u16 {
+    29483
+}
+
+fn default_rustxng_profile() -> String {
+    "standard".to_string()
+}
+
+fn default_rustxng_max_results() -> usize {
+    5
+}
+
+fn default_rustxng_max_page_chars() -> usize {
+    4000
+}
+
+impl Default for RustXngConfig {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            bin_path: String::new(),
+            external_url: String::new(),
+            port: default_rustxng_port(),
+            profile: default_rustxng_profile(),
+            config_path: String::new(),
+            max_results: default_rustxng_max_results(),
+            max_page_chars: default_rustxng_max_page_chars(),
+            session_url_guard: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +340,9 @@ pub struct ServerConfig {
     /// Optional MCP server icon URL or data URI advertised in ServerInfo.server_info.icons
     #[serde(default)]
     pub mcp_icon_url: Option<String>,
+    /// Optional Host header allowlist for DNS Rebinding defense on `/mcp` (empty = allow any Host; supports exact match & `*.example.com`)
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1008,6 +1077,7 @@ impl AppConfig {
                 tcp_keepalive_secs: default_tcp_keepalive_secs(),
                 mcp_title: None,
                 mcp_icon_url: None,
+                allowed_hosts: vec![],
             },
             admin: AdminConfig {
                 username: default_admin_username(),
@@ -1058,6 +1128,7 @@ impl AppConfig {
             tunnel: TunnelConfig::default(),
             quick_phrases: QuickPhrasesConfig::default(),
             magpie: MagpieConfig::default(),
+            rustxng: RustXngConfig::default(),
         }
     }
 

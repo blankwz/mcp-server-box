@@ -404,6 +404,16 @@ impl ServerHandler for McpBoxHandler {
             }
         }
 
+        // Append built-in RustXNG metasearch & grounding tools when `builtin:rustxng` is enabled
+        if self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_RUSTXNG)
+            .await
+        {
+            filtered.extend(crate::rustxng::rustxng_mcp_tools());
+        }
+
         // Apply optional Tool Group filter & 3-meta-tool lazy-loading mode (`/mcp/g/{group}`)
         if let Some(group_id) = extract_tool_group(&context) {
             if let Some(group) = cfg
@@ -486,6 +496,11 @@ impl ServerHandler for McpBoxHandler {
                 .plugins
                 .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
                 .await;
+            let rustxng_plugin_on = self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_RUSTXNG)
+                .await;
             let cfg = self.state.config.read().await;
             if cfg.security.kill_switch {
                 return Ok(CallToolResult::error(vec![Content::text(
@@ -548,6 +563,9 @@ impl ServerHandler for McpBoxHandler {
                 for rb in cfg.rest_bridges.iter().filter(|r| r.enabled) {
                     visible.push(rb.to_mcp_tool());
                 }
+            }
+            if rustxng_plugin_on {
+                visible.extend(crate::rustxng::rustxng_mcp_tools());
             }
             if let Some(ref g) = group_cfg_opt {
                 visible.retain(|t| g.matches_tool(t.name.as_ref()));
@@ -778,14 +796,22 @@ impl ServerHandler for McpBoxHandler {
                 .await
             {
                 Ok(mut contents) => {
-                    let redaction_cfg = self.state.config.read().await.security.redaction.clone();
+                    let (redaction_cfg, max_output_bytes) = {
+                        let c = self.state.config.read().await;
+                        (c.security.redaction.clone(), c.security.max_output_bytes)
+                    };
                     let redacted_hits =
                         crate::redaction::redact_contents(&mut contents, &redaction_cfg);
-                    let final_summary = if redacted_hits > 0 {
+                    let truncated_budget =
+                        crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                    let mut final_summary = if redacted_hits > 0 {
                         format!("{} [redacted:{}]", args_summary, redacted_hits)
                     } else {
                         args_summary.clone()
                     };
+                    if truncated_budget {
+                        final_summary.push_str(" [truncated]");
+                    }
                     let dur = started.elapsed().as_millis() as i64;
                     if let Ok(rec) = self.state.db.insert_audit_with_context(
                         &client.token_name,
@@ -836,6 +862,115 @@ impl ServerHandler for McpBoxHandler {
             return Ok(CallToolResult::error(vec![Content::text(
                 "PLUGIN_DISABLED: 插件「Magpie 网关」已停用，请在 Web 控制台插件中心开启后再调用。",
             )]));
+        }
+
+        // Dispatch built-in RustXNG metasearch & grounding tools when `builtin:rustxng` is enabled
+        if matches!(
+            tool_name.as_str(),
+            "rustxng_search" | "rustxng_read_page" | "rustxng_scrape_page"
+        ) {
+            if !self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_RUSTXNG)
+                .await
+            {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "PLUGIN_DISABLED: 插件「RustXNG 元搜索」已停用，请在插件中心开启后再调用。",
+                )]));
+            }
+            let (rx_cfg, approval_cfg, redaction_cfg, max_output_bytes) = {
+                let cfg = self.state.config.read().await;
+                if let Err(e) = crate::security::check_kill_switch(&cfg) {
+                    return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
+                }
+                (
+                    cfg.rustxng.clone(),
+                    cfg.security.approval.clone(),
+                    cfg.security.redaction.clone(),
+                    cfg.security.max_output_bytes,
+                )
+            };
+            if let Some(reason) = self.state.approvals.check_requires_approval(
+                &approval_cfg,
+                &client.token_name,
+                &tool_name,
+                &args_summary,
+            ) {
+                if let Err(msg) = self
+                    .state
+                    .approvals
+                    .request_approval(
+                        &approval_cfg,
+                        &client.token_name,
+                        &client.client_ip,
+                        "rustxng",
+                        &tool_name,
+                        &args_summary,
+                        &reason,
+                    )
+                    .await
+                {
+                    return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                }
+            }
+            let exec_res = match tool_name.as_str() {
+                "rustxng_search" => self.state.rustxng.execute_search(&rx_cfg, &args).await,
+                "rustxng_read_page" => self.state.rustxng.execute_read_page(&rx_cfg, &args, false).await,
+                "rustxng_scrape_page" => self.state.rustxng.execute_read_page(&rx_cfg, &args, true).await,
+                _ => unreachable!(),
+            };
+            match exec_res {
+                Ok(raw_text) => {
+                    let mut contents = vec![Content::text(raw_text)];
+                    let hits = crate::redaction::redact_contents(&mut contents, &redaction_cfg);
+                    let truncated_budget =
+                        crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                    let mut final_summary = if hits > 0 {
+                        format!("{} [redacted:{}]", args_summary, hits)
+                    } else {
+                        args_summary.clone()
+                    };
+                    if truncated_budget {
+                        final_summary.push_str(" [truncated]");
+                    }
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        "rustxng",
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &final_summary,
+                        dur,
+                        "ok",
+                        None,
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::success(contents));
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        "rustxng",
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "error",
+                        Some(&msg),
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                }
+            }
         }
 
         // Dispatch declarative REST-to-MCP bridge tools (`rest__<id>`) when `builtin:protocol-bridge` is enabled
@@ -896,13 +1031,22 @@ impl ServerHandler for McpBoxHandler {
                 }
                 match crate::protocol_bridge::execute_rest_bridge_tool(&rb, &args).await {
                     Ok(raw_text) => {
-                        let redaction_cfg = self.state.config.read().await.security.redaction.clone();
-                        let (text, hits) = crate::redaction::redact_text(&raw_text, &redaction_cfg);
-                        let final_summary = if hits > 0 {
+                        let (redaction_cfg, max_output_bytes) = {
+                            let c = self.state.config.read().await;
+                            (c.security.redaction.clone(), c.security.max_output_bytes)
+                        };
+                        let mut contents = vec![Content::text(raw_text)];
+                        let hits = crate::redaction::redact_contents(&mut contents, &redaction_cfg);
+                        let truncated_budget =
+                            crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                        let mut final_summary = if hits > 0 {
                             format!("{} [redacted:{}]", args_summary, hits)
                         } else {
                             args_summary.clone()
                         };
+                        if truncated_budget {
+                            final_summary.push_str(" [truncated]");
+                        }
                         let dur = started.elapsed().as_millis() as i64;
                         if let Ok(rec) = self.state.db.insert_audit_with_context(
                             &client.token_name,
@@ -918,7 +1062,7 @@ impl ServerHandler for McpBoxHandler {
                         ) {
                             self.state.emit_audit(rec);
                         }
-                        return Ok(CallToolResult::success(vec![Content::text(text)]));
+                        return Ok(CallToolResult::success(contents));
                     }
                     Err(e) => {
                         let msg = e.to_string();
@@ -995,14 +1139,23 @@ impl ServerHandler for McpBoxHandler {
                     } else {
                         serde_json::to_string_pretty(&result_val).unwrap_or_default()
                     };
-                    let redaction_cfg = self.state.config.read().await.security.redaction.clone();
-                    let (text, redacted_hits) =
-                        crate::redaction::redact_text(&raw_text, &redaction_cfg);
-                    let final_summary = if redacted_hits > 0 {
+                    let (redaction_cfg, max_output_bytes) = {
+                        let c = self.state.config.read().await;
+                        (c.security.redaction.clone(), c.security.max_output_bytes)
+                    };
+                    let mut contents = vec![Content::text(raw_text)];
+                    let redacted_hits =
+                        crate::redaction::redact_contents(&mut contents, &redaction_cfg);
+                    let truncated_budget =
+                        crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                    let mut final_summary = if redacted_hits > 0 {
                         format!("{} [redacted:{}]", args_summary, redacted_hits)
                     } else {
                         args_summary.clone()
                     };
+                    if truncated_budget {
+                        final_summary.push_str(" [truncated]");
+                    }
                     let dur = started.elapsed().as_millis() as i64;
                     if let Ok(rec) = self.state.db.insert_audit_with_context(
                         &client.token_name,
@@ -1018,7 +1171,7 @@ impl ServerHandler for McpBoxHandler {
                     ) {
                         self.state.emit_audit(rec);
                     }
-                    return Ok(CallToolResult::success(vec![Content::text(text)]));
+                    return Ok(CallToolResult::success(contents));
                 }
                 Err(e) => {
                     let msg = e.to_string();
@@ -1112,14 +1265,22 @@ impl ServerHandler for McpBoxHandler {
         // Execute tool (includes Gate 5: path sandbox / env masking / probe host / policy cmd whitelist)
         match tools::dispatch_tool(&self.state, &client, &tool_name, &args).await {
             Ok(mut contents) => {
-                let redaction_cfg = self.state.config.read().await.security.redaction.clone();
+                let (redaction_cfg, max_output_bytes) = {
+                    let c = self.state.config.read().await;
+                    (c.security.redaction.clone(), c.security.max_output_bytes)
+                };
                 let redacted_hits =
                     crate::redaction::redact_contents(&mut contents, &redaction_cfg);
-                let final_summary = if redacted_hits > 0 {
+                let truncated_budget =
+                    crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                let mut final_summary = if redacted_hits > 0 {
                     format!("{} [redacted:{}]", args_summary, redacted_hits)
                 } else {
                     args_summary.clone()
                 };
+                if truncated_budget {
+                    final_summary.push_str(" [truncated]");
+                }
                 let dur = started.elapsed().as_millis() as i64;
                 let resp_bytes: usize = contents
                     .iter()
@@ -1505,6 +1666,20 @@ pub async fn mcp_auth_middleware(
         .unwrap_or_else(|| "127.0.0.1".to_string());
     let client_ip = extract_client_ip(req.headers(), &peer_ip);
     let route_info = extract_request_route_info(req.headers(), &peer_ip);
+
+    // DNS Rebinding defense: enforce `server.allowed_hosts` on `/mcp` when configured
+    {
+        let cfg = state.config.read().await;
+        if let Err(err) = crate::security::check_allowed_host(&cfg.server.allowed_hosts, &route_info.request_host) {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({
+                    "error": err.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    }
     if let Some(origin) = infer_public_origin_from_headers(req.headers()) {
         if let Ok(mut guard) = state.last_public_origin.lock() {
             *guard = Some(origin);
