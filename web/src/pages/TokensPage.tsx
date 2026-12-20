@@ -1,31 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, Collapse, Popconfirm, Select, Space, message } from 'antd';
 import {
-  Button,
-  Card,
-  Col,
-  Collapse,
-  Dropdown,
-  Input,
-  Popconfirm,
-  Row,
-  Select,
-  Skeleton,
-  Space,
-  Tag,
-  Tooltip,
-  message,
-} from 'antd';
-import type { MenuProps } from 'antd';
-import {
-  CloseCircleOutlined,
-  CompassOutlined,
   CopyOutlined,
   DeleteOutlined,
   GlobalOutlined,
-  MoreOutlined,
   PlusOutlined,
   RedoOutlined,
-  SearchOutlined,
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -38,18 +18,27 @@ import {
   WorkspaceItem,
   apiFetch,
 } from '../api';
-import { ConfirmDanger, EmptyState, PageHeader, RelativeTime, StatusDot } from '../components/ui';
+import { LocalClientSyncCard } from '../components/LocalClientSyncCard';
+import {
+  ActionMenu,
+  ActionMenuItem,
+  ConfirmDanger,
+  EmptyState,
+  FilterBar,
+  ListSkeleton,
+  PageHeader,
+  RelativeTime,
+  StatusChip,
+  StatusDot,
+} from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { getPolicyDisplayName } from '../utils/terminology';
-import {
-  ConnectionDetailDrawer,
-  UnifiedConnection,
-} from './tokens/ConnectionDetailDrawer';
 import { ConnectAIModal } from './tokens/ConnectAIModal';
+import { ConnectionDetailDrawer, UnifiedConnection } from './tokens/ConnectionDetailDrawer';
 import { buildMcpConfigJson } from './tokens/exportHelpers';
-import { LocalClientSyncCard } from '../components/LocalClientSyncCard';
+import styles from './tokens/tokens.module.css';
 
-export const TokensPage: React.FC = () => {
+export function TokensPage() {
   const { params, navigate } = useNavigation();
 
   const [tokens, setTokens] = useState<TokenItem[]>([]);
@@ -58,13 +47,14 @@ export const TokensPage: React.FC = () => {
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [audits, setAudits] = useState<AuditRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [selectedConn, setSelectedConn] = useState<UnifiedConnection | null>(null);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<UnifiedConnection | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [searchKw, setSearchKw] = useState('');
-  const [kindFilter, setKindFilter] = useState<'' | 'token' | 'oauth'>('');
+  const [kindFilter, setKindFilter] = useState<'all' | 'token' | 'oauth'>('all');
   const [policyFilter, setPolicyFilter] = useState<string>(params.policy || '');
 
   useEffect(() => {
@@ -79,8 +69,9 @@ export const TokensPage: React.FC = () => {
       : 'http://127.0.0.1:8787';
   const mcpUrl = `${origin}/mcp`;
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (isInitial = false) => {
+    if (isInitial) setLoading(true);
+    setLoadError(null);
     try {
       const [toks, polOverview, wsList, oClients, auditList] = await Promise.all([
         apiFetch<TokenItem[]>('/api/admin/tokens'),
@@ -94,15 +85,15 @@ export const TokensPage: React.FC = () => {
       setWorkspaces(wsList);
       setOAuthClients(oClients);
       setAudits(auditList);
-    } catch (e: any) {
-      message.error(e.message);
+    } catch (e: unknown) {
+      setLoadError(e instanceof Error ? e.message : '加载连接列表失败');
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    load();
+    void load(true);
   }, [load]);
 
   useEffect(() => {
@@ -127,7 +118,7 @@ export const TokensPage: React.FC = () => {
   const allConnections = useMemo<UnifiedConnection[]>(() => {
     const kw = searchKw.trim().toLowerCase();
     return rawConnections.filter((c) => {
-      if (kindFilter && c.kind !== kindFilter) return false;
+      if (kindFilter !== 'all' && c.kind !== kindFilter) return false;
       const pid = c.kind === 'token' ? c.item.policy_id : c.item.default_policy_id;
       if (policyFilter && pid !== policyFilter) return false;
       if (!kw) return true;
@@ -140,30 +131,29 @@ export const TokensPage: React.FC = () => {
     });
   }, [rawConnections, kindFilter, policyFilter, searchKw]);
 
-  const hasActiveFilters = Boolean(searchKw.trim()) || Boolean(kindFilter) || Boolean(policyFilter);
+  const hasActiveFilters =
+    Boolean(searchKw.trim()) || kindFilter !== 'all' || Boolean(policyFilter);
 
   const handleResetFilters = () => {
     setSearchKw('');
-    setKindFilter('');
+    setKindFilter('all');
     setPolicyFilter('');
     if (params.policy) navigate('connections');
   };
 
-  // Open detail drawer automatically if ?conn=name is in URL (supports both 'Name' and 'oauth:Name')
   useEffect(() => {
-    if (!params.conn || allConnections.length === 0) return;
-    const match = allConnections.find(
+    if (!params.conn || rawConnections.length === 0) return;
+    const match = rawConnections.find(
       (c) =>
         c.item.name === params.conn ||
         (c.kind === 'oauth' && `oauth:${c.item.name}` === params.conn)
     );
     if (match) setSelectedConn(match);
-  }, [params.conn, allConnections]);
+  }, [params.conn, rawConnections]);
 
-  // Keep selectedConn in sync with fresh data after reload
   useEffect(() => {
     if (!selectedConn) return;
-    const updated = allConnections.find((c) =>
+    const updated = rawConnections.find((c) =>
       c.kind === 'token' && selectedConn.kind === 'token'
         ? c.item.id === selectedConn.item.id
         : c.kind === 'oauth' && selectedConn.kind === 'oauth'
@@ -171,7 +161,7 @@ export const TokensPage: React.FC = () => {
           : false
     );
     if (updated) setSelectedConn(updated);
-  }, [allConnections]);
+  }, [rawConnections, selectedConn]);
 
   const usageByConn = useMemo(() => {
     const startOfToday = new Date();
@@ -220,9 +210,9 @@ export const TokensPage: React.FC = () => {
         body: JSON.stringify({ policy_id: policyId }),
       });
       message.success('已更新权限方案');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load(false);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '更新失败');
     }
   };
 
@@ -233,9 +223,9 @@ export const TokensPage: React.FC = () => {
         body: JSON.stringify({ allowed_workspaces: allowedWorkspaces }),
       });
       message.success('已更新可访问的项目文件夹');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load(false);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '更新失败');
     }
   };
 
@@ -249,9 +239,9 @@ export const TokensPage: React.FC = () => {
         body: JSON.stringify(patch),
       });
       message.success('已同步更新网页版连接权限配置');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load(false);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '更新失败');
     }
   };
 
@@ -259,16 +249,16 @@ export const TokensPage: React.FC = () => {
     try {
       await apiFetch(`/api/admin/tokens/${id}/restore`, { method: 'POST' });
       message.success('已重新启用该连接');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load(false);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '启用失败');
     }
   };
 
   const handleRevoke = async (id: string) => {
     try {
       await apiFetch(`/api/admin/tokens/${id}/revoke`, { method: 'POST' });
-      load();
+      await load(false);
       const key = `revoke_${id}`;
       message.success({
         key,
@@ -279,10 +269,9 @@ export const TokensPage: React.FC = () => {
             <Button
               type="link"
               size="small"
-              style={{ padding: 0, height: 'auto' }}
               onClick={() => {
                 message.destroy(key);
-                handleRestore(id);
+                void handleRestore(id);
               }}
             >
               撤销
@@ -290,8 +279,8 @@ export const TokensPage: React.FC = () => {
           </Space>
         ),
       });
-    } catch (e: any) {
-      message.error(e.message);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '停用失败');
     }
   };
 
@@ -310,9 +299,9 @@ export const TokensPage: React.FC = () => {
         setSelectedConn(null);
       }
       setDeleteTarget(null);
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load(false);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '删除失败');
     } finally {
       setDeleting(false);
     }
@@ -338,7 +327,7 @@ export const TokensPage: React.FC = () => {
     const cardKey = isOAuth ? `oauth:${conn.item.client_id}` : `tok:${conn.item.id}`;
     const runtimeToken = conn.kind === 'token' ? conn.item : linkedToken;
 
-    const menuItems: MenuProps['items'] = [
+    const menuItems: ActionMenuItem[] = [
       {
         key: 'copy',
         icon: <CopyOutlined />,
@@ -346,10 +335,10 @@ export const TokensPage: React.FC = () => {
         onClick: () => {
           if (conn.kind === 'oauth') {
             const text = `MCP 地址：${mcpUrl}\nClient ID：${conn.item.client_id}\nClient Secret：${conn.item.client_secret || ''}`;
-            navigator.clipboard?.writeText(text);
+            void navigator.clipboard?.writeText(text);
           } else {
             const secret = conn.item.token || '<YOUR_KEY>';
-            navigator.clipboard?.writeText(buildMcpConfigJson('cursor', mcpUrl, secret));
+            void navigator.clipboard?.writeText(buildMcpConfigJson('cursor', mcpUrl, secret));
           }
           message.success('已复制接入配置');
         },
@@ -360,11 +349,10 @@ export const TokensPage: React.FC = () => {
               key: 'revoke',
               icon: <StopOutlined />,
               label: isOAuth ? '停用授权' : '停用连接',
-              onClick: () => handleRevoke(runtimeToken.id),
+              onClick: () => void handleRevoke(runtimeToken.id),
             },
           ]
         : []),
-      { type: 'divider' as const },
       {
         key: 'delete',
         icon: <DeleteOutlined />,
@@ -372,7 +360,7 @@ export const TokensPage: React.FC = () => {
         danger: true,
         onClick: () => {
           if (inactive) {
-            handleDelete(conn);
+            void handleDelete(conn);
           } else {
             setDeleteTarget(conn);
           }
@@ -381,153 +369,134 @@ export const TokensPage: React.FC = () => {
     ];
 
     return (
-      <Col xs={24} md={12} xl={8} key={cardKey}>
-        <Card
-          className="clickable-card"
-          style={{ height: '100%', opacity: inactive ? 0.65 : 1 }}
-          onClick={() => setSelectedConn(conn)}
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <Space size={8}>
-                {isOAuth ? (
-                  <GlobalOutlined className="text-accent text-16" />
-                ) : (
-                  <ThunderboltOutlined className="text-accent text-16" />
-                )}
-                <span className="text-16 fw-600 text-primary">{name}</span>
-              </Space>
-              {isOAuth && <Tag color="geekblue">网页版</Tag>}
-            </div>
-
-            <div className="text-13 text-secondary">
-              权限：<span className="text-primary fw-500">{getPolicyDisplayName(pid)}</span>
-              {' · '}
-              文件夹：
-              <span className="text-primary">
-                {wsList.length === 0 ? '全部文件夹' : wsList.slice(0, 2).join(', ') + (wsList.length > 2 ? ` +${wsList.length - 2}` : '')}
-              </span>
-            </div>
-
-            <div className="text-12 text-secondary">
-              最近使用：{usage.lastUsed ? <RelativeTime value={usage.lastUsed} /> : '尚未使用'}
-              {' · '}
-              今日 {usage.todayCount} 次
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                paddingTop: 10,
-                borderTop: '1px solid var(--border-secondary)',
-              }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <StatusDot
-                status={inactive ? 'idle' : isOAuth && !linkedToken ? 'idle' : 'ok'}
-                label={
-                  isRevoked(conn)
-                    ? isOAuth
-                      ? '已停用授权'
-                      : '已停用'
-                    : isExpired(conn)
-                      ? '已过期'
-                      : isOAuth
-                        ? linkedToken
-                          ? '已授权'
-                          : '待授权'
-                        : '正常'
-                }
-                muted
-              />
-              {inactive ? (
-                <Space size={4}>
-                  {runtimeToken && runtimeToken.revoked && (
-                    <Button
-                      size="small"
-                      type="link"
-                      icon={<RedoOutlined />}
-                      onClick={() => handleRestore(runtimeToken.id)}
-                    >
-                      启用
-                    </Button>
-                  )}
-                  <Popconfirm
-                    title="删除后无法恢复，确认删除这条已停用的连接？"
-                    okText="删除"
-                    onConfirm={() => handleDelete(conn)}
-                  >
-                    <Button size="small" type="text" danger aria-label={`删除连接：${name}`} icon={<DeleteOutlined />} />
-                  </Popconfirm>
-                </Space>
-              ) : (
-                <Dropdown menu={{ items: menuItems }} trigger={['click']} placement="bottomRight">
-                  <Tooltip title="更多操作">
-                    <Button size="small" type="text" aria-label={`更多操作：${name}`} icon={<MoreOutlined />} />
-                  </Tooltip>
-                </Dropdown>
-              )}
-            </div>
+      <div
+        key={cardKey}
+        className={inactive ? `${styles.connCard} ${styles.connCardInactive}` : styles.connCard}
+        onClick={() => setSelectedConn(conn)}
+      >
+        <div className={styles.connHead}>
+          <div className={styles.connTitleRow}>
+            {isOAuth ? (
+              <GlobalOutlined className={styles.connIcon} />
+            ) : (
+              <ThunderboltOutlined className={styles.connIcon} />
+            )}
+            <span className={styles.connName}>{name}</span>
           </div>
-        </Card>
-      </Col>
+          {isOAuth && <StatusChip tone="accent">网页版</StatusChip>}
+        </div>
+
+        <div className={styles.connMeta}>
+          权限：<span className="mb-text mb-fw-500">{getPolicyDisplayName(pid)}</span>
+          {' · '}
+          文件夹：
+          <span className="mb-text">
+            {wsList.length === 0
+              ? '全部文件夹'
+              : wsList.slice(0, 2).join(', ') + (wsList.length > 2 ? ` +${wsList.length - 2}` : '')}
+          </span>
+        </div>
+
+        <div className="mb-text-xs mb-tertiary mb-tabular">
+          最近使用：{usage.lastUsed ? <RelativeTime value={usage.lastUsed} /> : '尚未使用'}
+          {' · '}
+          今日 {usage.todayCount} 次
+        </div>
+
+        <div className={styles.connFoot} onClick={(e) => e.stopPropagation()}>
+          <StatusDot
+            status={inactive ? 'idle' : isOAuth && !linkedToken ? 'idle' : 'ok'}
+            label={
+              isRevoked(conn)
+                ? isOAuth
+                  ? '已停用授权'
+                  : '已停用'
+                : isExpired(conn)
+                  ? '已过期'
+                  : isOAuth
+                    ? linkedToken
+                      ? '已授权'
+                      : '待授权'
+                    : '正常'
+            }
+            muted
+          />
+
+          {inactive ? (
+            <div className="mb-row">
+              {runtimeToken && runtimeToken.revoked && (
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<RedoOutlined />}
+                  onClick={() => void handleRestore(runtimeToken.id)}
+                >
+                  启用
+                </Button>
+              )}
+              <Popconfirm
+                title="删除后无法恢复，确认删除这条已停用的连接？"
+                okText="删除"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => void handleDelete(conn)}
+              >
+                <Button
+                  size="small"
+                  type="text"
+                  danger
+                  aria-label={`删除连接：${name}`}
+                  icon={<DeleteOutlined />}
+                />
+              </Popconfirm>
+            </div>
+          ) : (
+            <ActionMenu items={menuItems} ariaLabel={`更多操作：${name}`} />
+          )}
+        </div>
+      </div>
     );
   };
 
+  const tokenCount = rawConnections.filter((c) => c.kind === 'token').length;
+  const oauthCount = rawConnections.length - tokenCount;
+
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+    <div className="mb-stack-16">
       <PageHeader
         title="连接 AI"
         description={
-          params.policy ? (
-            <Space size={8}>
-              <span>当前筛选权限方案：{getPolicyDisplayName(params.policy)}</span>
-              <Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate('connections')}>
-                查看全部
-              </Button>
-            </Space>
-          ) : (
-            '每个 AI 应用对应一个连接，点击卡片查看权限矩阵与接入配置。'
-          )
+          params.policy
+            ? `当前筛选权限方案：${getPolicyDisplayName(params.policy)}`
+            : '每个 AI 应用对应一个连接，点击卡片查看权限矩阵与接入配置。'
         }
-        extra={
-          <Space size={8}>
-            <Button icon={<CompassOutlined />} onClick={() => navigate('home', { wizard: '1' })}>
-              使用向导
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setConnectModalOpen(true)}>
-              连接新的 AI
-            </Button>
-          </Space>
+        actions={
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => setConnectModalOpen(true)}
+          >
+            连接新的 AI
+          </Button>
         }
       />
 
       {rawConnections.length > 0 && (
-        <div className="filter-bar" style={{ marginBottom: 0 }}>
-          <Space size={8} wrap style={{ flex: 1 }}>
-            <Input
-              allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-              placeholder="搜索连接名称、文件夹或权限..."
-              value={searchKw}
-              onChange={(e) => setSearchKw(e.target.value)}
-              style={{ width: 250, maxWidth: '100%', borderRadius: 9999 }}
-            />
+        <FilterBar
+          searchValue={searchKw}
+          searchPlaceholder="搜索连接名称、文件夹或权限…"
+          onSearchChange={setSearchKw}
+          chips={[
+            { key: 'all', label: '全部', count: rawConnections.length },
+            { key: 'token', label: '本地连接', count: tokenCount },
+            { key: 'oauth', label: '网页版 OAuth', count: oauthCount },
+          ]}
+          activeChip={kindFilter}
+          onChipChange={(k) => setKindFilter(k as 'all' | 'token' | 'oauth')}
+          filters={
             <Select
               allowClear
-              placeholder="全部连接方式"
-              value={kindFilter || undefined}
-              onChange={(v) => setKindFilter((v || '') as '' | 'token' | 'oauth')}
-              style={{ width: 140 }}
-              options={[
-                { value: 'token', label: '本地 Token' },
-                { value: 'oauth', label: '网页版 OAuth' },
-              ]}
-            />
-            <Select
-              allowClear
+              className={styles.filterSelect}
               placeholder="全部权限方案"
               value={policyFilter || undefined}
               onChange={(v) => {
@@ -535,67 +504,50 @@ export const TokensPage: React.FC = () => {
                 setPolicyFilter(next);
                 navigate('connections', next ? { policy: next } : undefined);
               }}
-              style={{ width: 140 }}
               options={policies.map((p) => ({
                 value: p.id,
                 label: getPolicyDisplayName(p.id, p.name),
               }))}
             />
-            {hasActiveFilters && (
-              <Button
-                type="text"
-                size="small"
-                icon={<CloseCircleOutlined />}
-                onClick={handleResetFilters}
-                style={{ color: 'var(--color-primary)' }}
-              >
-                重置筛选
-              </Button>
-            )}
-          </Space>
-          <span className="text-12 text-secondary">
-            {hasActiveFilters
-              ? `筛选命中 ${allConnections.length} 个（共 ${rawConnections.length} 个）`
-              : `共 ${rawConnections.length} 个连接`}
-          </span>
-        </div>
+          }
+          hasActiveFilter={hasActiveFilters}
+          onClear={handleResetFilters}
+          resultCount={allConnections.length}
+          resultUnit="个连接"
+        />
       )}
 
-      {loading && rawConnections.length === 0 ? (
-        <Row gutter={[16, 16]}>
-          {[1, 2, 3].map((k) => (
-            <Col xs={24} md={12} xl={8} key={k}>
-              <Card>
-                <Skeleton active paragraph={{ rows: 3 }} />
-              </Card>
-            </Col>
-          ))}
-        </Row>
+      {loadError ? (
+        <div className="mb-surface">
+          <EmptyState
+            error
+            title="加载连接列表失败"
+            description={loadError}
+            onRetry={() => void load(true)}
+          />
+        </div>
+      ) : loading && rawConnections.length === 0 ? (
+        <ListSkeleton rows={3} />
       ) : rawConnections.length === 0 ? (
-        <Card>
+        <div className="mb-surface">
           <EmptyState
             icon={<ThunderboltOutlined />}
             title="还没有 AI 连接进来"
             description="连接后，Claude Code、Cursor、Gemini 网页版等就能安全读取或修改你的项目。"
-            action={
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setConnectModalOpen(true)}>
-                连接新的 AI
-              </Button>
-            }
+            action={<Button onClick={() => setConnectModalOpen(true)}>连接新的 AI</Button>}
           />
-        </Card>
+        </div>
       ) : activeConns.length === 0 && inactiveConns.length === 0 ? (
-        <Card>
+        <div className="mb-surface">
           <EmptyState
-            icon={<SearchOutlined />}
             title="当前筛选条件下没有匹配的连接"
-            description="尝试清空搜索词或切换连接方式 / 权限方案。"
-            action={<Button onClick={handleResetFilters}>重置筛选</Button>}
+            description="尝试清空搜索词或切换连接方式与权限方案。"
+            action={<Button onClick={handleResetFilters}>清空筛选</Button>}
           />
-        </Card>
+        </div>
       ) : (
         <>
-          <Row gutter={[16, 16]}>{activeConns.map((c) => renderCard(c, false))}</Row>
+          <div className={styles.connGrid}>{activeConns.map((c) => renderCard(c, false))}</div>
 
           {inactiveConns.length > 0 && (
             <Collapse
@@ -605,7 +557,9 @@ export const TokensPage: React.FC = () => {
                   key: 'inactive',
                   label: `已停用 / 已过期 (${inactiveConns.length})`,
                   children: (
-                    <Row gutter={[16, 16]}>{inactiveConns.map((c) => renderCard(c, true))}</Row>
+                    <div className={styles.connGrid}>
+                      {inactiveConns.map((c) => renderCard(c, true))}
+                    </div>
                   ),
                 },
               ]}
@@ -631,7 +585,7 @@ export const TokensPage: React.FC = () => {
         onChangeOAuthConfig={handleChangeOAuthConfig}
         onRevokeToken={handleRevoke}
         onRestoreToken={handleRestore}
-        onReload={load}
+        onReload={() => void load(false)}
       />
 
       <ConnectAIModal
@@ -643,7 +597,7 @@ export const TokensPage: React.FC = () => {
           if (params.action) navigate('connections');
         }}
         onCreated={async (createdName) => {
-          await load();
+          await load(false);
           navigate('connections', { conn: createdName, focus: 'connection-setup-section' });
         }}
       />
@@ -656,8 +610,8 @@ export const TokensPage: React.FC = () => {
         okText="确认删除"
         loading={deleting}
         onCancel={() => setDeleteTarget(null)}
-        onConfirm={() => deleteTarget && handleDelete(deleteTarget)}
+        onConfirm={() => deleteTarget && void handleDelete(deleteTarget)}
       />
-    </Space>
+    </div>
   );
-};
+}

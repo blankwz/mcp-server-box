@@ -1,13 +1,11 @@
-import React from 'react';
-import { Space, Tag } from 'antd';
 import { SnapshotDiffResponse } from '../api';
-import { EmptyState } from './ui';
+import { EmptyState, StatusChip } from './ui';
 
-interface Props {
+export interface DiffViewerProps {
   data: SnapshotDiffResponse;
 }
 
-export const DiffViewer: React.FC<Props> = ({ data }) => {
+export function DiffViewer({ data }: DiffViewerProps) {
   if (data.is_binary) {
     return (
       <EmptyState
@@ -26,15 +24,15 @@ export const DiffViewer: React.FC<Props> = ({ data }) => {
   }
 
   return (
-    <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      <Space size={8}>
-        <Tag color="green">+{data.added} 新增</Tag>
-        <Tag color="red">-{data.removed} 删除</Tag>
-        <Tag color={data.current_exists ? 'geekblue' : 'default'}>
+    <div className="mb-stack-12">
+      <div className="mb-row-wrap">
+        <StatusChip tone="success">+{data.added} 新增</StatusChip>
+        <StatusChip tone="danger">-{data.removed} 删除</StatusChip>
+        <StatusChip tone={data.current_exists ? 'accent' : 'neutral'}>
           {data.current_exists ? '当前文件存在' : '当前文件已被删除'}
-        </Tag>
-      </Space>
-      <div className="diff-container" style={{ maxHeight: 460 }}>
+        </StatusChip>
+      </div>
+      <div className="diff-container">
         {data.diff_lines.map((line, idx) => {
           const kindClass =
             line.kind === 'add'
@@ -53,6 +51,6 @@ export const DiffViewer: React.FC<Props> = ({ data }) => {
           );
         })}
       </div>
-    </Space>
+    </div>
   );
-};
+}

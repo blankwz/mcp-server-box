@@ -1,0 +1,207 @@
+.connGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+}
+
+.connCard {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.connCard:hover {
+  border-color: var(--mb-border-strong);
+}
+
+.connCardInactive {
+  opacity: 0.68;
+}
+
+.connHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.connTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.connIcon {
+  font-size: 16px;
+  color: var(--mb-accent);
+  flex-shrink: 0;
+}
+
+.connName {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--mb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connMeta {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--mb-text-secondary);
+}
+
+.connFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mb-border);
+  margin-top: auto;
+}
+
+.filterSelect {
+  min-width: 144px;
+}
+
+/* Drawer sections */
+.accessGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.fieldLabel {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--mb-text-secondary);
+  margin-bottom: 4px;
+}
+
+.clientChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.clientChip {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--mb-radius-control);
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-surface);
+  color: var(--mb-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.clientChip:hover {
+  border-color: var(--mb-border-strong);
+  color: var(--mb-text);
+}
+
+.clientChipActive {
+  border-color: var(--mb-accent);
+  background: var(--mb-accent-subtle);
+  color: var(--mb-accent);
+}
+
+.browseAddon {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.activityList {
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-control);
+  overflow: hidden;
+}
+
+.activityRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--mb-border);
+}
+
+.activityRow:last-child {
+  border-bottom: none;
+}
+
+.expiresInput {
+  width: 80px;
+}
+
+/* ConnectAIModal */
+.optionGrid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.optionGrid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 640px) {
+  .optionGrid2,
+  .optionGrid3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.optionCard {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-control);
+  padding: 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.optionCard:hover {
+  border-color: var(--mb-border-strong);
+}
+
+.optionCardActive {
+  border-color: var(--mb-accent);
+  background: var(--mb-accent-subtle);
+}
+
+.modalFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.modalFooterBetween {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

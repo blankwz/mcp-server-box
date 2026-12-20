@@ -1,8 +1,14 @@
-import React from 'react';
-import { Descriptions, Drawer, Space } from 'antd';
 import { AuditRecord } from '../../api';
 import { ToolNameBadge } from '../../components/ToolNameBadge';
-import { CodeBlock, RelativeTime, StatusDot } from '../../components/ui';
+import {
+  Banner,
+  CodeBlock,
+  DetailDrawer,
+  KeyValueList,
+  RelativeTime,
+  Section,
+  StatusChip,
+} from '../../components/ui';
 
 export interface AuditDetailDrawerProps {
   record: AuditRecord | null;
@@ -17,86 +23,106 @@ function formatJsonPretty(raw: string): string {
   }
 }
 
-export const AuditDetailDrawer: React.FC<AuditDetailDrawerProps> = ({ record, onClose }) => {
+export function AuditDetailDrawer({ record, onClose }: AuditDetailDrawerProps) {
+  const statusTone =
+    record?.status === 'ok'
+      ? 'success'
+      : record?.status === 'blocked'
+        ? 'danger'
+        : 'warning';
+
   return (
-    <Drawer
-      title={record ? `活动详情 #${record.id}` : '活动详情'}
+    <DetailDrawer
       open={!!record}
       onClose={onClose}
-      width={640}
+      size="md"
+      title={record ? `活动详情 #${record.id}` : '活动详情'}
+      statusChip={
+        record ? (
+          <StatusChip tone={statusTone} dot>
+            {record.status}
+          </StatusChip>
+        ) : undefined
+      }
     >
       {record && (
-        <Space direction="vertical" size={16} style={{ width: '100%' }}>
-          <Descriptions size="small" bordered column={2}>
-            <Descriptions.Item label="调用时间" span={2}>
-              <Space size={8}>
-                <RelativeTime value={record.timestamp} className="text-13 text-primary" />
-                <span className="font-mono text-12 text-secondary">{record.timestamp}</span>
-              </Space>
-            </Descriptions.Item>
-            <Descriptions.Item label="调用凭证">{record.token_name}</Descriptions.Item>
-            <Descriptions.Item label="客户端 IP">
-              <span className="font-mono text-12">{record.client_ip}</span>
-            </Descriptions.Item>
-            <Descriptions.Item label="访问域名">
-              {record.request_host ? (
-                <span className="font-mono text-12">{record.request_host}</span>
-              ) : (
-                <span className="text-secondary">-</span>
-              )}
-            </Descriptions.Item>
-            <Descriptions.Item label="转发链路">
-              {record.forward_via ? (
-                <span className="font-mono text-12">{record.forward_via}</span>
-              ) : (
-                <span className="text-secondary">-</span>
-              )}
-            </Descriptions.Item>
-            <Descriptions.Item label="工作空间">
-              {record.workspace || <span className="text-secondary">全局 / 系统</span>}
-            </Descriptions.Item>
-            <Descriptions.Item label="执行耗时">
-              <span className="font-mono">{record.duration_ms} ms</span>
-            </Descriptions.Item>
-            <Descriptions.Item label="工具名称" span={2}>
-              <ToolNameBadge name={record.tool_name} />
-            </Descriptions.Item>
-            <Descriptions.Item label="执行状态" span={2}>
-              <StatusDot
-                status={
-                  record.status === 'ok'
-                    ? 'ok'
-                    : record.status === 'blocked'
-                      ? 'error'
-                      : 'warn'
-                }
-                label={record.status}
-              />
-            </Descriptions.Item>
-          </Descriptions>
-
+        <div className="mb-stack-20">
           {record.error_message && (
-            <div className="surface-error">
-              <div className="text-12 fw-600 text-error" style={{ marginBottom: 4 }}>
-                拦截 / 错误详情
-              </div>
-              <div className="text-13 text-primary">{record.error_message}</div>
-            </div>
+            <Banner tone="danger">
+              <strong>拦截 / 错误详情：</strong> {record.error_message}
+            </Banner>
           )}
 
-          <div>
-            <div className="text-13 fw-600 text-primary" style={{ marginBottom: 8 }}>
-              调用参数
+          <Section title="调用元信息">
+            <div className="mb-subtle-box">
+              <KeyValueList
+                columns={2}
+                items={[
+                  {
+                    key: 'time',
+                    label: '调用时间',
+                    value: (
+                      <span className="mb-row-wrap">
+                        <RelativeTime value={record.timestamp} />
+                        <span className="mb-mono mb-text-xs mb-muted">{record.timestamp}</span>
+                      </span>
+                    ),
+                  },
+                  {
+                    key: 'duration',
+                    label: '执行耗时',
+                    value: `${record.duration_ms} ms`,
+                    mono: true,
+                  },
+                  {
+                    key: 'token',
+                    label: '调用连接',
+                    value: record.token_name,
+                  },
+                  {
+                    key: 'ip',
+                    label: '客户端 IP',
+                    value: record.client_ip,
+                    mono: true,
+                    copyText: record.client_ip,
+                  },
+                  {
+                    key: 'ws',
+                    label: '项目文件夹',
+                    value: record.workspace || '全局 / 系统',
+                  },
+                  {
+                    key: 'host',
+                    label: '访问域名',
+                    value: record.request_host || '—',
+                    mono: Boolean(record.request_host),
+                  },
+                  {
+                    key: 'tool',
+                    label: '调用工具',
+                    value: <ToolNameBadge name={record.tool_name} />,
+                  },
+                  {
+                    key: 'via',
+                    label: '转发链路',
+                    value: record.forward_via || '直连',
+                    mono: Boolean(record.forward_via),
+                  },
+                ]}
+              />
             </div>
+          </Section>
+
+          <Section title="调用参数">
             <CodeBlock
               code={formatJsonPretty(record.args_summary)}
               language="json"
               title="args.json"
               maxHeight={420}
             />
-          </div>
-        </Space>
+          </Section>
+        </div>
       )}
-    </Drawer>
+    </DetailDrawer>
   );
-};
+}

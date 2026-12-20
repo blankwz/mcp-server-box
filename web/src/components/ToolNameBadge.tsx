@@ -1,5 +1,5 @@
-import React from 'react';
-import { Space, Tag, Tooltip, Typography } from 'antd';
+import { Tooltip } from 'antd';
+import { StatusChip, StatusChipTone } from './ui';
 
 export interface ToolMeta {
   label: string;
@@ -8,7 +8,6 @@ export interface ToolMeta {
 }
 
 export const TOOL_META: Record<string, ToolMeta> = {
-  // 工作空间发现与只读
   workspace_list: {
     label: '工作空间清单',
     desc: '列出当前 Token 有权访问的工作空间标识、别名、项目说明与读写权限',
@@ -66,7 +65,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
   fs_batch_search: {
     label: '批量并发搜索',
-    desc: '单次并发执行最多 20 条 literal/regex/glob 查询并自动落盘超长结果，大幅减少远程往返',
+    desc: '单次并发执行最多 20 条 literal/regex/glob 查询并自动落盘超长结果',
     risk: 'readonly',
   },
   fs_quick_outline: {
@@ -84,11 +83,9 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '列出通过本 MCP 管理的会话与聚合 Token/缓存命中率统计',
     risk: 'readonly',
   },
-
-  // 工作空间写入
   model_ask: {
     label: '调度其他模型',
-    desc: '经本机 Magpie 网关向其他模型派发子任务（支持 continuation_id 续接与本地文件附带），会产生模型调用配额/费用',
+    desc: '经本机 Magpie 网关向其他模型派发子任务，会产生模型调用配额/费用',
     risk: 'write',
   },
   task_create: {
@@ -98,12 +95,12 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
   task_update: {
     label: '更新任务状态',
-    desc: '更新项目任务状态（in_progress/in_review/blocked/done）并带时间戳追加进展记录',
+    desc: '更新项目任务状态（in_progress/in_review/blocked/done）并追加进展记录',
     risk: 'write',
   },
   worktree_create: {
     label: '创建任务 Worktree',
-    desc: '在仓库外创建独立 Git Worktree 与分支，返回 <workspace>@<task_id> 隔离工作区标识',
+    desc: '在仓库外创建独立 Git Worktree 与分支，返回隔离工作区标识',
     risk: 'write',
   },
   worktree_remove: {
@@ -113,36 +110,34 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
   worktree_finish: {
     label: '合并并清理 Worktree',
-    desc: '自动提交隔离分支改动、主区干净时安全合并回主分支（冲突自动回滚保护）并清理临时 Worktree 与分支',
+    desc: '自动提交隔离分支改动、主区干净时安全合并回主分支并清理临时 Worktree',
     risk: 'write',
   },
   fs_patch: {
     label: '增量补丁修改',
-    desc: '精确替换文件片段并返回 Diff；写入前自动快照，支持次数校验与模糊纠错',
+    desc: '精确替换文件片段并返回 Diff；写入前自动快照',
     risk: 'write',
   },
   fs_write: {
     label: '写入/新建文件',
-    desc: '新建或覆写文件；写入前自动快照，且对未读过的已有文件启用先读后改防护',
+    desc: '新建或覆写文件；写入前自动快照，启用先读后改防护',
     risk: 'write',
   },
   fs_delete: {
     label: '删除文件',
-    desc: '删除工作空间内指定文件；删除前自动留档原始内容到 SQLite 支持一键回滚',
+    desc: '删除工作空间内指定文件；删除前自动留档原始内容支持一键回滚',
     risk: 'write',
   },
   fs_move: {
     label: '移动/重命名',
-    desc: '在允许的工作空间内移动或重命名文件/目录；操作前自动写入快照表',
+    desc: '在允许的工作空间内移动或重命名文件/目录；操作前自动快照',
     risk: 'write',
   },
   fs_apply_edits: {
     label: '原子批量编辑',
-    desc: '在单文件写锁保护下批量提交多处 EOL 归一化修改，共享同一回滚批次，支持 dry_run 与验证命令',
+    desc: '在单文件写锁保护下批量提交多处修改，共享同一回滚批次',
     risk: 'write',
   },
-
-  // 环境与系统排查
   env_runtime: {
     label: '运行时检测',
     desc: '检测宿主机已安装的 Python、Node、npm、Go、Rust、Cargo、Docker、Git 版本',
@@ -180,28 +175,24 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
   net_probe: {
     label: '网络连通探测',
-    desc: '纯原生只读 DNS 解析与多端口 TCP 并发探测（返回 open/refused/timeout 与延时，无需 Shell）',
+    desc: '纯原生只读 DNS 解析与多端口 TCP 并发探测',
     risk: 'readonly',
   },
-
-  // 持久交互式终端
   term_open: {
     label: '打开持久终端',
-    desc: '在指定工作空间启动持久 Shell/REPL 会话（跨多轮保留 cwd、环境变量与 venv）',
+    desc: '在指定工作空间启动持久 Shell/REPL 会话',
     risk: 'exec',
   },
   term_send: {
     label: '终端发送命令',
-    desc: '向持久终端发送命令或交互输入并智能等待增量输出，受高危黑名单与白名单双重保护',
+    desc: '向持久终端发送命令或交互输入并智能等待增量输出',
     risk: 'exec',
   },
   term_close: {
     label: '关闭持久终端',
-    desc: '关闭指定持久终端会话并采用进程树级强杀彻底回收子进程',
+    desc: '关闭指定持久终端会话并彻底回收子进程',
     risk: 'exec',
   },
-
-  // 桌面轻量控制
   desktop_windows: {
     label: '可见窗口列表',
     desc: '只读列出当前桌面所有可见窗口的 PID、进程名与窗口标题',
@@ -209,7 +200,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
   desktop_screenshot: {
     label: '主屏截图',
-    desc: '截取当前主屏幕画面并压缩为 JPEG/PNG 返回，让 AI 实时看到电脑画面',
+    desc: '截取当前主屏幕画面并返回，让 AI 实时看到电脑画面',
     risk: 'desktop',
   },
   desktop_clipboard: {
@@ -229,7 +220,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
   desktop_ui_tree: {
     label: '读取窗口控件树',
-    desc: '通过 Windows UIA 读取目标窗口可交互控件编号 (#1, #2...)，密码框强制脱敏',
+    desc: '通过 Windows UIA 读取目标窗口可交互控件编号，密码框强制脱敏',
     risk: 'readonly',
   },
   desktop_ui_act: {
@@ -239,19 +230,17 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
   desktop_input: {
     label: '键鼠指令流 (Drive)',
-    desc: '按序执行点击/输入/快捷键/滚动（默认 dry_run；支持双击 Esc 急停与人工接管暂停）',
+    desc: '按序执行点击/输入/快捷键/滚动（支持双击 Esc 急停与人工接管暂停）',
     risk: 'exec',
   },
-
-  // 受控命令与后台进程池
   shell_exec: {
     label: '受控短命令',
-    desc: '在工作空间内执行单次白名单命令，受高危黑名单、超时强杀与熔断开关保护',
+    desc: '在工作空间内执行单次白名单命令，受高危黑名单、超时强杀与暂停开关保护',
     risk: 'exec',
   },
   proc_start: {
     label: '启动后台服务',
-    desc: '在工作空间内托管启动长时运行服务（仅限白名单命令，支持日志查看与强杀）',
+    desc: '在工作空间内托管启动长时运行服务（仅限白名单命令）',
     risk: 'exec',
   },
   proc_logs: {
@@ -264,16 +253,14 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '按 proc_id 强制终止托管后台进程及其整个子进程树',
     risk: 'exec',
   },
-
-  // 系统与鉴权事件
   mcp_http_auth: {
     label: 'MCP 鉴权校验',
-    desc: 'HTTP /mcp 入口的 Bearer / OAuth 2.1 令牌、IP 白名单与熔断状态校验事件',
+    desc: 'HTTP /mcp 入口的令牌、IP 白名单与暂停状态校验事件',
     risk: 'system',
   },
   admin_purge_logs: {
     label: '管理员清理日志',
-    desc: '管理员通过密码验证执行审计日志/快照清理后留下的防篡改审计记录',
+    desc: '管理员通过密码验证执行审计日志/快照清理后留下的审计记录',
     risk: 'system',
   },
   doctor_probe: {
@@ -283,12 +270,12 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
 };
 
-const RISK_COLOR: Record<ToolMeta['risk'], string> = {
-  readonly: 'geekblue',
-  write: 'orange',
-  exec: 'red',
-  desktop: 'purple',
-  system: 'default',
+const RISK_TONE: Record<ToolMeta['risk'], StatusChipTone> = {
+  readonly: 'neutral',
+  write: 'warning',
+  exec: 'danger',
+  desktop: 'accent',
+  system: 'neutral',
 };
 
 const RISK_LABEL: Record<ToolMeta['risk'], string> = {
@@ -320,39 +307,31 @@ export function getToolMeta(name: string): ToolMeta {
   };
 }
 
-interface BadgeProps {
+export interface ToolNameBadgeProps {
   name: string;
   compact?: boolean;
 }
 
-export const ToolNameBadge: React.FC<BadgeProps> = ({ name, compact = false }) => {
+export function ToolNameBadge({ name, compact = false }: ToolNameBadgeProps) {
   const meta = getToolMeta(name);
-  const color = RISK_COLOR[meta.risk];
+  const tone = RISK_TONE[meta.risk];
 
   return (
     <Tooltip
       title={
-        <div style={{ maxWidth: 280 }}>
-          <div className="fw-600" style={{ marginBottom: 4 }}>
-            {meta.label} <span className="font-mono" style={{ opacity: 0.75, fontWeight: 400 }}>({name})</span>
+        <div className="mb-stack-4">
+          <div className="mb-fw-600">
+            {meta.label} <span className="mb-mono mb-fw-400">({name})</span>
           </div>
-          <div className="text-12">{meta.desc}</div>
-          <div className="text-12" style={{ marginTop: 6, opacity: 0.85 }}>
-            分类：{RISK_LABEL[meta.risk]}
-          </div>
+          <div className="mb-text-xs">{meta.desc}</div>
+          <div className="mb-text-xs">分类：{RISK_LABEL[meta.risk]}</div>
         </div>
       }
     >
-      <Space size={6} style={{ cursor: 'help' }}>
-        <Tag color={color} style={{ margin: 0 }}>
-          {meta.label}
-        </Tag>
-        {!compact && (
-          <Typography.Text type="secondary" className="font-mono text-12">
-            {name}
-          </Typography.Text>
-        )}
-      </Space>
+      <span className="mb-row">
+        <StatusChip tone={tone}>{meta.label}</StatusChip>
+        {!compact && <span className="mb-mono mb-text-xs mb-muted">{name}</span>}
+      </span>
     </Tooltip>
   );
-};
+}

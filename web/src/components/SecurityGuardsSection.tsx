@@ -1,28 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Alert,
-  Button,
-  Card,
-  Col,
-  Input,
-  InputNumber,
-  Popconfirm,
-  Row,
-  Select,
-  Space,
-  Switch,
-  Tag,
-  Typography,
-  message,
-} from 'antd';
-import {
-  CheckOutlined,
-  CloseOutlined,
-  SafetyCertificateOutlined,
-  SafetyOutlined,
-  SaveOutlined,
-} from '@ant-design/icons';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Input, InputNumber, Popconfirm, Select, Switch, message } from 'antd';
+import { CheckOutlined, CloseOutlined, SaveOutlined } from '@ant-design/icons';
 import { apiFetch } from '../api';
+import styles from '../pages/tools/tools.module.css';
+import { Banner, Section, StatusChip } from './ui';
 
 export interface RedactionConfig {
   enabled: boolean;
@@ -74,7 +55,7 @@ const SUGGESTED_TOOLS = [
   'worktree_finish',
 ];
 
-export const SecurityGuardsSection: React.FC = () => {
+export function SecurityGuardsSection() {
   const [redaction, setRedaction] = useState<RedactionConfig | null>(null);
   const [approval, setApproval] = useState<ApprovalConfig | null>(null);
   const [maxRpm, setMaxRpm] = useState<number>(0);
@@ -104,7 +85,7 @@ export const SecurityGuardsSection: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const handleSave = async () => {
@@ -122,24 +103,27 @@ export const SecurityGuardsSection: React.FC = () => {
         }),
       });
       message.success('安全防护配置已保存并立即生效');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '保存失败');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDecide = async (id: string, decision: 'approve_once' | 'approve_session' | 'deny') => {
+  const handleDecide = async (
+    id: string,
+    decision: 'approve_once' | 'approve_session' | 'deny'
+  ) => {
     try {
       await apiFetch(`/api/admin/approvals/${encodeURIComponent(id)}/decide`, {
         method: 'POST',
         body: JSON.stringify({ decision }),
       });
       message.success(decision === 'deny' ? '已拒绝该调用' : '已放行该调用');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '操作失败');
     }
   };
 
@@ -147,277 +131,221 @@ export const SecurityGuardsSection: React.FC = () => {
     try {
       await apiFetch('/api/admin/approvals/clear-session', { method: 'POST' });
       message.success('已清空本会话临时放行记录');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '清空失败');
     }
   };
 
   if (!redaction || !approval) return null;
 
   return (
-    <Card
-      size="small"
-      title={
-        <Space size={8}>
-          <SafetyCertificateOutlined />
-          <span>运行时安全防护（出参脱敏 · 实时人工审批）</span>
-        </Space>
-      }
-      extra={
-        <Button type="primary" size="small" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>
+    <Section
+      title="运行时安全防护"
+      description="出参敏感信息自动打码、高危操作人工审批，以及传输层 Host 白名单与输出预算限制。"
+      actions={
+        <Button size="small" icon={<SaveOutlined />} loading={saving} onClick={() => void handleSave()}>
           保存防护设置
         </Button>
       }
     >
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={12}>
-          <Card
-            size="small"
-            type="inner"
-            title="出参敏感信息脱敏（Secret / PII Redaction）"
-            extra={
+      <div className="mb-stack-16">
+        <div className={styles.fieldGrid2}>
+          <div className={styles.guardPanel}>
+            <div className="mb-row-between">
+              <span className="mb-text-md mb-fw-600">出参敏感信息脱敏</span>
               <Switch
                 checked={redaction.enabled}
                 onChange={(v) => setRedaction({ ...redaction, enabled: v })}
-                checkedChildren="已开启"
-                unCheckedChildren="已关闭"
               />
-            }
-          >
-            <Space direction="vertical" size={12} style={{ width: '100%' }}>
-              <div className="text-12 text-secondary">
-                在所有核心工具、外部插件和上游 MCP 的结果返回给 AI 前自动打码，防止 `.env` 密钥、云凭据与私钥泄露。
-              </div>
-              <Space size={24} wrap>
-                <Space size={8}>
-                  <Switch
-                    size="small"
-                    disabled={!redaction.enabled}
-                    checked={redaction.redact_secrets}
-                    onChange={(v) => setRedaction({ ...redaction, redact_secrets: v })}
-                  />
-                  <span className="text-13">掩码密钥/Token/PEM（推荐）</span>
-                </Space>
-                <Space size={8}>
-                  <Switch
-                    size="small"
-                    disabled={!redaction.enabled}
-                    checked={redaction.redact_pii}
-                    onChange={(v) => setRedaction({ ...redaction, redact_pii: v })}
-                  />
-                  <span className="text-13">掩码邮箱/手机/银行卡 (PII)</span>
-                </Space>
-              </Space>
-              <div>
-                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                  自定义正则规则（命中后替换为 `[REDACTED:CUSTOM]`）
-                </div>
-                <Select
-                  mode="tags"
-                  style={{ width: '100%' }}
-                  disabled={!redaction.enabled}
-                  placeholder="输入正则后回车添加"
-                  value={redaction.custom_patterns}
-                  onChange={(v) => setRedaction({ ...redaction, custom_patterns: v })}
-                />
-              </div>
-              <div>
-                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                  脱敏白名单（包含以下字面值时跳过脱敏）
-                </div>
-                <Select
-                  mode="tags"
-                  style={{ width: '100%' }}
-                  disabled={!redaction.enabled}
-                  placeholder="例如 test@example.com"
-                  value={redaction.allowlist}
-                  onChange={(v) => setRedaction({ ...redaction, allowlist: v })}
-                />
-              </div>
-              <Space align="center" size={12}>
-                <span className="text-13">单令牌频率上限（次/分钟，0=不限）：</span>
-                <InputNumber
+            </div>
+            <div className="mb-text-xs mb-muted">
+              在工具、插件和上游 MCP 的结果返回给 AI 前自动打码，防止 .env 密钥、云凭据与私钥泄露。
+            </div>
+            <div className="mb-row-wrap">
+              <div className="mb-row">
+                <Switch
                   size="small"
-                  min={0}
-                  max={10000}
-                  value={maxRpm}
-                  onChange={(v) => setMaxRpm(v ?? 0)}
+                  disabled={!redaction.enabled}
+                  checked={redaction.redact_secrets}
+                  onChange={(v) => setRedaction({ ...redaction, redact_secrets: v })}
                 />
-              </Space>
-            </Space>
-          </Card>
-        </Col>
+                <span className="mb-text-sm">掩码密钥/Token/PEM</span>
+              </div>
+              <div className="mb-row">
+                <Switch
+                  size="small"
+                  disabled={!redaction.enabled}
+                  checked={redaction.redact_pii}
+                  onChange={(v) => setRedaction({ ...redaction, redact_pii: v })}
+                />
+                <span className="mb-text-sm">掩码邮箱/手机/银行卡</span>
+              </div>
+            </div>
+            <div>
+              <div className={styles.fieldLabel}>自定义正则规则（命中替换为 [REDACTED:CUSTOM]）</div>
+              <Select
+                mode="tags"
+                style={{ width: '100%' }}
+                disabled={!redaction.enabled}
+                placeholder="输入正则后回车添加"
+                value={redaction.custom_patterns}
+                onChange={(v) => setRedaction({ ...redaction, custom_patterns: v })}
+              />
+            </div>
+            <div>
+              <div className={styles.fieldLabel}>脱敏白名单（包含以下字面值时跳过脱敏）</div>
+              <Select
+                mode="tags"
+                style={{ width: '100%' }}
+                disabled={!redaction.enabled}
+                placeholder="例如 test@example.com"
+                value={redaction.allowlist}
+                onChange={(v) => setRedaction({ ...redaction, allowlist: v })}
+              />
+            </div>
+            <div className="mb-row">
+              <span className="mb-text-sm">单令牌频率上限（次/分钟，0=不限）：</span>
+              <InputNumber
+                size="small"
+                min={0}
+                max={10000}
+                value={maxRpm}
+                onChange={(v) => setMaxRpm(v ?? 0)}
+              />
+            </div>
+          </div>
 
-        <Col xs={24} lg={12}>
-          <Card
-            size="small"
-            type="inner"
-            title="高危操作实时审批（HITL Approval）"
-            extra={
+          <div className={styles.guardPanel}>
+            <div className="mb-row-between">
+              <span className="mb-text-md mb-fw-600">高危操作实时审批</span>
               <Switch
                 checked={approval.enabled}
                 onChange={(v) => setApproval({ ...approval, enabled: v })}
-                checkedChildren="已开启"
-                unCheckedChildren="已关闭"
               />
-            }
-          >
-            <Space direction="vertical" size={12} style={{ width: '100%' }}>
-              <div className="text-12 text-secondary">
-                开启后，远端 AI 调用高危工具或命中危险关键词时将挂起等待你在控制台顶部横幅点击放行或拒绝。
-              </div>
-              <Space align="center" size={12}>
-                <span className="text-13">审批等待超时（秒）：</span>
-                <InputNumber
-                  size="small"
-                  min={10}
-                  max={300}
-                  disabled={!approval.enabled}
-                  value={approval.timeout_secs}
-                  onChange={(v) => setApproval({ ...approval, timeout_secs: v || 60 })}
-                />
-              </Space>
-              <div>
-                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                  必须人工审批的工具
-                </div>
-                <Select
-                  mode="tags"
-                  style={{ width: '100%' }}
-                  disabled={!approval.enabled}
-                  value={approval.require_approval_tools}
-                  options={SUGGESTED_TOOLS.map((t) => ({ label: t, value: t }))}
-                  onChange={(v) => setApproval({ ...approval, require_approval_tools: v })}
-                />
-              </div>
-              <div>
-                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                  触发审批的高危参数关键词（不区分大小写，自动排除只读工具）
-                </div>
-                <Select
-                  mode="tags"
-                  style={{ width: '100%' }}
-                  disabled={!approval.enabled}
-                  value={approval.require_approval_keywords}
-                  onChange={(v) => setApproval({ ...approval, require_approval_keywords: v })}
-                />
-              </div>
-              <Space size={12} align="center">
-                <Switch
-                  size="small"
-                  disabled={!approval.enabled}
-                  checked={approval.desktop_notify}
-                  onChange={(v) => setApproval({ ...approval, desktop_notify: v })}
-                />
-                <span className="text-13">触发审批时弹出 Windows 桌面通知气泡</span>
-              </Space>
-              <div>
-                <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                  远程审批提醒 Webhook（可选，支持飞书/钉钉/企微/Slack 机器人地址）
-                </div>
-                <Input
-                  size="small"
-                  disabled={!approval.enabled}
-                  placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
-                  value={approval.webhook_url}
-                  onChange={(e) => setApproval({ ...approval, webhook_url: e.target.value })}
-                />
-              </div>
-              {sessionApproved.length > 0 && (
-                <Space wrap size={6}>
-                  <span className="text-12 text-secondary">本会话已临时放行：</span>
-                  {sessionApproved.map(([tok, tool]) => (
-                    <Tag key={`${tok}:${tool}`} color="green">
-                      {tok} · {tool}
-                    </Tag>
-                  ))}
-                  <Popconfirm
-                    title="清空本会话所有临时放行记录？"
-                    onConfirm={handleClearSession}
-                  >
-                    <Button size="small" type="link" danger>
-                      清空
-                    </Button>
-                  </Popconfirm>
-                </Space>
-              )}
-            </Space>
-          </Card>
-        </Col>
-      </Row>
-
-      <Card
-        size="small"
-        style={{ marginTop: 12 }}
-        title="MCP 传输与输出预算防护（DNS Rebinding Host 白名单 & 全局响应字节上限）"
-      >
-        <Row gutter={[12, 12]}>
-          <Col xs={24} md={16}>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              允许访问 /mcp 的 Host 白名单（留空不限制，支持精确域名或 *.blank8.win，防 DNS Rebinding）：
             </div>
-            <Select
-              mode="tags"
-              size="small"
-              style={{ width: '100%' }}
-              placeholder="例如 127.0.0.1, localhost, box.blank8.win, *.blank8.win"
-              value={allowedHosts}
-              onChange={setAllowedHosts}
-            />
-          </Col>
-          <Col xs={24} md={8}>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              全局 MCP 工具响应字节上限（4096 - 524288 B）：
+            <div className="mb-text-xs mb-muted">
+              开启后，AI 调用高危工具或命中危险关键词时将挂起等待你在控制台横幅中放行或拒绝。
             </div>
-            <InputNumber
-              size="small"
-              style={{ width: '100%' }}
-              min={4096}
-              max={524288}
-              step={4096}
-              value={maxOutputBytes}
-              onChange={(v) => setMaxOutputBytes(v || 32768)}
-            />
-          </Col>
-        </Row>
-      </Card>
+            <div className="mb-row">
+              <span className="mb-text-sm">审批等待超时（秒）：</span>
+              <InputNumber
+                size="small"
+                min={10}
+                max={300}
+                disabled={!approval.enabled}
+                value={approval.timeout_secs}
+                onChange={(v) => setApproval({ ...approval, timeout_secs: v || 60 })}
+              />
+            </div>
+            <div>
+              <div className={styles.fieldLabel}>必须人工审批的工具</div>
+              <Select
+                mode="tags"
+                style={{ width: '100%' }}
+                disabled={!approval.enabled}
+                value={approval.require_approval_tools}
+                options={SUGGESTED_TOOLS.map((t) => ({ label: t, value: t }))}
+                onChange={(v) => setApproval({ ...approval, require_approval_tools: v })}
+              />
+            </div>
+            <div>
+              <div className={styles.fieldLabel}>触发审批的高危参数关键词</div>
+              <Select
+                mode="tags"
+                style={{ width: '100%' }}
+                disabled={!approval.enabled}
+                value={approval.require_approval_keywords}
+                onChange={(v) => setApproval({ ...approval, require_approval_keywords: v })}
+              />
+            </div>
+            <div className="mb-row">
+              <Switch
+                size="small"
+                disabled={!approval.enabled}
+                checked={approval.desktop_notify}
+                onChange={(v) => setApproval({ ...approval, desktop_notify: v })}
+              />
+              <span className="mb-text-sm">触发审批时弹出桌面通知气泡</span>
+            </div>
+            <div>
+              <div className={styles.fieldLabel}>远程审批提醒 Webhook（可选）</div>
+              <Input
+                size="small"
+                disabled={!approval.enabled}
+                placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                value={approval.webhook_url}
+                onChange={(e) => setApproval({ ...approval, webhook_url: e.target.value })}
+              />
+            </div>
+            {sessionApproved.length > 0 && (
+              <div className="mb-row-wrap">
+                <span className="mb-text-xs mb-muted">本会话已临时放行：</span>
+                {sessionApproved.map(([tok, tool]) => (
+                  <StatusChip key={`${tok}:${tool}`} tone="success">
+                    {tok} · {tool}
+                  </StatusChip>
+                ))}
+                <Popconfirm
+                  title="清空本会话所有临时放行记录？"
+                  onConfirm={() => void handleClearSession()}
+                >
+                  <Button size="small" type="link" danger>
+                    清空
+                  </Button>
+                </Popconfirm>
+              </div>
+            )}
+          </div>
+        </div>
 
-      {pending.length > 0 && (
-        <div style={{ marginTop: 12 }}>
-          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+        <div className={styles.guardPanel}>
+          <span className="mb-text-md mb-fw-600">传输与输出预算防护</span>
+          <div className={styles.fieldGrid2}>
+            <div>
+              <div className={styles.fieldLabel}>
+                允许访问 /mcp 的 Host 白名单（留空不限制，防 DNS Rebinding）
+              </div>
+              <Select
+                mode="tags"
+                style={{ width: '100%' }}
+                placeholder="例如 127.0.0.1, localhost, *.example.com"
+                value={allowedHosts}
+                onChange={setAllowedHosts}
+              />
+            </div>
+            <div>
+              <div className={styles.fieldLabel}>全局 MCP 工具响应字节上限 (4096 - 524288 B)</div>
+              <InputNumber
+                style={{ width: '100%' }}
+                min={4096}
+                max={524288}
+                step={4096}
+                value={maxOutputBytes}
+                onChange={(v) => setMaxOutputBytes(v || 32768)}
+              />
+            </div>
+          </div>
+        </div>
+
+        {pending.length > 0 && (
+          <div className="mb-stack-8">
             {pending.map((item) => (
-              <Alert
+              <Banner
                 key={item.id}
-                type="warning"
-                showIcon
-                icon={<SafetyOutlined />}
-                message={
-                  <Space wrap>
-                    <strong>待审批：{item.tool_name}</strong>
-                    <Tag>{item.token_name}</Tag>
-                    {item.workspace && <Tag color="blue">{item.workspace}</Tag>}
-                    <span className="text-12 text-secondary">{item.reason}</span>
-                  </Space>
-                }
-                description={
-                  <Typography.Text code style={{ fontSize: 12 }}>
-                    {item.args_summary}
-                  </Typography.Text>
-                }
-                action={
-                  <Space size={6}>
+                tone="warning"
+                actions={
+                  <div className="mb-row">
                     <Button
                       size="small"
-                      type="primary"
                       icon={<CheckOutlined />}
-                      onClick={() => handleDecide(item.id, 'approve_once')}
+                      onClick={() => void handleDecide(item.id, 'approve_once')}
                     >
                       放行本次
                     </Button>
                     <Button
                       size="small"
-                      onClick={() => handleDecide(item.id, 'approve_session')}
+                      onClick={() => void handleDecide(item.id, 'approve_session')}
                     >
                       本会话放行
                     </Button>
@@ -425,17 +353,21 @@ export const SecurityGuardsSection: React.FC = () => {
                       size="small"
                       danger
                       icon={<CloseOutlined />}
-                      onClick={() => handleDecide(item.id, 'deny')}
+                      onClick={() => void handleDecide(item.id, 'deny')}
                     >
                       拒绝
                     </Button>
-                  </Space>
+                  </div>
                 }
-              />
+              >
+                <strong>待审批：{item.tool_name}</strong> · {item.token_name}
+                {item.workspace ? ` · ${item.workspace}` : ''} · {item.reason}（
+                <code className="mb-mono mb-text-xs">{item.args_summary}</code>）
+              </Banner>
             ))}
-          </Space>
-        </div>
-      )}
-    </Card>
+          </div>
+        )}
+      </div>
+    </Section>
   );
-};
+}

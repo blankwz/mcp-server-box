@@ -1,14 +1,22 @@
-import React from 'react';
-import { Button, Descriptions, Drawer, Popconfirm, Skeleton, Space, Tabs, Tag } from 'antd';
+import { Button, Popconfirm, Tabs } from 'antd';
 import { RollbackOutlined } from '@ant-design/icons';
 import { SnapshotDiffResponse } from '../../api';
 import { DiffViewer } from '../../components/DiffViewer';
-import { CodeBlock, EmptyState, RelativeTime } from '../../components/ui';
+import {
+  CodeBlock,
+  DetailDrawer,
+  DetailSkeleton,
+  EmptyState,
+  KeyValueList,
+  RelativeTime,
+  StatusChip,
+  StatusChipTone,
+} from '../../components/ui';
 
-const OP_COLOR: Record<string, string> = {
-  write: 'geekblue',
-  patch: 'orange',
-  delete: 'red',
+const OP_TONE: Record<string, StatusChipTone> = {
+  write: 'accent',
+  patch: 'warning',
+  delete: 'danger',
 };
 
 export interface SnapshotDiffDrawerProps {
@@ -19,49 +27,67 @@ export interface SnapshotDiffDrawerProps {
   onRollback?: (id: number) => void;
 }
 
-export const SnapshotDiffDrawer: React.FC<SnapshotDiffDrawerProps> = ({
+export function SnapshotDiffDrawer({
   open,
   loading,
   data,
   onClose,
   onRollback,
-}) => {
+}: SnapshotDiffDrawerProps) {
   return (
-    <Drawer
-      title={data ? `变更对比 · ${data.summary.rel_path}` : '文件变更 Diff 预览'}
+    <DetailDrawer
       open={open}
       onClose={onClose}
-      width={720}
-      extra={
-        data && onRollback && (
+      size="lg"
+      title={data ? `变更对比 · ${data.summary.rel_path}` : '文件变更预览'}
+      statusChip={
+        data ? (
+          <StatusChip tone={OP_TONE[data.summary.operation] || 'neutral'}>
+            {data.summary.operation}
+          </StatusChip>
+        ) : undefined
+      }
+      headerExtra={
+        data && onRollback && !data.summary.rolled_back ? (
           <Popconfirm
             title={`确认将 ${data.summary.rel_path} 回滚到操作前状态？`}
+            okText="确认回滚"
+            cancelText="取消"
+            okButtonProps={{ danger: true }}
             onConfirm={() => onRollback(data.summary.id)}
           >
-            <Button type="primary" danger icon={<RollbackOutlined />}>
+            <Button size="small" danger icon={<RollbackOutlined />}>
               回滚此文件
             </Button>
           </Popconfirm>
-        )
+        ) : undefined
       }
     >
       {loading ? (
-        <Skeleton active paragraph={{ rows: 8 }} />
+        <DetailSkeleton />
       ) : data ? (
-        <Space direction="vertical" size={16} style={{ width: '100%' }}>
-          <Descriptions size="small" bordered column={2}>
-            <Descriptions.Item label="工作空间">{data.summary.workspace}</Descriptions.Item>
-            <Descriptions.Item label="操作类型">
-              <Tag color={OP_COLOR[data.summary.operation]}>{data.summary.operation}</Tag>
-            </Descriptions.Item>
-            <Descriptions.Item label="操作者">{data.summary.token_name}</Descriptions.Item>
-            <Descriptions.Item label="批次 ID">
-              <code className="font-mono text-12">{data.summary.batch_id}</code>
-            </Descriptions.Item>
-            <Descriptions.Item label="记录时间" span={2}>
-              <RelativeTime value={data.summary.timestamp} className="text-13 text-primary" />
-            </Descriptions.Item>
-          </Descriptions>
+        <div className="mb-stack-16">
+          <div className="mb-subtle-box">
+            <KeyValueList
+              columns={2}
+              items={[
+                { key: 'ws', label: '项目文件夹', value: data.summary.workspace },
+                { key: 'tok', label: '操作连接', value: data.summary.token_name },
+                {
+                  key: 'batch',
+                  label: '批次编号',
+                  value: data.summary.batch_id,
+                  mono: true,
+                  copyText: data.summary.batch_id,
+                },
+                {
+                  key: 'time',
+                  label: '记录时间',
+                  value: <RelativeTime value={data.summary.timestamp} />,
+                },
+              ]}
+            />
+          </div>
 
           <Tabs
             size="small"
@@ -88,10 +114,10 @@ export const SnapshotDiffDrawer: React.FC<SnapshotDiffDrawerProps> = ({
               },
             ]}
           />
-        </Space>
+        </div>
       ) : (
-        <EmptyState title="无法加载 Diff 内容" />
+        <EmptyState title="无法加载变更对比内容" />
       )}
-    </Drawer>
+    </DetailDrawer>
   );
-};
+}

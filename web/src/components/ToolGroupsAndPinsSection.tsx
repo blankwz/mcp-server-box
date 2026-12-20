@@ -1,33 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Form, Input, Modal, Popconfirm, Select, Switch, message } from 'antd';
 import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  Empty,
-  Form,
-  Input,
-  Modal,
-  Popconfirm,
-  Select,
-  Space,
-  Switch,
-  Tag,
-  Typography,
-  message,
-} from 'antd';
-import {
-  ApiOutlined,
   CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
-  LockOutlined,
   PlusOutlined,
   ReloadOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../api';
+import styles from '../pages/tools/tools.module.css';
+import { Banner, EmptyState, Section, StatusChip } from './ui';
 
 export interface ToolGroupItem {
   id: string;
@@ -64,7 +48,7 @@ const SUGGESTED_PATTERNS = [
   'sys_*',
 ];
 
-export const ToolGroupsAndPinsSection: React.FC = () => {
+export function ToolGroupsAndPinsSection() {
   const [groups, setGroups] = useState<ToolGroupItem[]>([]);
   const [pins, setPins] = useState<ToolPinItem[]>([]);
   const [tamperedCount, setTamperedCount] = useState(0);
@@ -88,7 +72,7 @@ export const ToolGroupsAndPinsSection: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const openCreate = () => {
@@ -129,9 +113,9 @@ export const ToolGroupsAndPinsSection: React.FC = () => {
         message.success('虚拟工具分组已创建');
       }
       setModalOpen(false);
-      load();
-    } catch (e: any) {
-      if (e?.message) message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      if (e instanceof Error && e.message) message.error(e.message);
     } finally {
       setSaving(false);
     }
@@ -141,9 +125,9 @@ export const ToolGroupsAndPinsSection: React.FC = () => {
     try {
       await apiFetch(`/api/admin/tool-groups/${encodeURIComponent(id)}`, { method: 'DELETE' });
       message.success('已删除分组');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '删除失败');
     }
   };
 
@@ -154,9 +138,9 @@ export const ToolGroupsAndPinsSection: React.FC = () => {
         body: JSON.stringify({ key }),
       });
       message.success('已信任新版本并解除隔离');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '操作失败');
     }
   };
 
@@ -167,209 +151,180 @@ export const ToolGroupsAndPinsSection: React.FC = () => {
         body: JSON.stringify({ key }),
       });
       message.success('已移除钉扎记录');
-      load();
-    } catch (e: any) {
-      message.error(e.message);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '移除失败');
     }
   };
 
   const copyEndpoint = (id: string) => {
     const url = `${window.location.origin}/mcp/g/${id}`;
-    navigator.clipboard?.writeText(url);
+    void navigator.clipboard?.writeText(url);
     message.success(`已复制虚拟端点：${url}`);
   };
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Card
-        size="small"
-        title={
-          <Space size={8}>
-            <ApiOutlined />
-            <span>虚拟工具分组端点（Tool Groups · 3 元工具懒加载）</span>
-          </Space>
-        }
-        extra={
-          <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreate}>
+    <div className="mb-stack-24">
+      <Section
+        title="虚拟工具分组端点（3 元工具懒加载）"
+        description="按场景拆分独立 MCP 端点（如 /mcp/g/dev）。开启懒加载后仅暴露 3 个元工具以节省上下文 Token。"
+        actions={
+          <Button size="small" icon={<PlusOutlined />} onClick={openCreate}>
             新建分组端点
           </Button>
         }
       >
-        <div className="text-12 text-secondary" style={{ marginBottom: 12 }}>
-          按场景拆分独立 MCP 端点（如 <code>/mcp/g/dev</code>），支持通配符过滤（排除优先）。开启「懒加载模式」后仅向 AI 暴露 <code>mcp_tool_list</code> / <code>mcp_tool_schema</code> / <code>mcp_tool_invoke</code> 三个元工具，可大幅节省上下文 Token。
-        </div>
-        {groups.length === 0 ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="暂无虚拟工具分组，点击右上角「新建分组端点」按需暴露工具子集"
-          />
-        ) : (
-          <Space direction="vertical" size={10} style={{ width: '100%' }}>
-            {groups.map((g) => (
-              <div
-                key={g.id}
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid var(--border-subtle, #f0f0f0)',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <Space direction="vertical" size={4}>
-                  <Space size={6} wrap>
-                    <strong>{g.name}</strong>
-                    <Tag color={g.enabled ? 'green' : 'default'}>
-                      {g.enabled ? '已启用' : '已停用'}
-                    </Tag>
-                    <Tag color="blue" style={{ fontFamily: 'monospace' }}>
-                      /mcp/g/{g.id}
-                    </Tag>
-                    {g.lazy_mode && (
-                      <Tag color="purple" icon={<ThunderboltOutlined />}>
-                        3 元工具懒加载
-                      </Tag>
-                    )}
-                  </Space>
-                  {g.description && <div className="text-12 text-secondary">{g.description}</div>}
-                  <Space size={6} wrap className="text-12 text-secondary">
-                    <span>
-                      包含：{g.included_tools.length ? g.included_tools.join(', ') : '全部已授权工具'}
-                    </span>
-                    {g.excluded_tools.length > 0 && (
-                      <span>· 排除：{g.excluded_tools.join(', ')}</span>
-                    )}
-                  </Space>
-                </Space>
-                <Space size={6}>
-                  <Button size="small" icon={<CopyOutlined />} onClick={() => copyEndpoint(g.id)}>
-                    复制端点
-                  </Button>
-                  <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(g)}>
-                    编辑
-                  </Button>
-                  <Popconfirm
-                    title={`确定删除虚拟分组「${g.name}」吗？`}
-                    onConfirm={() => handleDeleteGroup(g.id)}
-                  >
-                    <Button size="small" danger icon={<DeleteOutlined />} />
-                  </Popconfirm>
-                </Space>
-              </div>
-            ))}
-          </Space>
-        )}
-      </Card>
+        <div className={styles.guardPanel}>
+          {groups.length === 0 ? (
+            <EmptyState
+              title="暂无虚拟工具分组"
+              description="点击右上角「新建分组端点」按需向不同 AI 暴露精简工具子集。"
+              action={<Button onClick={openCreate}>新建分组端点</Button>}
+            />
+          ) : (
+            <div className="mb-stack-8">
+              {groups.map((g) => (
+                <div key={g.id} className={styles.pinRow}>
+                  <div className="mb-row-between">
+                    <div className="mb-stack-4">
+                      <div className="mb-row-wrap">
+                        <span className="mb-text-md mb-fw-600">{g.name}</span>
+                        <StatusChip tone={g.enabled ? 'success' : 'neutral'} dot>
+                          {g.enabled ? '已启用' : '已停用'}
+                        </StatusChip>
+                        <StatusChip tone="neutral">/mcp/g/{g.id}</StatusChip>
+                        {g.lazy_mode && (
+                          <StatusChip tone="accent" icon={<ThunderboltOutlined />}>
+                            3 元工具懒加载
+                          </StatusChip>
+                        )}
+                      </div>
+                      {g.description && <div className="mb-text-xs mb-muted">{g.description}</div>}
+                      <div className="mb-text-xs mb-muted">
+                        包含：{g.included_tools.length ? g.included_tools.join(', ') : '全部已授权工具'}
+                        {g.excluded_tools.length > 0
+                          ? ` · 排除：${g.excluded_tools.join(', ')}`
+                          : ''}
+                      </div>
+                    </div>
 
-      <Card
-        size="small"
-        title={
-          <Space size={8}>
-            <LockOutlined />
-            <span>外部工具防篡改钉扎（SHA-256 Tool Pinning · 防 Rug-Pull）</span>
-            {tamperedCount > 0 && <Badge count={tamperedCount} />}
-          </Space>
-        }
-        extra={
-          <Button size="small" icon={<ReloadOutlined />} onClick={load}>
-            刷新
-          </Button>
-        }
-      >
-        <div className="text-12 text-secondary" style={{ marginBottom: 12 }}>
-          首次加载外部 Magpie 插件或上游 MCP 工具时自动计算 SHA-256 哈希钉扎；若工具描述或 Schema 被远程静默篡改，系统将自动拦截隔离并在此展示差异。
-        </div>
-        {pins.length === 0 ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="暂无外部/上游工具钉扎记录（连接外部插件或上游 MCP 后自动建立）"
-          />
-        ) : (
-          <Space direction="vertical" size={8} style={{ width: '100%' }}>
-            {pins.map((p) => (
-              <div
-                key={p.key}
-                style={{
-                  padding: '8px 12px',
-                  borderRadius: 8,
-                  border: p.tampered
-                    ? '1px solid #ff4d4f'
-                    : '1px solid var(--border-subtle, #f0f0f0)',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <Space size={6} wrap>
-                    <Typography.Text code>{p.tool_name}</Typography.Text>
-                    <Tag>{p.source === 'plugin' ? 'Magpie 插件' : '上游 MCP'}</Tag>
-                    <Tag color={p.tampered ? 'red' : 'green'}>
-                      {p.tampered ? '检测到静默篡改 · 已隔离' : '哈希校验正常'}
-                    </Tag>
-                    <span className="text-12 text-secondary font-mono">
-                      sha256:{p.sha256.slice(0, 12)}
-                    </span>
-                  </Space>
-                  <Space size={6}>
-                    {p.tampered && (
+                    <div className="mb-row">
                       <Button
                         size="small"
-                        type="primary"
-                        icon={<CheckOutlined />}
-                        onClick={() => handleApprovePin(p.key)}
+                        icon={<CopyOutlined />}
+                        onClick={() => copyEndpoint(g.id)}
                       >
-                        信任新版本
+                        复制端点
                       </Button>
-                    )}
-                    <Popconfirm
-                      title="移除此钉扎记录？下次加载将重新建立基准哈希。"
-                      onConfirm={() => handleRemovePin(p.key)}
-                    >
-                      <Button size="small" danger icon={<DeleteOutlined />} />
-                    </Popconfirm>
-                  </Space>
+                      <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(g)}>
+                        编辑
+                      </Button>
+                      <Popconfirm
+                        title={`确定删除虚拟分组「${g.name}」吗？`}
+                        onConfirm={() => void handleDeleteGroup(g.id)}
+                      >
+                        <Button size="small" danger icon={<DeleteOutlined />} />
+                      </Popconfirm>
+                    </div>
+                  </div>
                 </div>
-                {p.tampered && (
-                  <Alert
-                    style={{ marginTop: 8 }}
-                    type="error"
-                    message="描述变更对比（请确认无 Prompt Injection 后再信任）"
-                    description={
-                      <Space direction="vertical" size={4} style={{ width: '100%', fontSize: 12 }}>
-                        <div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Section>
+
+      <Section
+        title="外部工具防篡改钉扎（SHA-256 Tool Pinning）"
+        description="首次加载外部插件或上游 MCP 工具时自动记录 SHA-256 哈希；若描述被静默篡改将自动隔离。"
+        actions={
+          <div className="mb-row">
+            {tamperedCount > 0 && <StatusChip tone="danger">{tamperedCount} 项异常</StatusChip>}
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>
+              刷新
+            </Button>
+          </div>
+        }
+      >
+        <div className={styles.guardPanel}>
+          {pins.length === 0 ? (
+            <EmptyState
+              title="暂无外部或上游工具钉扎记录"
+              description="连接外部插件或上游 MCP 后会自动建立基准哈希。"
+            />
+          ) : (
+            <div className="mb-stack-8">
+              {pins.map((p) => (
+                <div
+                  key={p.key}
+                  className={
+                    p.tampered ? `${styles.pinRow} ${styles.pinRowTampered}` : styles.pinRow
+                  }
+                >
+                  <div className="mb-row-between">
+                    <div className="mb-row-wrap">
+                      <code className="mb-mono mb-text-xs mb-fw-500">{p.tool_name}</code>
+                      <StatusChip tone="neutral">
+                        {p.source === 'plugin' ? 'Magpie 插件' : '上游 MCP'}
+                      </StatusChip>
+                      <StatusChip tone={p.tampered ? 'danger' : 'success'} dot>
+                        {p.tampered ? '检测到静默篡改 · 已隔离' : '哈希校验正常'}
+                      </StatusChip>
+                      <span className="mb-mono mb-text-xs mb-tertiary">
+                        sha256:{p.sha256.slice(0, 12)}
+                      </span>
+                    </div>
+
+                    <div className="mb-row">
+                      {p.tampered && (
+                        <Button
+                          size="small"
+                          icon={<CheckOutlined />}
+                          onClick={() => void handleApprovePin(p.key)}
+                        >
+                          信任新版本
+                        </Button>
+                      )}
+                      <Popconfirm
+                        title="移除此钉扎记录？下次加载将重新建立基准哈希。"
+                        onConfirm={() => void handleRemovePin(p.key)}
+                      >
+                        <Button size="small" danger icon={<DeleteOutlined />} />
+                      </Popconfirm>
+                    </div>
+                  </div>
+
+                  {p.tampered && (
+                    <Banner tone="danger">
+                      <div className="mb-stack-4">
+                        <div className="mb-text-xs mb-fw-600">
+                          描述变更对比（请确认无 Prompt Injection 后再信任）：
+                        </div>
+                        <div className="mb-text-xs">
                           <strong>原钉扎描述：</strong> {p.description || '(空)'}
                         </div>
-                        <div>
+                        <div className="mb-text-xs">
                           <strong>新检测描述：</strong> {p.detected_description || '(空)'}
                         </div>
-                      </Space>
-                    }
-                  />
-                )}
-              </div>
-            ))}
-          </Space>
-        )}
-      </Card>
+                      </div>
+                    </Banner>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Section>
 
       <Modal
         title={editingId ? `编辑虚拟工具分组 (${editingId})` : '新建虚拟工具分组端点'}
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
-        onOk={handleSaveGroup}
+        onOk={() => void handleSaveGroup()}
         confirmLoading={saving}
         destroyOnClose
       >
-        <Form form={form} layout="vertical" size="small">
+        <Form form={form} layout="vertical">
           <Form.Item
             name="id"
             label="分组 ID（URL 路径：/mcp/g/{id}）"
@@ -383,21 +338,27 @@ export const ToolGroupsAndPinsSection: React.FC = () => {
           <Form.Item name="description" label="说明">
             <Input placeholder="可选描述" />
           </Form.Item>
-          <Form.Item name="included_tools" label="包含工具（留空=全部已授权工具，支持前缀通配如 fs_*）">
+          <Form.Item
+            name="included_tools"
+            label="包含工具（留空=全部已授权工具，支持前缀通配如 fs_*）"
+          >
             <Select
               mode="tags"
               options={SUGGESTED_PATTERNS.map((p) => ({ label: p, value: p }))}
               placeholder="例如 fs_*, task_*"
             />
           </Form.Item>
-          <Form.Item name="excluded_tools" label="排除工具（排除永远优先，支持前缀通配）">
+          <Form.Item
+            name="excluded_tools"
+            label="排除工具（排除永远优先，支持前缀通配）"
+          >
             <Select
               mode="tags"
               options={SUGGESTED_PATTERNS.map((p) => ({ label: p, value: p }))}
               placeholder="例如 desktop_*, fs_delete"
             />
           </Form.Item>
-          <Space size={24}>
+          <div className="mb-row-wrap">
             <Form.Item name="enabled" label="启用分组" valuePropName="checked">
               <Switch />
             </Form.Item>
@@ -408,9 +369,9 @@ export const ToolGroupsAndPinsSection: React.FC = () => {
             >
               <Switch />
             </Form.Item>
-          </Space>
+          </div>
         </Form>
       </Modal>
-    </Space>
+    </div>
   );
-};
+}

@@ -1,0 +1,191 @@
+.policyGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 900px) {
+  .policyGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.policyCard {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.policyCard:hover {
+  border-color: var(--mb-border-strong);
+}
+
+.policyCardActive {
+  border-color: var(--mb-accent);
+  background: var(--mb-accent-subtle);
+}
+
+.groupCard {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  overflow: hidden;
+}
+
+.groupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.groupHeader:hover {
+  background: var(--mb-bg-hover);
+}
+
+.groupBody {
+  border-top: 1px solid var(--mb-border);
+  padding: 8px 16px 16px;
+}
+
+.toolRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--mb-border);
+}
+
+.toolRow:last-child {
+  border-bottom: none;
+}
+
+.toolRowMain {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.subConfig {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mb-border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fieldGrid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.fieldGrid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 768px) {
+  .fieldGrid2,
+  .fieldGrid3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.fieldLabel {
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--mb-text-secondary);
+  margin-bottom: 4px;
+}
+
+.skillRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--mb-border);
+}
+
+.skillRow:last-child {
+  border-bottom: none;
+}
+
+.skillRowDim {
+  opacity: 0.56;
+}
+
+.skillName {
+  width: 176px;
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skillDesc {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--mb-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.monoArea {
+  font-family: var(--mb-font-mono);
+  font-size: 12px;
+}
+
+.upstreamCard {
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-control);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.guardPanel {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pinRow {
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-control);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pinRowTampered {
+  border-color: var(--mb-danger);
+}

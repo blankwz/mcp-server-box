@@ -1,23 +1,11 @@
-import React, { useState } from 'react';
-import {
-  Button,
-  Card,
-  Col,
-  Collapse,
-  Input,
-  InputNumber,
-  Modal,
-  Row,
-  Select,
-  Space,
-  Steps,
-  message,
-} from 'antd';
+import { useState } from 'react';
+import { Button, Collapse, Input, InputNumber, Modal, Select, Steps, message } from 'antd';
 import { CheckCircleOutlined, CopyOutlined, StopOutlined } from '@ant-design/icons';
 import { PolicyProfile, WorkspaceItem, apiFetch } from '../../api';
-import { CodeBlock } from '../../components/ui';
+import { Banner, CodeBlock } from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
 import { CLIENT_OPTIONS, ClientKind, getClientMeta } from './exportHelpers';
+import styles from './tokens.module.css';
 
 const LEVEL_CARDS = [
   {
@@ -48,12 +36,12 @@ export interface ConnectAIModalProps {
   onCreated: (createdName: string, isOAuth: boolean) => void;
 }
 
-export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
+export function ConnectAIModal({
   open,
   workspaces,
   onCancel,
   onCreated,
-}) => {
+}: ConnectAIModalProps) {
   const { status, setGlobalWriteMode } = useNavigation();
   const [step, setStep] = useState(0);
   const [clientKind, setClientKind] = useState<ClientKind>('cursor');
@@ -97,7 +85,6 @@ export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
     }
     setSubmitting(true);
     try {
-      // 如果用户选择了「可修改」或「完全控制」，自动打开总开关并告知
       if ((policyId === 'medium' || policyId === 'full') && status?.mode !== 'readwrite') {
         await setGlobalWriteMode('readwrite');
       }
@@ -140,8 +127,8 @@ export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
         });
       }
       setStep(2);
-    } catch (e: any) {
-      message.error(e.message);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '创建失败');
     } finally {
       setSubmitting(false);
     }
@@ -170,7 +157,7 @@ export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
       footer={null}
       destroyOnClose
     >
-      <Space direction="vertical" size={20} style={{ width: '100%' }}>
+      <div className="mb-stack-20">
         <Steps
           size="small"
           current={step}
@@ -182,102 +169,89 @@ export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
         />
 
         {step === 0 && (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            <Row gutter={[12, 12]}>
+          <div className="mb-stack-16">
+            <div className={styles.optionGrid2}>
               {CLIENT_OPTIONS.map((c) => {
                 const active = clientKind === c.key;
                 return (
-                  <Col xs={24} sm={12} key={c.key}>
-                    <Card
-                      size="small"
-                      className="clickable-card"
-                      onClick={() => handleSelectClient(c.key)}
-                      style={{
-                        borderColor: active ? 'var(--color-primary)' : undefined,
-                        background: active ? 'var(--color-primary-bg)' : undefined,
-                      }}
-                    >
-                      <div className="text-14 fw-600 text-primary">{c.name}</div>
-                      <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
-                        {c.desc}
-                      </div>
-                    </Card>
-                  </Col>
+                  <div
+                    key={c.key}
+                    className={
+                      active
+                        ? `${styles.optionCard} ${styles.optionCardActive}`
+                        : styles.optionCard
+                    }
+                    onClick={() => handleSelectClient(c.key)}
+                  >
+                    <div className="mb-text-md mb-fw-600">{c.name}</div>
+                    <div className="mb-text-xs mb-muted">{c.desc}</div>
+                  </div>
                 );
               })}
-            </Row>
+            </div>
 
             <div>
-              <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
-                连接名称
-              </div>
+              <div className={styles.fieldLabel}>连接名称</div>
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="例如 Cursor · 我的电脑"
               />
-              <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+              <div className="mb-text-xs mb-tertiary">
                 方便在活动记录里分辨是哪个 AI 做的操作
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <div className={styles.modalFooter}>
               <Button onClick={resetAndClose}>取消</Button>
               <Button type="primary" onClick={() => setStep(1)}>
                 下一步
               </Button>
             </div>
-          </Space>
+          </div>
         )}
 
         {step === 1 && (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            <Row gutter={[12, 12]}>
+          <div className="mb-stack-16">
+            <div className={styles.optionGrid3}>
               {LEVEL_CARDS.map((card) => {
                 const active = policyId === card.id;
                 return (
-                  <Col xs={24} sm={8} key={card.id}>
-                    <Card
-                      size="small"
-                      className="clickable-card"
-                      onClick={() => setPolicyId(card.id)}
-                      style={{
-                        height: '100%',
-                        borderColor: active ? 'var(--color-primary)' : undefined,
-                        background: active ? 'var(--color-primary-bg)' : undefined,
-                      }}
-                    >
-                      <div className="text-14 fw-600 text-primary" style={{ marginBottom: 8 }}>
-                        {card.title}
-                      </div>
-                      <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                        {card.can.map((item) => (
-                          <div key={item} className="text-12 text-primary">
-                            <CheckCircleOutlined className="text-success" /> {item}
-                          </div>
-                        ))}
-                        {card.cannot.map((item) => (
-                          <div key={item} className="text-12 text-secondary">
-                            <StopOutlined className="text-tertiary" /> {item}
-                          </div>
-                        ))}
-                      </Space>
-                    </Card>
-                  </Col>
+                  <div
+                    key={card.id}
+                    className={
+                      active
+                        ? `${styles.optionCard} ${styles.optionCardActive}`
+                        : styles.optionCard
+                    }
+                    onClick={() => setPolicyId(card.id)}
+                  >
+                    <div className="mb-text-md mb-fw-600">{card.title}</div>
+                    <div className="mb-stack-4">
+                      {card.can.map((item) => (
+                        <div key={item} className="mb-text-xs">
+                          <CheckCircleOutlined className="mb-success" /> {item}
+                        </div>
+                      ))}
+                      {card.cannot.map((item) => (
+                        <div key={item} className="mb-text-xs mb-muted">
+                          <StopOutlined className="mb-tertiary" /> {item}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 );
               })}
-            </Row>
+            </div>
 
             {(policyId === 'medium' || policyId === 'full') && status?.mode !== 'readwrite' && (
-              <div className="surface-warn text-12 text-primary">
-                提示：创建后会自动为你打开侧栏底部的「允许 AI 修改」总开关，以便 AI 修改标记为可修改的文件夹。
-              </div>
+              <Banner tone="info">
+                创建后会自动为你打开侧栏底部的「允许 AI 修改」总开关，以便 AI 修改标记为可修改的文件夹。
+              </Banner>
             )}
 
             <div>
-              <div className="text-13 fw-500 text-primary" style={{ marginBottom: 6 }}>
-                允许访问的项目文件夹
-              </div>
+              <div className={styles.fieldLabel}>允许访问的项目文件夹</div>
               <Select
                 mode="multiple"
                 style={{ width: '100%' }}
@@ -298,13 +272,11 @@ export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
                   key: 'adv',
                   label: '高级选项（有效期与访问限制）',
                   children: (
-                    <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                    <div className="mb-stack-12">
                       {clientKind !== 'gemini_web' ? (
                         <>
                           <div>
-                            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                              有效天数（留空表示永不过期）
-                            </div>
+                            <div className={styles.fieldLabel}>有效天数（留空表示永不过期）</div>
                             <InputNumber
                               min={1}
                               max={3650}
@@ -315,9 +287,7 @@ export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
                             />
                           </div>
                           <div>
-                            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                              IP 访问限制（留空不限）
-                            </div>
+                            <div className={styles.fieldLabel}>IP 访问限制（留空不限）</div>
                             <Select
                               mode="tags"
                               style={{ width: '100%' }}
@@ -329,7 +299,7 @@ export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
                         </>
                       ) : (
                         <div>
-                          <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+                          <div className={styles.fieldLabel}>
                             回调地址限制（留空自动允许标准 HTTPS 回调）
                           </div>
                           <Select
@@ -341,55 +311,56 @@ export const ConnectAIModal: React.FC<ConnectAIModalProps> = ({
                           />
                         </div>
                       )}
-                    </Space>
+                    </div>
                   ),
                 },
               ]}
             />
 
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <div className={styles.modalFooterBetween}>
               <Button onClick={() => setStep(0)}>上一步</Button>
-              <Button type="primary" loading={submitting} onClick={handleCreate}>
+              <Button type="primary" loading={submitting} onClick={() => void handleCreate()}>
                 创建连接
               </Button>
             </div>
-          </Space>
+          </div>
         )}
 
         {step === 2 && createdSecret && (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            <div className="surface-warn text-12 text-primary">
-              连接「{createdSecret.name}」已创建。完整密钥仅在此弹窗中突出显示一次，请立即复制保存。
-            </div>
+          <div className="mb-stack-16">
+            <Banner tone="warning">
+              连接「{createdSecret.name}」已创建。完整密钥仅在此弹窗中显示一次，请立即复制保存。
+            </Banner>
+
             {createdSecret.clientId && (
               <CodeBlock code={createdSecret.clientId} language="text" title="Client ID" />
             )}
+
             <CodeBlock
               code={createdSecret.secret}
               language="text"
               title={createdSecret.isOAuth ? 'Client Secret' : '连接密钥'}
             />
+
             {createdSecret.isOAuth && (
-              <div className="surface-subtle text-12 text-primary" style={{ lineHeight: 1.7 }}>
-                <div className="fw-600" style={{ marginBottom: 4 }}>
-                  Gemini 网页版免重复询问设置（推荐）
-                </div>
-                <div>
-                  Gemini 默认会对每个工具弹窗询问；由于你已在本控制台配置好权限策略，建议在 Gemini 网页版中一次性放行：
-                  <strong>自定义 → 关联应用 → 点击你的应用 → 将所有权限设置为「始终允许」</strong>。
-                  设置后，后续只需在本控制台统一管理权限即可。
-                </div>
-              </div>
+              <Banner tone="info">
+                Gemini 网页版建议在 <strong>自定义 → 关联应用 → 点击你的应用</strong> 中将所有权限设为「始终允许」，避免每次工具调用重复弹窗。
+              </Banner>
             )}
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+
+            <div className={styles.modalFooter}>
               <Button onClick={resetAndClose}>稍后配置</Button>
-              <Button type="primary" icon={<CopyOutlined />} onClick={handleCopyAndContinue}>
+              <Button
+                type="primary"
+                icon={<CopyOutlined />}
+                onClick={() => void handleCopyAndContinue()}
+              >
                 复制并继续
               </Button>
             </div>
-          </Space>
+          </div>
         )}
-      </Space>
+      </div>
     </Modal>
   );
-};
+}

@@ -1,23 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Button,
-  Card,
-  Col,
   Form,
   Input,
   InputNumber,
   Modal,
   Popconfirm,
-  Row,
   Select,
-  Space,
   Switch,
-  Tag,
   Tooltip,
   message,
 } from 'antd';
 import {
-  ApiOutlined,
   DeleteOutlined,
   EditOutlined,
   PlusOutlined,
@@ -31,8 +25,10 @@ import {
   UpstreamPolicyRule,
   apiFetch,
 } from '../../api';
+import { EmptyState, Section, StatusChip } from '../../components/ui';
+import styles from './tools.module.css';
 
-interface UpstreamMcpSectionProps {
+export interface UpstreamMcpSectionProps {
   activePolicy: PolicyProfile;
   onUpdatePolicy: (updater: (p: PolicyProfile) => PolicyProfile) => void;
 }
@@ -44,12 +40,11 @@ const UPSTREAM_MODE_OPTIONS: { value: UpstreamPolicyMode; label: string }[] = [
   { value: 'allow_all', label: '全部放行（仍受黑名单与全局只读约束）' },
 ];
 
-export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
+export function UpstreamMcpSection({
   activePolicy,
   onUpdatePolicy,
-}) => {
+}: UpstreamMcpSectionProps) {
   const [upstreams, setUpstreams] = useState<UpstreamMcpItem[]>([]);
-  const [loading, setLoading] = useState(false);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UpstreamMcpItem | null>(null);
@@ -58,19 +53,16 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
   const transportWatch = Form.useWatch('transport', form) || 'http';
 
   const loadUpstreams = useCallback(async () => {
-    setLoading(true);
     try {
       const list = await apiFetch<UpstreamMcpItem[]>('/api/admin/upstreams');
       setUpstreams(list);
-    } catch (e: any) {
-      message.error(`加载上游 MCP 失败：${e.message}`);
-    } finally {
-      setLoading(false);
+    } catch (e: unknown) {
+      message.error(`加载上游 MCP 失败：${e instanceof Error ? e.message : '未知错误'}`);
     }
   }, []);
 
   useEffect(() => {
-    loadUpstreams();
+    void loadUpstreams();
   }, [loadUpstreams]);
 
   const openCreateModal = (preset?: 'freefall') => {
@@ -119,12 +111,12 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
     try {
       const vals = await form.validateFields();
       setSubmitting(true);
-      const args = (vals.args_text || '')
+      const args = String(vals.args_text || '')
         .trim()
         .split(/\s+/)
         .filter((s: string) => s.length > 0);
 
-      const payload: Record<string, any> = {
+      const payload: Record<string, unknown> = {
         id: vals.id,
         name: vals.name,
         tool_prefix: vals.tool_prefix,
@@ -153,9 +145,9 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
       }
       setModalOpen(false);
       await loadUpstreams();
-    } catch (e: any) {
-      if (e?.errorFields) return;
-      message.error(e.message);
+    } catch (e: unknown) {
+      if (e && typeof e === 'object' && 'errorFields' in e) return;
+      message.error(e instanceof Error ? e.message : '保存失败');
     } finally {
       setSubmitting(false);
     }
@@ -166,12 +158,12 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
     try {
       const res = await apiFetch<{ ok: boolean; upstream: UpstreamMcpItem }>(
         `/api/admin/upstreams/${encodeURIComponent(id)}/refresh`,
-        { method: 'POST' },
+        { method: 'POST' }
       );
       message.success(`连接成功，已发现 ${res.upstream.runtime.tools.length} 个工具`);
       await loadUpstreams();
-    } catch (e: any) {
-      message.warning(`探测失败：${e.message}`);
+    } catch (e: unknown) {
+      message.warning(`探测失败：${e instanceof Error ? e.message : '未知错误'}`);
       await loadUpstreams();
     } finally {
       setRefreshingId(null);
@@ -183,8 +175,8 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
       await apiFetch(`/api/admin/upstreams/${encodeURIComponent(id)}`, { method: 'DELETE' });
       message.success(`已删除上游 MCP「${id}」`);
       await loadUpstreams();
-    } catch (e: any) {
-      message.error(e.message);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '删除失败');
     }
   };
 
@@ -209,45 +201,34 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
     });
   };
 
-  const renderStatusTag = (status: string, latency?: number | null) => {
+  const renderStatusChip = (status: string, latency?: number | null) => {
     if (status === 'connected') {
       return (
-        <Tag color="success" style={{ margin: 0 }}>
+        <StatusChip tone="success" dot>
           已连接{latency != null ? ` (${latency}ms)` : ''}
-        </Tag>
+        </StatusChip>
       );
     }
     if (status === 'error') {
       return (
-        <Tag color="error" style={{ margin: 0 }}>
+        <StatusChip tone="danger" dot>
           连接异常
-        </Tag>
+        </StatusChip>
       );
     }
     if (status === 'disabled') {
-      return <Tag style={{ margin: 0 }}>已停用</Tag>;
+      return <StatusChip tone="neutral">已停用</StatusChip>;
     }
-    return (
-      <Tag color="default" style={{ margin: 0 }}>
-        未探测
-      </Tag>
-    );
+    return <StatusChip tone="neutral">未探测</StatusChip>;
   };
 
   return (
-    <Card
-      size="small"
-      title={
-        <Space size={8}>
-          <ApiOutlined />
-          <span>上游 MCP 聚合代理 &amp; 当前方案授权</span>
-          <Tag color="blue" style={{ margin: 0 }}>
-            {upstreams.length} 个上游
-          </Tag>
-        </Space>
-      }
-      extra={
-        <Space size={8}>
+    <Section
+      title="上游 MCP 聚合代理 & 当前方案授权"
+      description="挂载外部 HTTP / Stdio MCP Server，统一受本后台权限方案、审计日志和暂停开关管控。"
+      actions={
+        <div className="mb-row-wrap">
+          <StatusChip tone="neutral">{upstreams.length} 个上游</StatusChip>
           <Button
             size="small"
             icon={<ThunderboltOutlined />}
@@ -255,28 +236,21 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
           >
             快速接入 Freefall
           </Button>
-          <Button
-            size="small"
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => openCreateModal()}
-          >
+          <Button size="small" icon={<PlusOutlined />} onClick={() => openCreateModal()}>
             添加上游 MCP
           </Button>
-        </Space>
+        </div>
       }
     >
-      <Space direction="vertical" size={14} style={{ width: '100%' }}>
-        <Row gutter={[16, 12]} align="middle">
-          <Col xs={24} md={12}>
-            <div className="text-13 fw-500 text-primary" style={{ marginBottom: 4 }}>
-              当前权限方案默认上游策略
+      <div className={styles.guardPanel}>
+        <div className={styles.fieldGrid2}>
+          <div>
+            <div className="mb-text-sm mb-fw-500">当前权限方案默认上游策略</div>
+            <div className="mb-text-xs mb-muted">
+              当某个上游 MCP 未单独配置规则时生效（修改后点击底部「保存方案」生效）。
             </div>
-            <div className="text-12 text-secondary">
-              当某个上游 MCP 未单独配置规则时生效（修改后点击页面底部「保存方案」生效）。
-            </div>
-          </Col>
-          <Col xs={24} md={12}>
+          </div>
+          <div>
             <Select
               style={{ width: '100%' }}
               value={defaultMode}
@@ -285,20 +259,17 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
                 onUpdatePolicy((p) => ({ ...p, default_upstream_mode: val }))
               }
             />
-          </Col>
-        </Row>
+          </div>
+        </div>
 
         {upstreams.length === 0 ? (
-          <div
-            className="surface-subtle text-12 text-secondary"
-            style={{ padding: 14, borderRadius: 8 }}
-          >
-            尚未挂载任何上游 MCP Server。你可以点击右上角「快速接入 Freefall」或「添加上游 MCP」，将本机
-            <code className="font-mono"> freefall mcp --http 127.0.0.1:8766 </code>
-            或其他 HTTP / Stdio MCP 工具聚合进来，并统一受本后台权限策略、审计日志和紧急熔断管控。
-          </div>
+          <EmptyState
+            title="尚未挂载任何上游 MCP Server"
+            description="点击右上角「快速接入 Freefall」或「添加上游 MCP」聚合外部工具。"
+            action={<Button onClick={() => openCreateModal()}>添加上游 MCP</Button>}
+          />
         ) : (
-          <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <div className="mb-stack-12">
             {upstreams.map((u) => {
               const rule: UpstreamPolicyRule = rules[u.id] || {
                 mode: defaultMode,
@@ -311,51 +282,31 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
               }));
 
               return (
-                <div
-                  key={u.id}
-                  className="surface-subtle"
-                  style={{ padding: 12, borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 10 }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      flexWrap: 'wrap',
-                      gap: 8,
-                    }}
-                  >
-                    <Space size={8} wrap>
-                      <span className="text-14 fw-600 text-primary">{u.name}</span>
-                      <Tag style={{ margin: 0 }} className="font-mono">
-                        {u.tool_prefix}__*
-                      </Tag>
-                      <Tag color="geekblue" style={{ margin: 0 }}>
-                        {u.transport.toUpperCase()}
-                      </Tag>
-                      {renderStatusTag(u.runtime.status, u.runtime.latency_ms)}
-                      <span className="text-12 text-secondary font-mono">
+                <div key={u.id} className={styles.upstreamCard}>
+                  <div className="mb-row-between">
+                    <div className="mb-row-wrap">
+                      <span className="mb-text-md mb-fw-600">{u.name}</span>
+                      <StatusChip tone="neutral">{u.tool_prefix}__*</StatusChip>
+                      <StatusChip tone="accent">{u.transport.toUpperCase()}</StatusChip>
+                      {renderStatusChip(u.runtime.status, u.runtime.latency_ms)}
+                      <span className="mb-mono mb-text-xs mb-muted">
                         {u.transport === 'http'
                           ? u.url
                           : `${u.command || ''} ${(u.args || []).join(' ')}`.trim()}
                       </span>
-                    </Space>
-                    <Space size={4}>
+                    </div>
+                    <div className="mb-row">
                       <Tooltip title="立即探测连接并拉取工具列表">
                         <Button
                           size="small"
                           icon={<ReloadOutlined />}
                           loading={refreshingId === u.id}
-                          onClick={() => handleRefresh(u.id)}
+                          onClick={() => void handleRefresh(u.id)}
                         >
                           探测
                         </Button>
                       </Tooltip>
-                      <Button
-                        size="small"
-                        icon={<EditOutlined />}
-                        onClick={() => openEditModal(u)}
-                      >
+                      <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(u)}>
                         编辑
                       </Button>
                       <Popconfirm
@@ -363,41 +314,37 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
                         okText="确认删除"
                         okButtonProps={{ danger: true }}
                         cancelText="取消"
-                        onConfirm={() => handleDelete(u.id)}
+                        onConfirm={() => void handleDelete(u.id)}
                       >
                         <Button size="small" danger icon={<DeleteOutlined />} />
                       </Popconfirm>
-                    </Space>
+                    </div>
                   </div>
 
                   {u.runtime.last_error && (
-                    <div className="text-12 text-danger">最近错误：{u.runtime.last_error}</div>
+                    <div className="mb-text-xs mb-danger">最近错误：{u.runtime.last_error}</div>
                   )}
 
                   {u.runtime.tools.length > 0 && (
-                    <Space size={6} wrap>
-                      <span className="text-12 text-secondary">
+                    <div className="mb-row-wrap">
+                      <span className="mb-text-xs mb-muted">
                         已发现 {u.runtime.tools.length} 个工具：
                       </span>
                       {u.runtime.tools.map((t) => (
                         <Tooltip key={t.name} title={t.description || t.prefixed_name}>
-                          <Tag
-                            color={t.read_only_hint ? 'default' : 'orange'}
-                            style={{ margin: 0 }}
-                            className="font-mono"
-                          >
-                            {t.name}
-                          </Tag>
+                          <span>
+                            <StatusChip tone={t.read_only_hint ? 'neutral' : 'warning'}>
+                              {t.name}
+                            </StatusChip>
+                          </span>
                         </Tooltip>
                       ))}
-                    </Space>
+                    </div>
                   )}
 
-                  <Row gutter={[12, 8]}>
-                    <Col xs={24} md={8}>
-                      <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                        本方案对该上游的授权模式
-                      </div>
+                  <div className={styles.fieldGrid3}>
+                    <div>
+                      <div className={styles.fieldLabel}>本方案对该上游的授权模式</div>
                       <Select
                         size="small"
                         style={{ width: '100%' }}
@@ -407,11 +354,9 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
                           updateUpstreamRule(u.id, { mode: val })
                         }
                       />
-                    </Col>
-                    <Col xs={24} md={8}>
-                      <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                        白名单工具（仅“按白名单放行”生效，支持前缀*）
-                      </div>
+                    </div>
+                    <div>
+                      <div className={styles.fieldLabel}>白名单工具（仅按白名单放行生效）</div>
                       <Select
                         size="small"
                         mode="tags"
@@ -422,11 +367,9 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
                         placeholder="选择或输入远端工具名"
                         onChange={(vals) => updateUpstreamRule(u.id, { allowed_tools: vals })}
                       />
-                    </Col>
-                    <Col xs={24} md={8}>
-                      <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-                        黑名单工具（最高优先级禁止）
-                      </div>
+                    </div>
+                    <div>
+                      <div className={styles.fieldLabel}>黑名单工具（最高优先级禁止）</div>
                       <Select
                         size="small"
                         mode="tags"
@@ -436,46 +379,42 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
                         placeholder="例如 freefall_act"
                         onChange={(vals) => updateUpstreamRule(u.id, { denied_tools: vals })}
                       />
-                    </Col>
-                  </Row>
+                    </div>
+                  </div>
                 </div>
               );
             })}
-          </Space>
+          </div>
         )}
-      </Space>
+      </div>
 
       <Modal
         title={editing ? `编辑上游 MCP：${editing.name}` : '添加上游 MCP Server'}
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
-        onOk={handleSaveModal}
+        onOk={() => void handleSaveModal()}
         confirmLoading={submitting}
         okText="保存并探测"
         cancelText="取消"
         width={560}
       >
         <Form form={form} layout="vertical">
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item
-                name="name"
-                label="显示名称"
-                rules={[{ required: true, message: '请输入显示名称' }]}
-              >
-                <Input placeholder="例如 Freefall 桌面代理" />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item
-                name="tool_prefix"
-                label="工具前缀（暴露为 前缀__工具名）"
-                rules={[{ required: true, message: '请输入英文前缀' }]}
-              >
-                <Input placeholder="例如 freefall" />
-              </Form.Item>
-            </Col>
-          </Row>
+          <div className={styles.fieldGrid2}>
+            <Form.Item
+              name="name"
+              label="显示名称"
+              rules={[{ required: true, message: '请输入显示名称' }]}
+            >
+              <Input placeholder="例如 Freefall 桌面代理" />
+            </Form.Item>
+            <Form.Item
+              name="tool_prefix"
+              label="工具前缀（暴露为 前缀__工具名）"
+              rules={[{ required: true, message: '请输入英文前缀' }]}
+            >
+              <Input placeholder="例如 freefall" />
+            </Form.Item>
+          </div>
 
           {!editing && (
             <Form.Item name="id" label="唯一 ID（留空自动根据名称生成）">
@@ -483,28 +422,22 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
             </Form.Item>
           )}
 
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="transport" label="传输方式">
-                <Select
-                  options={[
-                    { value: 'http', label: 'Streamable HTTP（推荐）' },
-                    { value: 'stdio', label: '本地 Stdio 子进程' },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={6}>
-              <Form.Item name="timeout_secs" label="超时 (秒)">
-                <InputNumber min={5} max={180} style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col span={6}>
-              <Form.Item name="enabled" label="启用" valuePropName="checked">
-                <Switch />
-              </Form.Item>
-            </Col>
-          </Row>
+          <div className={styles.fieldGrid3}>
+            <Form.Item name="transport" label="传输方式">
+              <Select
+                options={[
+                  { value: 'http', label: 'Streamable HTTP' },
+                  { value: 'stdio', label: '本地 Stdio 子进程' },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item name="timeout_secs" label="超时 (秒)">
+              <InputNumber min={5} max={180} style={{ width: '100%' }} />
+            </Form.Item>
+            <Form.Item name="enabled" label="启用" valuePropName="checked">
+              <Switch />
+            </Form.Item>
+          </div>
 
           {transportWatch === 'http' ? (
             <>
@@ -520,7 +453,7 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
                 label={
                   editing?.has_auth_token
                     ? `Bearer Token（已配置 ${editing.auth_token_preview}，留空保持不变）`
-                    : 'Bearer Token（可选，如 FREEFALL_MCP_TOKEN）'
+                    : 'Bearer Token（可选）'
                 }
               >
                 <Input.Password placeholder="留空表示无鉴权或保持原 Token" />
@@ -547,6 +480,6 @@ export const UpstreamMcpSection: React.FC<UpstreamMcpSectionProps> = ({
           )}
         </Form>
       </Modal>
-    </Card>
+    </Section>
   );
-};
+}

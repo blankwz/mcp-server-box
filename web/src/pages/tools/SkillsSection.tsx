@@ -1,34 +1,28 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
-  Card,
   Collapse,
-  Empty,
   Input,
   Modal,
   Popconfirm,
   Select,
-  Space,
   Switch,
-  Tag,
   Tooltip,
-  Typography,
   message,
 } from 'antd';
 import {
-  BookOutlined,
-  CloseCircleOutlined,
   DeleteOutlined,
   EditOutlined,
   EyeOutlined,
   FolderOutlined,
   PlusOutlined,
   ReloadOutlined,
-  SearchOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { EmptyState, FilterBar, Section, StatusChip } from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
+import styles from './tools.module.css';
 
 export interface HostSkillItem {
   name: string;
@@ -76,7 +70,7 @@ function formatSourceLabel(sourceDir: string): string {
   return sourceDir;
 }
 
-export const SkillsSection: React.FC = () => {
+export function SkillsSection() {
   const { navigate } = useNavigation();
   const [data, setData] = useState<SkillsOverviewResp | null>(null);
   const [loading, setLoading] = useState(false);
@@ -84,7 +78,7 @@ export const SkillsSection: React.FC = () => {
 
   const [showSettings, setShowSettings] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'' | 'enabled' | 'disabled'>('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [openKeys, setOpenKeys] = useState<string[]>([]);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -98,15 +92,15 @@ export const SkillsSection: React.FC = () => {
     try {
       const resp = await apiFetch<SkillsOverviewResp>('/api/admin/skills');
       setData(resp);
-    } catch (e: any) {
-      message.error(`加载本机 Skills 失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`加载本机 Skills 失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadSkills();
+    void loadSkills();
   }, [loadSkills]);
 
   const updateConfig = async (patch: {
@@ -132,8 +126,8 @@ export const SkillsSection: React.FC = () => {
           : resp
       );
       message.success('Skills 配置已保存，AI 下次拉取工具列表即可生效');
-    } catch (e: any) {
-      message.error(`保存配置失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`保存配置失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setSavingCfg(false);
     }
@@ -143,11 +137,8 @@ export const SkillsSection: React.FC = () => {
     if (!data) return;
     const key = item.name.toLowerCase();
     const set = new Set((data.disabled_skills || []).map((s) => s.toLowerCase()));
-    if (nextEnabled) {
-      set.delete(key);
-    } else {
-      set.add(key);
-    }
+    if (nextEnabled) set.delete(key);
+    else set.add(key);
     await updateConfig({ disabled_skills: Array.from(set) });
   };
 
@@ -156,11 +147,8 @@ export const SkillsSection: React.FC = () => {
     const set = new Set((data.disabled_skills || []).map((s) => s.toLowerCase()));
     for (const item of group.items) {
       const key = item.name.toLowerCase();
-      if (nextEnabled) {
-        set.delete(key);
-      } else {
-        set.add(key);
-      }
+      if (nextEnabled) set.delete(key);
+      else set.add(key);
     }
     await updateConfig({ disabled_skills: Array.from(set) });
   };
@@ -181,8 +169,8 @@ export const SkillsSection: React.FC = () => {
       setSkillContent(resp.content);
       setEditingReadOnly(!resp.skill.managed);
       setModalOpen(true);
-    } catch (e: any) {
-      message.error(`读取 SKILL.md 失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`读取 SKILL.md 失败：${e instanceof Error ? e.message : '未知错误'}`);
     }
   };
 
@@ -201,8 +189,8 @@ export const SkillsSection: React.FC = () => {
       message.success(`已保存 Skill「${trimmed}」`);
       setModalOpen(false);
       await loadSkills();
-    } catch (e: any) {
-      message.error(`保存失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`保存失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
       setSavingSkill(false);
     }
@@ -213,8 +201,8 @@ export const SkillsSection: React.FC = () => {
       await apiFetch(`/api/admin/skills/${encodeURIComponent(name)}`, { method: 'DELETE' });
       message.success(`已删除 Skill「${name}」`);
       await loadSkills();
-    } catch (e: any) {
-      message.error(`删除失败：${e.message}`);
+    } catch (e: unknown) {
+      message.error(`删除失败：${e instanceof Error ? e.message : '未知错误'}`);
     }
   };
 
@@ -263,45 +251,35 @@ export const SkillsSection: React.FC = () => {
   }, [globalSkills, searchQuery, statusFilter]);
 
   const activeCollapseKeys = useMemo(() => {
-    if (searchQuery.trim() || statusFilter) {
+    if (searchQuery.trim() || statusFilter !== 'all') {
       return groups.map((g) => g.sourceDir);
     }
     return openKeys;
   }, [searchQuery, statusFilter, groups, openKeys]);
 
   return (
-    <Card
-      title={
-        <Space size={8} wrap>
-          <BookOutlined />
-          <span>本机全局 Skills</span>
+    <Section
+      title="本机全局 Skills"
+      description="按目录折叠管理全局 SKILL.md；项目级 Skills 在「项目」工作台中管理。"
+      actions={
+        <div className="mb-row-wrap">
           {data && (
-            <Tag color={data.enabled ? 'geekblue' : 'default'} style={{ margin: 0 }}>
+            <StatusChip tone={data.enabled ? 'accent' : 'neutral'}>
               {data.enabled
-                ? `已启用 ${globalEnabledCount} / ${globalSkills.length}`
+                ? `已启用 ${globalEnabledCount}/${globalSkills.length}`
                 : '全局已关闭'}
-            </Tag>
+            </StatusChip>
           )}
           {projectCount > 0 && (
-            <Tag
-              color="blue"
-              style={{ margin: 0, cursor: 'pointer' }}
-              onClick={() => navigate('folders')}
-            >
-              另有 {projectCount} 个项目级 → 项目文件夹
-            </Tag>
+            <Button size="small" type="link" onClick={() => navigate('folders')}>
+              另有 {projectCount} 个项目级 →
+            </Button>
           )}
-        </Space>
-      }
-      extra={
-        <Space size={8} wrap>
           <Switch
             size="small"
             checked={data?.enabled ?? true}
             loading={savingCfg}
-            onChange={(checked) => updateConfig({ enabled: checked })}
-            checkedChildren="启用"
-            unCheckedChildren="关闭"
+            onChange={(checked) => void updateConfig({ enabled: checked })}
           />
           <Button
             size="small"
@@ -311,120 +289,85 @@ export const SkillsSection: React.FC = () => {
           >
             目录设置
           </Button>
-          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={loadSkills}>
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={loading}
+            onClick={() => void loadSkills()}
+          >
             重新扫描
           </Button>
-          <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>
+          <Button size="small" icon={<PlusOutlined />} onClick={openCreateModal}>
             新建 Skill
           </Button>
-        </Space>
+        </div>
       }
     >
-      <Space direction="vertical" size={14} style={{ width: '100%' }}>
+      <div className={styles.guardPanel}>
         {showSettings && data && (
-          <div
-            style={{
-              padding: '12px 14px',
-              borderRadius: 8,
-              border: '1px solid var(--border-subtle)',
-              background: 'var(--bg-subtle)',
-            }}
-          >
-            <Space direction="vertical" size={8} style={{ width: '100%' }}>
-              <Typography.Text type="secondary" style={{ fontSize: 12, lineHeight: 1.6 }}>
-                按目录折叠管理全局 <code>SKILL.md</code>，支持整目录一键启停。项目专属 Skills 已归入「项目文件夹」详情页管理。
-              </Typography.Text>
-              <div>
-                <div className="text-12 text-secondary" style={{ marginBottom: 6 }}>
-                  全局扫描目录（首项为托管新建目录：<code>{data.managed_dir}</code>）
-                </div>
-                <Select
-                  mode="tags"
-                  style={{ width: '100%' }}
-                  value={data.paths}
-                  disabled={savingCfg}
-                  onChange={(vals) => {
-                    if (vals.length > 0) {
-                      updateConfig({ paths: vals });
-                    }
-                  }}
-                  placeholder="例如 ~/.mcp-server-box/skills"
-                />
-              </div>
-            </Space>
+          <div className="mb-subtle-box mb-stack-8">
+            <div className="mb-text-xs mb-muted">
+              全局扫描目录（首项为托管新建目录：<code className="mb-mono">{data.managed_dir}</code>）
+            </div>
+            <Select
+              mode="tags"
+              style={{ width: '100%' }}
+              value={data.paths}
+              disabled={savingCfg}
+              onChange={(vals) => {
+                if (vals.length > 0) void updateConfig({ paths: vals });
+              }}
+              placeholder="例如 ~/.mcp-server-box/skills"
+            />
           </div>
         )}
 
         {globalSkills.length > 0 && (
-          <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
+          <FilterBar
+            searchValue={searchQuery}
+            searchPlaceholder="搜索全局 Skill 名称、描述或目录…"
+            onSearchChange={setSearchQuery}
+            chips={[
+              { key: 'all', label: '全部', count: globalSkills.length },
+              { key: 'enabled', label: '已启用', count: globalEnabledCount },
+              {
+                key: 'disabled',
+                label: '已停用',
+                count: globalSkills.length - globalEnabledCount,
+              },
+            ]}
+            activeChip={statusFilter}
+            onChipChange={(k) => setStatusFilter(k as 'all' | 'enabled' | 'disabled')}
+            hasActiveFilter={Boolean(searchQuery.trim()) || statusFilter !== 'all'}
+            onClear={() => {
+              setSearchQuery('');
+              setStatusFilter('all');
             }}
-          >
-            <Space size={8} wrap style={{ flex: '1 1 280px' }}>
-              <Input
-                allowClear
-                prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
-                placeholder="搜索全局 Skill 名称、描述或目录..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                style={{ width: 280, maxWidth: '100%', borderRadius: 9999 }}
-              />
-              <Select
-                allowClear
-                placeholder="全部状态"
-                value={statusFilter || undefined}
-                onChange={(v) => setStatusFilter((v || '') as '' | 'enabled' | 'disabled')}
-                style={{ width: 120 }}
-                options={[
-                  { value: 'enabled', label: '已启用' },
-                  { value: 'disabled', label: '已停用' },
-                ]}
-              />
-              {(searchQuery.trim() || statusFilter) && (
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<CloseCircleOutlined />}
-                  onClick={() => {
-                    setSearchQuery('');
-                    setStatusFilter('');
-                  }}
-                  style={{ color: 'var(--color-primary)' }}
-                >
-                  重置筛选
-                </Button>
-              )}
-            </Space>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              共 {groups.length} 个来源目录，默认折叠；点击目录右侧开关可批量启停
-            </Typography.Text>
-          </div>
+            resultCount={groups.length}
+            resultUnit="个目录"
+          />
         )}
 
         {!data || globalSkills.length === 0 ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="暂未在全局目录中发现 SKILL.md，点击右上角「新建 Skill」或前往「项目文件夹」查看项目级 Skills"
+          <EmptyState
+            title="暂未在全局目录中发现 SKILL.md"
+            description="点击右上角「新建 Skill」，或前往「项目」查看项目级 Skills。"
+            action={<Button onClick={openCreateModal}>新建 Skill</Button>}
           />
         ) : groups.length === 0 ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="当前筛选条件下没有匹配的全局 Skill"
-          >
-            <Button
-              onClick={() => {
-                setSearchQuery('');
-                setStatusFilter('');
-              }}
-            >
-              重置筛选
-            </Button>
-          </Empty>
+          <EmptyState
+            title="当前筛选条件下没有匹配的全局 Skill"
+            action={
+              <Button
+                onClick={() => {
+                  setSearchQuery('');
+                  setStatusFilter('all');
+                }}
+              >
+                清空筛选
+              </Button>
+            }
+          />
         ) : (
           <Collapse
             size="small"
@@ -440,97 +383,67 @@ export const SkillsSection: React.FC = () => {
               return {
                 key: group.sourceDir,
                 label: (
-                  <Space size={8} wrap>
-                    <FolderOutlined style={{ color: 'var(--text-secondary)' }} />
+                  <div className="mb-row-wrap">
+                    <FolderOutlined className="mb-muted" />
                     {group.managed ? (
-                      <Tag color="blue" style={{ margin: 0 }}>
-                        托管目录
-                      </Tag>
+                      <StatusChip tone="accent">托管目录</StatusChip>
                     ) : (
                       <Tooltip title={group.sourceDir}>
-                        <Typography.Text strong style={{ fontSize: 13 }}>
+                        <span className="mb-text-sm mb-fw-500">
                           {formatSourceLabel(group.sourceDir)}
-                        </Typography.Text>
+                        </span>
                       </Tooltip>
                     )}
-                    <Tag style={{ margin: 0, fontSize: 11 }}>
-                      已启用 {group.enabledCount} / {group.items.length}
-                    </Tag>
-                  </Space>
+                    <StatusChip tone="neutral">
+                      已启用 {group.enabledCount}/{group.items.length}
+                    </StatusChip>
+                  </div>
                 ),
                 extra: (
                   <div onClick={(e) => e.stopPropagation()}>
-                    <Space size={6}>
-                      <Tooltip
-                        title={
-                          allEnabled
-                            ? '一键禁用该目录下全部 Skill'
-                            : '一键启用该目录下全部 Skill'
-                        }
-                      >
-                        <Switch
-                          size="small"
-                          checked={someEnabled}
-                          disabled={!data.enabled || savingCfg}
-                          onChange={(checked) => toggleGroupSkills(group, checked)}
-                        />
-                      </Tooltip>
-                    </Space>
+                    <Tooltip
+                      title={
+                        allEnabled
+                          ? '一键禁用该目录下全部 Skill'
+                          : '一键启用该目录下全部 Skill'
+                      }
+                    >
+                      <Switch
+                        size="small"
+                        checked={someEnabled}
+                        disabled={!data.enabled || savingCfg}
+                        onChange={(checked) => void toggleGroupSkills(group, checked)}
+                      />
+                    </Tooltip>
                   </div>
                 ),
                 children: (
-                  <div style={{ display: 'flex', flexDirection: 'column' }}>
-                    {group.items.map((item, idx) => (
+                  <div>
+                    {group.items.map((item) => (
                       <div
                         key={item.name}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 10,
-                          padding: '7px 6px',
-                          borderBottom:
-                            idx < group.items.length - 1
-                              ? '1px solid var(--border-subtle)'
-                              : 'none',
-                          opacity: item.enabled && data.enabled ? 1 : 0.55,
-                        }}
+                        className={
+                          item.enabled && data.enabled
+                            ? styles.skillRow
+                            : `${styles.skillRow} ${styles.skillRowDim}`
+                        }
                       >
-                        <Typography.Text
-                          strong
-                          ellipsis={{ tooltip: item.name }}
-                          style={{ width: 170, flexShrink: 0, fontSize: 13 }}
-                        >
+                        <span className={styles.skillName} title={item.name}>
                           {item.name}
-                        </Typography.Text>
-
-                        <Typography.Text
-                          type="secondary"
-                          ellipsis={{ tooltip: item.description || undefined }}
-                          style={{ flex: 1, minWidth: 0, fontSize: 12 }}
-                        >
+                        </span>
+                        <span className={styles.skillDesc} title={item.description || undefined}>
                           {item.description || '（无描述）'}
-                        </Typography.Text>
-
-                        {item.files.length > 1 && (
-                          <Tooltip
-                            title={
-                              item.files.slice(0, 10).join(', ') +
-                              (item.files.length > 10 ? ' …' : '')
-                            }
-                          >
-                            <Tag style={{ margin: 0, fontSize: 11, flexShrink: 0 }}>
-                              {item.files.length} 文件
-                            </Tag>
-                          </Tooltip>
-                        )}
-
-                        <Space size={4} style={{ flexShrink: 0 }}>
+                        </span>
+                        <div className="mb-row">
+                          {item.files.length > 1 && (
+                            <StatusChip tone="neutral">{item.files.length} 文件</StatusChip>
+                          )}
                           <Tooltip title={item.managed ? '编辑 SKILL.md' : '查看 SKILL.md'}>
                             <Button
                               size="small"
                               type="text"
                               icon={item.managed ? <EditOutlined /> : <EyeOutlined />}
-                              onClick={() => openEditModal(item)}
+                              onClick={() => void openEditModal(item)}
                             />
                           </Tooltip>
                           {item.managed && (
@@ -540,7 +453,7 @@ export const SkillsSection: React.FC = () => {
                               okText="确认删除"
                               cancelText="取消"
                               okButtonProps={{ danger: true }}
-                              onConfirm={() => handleDeleteSkill(item.name)}
+                              onConfirm={() => void handleDeleteSkill(item.name)}
                             >
                               <Button size="small" type="text" danger icon={<DeleteOutlined />} />
                             </Popconfirm>
@@ -549,9 +462,9 @@ export const SkillsSection: React.FC = () => {
                             size="small"
                             checked={item.enabled}
                             disabled={!data.enabled || savingCfg}
-                            onChange={(checked) => toggleSingleSkill(item, checked)}
+                            onChange={(checked) => void toggleSingleSkill(item, checked)}
                           />
-                        </Space>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -560,7 +473,7 @@ export const SkillsSection: React.FC = () => {
             })}
           />
         )}
-      </Space>
+      </div>
 
       <Modal
         open={modalOpen}
@@ -577,19 +490,19 @@ export const SkillsSection: React.FC = () => {
           editingReadOnly ? (
             <Button onClick={() => setModalOpen(false)}>关闭</Button>
           ) : (
-            <Space>
+            <div className="mb-row">
               <Button onClick={() => setModalOpen(false)}>取消</Button>
-              <Button type="primary" loading={savingSkill} onClick={handleSaveSkill}>
+              <Button type="primary" loading={savingSkill} onClick={() => void handleSaveSkill()}>
                 保存到托管目录
               </Button>
-            </Space>
+            </div>
           )
         }
       >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+        <div className="mb-stack-12">
           <div>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              Skill 名称（目录名，支持字母/数字/<code>-</code>/<code>_</code>）
+            <div className={styles.fieldLabel}>
+              Skill 名称（目录名，支持字母 / 数字 / - / _）
             </div>
             <Input
               value={skillName}
@@ -599,19 +512,19 @@ export const SkillsSection: React.FC = () => {
             />
           </div>
           <div>
-            <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
-              SKILL.md 内容（需包含 <code>---</code> YAML Frontmatter 与 <code>name:</code> / <code>description:</code>）
+            <div className={styles.fieldLabel}>
+              SKILL.md 内容（需包含 --- YAML Frontmatter 与 name / description）
             </div>
             <Input.TextArea
               rows={14}
               value={skillContent}
               readOnly={editingReadOnly}
               onChange={(e) => setSkillContent(e.target.value)}
-              style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
+              className={styles.monoArea}
             />
           </div>
-        </Space>
+        </div>
       </Modal>
-    </Card>
+    </Section>
   );
-};
+}
