@@ -1,13 +1,20 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { getAntdThemeConfig, type ResolvedTheme, type ThemeMode } from './tokens';
+import {
+  applyCssVariables,
+  getAntdThemeConfig,
+  getMbCssVariables,
+  type ResolvedTheme,
+  type ThemeMode,
+} from './tokens.v3';
 
 const STORAGE_KEY = 'mcp_console_theme';
 
 interface ThemeContextValue {
   mode: ThemeMode;
   resolved: ResolvedTheme;
+  cssVars: Record<string, string>;
   setMode: (mode: ThemeMode) => void;
   toggleTheme: () => void;
 }
@@ -15,6 +22,7 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue>({
   mode: 'system',
   resolved: 'light',
+  cssVars: getMbCssVariables('light'),
   setMode: () => {},
   toggleTheme: () => {},
 });
@@ -50,9 +58,10 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const resolved: ResolvedTheme = mode === 'system' ? systemTheme : mode;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.setAttribute('data-theme', resolved);
     document.documentElement.style.colorScheme = resolved;
+    applyCssVariables(resolved, document.documentElement);
   }, [resolved]);
 
   const setMode = (next: ThemeMode) => {
@@ -69,10 +78,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const themeConfig = useMemo(() => getAntdThemeConfig(resolved), [resolved]);
+  const cssVars = useMemo(() => getMbCssVariables(resolved), [resolved]);
 
   const value = useMemo(
-    () => ({ mode, resolved, setMode, toggleTheme }),
-    [mode, resolved]
+    () => ({ mode, resolved, cssVars, setMode, toggleTheme }),
+    [mode, resolved, cssVars]
   );
 
   return (

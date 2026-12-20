@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "lint:ui": "node scripts/ui-lint.mjs"
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.2",

@@ -1,0 +1,45 @@
+/* Console Design System v3 — Ant Design Minimal Patches (<= 10 rules, each documented) */
+
+/* 1. Remove Ant Menu's built-in 1px right border because side/sub navs manage their own container borders */
+.ant-menu-inline,
+.ant-menu-vertical {
+  border-inline-end: none !important;
+}
+
+/* 2. Enforce v3 table header typography (12px / 500 / secondary text) not exposed as a fontWeight component token */
+.ant-table-wrapper .ant-table-thead > tr > th {
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+/* 3. Remove Ant Table header column vertical split pseudo-element (v3 spec: zero vertical grid lines) */
+.ant-table-wrapper .ant-table-thead > tr > th::before {
+  display: none !important;
+}
+
+/* 4. Ensure flat content surface cards never render drop shadows */
+.ant-card {
+  box-shadow: none;
+}
+
+/* 5. Unify button focus-visible ring with v3 2px accent outline */
+.ant-btn:focus-visible {
+  outline: 2px solid var(--mb-accent) !important;
+  outline-offset: 2px;
+}
+
+/* 6. Mobile bottom-sheet drawer rounded top corners (10px surface radius) */
+.mobile-sheet-drawer .ant-drawer-content {
+  border-top-left-radius: var(--mb-radius-surface);
+  border-top-right-radius: var(--mb-radius-surface);
+  overflow: hidden;
+}
+
+/* 7. Constrain Ant Modal width on narrow mobile viewports (< 768px) */
+@media (max-width: 767px) {
+  .ant-modal {
+    max-width: calc(100vw - 24px) !important;
+    margin: 12px auto !important;
+  }
+}
