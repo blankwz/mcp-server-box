@@ -10,6 +10,7 @@ mod doctor;
 mod magpie;
 mod mcp;
 mod oauth;
+mod ops_toolbox;
 mod plugins;
 mod proc_pool;
 mod protocol_bridge;
@@ -818,6 +819,9 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             }
         }
     });
+
+    // Spawn background Ops Toolbox scheduler (checks every 30s for due tasks)
+    ops_toolbox::spawn_ops_scheduler(Arc::clone(&state));
 
     // Discover external Magpie/OpenCode plugin tools asynchronously on startup
     let state_plugins_init = Arc::clone(&state);

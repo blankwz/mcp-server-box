@@ -17,6 +17,7 @@ pub const BUILTIN_QUICK_PHRASES: &str = "builtin:quick-phrases";
 pub const BUILTIN_TUNNEL: &str = "builtin:tunnel";
 pub const BUILTIN_PROTOCOL_BRIDGE: &str = "builtin:protocol-bridge";
 pub const BUILTIN_RUSTXNG: &str = "builtin:rustxng";
+pub const BUILTIN_OPS_TOOLBOX: &str = "builtin:ops-toolbox";
 
 pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_AI_CHAT,
@@ -26,6 +27,7 @@ pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_TUNNEL,
     BUILTIN_PROTOCOL_BRIDGE,
     BUILTIN_RUSTXNG,
+    BUILTIN_OPS_TOOLBOX,
 ];
 
 fn is_false(v: &bool) -> bool {
@@ -2060,6 +2062,42 @@ fn build_builtin_plugin(entry: &PluginEntry) -> LoadedPlugin {
                 "rustxng_search".to_string(),
                 "rustxng_read_page".to_string(),
                 "rustxng_scrape_page".to_string(),
+            ],
+            source_type: "builtin".to_string(),
+            load_error: None,
+            root_dir: None,
+            server_entry: None,
+        },
+        BUILTIN_OPS_TOOLBOX => LoadedPlugin {
+            id: "ops-toolbox".to_string(),
+            spec: BUILTIN_OPS_TOOLBOX.to_string(),
+            name: "运维工具箱".to_string(),
+            version: ver,
+            description: "Scheduled ops automation & AI log security analyzer (Magpie LLM prompt analysis + human-approved AI-generated scripts, structured table reports, SMTP email & Webhook alerts).".to_string(),
+            summary_zh: "自动化运维巡检与定时任务中心：支持接入本地 Magpie 实时分析日志异常流量/漏扫/攻击，或由 AI 生成脚本经人工批准后定时执行，每次产出结构化表格报告并支持 SMTP 邮件与 Webhook 双通道推送。".to_string(),
+            kind: "page".to_string(),
+            builtin: true,
+            enabled,
+            icon: Some("tool".to_string()),
+            page: Some(MagpiePageManifest {
+                title: "Ops Toolbox".to_string(),
+                titles: BTreeMap::from([("zh".to_string(), "运维工具箱".to_string())]),
+                file: "builtin://ops-toolbox".to_string(),
+                icon: Some("tool".to_string()),
+                replaces: None,
+            }),
+            panels: vec![],
+            panel_urls: vec![],
+            permissions: vec![],
+            actions: vec![],
+            options: opts,
+            default_options: json!({}),
+            page_token: None,
+            page_url: None,
+            tools: vec![
+                "ops_task_list".to_string(),
+                "ops_task_run".to_string(),
+                "ops_report_list".to_string(),
             ],
             source_type: "builtin".to_string(),
             load_error: None,

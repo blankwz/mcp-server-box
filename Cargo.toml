@@ -1,6 +1,6 @@
 [package]
 name = "mcp-server-box"
-version = "0.20.1"
+version = "0.21.0"
 edition = "2021"
 description = "Cross-platform single-file HTTP MCP server with embedded Web UI"
 
@@ -28,8 +28,9 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # System & process info
 sysinfo = "0.33"
 
-# Local HTTP probe (rustls avoids OpenSSL static-linking pain on musl/Windows)
+# Local HTTP probe & SMTP notifications (rustls avoids OpenSSL static-linking pain on musl/Windows)
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder"] }
 
 # Single-file web embedding & embedded SQLite
 rust-embed = "8.7"

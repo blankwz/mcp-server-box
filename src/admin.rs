@@ -158,6 +158,25 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/rustxng/start", post(start_rustxng_api))
         .route("/api/admin/rustxng/stop", post(stop_rustxng_api))
         .route("/api/admin/rustxng/test-search", post(test_rustxng_search_api))
+        .route("/api/admin/ops/overview", get(get_ops_overview_api))
+        .route("/api/admin/ops/tasks", post(create_ops_task_api))
+        .route(
+            "/api/admin/ops/tasks/{id}",
+            put(update_ops_task_api).delete(delete_ops_task_api),
+        )
+        .route(
+            "/api/admin/ops/tasks/{id}/generate-script",
+            post(generate_ops_script_api),
+        )
+        .route(
+            "/api/admin/ops/tasks/{id}/approve",
+            post(approve_ops_script_api),
+        )
+        .route("/api/admin/ops/tasks/{id}/run", post(run_ops_task_api))
+        .route("/api/admin/ops/reports", get(list_ops_reports_api))
+        .route("/api/admin/ops/reports/{id}", delete(delete_ops_report_api))
+        .route("/api/admin/ops/notify", put(update_ops_notify_api))
+        .route("/api/admin/ops/notify/test", post(test_ops_notify_api))
         .route("/api/admin/agent-logs", get(list_agent_logs_api))
         .route("/api/admin/agent-logs/{id}", delete(delete_agent_log_api))
         .route(
@@ -6289,6 +6308,505 @@ async fn test_rustxng_search_api(
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Built-in Ops Toolbox Plugin Admin API (`/api/admin/ops/*`)
+// ---------------------------------------------------------------------------
+
+async fn get_ops_overview_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let enabled = state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_OPS_TOOLBOX)
+        .await;
+    let (tasks, smtp, webhook_url, magpie_enabled, magpie_default_model) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.ops_toolbox.tasks.clone(),
+            cfg.ops_toolbox.smtp.clone(),
+            cfg.ops_toolbox.webhook_url.clone(),
+            cfg.magpie.enabled,
+            cfg.magpie.default_model.clone(),
+        )
+    };
+    let reports = state.db.list_ops_reports(None, 50).unwrap_or_default();
+    let has_password = !smtp.password.trim().is_empty();
+    let smtp_view = json!({
+        "enabled": smtp.enabled,
+        "host": smtp.host,
+        "port": smtp.port,
+        "username": smtp.username,
+        "password": "",
+        "has_password": has_password,
+        "from_email": smtp.from_email,
+        "default_to": smtp.default_to,
+        "use_starttls": smtp.use_starttls,
+    });
+    Json(json!({
+        "plugin_enabled": enabled,
+        "magpie_enabled": magpie_enabled,
+        "magpie_default_model": magpie_default_model,
+        "tasks": tasks,
+        "smtp": smtp_view,
+        "webhook_url": webhook_url,
+        "reports": reports,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UpsertOpsTaskReq {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default = "default_ops_true")]
+    enabled: bool,
+    #[serde(default)]
+    kind: crate::config::OpsTaskKind,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    script_lang: String,
+    #[serde(default)]
+    generated_script: String,
+    #[serde(default)]
+    schedule_kind: crate::config::OpsScheduleKind,
+    #[serde(default)]
+    schedule_time: String,
+    #[serde(default)]
+    interval_minutes: u32,
+    #[serde(default)]
+    notify_email: String,
+    #[serde(default)]
+    notify_webhook: bool,
+}
+
+fn default_ops_true() -> bool {
+    true
+}
+
+async fn create_ops_task_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertOpsTaskReq>,
+) -> impl IntoResponse {
+    if req.name.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "任务名称不能为空" })),
+        )
+            .into_response();
+    }
+    let id = format!("ops_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let task = crate::config::OpsTaskConfig {
+        id: id.clone(),
+        name: req.name.trim().to_string(),
+        description: req.description.trim().to_string(),
+        enabled: req.enabled,
+        kind: req.kind,
+        scope: req.scope.trim().to_string(),
+        prompt: req.prompt.trim().to_string(),
+        model: req.model.trim().to_string(),
+        script_lang: if req.script_lang.trim().is_empty() {
+            if cfg!(target_os = "windows") {
+                "powershell".to_string()
+            } else {
+                "bash".to_string()
+            }
+        } else {
+            req.script_lang.trim().to_ascii_lowercase()
+        },
+        generated_script: req.generated_script,
+        script_approved: false,
+        approved_at: None,
+        schedule_kind: req.schedule_kind,
+        schedule_time: if req.schedule_time.trim().is_empty() {
+            "03:00".to_string()
+        } else {
+            req.schedule_time.trim().to_string()
+        },
+        interval_minutes: if req.interval_minutes == 0 {
+            60
+        } else {
+            req.interval_minutes.clamp(5, 10_080)
+        },
+        notify_email: req.notify_email.trim().to_string(),
+        notify_webhook: req.notify_webhook,
+        last_run_at: None,
+        last_status: "never".to_string(),
+    };
+    {
+        let mut cfg = state.config.write().await;
+        cfg.ops_toolbox.tasks.push(task.clone());
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true, "task": task })).into_response()
+}
+
+async fn update_ops_task_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpsertOpsTaskReq>,
+) -> impl IntoResponse {
+    let updated = {
+        let mut cfg = state.config.write().await;
+        let Some(t) = cfg.ops_toolbox.tasks.iter_mut().find(|t| t.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("任务 '{}' 不存在", id) })),
+            )
+                .into_response();
+        };
+        t.name = req.name.trim().to_string();
+        t.description = req.description.trim().to_string();
+        t.enabled = req.enabled;
+        t.kind = req.kind;
+        t.scope = req.scope.trim().to_string();
+        t.prompt = req.prompt.trim().to_string();
+        t.model = req.model.trim().to_string();
+        if !req.script_lang.trim().is_empty() {
+            t.script_lang = req.script_lang.trim().to_ascii_lowercase();
+        }
+        // Any script edit invalidates previous approval until re-approved by human
+        if t.generated_script != req.generated_script {
+            t.generated_script = req.generated_script;
+            t.script_approved = false;
+            t.approved_at = None;
+        }
+        t.schedule_kind = req.schedule_kind;
+        if !req.schedule_time.trim().is_empty() {
+            t.schedule_time = req.schedule_time.trim().to_string();
+        }
+        if req.interval_minutes > 0 {
+            t.interval_minutes = req.interval_minutes.clamp(5, 10_080);
+        }
+        t.notify_email = req.notify_email.trim().to_string();
+        t.notify_webhook = req.notify_webhook;
+        t.clone()
+    };
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true, "task": updated })).into_response()
+}
+
+async fn delete_ops_task_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let removed = {
+        let mut cfg = state.config.write().await;
+        let before = cfg.ops_toolbox.tasks.len();
+        cfg.ops_toolbox.tasks.retain(|t| t.id != id);
+        cfg.ops_toolbox.tasks.len() != before
+    };
+    if !removed {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("任务 '{}' 不存在", id) })),
+        )
+            .into_response();
+    }
+    let _ = state.persist_config().await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn generate_ops_script_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let task_opt = {
+        let cfg = state.config.read().await;
+        cfg.ops_toolbox.tasks.iter().find(|t| t.id == id).cloned()
+    };
+    let Some(task) = task_opt else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("任务 '{}' 不存在", id) })),
+        )
+            .into_response();
+    };
+    match crate::ops_toolbox::generate_script_via_magpie(
+        &state,
+        &task.prompt,
+        &task.scope,
+        &task.script_lang,
+        &task.model,
+    )
+    .await
+    {
+        Ok((script, used_model)) => {
+            let updated = {
+                let mut cfg = state.config.write().await;
+                if let Some(t) = cfg.ops_toolbox.tasks.iter_mut().find(|t| t.id == id) {
+                    t.generated_script = script.clone();
+                    t.script_approved = false;
+                    t.approved_at = None;
+                    Some(t.clone())
+                } else {
+                    None
+                }
+            };
+            let _ = state.persist_config().await;
+            Json(json!({
+                "ok": true,
+                "model": used_model,
+                "script": script,
+                "task": updated,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ApproveOpsScriptReq {
+    approved: bool,
+}
+
+async fn approve_ops_script_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<ApproveOpsScriptReq>,
+) -> impl IntoResponse {
+    let updated = {
+        let mut cfg = state.config.write().await;
+        let blocked = cfg.security.blocked_command_patterns.clone();
+        let Some(t) = cfg.ops_toolbox.tasks.iter_mut().find(|t| t.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("任务 '{}' 不存在", id) })),
+            )
+                .into_response();
+        };
+        if req.approved {
+            if t.generated_script.trim().is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "脚本内容为空，无法批准" })),
+                )
+                    .into_response();
+            }
+            if let Err(e) = crate::security::check_dangerous_command(&t.generated_script, &blocked) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("脚本命中安全拦截规则: {}", e) })),
+                )
+                    .into_response();
+            }
+            t.script_approved = true;
+            t.approved_at = Some(chrono::Utc::now().to_rfc3339());
+        } else {
+            t.script_approved = false;
+            t.approved_at = None;
+        }
+        t.clone()
+    };
+    let _ = state.persist_config().await;
+    Json(json!({ "ok": true, "task": updated })).into_response()
+}
+
+async fn run_ops_task_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match crate::ops_toolbox::run_ops_task(&state, &id, "manual").await {
+        Ok(report) => Json(json!({ "ok": true, "report": report })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ListOpsReportsQuery {
+    task_id: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_ops_reports_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ListOpsReportsQuery>,
+) -> impl IntoResponse {
+    let lim = q.limit.unwrap_or(50).clamp(1, 200);
+    match state.db.list_ops_reports(q.task_id.as_deref(), lim) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_ops_report_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match state.db.delete_ops_report(id) {
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateOpsNotifyReq {
+    smtp: crate::config::OpsSmtpConfig,
+    #[serde(default)]
+    webhook_url: String,
+}
+
+async fn update_ops_notify_api(
+    State(state): State<Arc<AppState>>,
+    Json(mut req): Json<UpdateOpsNotifyReq>,
+) -> impl IntoResponse {
+    {
+        let mut cfg = state.config.write().await;
+        let existing_pass = cfg.ops_toolbox.smtp.password.clone();
+        if req.smtp.password.trim().is_empty() {
+            req.smtp.password = existing_pass;
+        } else {
+            req.smtp.password =
+                crate::crypto::encrypt_secret(&state.config_path, req.smtp.password.trim());
+        }
+        req.smtp.host = req.smtp.host.trim().to_string();
+        req.smtp.username = req.smtp.username.trim().to_string();
+        req.smtp.from_email = req.smtp.from_email.trim().to_string();
+        req.smtp.default_to = req.smtp.default_to.trim().to_string();
+        cfg.ops_toolbox.smtp = req.smtp;
+        cfg.ops_toolbox.webhook_url = req.webhook_url.trim().to_string();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct TestOpsNotifyReq {
+    channel: String, // "email" | "webhook"
+    to_email: Option<String>,
+}
+
+async fn test_ops_notify_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TestOpsNotifyReq>,
+) -> impl IntoResponse {
+    let (smtp, webhook_url, fallback_wh) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.ops_toolbox.smtp.clone(),
+            cfg.ops_toolbox.webhook_url.clone(),
+            cfg.security.approval.webhook_url.clone(),
+        )
+    };
+    let sample = crate::db::OpsReportRecord {
+        id: 0,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        task_id: "test".to_string(),
+        task_name: "运维工具箱通知连通性测试".to_string(),
+        task_kind: "prompt_analysis".to_string(),
+        scope: "全局".to_string(),
+        trigger_source: "manual".to_string(),
+        status: "ok".to_string(),
+        risk_level: "low".to_string(),
+        summary: "测试消息发送成功，邮件/Webhook 通道工作正常。".to_string(),
+        rows: vec![crate::db::OpsReportRow {
+            category: "连通性测试".to_string(),
+            target: "mcp-server-box".to_string(),
+            severity: "low".to_string(),
+            count: "1".to_string(),
+            detail: "通知通道配置正确".to_string(),
+            recommendation: "无需处置".to_string(),
+        }],
+        raw_output: String::new(),
+        duration_ms: 1,
+        notified_email: false,
+        notified_webhook: false,
+    };
+
+    match req.channel.trim().to_ascii_lowercase().as_str() {
+        "email" => {
+            let to = req
+                .to_email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(smtp.default_to.trim());
+            if to.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "请先填写收件人邮箱" })),
+                )
+                    .into_response();
+            }
+            let (html, plain) = crate::ops_toolbox::render_report_email(&sample);
+            match crate::ops_toolbox::send_smtp_email(
+                &state.config_path,
+                &smtp,
+                to,
+                "[运维工具箱] 通知连通性测试",
+                &html,
+                &plain,
+            )
+            .await
+            {
+                Ok(()) => Json(json!({ "ok": true })).into_response(),
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response(),
+            }
+        }
+        "webhook" => {
+            let url = if !webhook_url.trim().is_empty() {
+                webhook_url.trim()
+            } else {
+                fallback_wh.trim()
+            };
+            match crate::ops_toolbox::send_webhook_report(url, &sample).await {
+                Ok(()) => Json(json!({ "ok": true })).into_response(),
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response(),
+            }
+        }
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "channel must be 'email' or 'webhook'" })),
         )
             .into_response(),
     }

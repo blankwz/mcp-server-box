@@ -128,7 +128,63 @@ CREATE INDEX IF NOT EXISTS idx_orch_calls_session   ON orchestrator_calls(sessio
 CREATE INDEX IF NOT EXISTS idx_orch_calls_thread    ON orchestrator_calls(thread_id);
 CREATE INDEX IF NOT EXISTS idx_orch_calls_workspace ON orchestrator_calls(workspace);
 CREATE INDEX IF NOT EXISTS idx_orch_calls_model     ON orchestrator_calls(model);
+
+CREATE TABLE IF NOT EXISTS ops_reports (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at       TEXT    NOT NULL,
+    task_id          TEXT    NOT NULL,
+    task_name        TEXT    NOT NULL,
+    task_kind        TEXT    NOT NULL,
+    scope            TEXT    NOT NULL DEFAULT '',
+    trigger_source   TEXT    NOT NULL DEFAULT 'manual',
+    status           TEXT    NOT NULL DEFAULT 'ok',
+    risk_level       TEXT    NOT NULL DEFAULT 'low',
+    summary          TEXT    NOT NULL DEFAULT '',
+    rows_json        TEXT    NOT NULL DEFAULT '[]',
+    raw_output       TEXT    NOT NULL DEFAULT '',
+    duration_ms      INTEGER NOT NULL DEFAULT 0,
+    notified_email   INTEGER NOT NULL DEFAULT 0,
+    notified_webhook INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_ops_reports_created ON ops_reports(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ops_reports_task    ON ops_reports(task_id);
 "#;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpsReportRow {
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub count: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub recommendation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpsReportRecord {
+    pub id: i64,
+    pub created_at: String,
+    pub task_id: String,
+    pub task_name: String,
+    pub task_kind: String,
+    pub scope: String,
+    pub trigger_source: String,
+    pub status: String,
+    pub risk_level: String,
+    pub summary: String,
+    pub rows: Vec<OpsReportRow>,
+    pub raw_output: String,
+    pub duration_ms: i64,
+    pub notified_email: bool,
+    pub notified_webhook: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditLogRecord {
@@ -2041,4 +2097,122 @@ impl Database {
             daily,
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_ops_report(
+        &self,
+        task_id: &str,
+        task_name: &str,
+        task_kind: &str,
+        scope: &str,
+        trigger_source: &str,
+        status: &str,
+        risk_level: &str,
+        summary: &str,
+        rows: &[OpsReportRow],
+        raw_output: &str,
+        duration_ms: i64,
+        notified_email: bool,
+        notified_webhook: bool,
+    ) -> Result<OpsReportRecord> {
+        let created_at = Utc::now().to_rfc3339();
+        let rows_json = serde_json::to_string(rows).unwrap_or_else(|_| "[]".to_string());
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO ops_reports (created_at, task_id, task_name, task_kind, scope, trigger_source, status, risk_level, summary, rows_json, raw_output, duration_ms, notified_email, notified_webhook)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                created_at,
+                task_id,
+                task_name,
+                task_kind,
+                scope,
+                trigger_source,
+                status,
+                risk_level,
+                summary,
+                rows_json,
+                raw_output,
+                duration_ms,
+                if notified_email { 1 } else { 0 },
+                if notified_webhook { 1 } else { 0 },
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(OpsReportRecord {
+            id,
+            created_at,
+            task_id: task_id.to_string(),
+            task_name: task_name.to_string(),
+            task_kind: task_kind.to_string(),
+            scope: scope.to_string(),
+            trigger_source: trigger_source.to_string(),
+            status: status.to_string(),
+            risk_level: risk_level.to_string(),
+            summary: summary.to_string(),
+            rows: rows.to_vec(),
+            raw_output: raw_output.to_string(),
+            duration_ms,
+            notified_email,
+            notified_webhook,
+        })
+    }
+
+    pub fn list_ops_reports(
+        &self,
+        task_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<OpsReportRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let lim = limit.clamp(1, 200) as i64;
+        let mut out = Vec::new();
+        if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = conn.prepare(
+                "SELECT id, created_at, task_id, task_name, task_kind, scope, trigger_source, status, risk_level, summary, rows_json, raw_output, duration_ms, notified_email, notified_webhook
+                 FROM ops_reports WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2",
+            )?;
+            let iter = stmt.query_map(params![tid, lim], map_ops_report_row)?;
+            for item in iter {
+                out.push(item?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, created_at, task_id, task_name, task_kind, scope, trigger_source, status, risk_level, summary, rows_json, raw_output, duration_ms, notified_email, notified_webhook
+                 FROM ops_reports ORDER BY id DESC LIMIT ?1",
+            )?;
+            let iter = stmt.query_map(params![lim], map_ops_report_row)?;
+            for item in iter {
+                out.push(item?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn delete_ops_report(&self, id: i64) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM ops_reports WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+}
+
+fn map_ops_report_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OpsReportRecord> {
+    let rows_json: String = row.get(10)?;
+    let rows: Vec<OpsReportRow> = serde_json::from_str(&rows_json).unwrap_or_default();
+    Ok(OpsReportRecord {
+        id: row.get(0)?,
+        created_at: row.get(1)?,
+        task_id: row.get(2)?,
+        task_name: row.get(3)?,
+        task_kind: row.get(4)?,
+        scope: row.get(5)?,
+        trigger_source: row.get(6)?,
+        status: row.get(7)?,
+        risk_level: row.get(8)?,
+        summary: row.get(9)?,
+        rows,
+        raw_output: row.get(11)?,
+        duration_ms: row.get(12)?,
+        notified_email: row.get::<_, i64>(13)? != 0,
+        notified_webhook: row.get::<_, i64>(14)? != 0,
+    })
 }

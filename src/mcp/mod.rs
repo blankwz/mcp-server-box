@@ -414,6 +414,16 @@ impl ServerHandler for McpBoxHandler {
             filtered.extend(crate::rustxng::rustxng_mcp_tools());
         }
 
+        // Append built-in Ops Toolbox tools when `builtin:ops-toolbox` is enabled
+        if self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_OPS_TOOLBOX)
+            .await
+        {
+            filtered.extend(crate::ops_toolbox::ops_mcp_tools());
+        }
+
         // Apply optional Tool Group filter & 3-meta-tool lazy-loading mode (`/mcp/g/{group}`)
         if let Some(group_id) = extract_tool_group(&context) {
             if let Some(group) = cfg
@@ -501,6 +511,11 @@ impl ServerHandler for McpBoxHandler {
                 .plugins
                 .is_enabled(crate::plugins::BUILTIN_RUSTXNG)
                 .await;
+            let ops_plugin_on = self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_OPS_TOOLBOX)
+                .await;
             let cfg = self.state.config.read().await;
             if cfg.security.kill_switch {
                 return Ok(CallToolResult::error(vec![Content::text(
@@ -566,6 +581,9 @@ impl ServerHandler for McpBoxHandler {
             }
             if rustxng_plugin_on {
                 visible.extend(crate::rustxng::rustxng_mcp_tools());
+            }
+            if ops_plugin_on {
+                visible.extend(crate::ops_toolbox::ops_mcp_tools());
             }
             if let Some(ref g) = group_cfg_opt {
                 visible.retain(|t| g.matches_tool(t.name.as_ref()));
@@ -865,6 +883,156 @@ impl ServerHandler for McpBoxHandler {
             return Ok(CallToolResult::error(vec![Content::text(
                 "PLUGIN_DISABLED: 插件「Magpie 网关」已停用，请在 Web 控制台插件中心开启后再调用。",
             )]));
+        }
+
+        // Dispatch built-in Ops Toolbox tools when `builtin:ops-toolbox` is enabled
+        if matches!(
+            tool_name.as_str(),
+            "ops_task_list" | "ops_task_run" | "ops_report_list"
+        ) {
+            if !self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_OPS_TOOLBOX)
+                .await
+            {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "PLUGIN_DISABLED: 插件「运维工具箱」已停用，请在插件中心开启后再调用。",
+                )]));
+            }
+            let (approval_cfg, redaction_cfg, max_output_bytes) = {
+                let cfg = self.state.config.read().await;
+                if let Err(e) = crate::security::check_kill_switch(&cfg) {
+                    return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
+                }
+                if tool_name == "ops_task_run" && cfg.security.mode == SecurityMode::Readonly {
+                    // Allow prompt analysis in readonly, block script execution in readonly
+                    let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if let Some(t) = cfg.ops_toolbox.tasks.iter().find(|t| t.id == tid) {
+                        if t.kind == crate::config::OpsTaskKind::ApprovedScript {
+                            return Ok(CallToolResult::error(vec![Content::text(
+                                "READONLY_MODE: script ops tasks are blocked in global readonly mode",
+                            )]));
+                        }
+                    }
+                }
+                (
+                    cfg.security.approval.clone(),
+                    cfg.security.redaction.clone(),
+                    cfg.security.max_output_bytes,
+                )
+            };
+            if tool_name == "ops_task_run" {
+                if let Some(reason) = self.state.approvals.check_requires_approval(
+                    &approval_cfg,
+                    &client.token_name,
+                    &tool_name,
+                    &args_summary,
+                ) {
+                    if let Err(msg) = self
+                        .state
+                        .approvals
+                        .request_approval(
+                            &approval_cfg,
+                            &client.token_name,
+                            &client.client_ip,
+                            "ops-toolbox",
+                            &tool_name,
+                            &args_summary,
+                            &reason,
+                        )
+                        .await
+                    {
+                        return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                    }
+                }
+            }
+            let exec_res: anyhow::Result<String> = match tool_name.as_str() {
+                "ops_task_list" => {
+                    let tasks = self.state.config.read().await.ops_toolbox.tasks.clone();
+                    serde_json::to_string_pretty(&tasks).map_err(Into::into)
+                }
+                "ops_task_run" => {
+                    let tid = args
+                        .get("task_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if tid.is_empty() {
+                        Err(anyhow::anyhow!("INVALID_ARGS: 'task_id' is required"))
+                    } else {
+                        crate::ops_toolbox::run_ops_task(&self.state, tid, "mcp")
+                            .await
+                            .and_then(|r| serde_json::to_string_pretty(&r).map_err(Into::into))
+                    }
+                }
+                "ops_report_list" => {
+                    let tid = args.get("task_id").and_then(|v| v.as_str());
+                    let lim = args
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(10)
+                        .clamp(1, 50) as usize;
+                    self.state
+                        .db
+                        .list_ops_reports(tid, lim)
+                        .and_then(|r| serde_json::to_string_pretty(&r).map_err(Into::into))
+                }
+                _ => unreachable!(),
+            };
+            match exec_res {
+                Ok(raw_text) => {
+                    let mut contents = vec![Content::text(raw_text)];
+                    let hits = crate::redaction::redact_contents(&mut contents, &redaction_cfg);
+                    let truncated_budget = crate::security::enforce_output_budget_contents(
+                        &mut contents,
+                        max_output_bytes,
+                    );
+                    let mut final_summary = if hits > 0 {
+                        format!("{} [redacted:{}]", args_summary, hits)
+                    } else {
+                        args_summary.clone()
+                    };
+                    if truncated_budget {
+                        final_summary.push_str(" [truncated]");
+                    }
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        "ops-toolbox",
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &final_summary,
+                        dur,
+                        "ok",
+                        None,
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::success(contents));
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let dur = started.elapsed().as_millis() as i64;
+                    if let Ok(rec) = self.state.db.insert_audit_with_context(
+                        &client.token_name,
+                        &client.client_ip,
+                        "ops-toolbox",
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "error",
+                        Some(&msg),
+                    ) {
+                        self.state.emit_audit(rec);
+                    }
+                    return Ok(CallToolResult::error(vec![Content::text(msg)]));
+                }
+            }
         }
 
         // Dispatch built-in RustXNG metasearch & grounding tools when `builtin:rustxng` is enabled
