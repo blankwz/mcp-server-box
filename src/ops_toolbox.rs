@@ -315,6 +315,7 @@ pub fn parse_ai_report_json(raw: &str) -> (String, String, String, Vec<OpsReport
             .to_ascii_lowercase()
             .as_str()
         {
+            "critical" => "critical",
             "high" => "high",
             "medium" => "medium",
             _ => "low",
@@ -365,6 +366,9 @@ pub async fn run_ops_task(
             .find(|t| t.id == task_id)
             .cloned()
             .ok_or_else(|| anyhow!("OPS_TASK_NOT_FOUND: task '{}' does not exist", task_id))?;
+        if trigger_source == "mcp" && !task.enabled {
+            bail!("OPS_TASK_DISABLED: task '{}' is disabled", task.name);
+        }
         (
             task,
             cfg.magpie.clone(),
@@ -602,7 +606,16 @@ async fn execute_approved_script(
         &uuid::Uuid::new_v4().simple().to_string()[..12],
         ext
     ));
-    tokio::fs::write(&tmp_file, script.as_bytes()).await?;
+    // Prepend UTF-8 BOM for PowerShell scripts so Windows PowerShell 5.1 reads UTF-8 Chinese text cleanly
+    let script_bytes: Vec<u8> = if ext == "ps1" && !script.starts_with('\u{feff}') {
+        let mut buf = Vec::with_capacity(script.len() + 3);
+        buf.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        buf.extend_from_slice(script.as_bytes());
+        buf
+    } else {
+        script.as_bytes().to_vec()
+    };
+    tokio::fs::write(&tmp_file, &script_bytes).await?;
 
     let mut cmd = match ext {
         "sh" => {
@@ -739,23 +752,37 @@ pub async fn send_smtp_email(
     } else {
         smtp.username.trim()
     };
-    let email = Message::builder()
+    let recipients: Vec<&str> = to_email
+        .split(|c| c == ',' || c == ';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if recipients.is_empty() {
+        bail!("SMTP recipient email is empty");
+    }
+    let clean_subject = subject.replace(['\r', '\n'], " ");
+    let mut msg_builder = Message::builder()
         .from(from_addr.parse().context("invalid SMTP from_email")?)
-        .to(to_email.trim().parse().context("invalid recipient email")?)
-        .subject(subject)
-        .multipart(
-            MultiPart::alternative()
-                .singlepart(
-                    SinglePart::builder()
-                        .header(ContentType::TEXT_PLAIN)
-                        .body(plain_body.to_string()),
-                )
-                .singlepart(
-                    SinglePart::builder()
-                        .header(ContentType::TEXT_HTML)
-                        .body(html_body.to_string()),
-                ),
-        )?;
+        .subject(clean_subject);
+    for rcpt in recipients {
+        msg_builder = msg_builder.to(
+            rcpt.parse()
+                .with_context(|| format!("invalid recipient email '{}'", rcpt))?,
+        );
+    }
+    let email = msg_builder.multipart(
+        MultiPart::alternative()
+            .singlepart(
+                SinglePart::builder()
+                    .header(ContentType::TEXT_PLAIN)
+                    .body(plain_body.to_string()),
+            )
+            .singlepart(
+                SinglePart::builder()
+                    .header(ContentType::TEXT_HTML)
+                    .body(html_body.to_string()),
+            ),
+    )?;
 
     let decrypted_pass = crate::crypto::decrypt_secret(config_path, &smtp.password);
 
@@ -786,6 +813,8 @@ pub async fn send_webhook_report(webhook_url: &str, report: &OpsReportRecord) ->
     if url.is_empty() {
         bail!("Webhook URL is empty");
     }
+    crate::security::validate_outbound_url(url, false)
+        .context("OPS_WEBHOOK_SSRF_BLOCKED: Webhook URL 未通过安全校验")?;
     let (_, plain) = render_report_email(report);
     let lower = url.to_ascii_lowercase();
     let body = if lower.contains("feishu.cn") || lower.contains("larksuite.com") {
@@ -905,6 +934,39 @@ pub fn spawn_ops_scheduler(state: Arc<AppState>) {
             for tid in due_ids {
                 if let Err(e) = run_ops_task(&state, &tid, "schedule").await {
                     tracing::warn!(task_id = %tid, error = %e, "Scheduled ops task execution failed");
+                    // Record last_run_at & error status to prevent 30-second infinite retry storm
+                    let task_meta = {
+                        let mut cfg = state.config.write().await;
+                        if let Some(t) = cfg.ops_toolbox.tasks.iter_mut().find(|t| t.id == tid) {
+                            t.last_run_at = Some(Utc::now().to_rfc3339());
+                            t.last_status = "error".to_string();
+                            Some((t.name.clone(), t.scope.clone(), t.kind))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((name, scope, kind)) = task_meta {
+                        let kind_str = match kind {
+                            OpsTaskKind::PromptAnalysis => "prompt_analysis",
+                            OpsTaskKind::ApprovedScript => "approved_script",
+                        };
+                        let _ = state.db.insert_ops_report(
+                            &tid,
+                            &name,
+                            kind_str,
+                            &scope,
+                            "schedule",
+                            "error",
+                            "high",
+                            &format!("定时任务执行异常: {}", e),
+                            &[],
+                            &e.to_string(),
+                            0,
+                            false,
+                            false,
+                        );
+                    }
+                    let _ = state.persist_config().await;
                 }
             }
         }
@@ -979,6 +1041,34 @@ mod tests {
         let (st2, _, _, rows2) = parse_ai_report_json("一切正常，无异常流量。");
         assert_eq!(st2, "ok");
         assert_eq!(rows2.len(), 1);
+
+        let (_, rl3, _, _) = parse_ai_report_json("{\"status\":\"critical\",\"risk_level\":\"critical\",\"summary\":\"磁盘已满\",\"rows\":[]}");
+        assert_eq!(rl3, "critical");
+    }
+
+    #[tokio::test]
+    async fn webhook_report_blocks_ssrf_loopback_target() {
+        let dummy = OpsReportRecord {
+            id: 0,
+            created_at: Utc::now().to_rfc3339(),
+            task_id: "ops_1".to_string(),
+            task_name: "test".to_string(),
+            task_kind: "prompt_analysis".to_string(),
+            scope: String::new(),
+            trigger_source: "manual".to_string(),
+            status: "ok".to_string(),
+            risk_level: "low".to_string(),
+            summary: "ok".to_string(),
+            rows: vec![],
+            raw_output: String::new(),
+            duration_ms: 1,
+            notified_email: false,
+            notified_webhook: false,
+        };
+        let err = send_webhook_report("http://127.0.0.1:8080/api/admin", &dummy)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("SSRF"));
     }
 
     #[test]
