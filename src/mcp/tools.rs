@@ -2468,7 +2468,14 @@ async fn tool_fs_create_transfer_url(
     let max_bytes = arg_u64(args, "max_bytes")
         .map(|n| n.clamp(1, server_max_upload))
         .unwrap_or(server_max_upload);
-    let expected_sha256 = arg_str(args, "expected_sha256").map(ToString::to_string);
+    let expected_sha256 = arg_str(args, "expected_sha256")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if let Some(ref sha) = expected_sha256 {
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("INVALID_ARGS: expected_sha256 must be a 64-character hex string");
+        }
+    }
     let allowed_extensions: Vec<String> = args
         .get("allowed_extensions")
         .and_then(|v| v.as_array())
@@ -2479,6 +2486,36 @@ async fn tool_fs_create_transfer_url(
         })
         .unwrap_or_default();
     let overwrite = arg_bool(args, "overwrite").unwrap_or(false);
+
+    if mode == crate::transfer::TransferMode::Upload {
+        if !allowed_extensions.is_empty() {
+            let norm_exts: Vec<String> = allowed_extensions
+                .iter()
+                .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|e| !e.is_empty())
+                .collect();
+            let target_ext = resolved
+                .abs_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !norm_exts.is_empty() && !norm_exts.iter().any(|e| e == &target_ext) {
+                bail!(
+                    "EXTENSION_NOT_ALLOWED: target path '{}' has extension '.{}' not in allowed_extensions {:?}",
+                    resolved.rel_path,
+                    target_ext,
+                    norm_exts
+                );
+            }
+        }
+        if resolved.abs_path.exists() && !overwrite {
+            bail!(
+                "FILE_EXISTS: '{}' already exists and overwrite=false",
+                resolved.rel_path
+            );
+        }
+    }
 
     let (ticket, sig) = state.transfer.issue_ticket(crate::transfer::IssueTicketParams {
         mode,
@@ -2580,6 +2617,16 @@ async fn tool_fs_write_binary(
         .ok_or_else(|| anyhow!("INVALID_PATH: missing filename"))?;
     let staging_path = parent.join(format!(".{}.mcpbox.part", fname));
 
+    // Reject pre-existing symlink at staging_path to prevent symlink write escape
+    if let Ok(meta) = tokio::fs::symlink_metadata(&staging_path).await {
+        if meta.file_type().is_symlink() {
+            bail!(
+                "SYMLINK_BLOCKED: staging path '{}' is a symbolic link",
+                staging_path.display()
+            );
+        }
+    }
+
     if mode == "overwrite" {
         if (chunk_bytes.len() as u64) > max_upload_bytes {
             bail!(
@@ -2620,9 +2667,22 @@ async fn tool_fs_write_binary(
         }))?);
     }
 
-    // Compute SHA-256 of completed staging file
-    let staged_bytes = tokio::fs::read(&staging_path).await?;
-    let actual_sha256 = hex::encode(sha2::Sha256::digest(&staged_bytes));
+    // Stream-compute SHA-256 of completed staging file in 64 KiB chunks (O(1) RAM)
+    let (actual_sha256, final_size) = {
+        let mut f = tokio::fs::File::open(&staging_path).await?;
+        let mut hasher = sha2::Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = tokio::io::AsyncReadExt::read(&mut f, &mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            total = total.saturating_add(n as u64);
+        }
+        (hex::encode(hasher.finalize()), total)
+    };
     if let Some(ref exp) = expected_sha256 {
         if !crate::crypto::ct_eq(actual_sha256.as_bytes(), exp.as_bytes()) {
             let _ = tokio::fs::remove_file(&staging_path).await;
@@ -2667,7 +2727,7 @@ async fn tool_fs_write_binary(
         "finalized": true,
         "workspace": resolved.workspace_name,
         "path": resolved.rel_path,
-        "size_bytes": staged_bytes.len(),
+        "size_bytes": final_size,
         "sha256": actual_sha256,
         "existed": existed,
         "snapshot_id": snapshot_id,
@@ -2700,6 +2760,9 @@ async fn tool_fs_extract_zip(state: &Arc<AppState>, args: &JsonObject) -> Result
     };
 
     let zip_abs = zip_resolved.abs_path.clone();
+    if !zip_abs.is_file() {
+        bail!("NOT_FOUND: zip archive '{}' does not exist or is not a file", zip_resolved.rel_path);
+    }
     let dest_abs = dest_resolved.abs_path.clone();
     let root_abs = dest_resolved.root.clone();
 

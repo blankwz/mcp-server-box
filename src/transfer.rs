@@ -1,6 +1,9 @@
 use crate::config::SecurityMode;
 use crate::crypto::{ct_eq, derive_transfer_signing_key, hmac_sha256_hex};
-use crate::security::{check_kill_switch, extract_client_ip, extract_request_route_info, resolve_workspace_path};
+use crate::security::{
+    check_allowed_host, check_kill_switch, extract_client_ip, extract_request_route_info,
+    extract_trusted_request_host, resolve_workspace_path,
+};
 use crate::state::AppState;
 use anyhow::{anyhow, bail, Context, Result};
 use axum::body::Body;
@@ -298,6 +301,25 @@ async fn transfer_download_handler(
 
     {
         let cfg = state.config.read().await;
+        let trusted_host = extract_trusted_request_host(&headers, &peer_ip);
+        if let Err(e) = check_allowed_host(&cfg.server.allowed_hosts, &trusted_host) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+        if !cfg.security.ip_whitelist.is_empty()
+            && !cfg.security.ip_whitelist.iter().any(|ip| ip == &client_ip)
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": format!("IP_NOT_ALLOWED: client IP '{}' is not in global whitelist", client_ip)
+                })),
+            )
+                .into_response();
+        }
         if !cfg.transfer.enabled {
             return (
                 StatusCode::FORBIDDEN,
@@ -336,12 +358,22 @@ async fn transfer_download_handler(
         }
     };
 
-    let bytes = match tokio::fs::read(&resolved.abs_path).await {
-        Ok(b) => b,
+    let file = match tokio::fs::File::open(&resolved.abs_path).await {
+        Ok(f) => f,
         Err(e) => {
             return (
                 StatusCode::NOT_FOUND,
-                Json(json!({ "error": format!("failed to read '{}': {}", resolved.rel_path, e) })),
+                Json(json!({ "error": format!("failed to open '{}': {}", resolved.rel_path, e) })),
+            )
+                .into_response();
+        }
+    };
+    let file_len = match file.metadata().await {
+        Ok(m) if m.is_file() => m.len(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("'{}' is not a regular file", resolved.rel_path) })),
             )
                 .into_response();
         }
@@ -365,7 +397,7 @@ async fn transfer_download_handler(
         &route_info.request_host,
         &route_info.forward_via,
         "transfer_download",
-        &format!("path={} bytes={}", resolved.rel_path, bytes.len()),
+        &format!("path={} bytes={}", resolved.rel_path, file_len),
         dur,
         "ok",
         None,
@@ -373,9 +405,25 @@ async fn transfer_download_handler(
         state.emit_audit(rec);
     }
 
+    // Stream file in 64 KiB chunks so large downloads never buffer the whole file in RAM
+    let stream = futures_util::stream::unfold(file, |mut f| async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        match tokio::io::AsyncReadExt::read(&mut f, &mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from(buf)), f))
+            }
+            Err(e) => Some((Err(e), f)),
+        }
+    });
+
     let mut resp_headers = HeaderMap::new();
     if let Ok(v) = HeaderValue::from_str(&mime) {
         resp_headers.insert(axum::http::header::CONTENT_TYPE, v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&file_len.to_string()) {
+        resp_headers.insert(axum::http::header::CONTENT_LENGTH, v);
     }
     if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{}\"", fname)) {
         resp_headers.insert(axum::http::header::CONTENT_DISPOSITION, v);
@@ -389,7 +437,7 @@ async fn transfer_download_handler(
         HeaderValue::from_static("no-store"),
     );
 
-    (StatusCode::OK, resp_headers, bytes).into_response()
+    (StatusCode::OK, resp_headers, Body::from_stream(stream)).into_response()
 }
 
 async fn transfer_upload_handler(
@@ -406,6 +454,25 @@ async fn transfer_upload_handler(
 
     {
         let cfg = state.config.read().await;
+        let trusted_host = extract_trusted_request_host(&headers, &peer_ip);
+        if let Err(e) = check_allowed_host(&cfg.server.allowed_hosts, &trusted_host) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+        if !cfg.security.ip_whitelist.is_empty()
+            && !cfg.security.ip_whitelist.iter().any(|ip| ip == &client_ip)
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": format!("IP_NOT_ALLOWED: client IP '{}' is not in global whitelist", client_ip)
+                })),
+            )
+                .into_response();
+        }
         if !cfg.transfer.enabled {
             return (
                 StatusCode::FORBIDDEN,
@@ -500,7 +567,11 @@ async fn transfer_upload_handler(
             .into_response();
     }
 
-    let tmp_path = parent.join(format!(".mcpbox-upload-{}.tmp", ticket.nonce));
+    let tmp_path = parent.join(format!(
+        ".mcpbox-upload-{}-{}.tmp",
+        ticket.nonce,
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
     let mut tmp_file = match tokio::fs::File::create(&tmp_path).await {
         Ok(f) => f,
         Err(e) => {
@@ -654,17 +725,25 @@ async fn transfer_upload_handler(
         .into_response()
 }
 
-/// Atomically replace `dst` with `src` (handles Windows `rename` when target already exists).
+/// Atomically replace `dst` with `src` (rejects replacing a directory; handles Windows `rename` when target already exists).
 pub async fn atomic_replace_file(src: &Path, dst: &Path) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        if dst.exists() {
-            let _ = tokio::fs::remove_file(dst).await;
+    if let Ok(meta) = tokio::fs::symlink_metadata(dst).await {
+        if meta.is_dir() {
+            bail!("INVALID_PATH: cannot overwrite directory '{}' with a file", dst.display());
         }
     }
     match tokio::fs::rename(src, dst).await {
         Ok(()) => Ok(()),
         Err(_) => {
+            #[cfg(target_os = "windows")]
+            {
+                if dst.exists() {
+                    let _ = tokio::fs::remove_file(dst).await;
+                    if tokio::fs::rename(src, dst).await.is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
             tokio::fs::copy(src, dst).await?;
             let _ = tokio::fs::remove_file(src).await;
             Ok(())
