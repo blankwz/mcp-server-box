@@ -2,6 +2,7 @@ use crate::approval::ApprovalManager;
 use crate::config::AppConfig;
 use crate::db::{AuditLogRecord, Database};
 use crate::desktop_uia::UiElementCache;
+use crate::hot_reload::HotReloadManager;
 use crate::plugins::PluginManager;
 use crate::proc_pool::ProcessPool;
 use crate::rate_limit::RateLimiter;
@@ -42,6 +43,7 @@ pub struct AppState {
     pub approvals: Arc<ApprovalManager>,
     pub tool_pins: Arc<ToolPinManager>,
     pub transfer: Arc<TransferManager>,
+    pub hot_reload: Arc<HotReloadManager>,
     pub rate_limiter: Arc<RateLimiter>,
     pub ui_cache: Arc<UiElementCache>,
     pub read_files: RwLock<HashSet<String>>,
@@ -77,6 +79,7 @@ impl AppState {
         let plugins = Arc::new(PluginManager::new(&config_path));
         let tool_pins = Arc::new(ToolPinManager::new(&config_path));
         let transfer = Arc::new(TransferManager::new(&config_path));
+        let hot_reload = Arc::new(HotReloadManager::new(&config_path));
         Arc::new(Self {
             config_path,
             config: RwLock::new(config),
@@ -90,6 +93,7 @@ impl AppState {
             approvals: Arc::new(ApprovalManager::new()),
             tool_pins,
             transfer,
+            hot_reload,
             rate_limiter: Arc::new(RateLimiter::new()),
             ui_cache: Arc::new(UiElementCache::new()),
             read_files: RwLock::new(HashSet::new()),
@@ -228,7 +232,9 @@ impl AppState {
 
     pub async fn persist_config(&self) -> anyhow::Result<()> {
         let cfg = self.config.read().await.clone();
-        cfg.save(&self.config_path)
+        cfg.save(&self.config_path)?;
+        self.hot_reload.record_self_save(&self.config_path);
+        Ok(())
     }
 
     pub async fn trigger_kill_switch(&self, enable: bool) -> anyhow::Result<usize> {

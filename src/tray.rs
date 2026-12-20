@@ -340,6 +340,7 @@ mod win_tray {
     const CMD_TUNNEL_START: usize = 1011;
     const CMD_TUNNEL_SETTINGS: usize = 1012;
     const CMD_OPEN_PHRASES: usize = 1013;
+    const CMD_RELOAD_CONFIG: usize = 1014;
     const CMD_EXIT: usize = 1003;
 
     #[repr(C)]
@@ -1161,6 +1162,8 @@ mod win_tray {
                             AppendMenuW(menu, MF_STRING, CMD_OPEN_PHRASES, phrases_txt.as_ptr());
                             AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         }
+                        let reload_txt = to_wide("重载配置 (不断链)");
+                        AppendMenuW(menu, MF_STRING, CMD_RELOAD_CONFIG, reload_txt.as_ptr());
                         AppendMenuW(menu, MF_STRING, CMD_TOGGLE_KILL_SWITCH, kill_switch_txt.as_ptr());
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
@@ -1265,6 +1268,32 @@ mod win_tray {
                     CMD_OPEN_LOGS => {
                         if let Some(ctx) = TRAY_CTX.get() {
                             open_target(&format!("{}#/activity", ctx.ui_url));
+                        }
+                    }
+                    CMD_RELOAD_CONFIG => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            let state = Arc::clone(&ctx.state);
+                            ctx.rt.spawn(async move {
+                                let out = crate::hot_reload::reload_now(&state, "tray").await;
+                                if out.reloaded {
+                                    if out.changed_sections.iter().any(|s| s == "quick_phrases") {
+                                        post_reload_hotkey();
+                                    }
+                                    let detail = if out.restart_required {
+                                        "配置已热重载（监听地址变更需重启生效，当前连接与隧道保持不断线）".to_string()
+                                    } else if out.changed_sections.is_empty() {
+                                        "配置校验通过，内容无变化".to_string()
+                                    } else {
+                                        format!("配置已热重载生效：{}", out.changed_sections.join(", "))
+                                    };
+                                    tracing::info!(detail = %detail, "System tray reloaded config");
+                                    show_info_box("mcp-server-box 配置热重载", &detail);
+                                } else {
+                                    let err = out.error.unwrap_or_else(|| "未知错误".to_string());
+                                    tracing::warn!(error = %err, "System tray config hot reload failed");
+                                    show_error_box("配置热重载失败（已保留旧配置）", &err);
+                                }
+                            });
                         }
                     }
                     CMD_TOGGLE_KILL_SWITCH => {

@@ -43,6 +43,8 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
 
     let protected = Router::new()
         .route("/api/admin/status", get(get_status))
+        .route("/api/admin/config/reload", post(reload_config_api))
+        .route("/api/admin/config/reload-status", get(get_reload_status_api))
         .route("/api/admin/mode", put(set_mode))
         .route("/api/admin/kill-switch", post(set_kill_switch))
         .route("/api/admin/processes", get(list_processes))
@@ -7398,4 +7400,18 @@ async fn generate_workspace_vision_api(
         "content": final_md,
     }))
     .into_response()
+}
+
+async fn reload_config_api(State(state): State<Arc<AppState>>) -> Response {
+    let outcome = crate::hot_reload::reload_now(&state, "admin_api").await;
+    let code = if outcome.reloaded {
+        StatusCode::OK
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    (code, Json(outcome)).into_response()
+}
+
+async fn get_reload_status_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.hot_reload.status())
 }

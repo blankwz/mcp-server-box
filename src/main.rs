@@ -7,6 +7,7 @@ mod db;
 mod desktop;
 mod desktop_uia;
 mod doctor;
+mod hot_reload;
 mod magpie;
 mod mcp;
 mod oauth;
@@ -743,6 +744,9 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             );
         }
     }
+
+    // Spawn tunnel-preserving config.toml hot-reload watcher (2s poll + 500ms debounce)
+    hot_reload::spawn_config_watcher(Arc::clone(&state));
 
     let state_reaper = Arc::clone(&state);
     tokio::spawn(async move {
