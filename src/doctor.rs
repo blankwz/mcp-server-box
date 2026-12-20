@@ -468,5 +468,18 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
         }
     }
 
+    // Fast file search index probe (Everything / Spotlight / walk fallback)
+    let find_probe = crate::fast_find::probe_fast_find_backend().await;
+    items.push(CheckItem {
+        level: CheckLevel::Pass,
+        name: "Fast File Search Index".to_string(),
+        detail: format!("backend={} ({})", find_probe.backend, find_probe.detail),
+        hint: if !find_probe.indexed && cfg!(target_os = "windows") {
+            Some("Install Voidtools Everything (enable HTTP Server or add es.exe to PATH) for millisecond filename indexing.".to_string())
+        } else {
+            None
+        },
+    });
+
     Ok(DoctorReport { items })
 }

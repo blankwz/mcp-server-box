@@ -7,6 +7,7 @@ mod db;
 mod desktop;
 mod desktop_uia;
 mod doctor;
+mod fast_find;
 mod hot_reload;
 mod magpie;
 mod mcp;
@@ -1239,7 +1240,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 53);
+        assert_eq!(tools.len(), 54);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),

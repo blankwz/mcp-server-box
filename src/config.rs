@@ -1237,7 +1237,7 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 27] = [
+const READONLY_TOOLS: [&str; 28] = [
     "workspace_list",
     "skill_list",
     "skill_read",
@@ -1253,6 +1253,7 @@ const READONLY_TOOLS: [&str; 27] = [
     "fs_read_image",
     "fs_create_transfer_url",
     "fs_search",
+    "fs_find_files",
     "fs_batch_search",
     "fs_quick_outline",
     "env_runtime",

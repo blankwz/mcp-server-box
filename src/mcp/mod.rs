@@ -744,6 +744,7 @@ impl ServerHandler for McpBoxHandler {
                     | "fs_read_image"
                     | "fs_create_transfer_url"
                     | "fs_search"
+                    | "fs_find_files"
                     | "fs_batch_search"
                     | "fs_quick_outline"
                     | "fs_patch"

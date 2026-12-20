@@ -501,6 +501,22 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             ann_readonly(false),
         ),
         make_tool(
+            "fs_find_files",
+            "Millisecond filename search inside an allowed workspace using Windows Everything / macOS Spotlight index with automatic ignore::WalkBuilder fallback and strict .mcpignore filtering.",
+            json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "path": { "type": "string", "description": "Optional relative subdirectory (default: '.')" },
+                    "query": { "type": "string", "description": "Filename or relative path keywords (space-separated tokens)" },
+                    "ext": { "type": "string", "description": "Optional file extension filter without leading dot, e.g. 'rs' or 'ts,tsx'" },
+                    "limit": { "type": "integer", "description": "Max files to return (1-500, default: 100)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
             "fs_batch_search",
             "Run up to 20 literal/regex/glob queries concurrently in a single call to minimize remote round-trips (auto-spools outputs > 10 KiB to log file).",
             json!({
@@ -1054,6 +1070,7 @@ pub async fn dispatch_tool(
             | "fs_read_image"
             | "fs_create_transfer_url"
             | "fs_search"
+            | "fs_find_files"
             | "fs_batch_search"
             | "fs_quick_outline"
             | "fs_patch"
@@ -1110,6 +1127,7 @@ pub async fn dispatch_tool(
         "fs_tree" => tool_fs_tree(state, args).await?,
         "fs_read_batch" => tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
         "fs_search" => tool_fs_search(state, args).await?,
+        "fs_find_files" => tool_fs_find_files(state, args).await?,
         "fs_batch_search" => tool_fs_batch_search(state, args).await?,
         "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
@@ -4931,4 +4949,37 @@ async fn tool_fs_apply_edits(
     }
 
     Ok(report)
+}
+
+async fn tool_fs_find_files(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let ws = workspace_arg(args);
+    let rel = arg_str(args, "path").unwrap_or(".");
+    let query = arg_str(args, "query")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: query"))?;
+    let ext = arg_str(args, "ext")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(crate::fast_find::DEFAULT_FIND_LIMIT)
+        .clamp(1, crate::fast_find::MAX_FIND_LIMIT);
+
+    let cfg = state.config.read().await.clone();
+    let resolved = resolve_workspace_path(&cfg, ws, rel, false)?;
+    let result = crate::fast_find::fast_find_files(crate::fast_find::FastFindOptions {
+        workspace_root: resolved.root,
+        search_dir: resolved.abs_path,
+        query: query.to_string(),
+        ext,
+        limit,
+        force_walk: false,
+    })
+    .await?;
+
+    Ok(serde_json::to_string_pretty(&result)?)
 }

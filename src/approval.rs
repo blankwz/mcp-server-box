@@ -156,6 +156,7 @@ impl ApprovalManager {
                 | "fs_read_batch"
                 | "fs_read_image"
                 | "fs_search"
+                | "fs_find_files"
                 | "fs_batch_search"
                 | "fs_quick_outline"
                 | "env_runtime"
