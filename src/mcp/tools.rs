@@ -14,6 +14,7 @@ use ignore::WalkBuilder;
 use regex::Regex;
 use rmcp::model::{Content, JsonObject, Tool, ToolAnnotations};
 use serde_json::{json, Value};
+use sha2::Digest;
 use similar::TextDiff;
 use std::collections::HashMap;
 use std::path::Path;
@@ -449,16 +450,40 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "fs_read_image",
-            "Read a PNG/JPEG/WebP image file (<= 5MB) from an allowed workspace and return it as MCP image content.",
+            "Read a PNG/JPEG/WebP/GIF image file (<= 5MB) from an allowed workspace and return it as MCP image content plus structured metadata (width, height, format, color_mode, size_bytes, sha256).",
             json!({
                 "type": "object",
                 "required": ["path"],
                 "properties": {
                     "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
-                    "path": { "type": "string", "description": "Relative path to PNG/JPEG/WebP image" }
+                    "path": { "type": "string", "description": "Relative path to PNG/JPEG/WebP/GIF image" }
                 }
             }),
             ann_readonly(false),
+        ),
+        make_tool(
+            "fs_create_transfer_url",
+            "Create a short-lived HMAC-signed one-time (or limited-use) HTTPS download or upload URL for binary/image assets inside an allowed workspace without exposing the main Bearer token or consuming LLM tokens.",
+            json!({
+                "type": "object",
+                "required": ["path", "mode"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "path": { "type": "string", "description": "Relative file path inside workspace" },
+                    "mode": { "type": "string", "enum": ["download", "upload"], "description": "'download' (RO/RW) or 'upload' (RW + readwrite mode + write policy only)" },
+                    "ttl_secs": { "type": "integer", "description": "Expiration TTL in seconds (30-900, default: 300)" },
+                    "max_uses": { "type": "integer", "description": "Max allowed uses before invalidation (1-10, default: 1)" },
+                    "max_bytes": { "type": "integer", "description": "Optional max upload size in bytes (upload mode only; capped by server transfer.max_upload_bytes)" },
+                    "expected_sha256": { "type": "string", "description": "Optional lowercase hex SHA-256 digest to verify uploaded file integrity (upload mode only)" },
+                    "allowed_extensions": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional allowed file extensions without leading dot, e.g. ['png', 'jpg', 'zip'] (upload mode only)"
+                    },
+                    "overwrite": { "type": "boolean", "description": "Allow overwriting an existing file on upload (default: false; auto-snapshots existing files <= 2MB)" }
+                }
+            }),
+            ann_readonly(true),
         ),
         make_tool(
             "fs_search",
@@ -562,6 +587,40 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "path": { "type": "string", "description": "Relative file path" },
                     "content": { "type": "string", "description": "File content to write" },
                     "force": { "type": "boolean", "description": "Force overwrite an existing unread file (default: false)" }
+                }
+            }),
+            ann_write(true),
+        ),
+        make_tool(
+            "fs_write_binary",
+            "Write binary data (PNG/JPG/ZIP/etc.) to an RW workspace via base64 chunks using a staging .part file, verifying optional expected_sha256 and atomically replacing the target on finalize=true.",
+            json!({
+                "type": "object",
+                "required": ["path", "data_base64"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "path": { "type": "string", "description": "Relative target file path" },
+                    "data_base64": { "type": "string", "description": "Base64-encoded binary payload chunk" },
+                    "mode": { "type": "string", "enum": ["overwrite", "append"], "description": "'overwrite' (default, starts fresh staging file) or 'append' (appends chunk to staging file)" },
+                    "expected_sha256": { "type": "string", "description": "Optional expected lowercase hex SHA-256 of the complete file (checked when finalize=true)" },
+                    "finalize": { "type": "boolean", "description": "When true (default: true), verify expected_sha256 and atomically move staging file to target path; set false for intermediate chunks" }
+                }
+            }),
+            ann_write(true),
+        ),
+        make_tool(
+            "fs_extract_zip",
+            "Safely extract a .zip archive inside an RW workspace to a target directory with strict Zip Slip protection, symlink rejection, and total file count/size limits.",
+            json!({
+                "type": "object",
+                "required": ["zip_path"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "zip_path": { "type": "string", "description": "Relative path to the .zip archive inside the workspace" },
+                    "dest_dir": { "type": "string", "description": "Relative destination directory inside the workspace (default: '.')" },
+                    "overwrite": { "type": "boolean", "description": "Allow overwriting existing files during extraction (default: false)" },
+                    "max_files": { "type": "integer", "description": "Optional max extracted file count (capped by server transfer.max_zip_extract_files)" },
+                    "max_total_bytes": { "type": "integer", "description": "Optional max total decompressed bytes (capped by server transfer.max_zip_extract_bytes)" }
                 }
             }),
             ann_write(true),
@@ -993,11 +1052,14 @@ pub async fn dispatch_tool(
             | "fs_read"
             | "fs_read_batch"
             | "fs_read_image"
+            | "fs_create_transfer_url"
             | "fs_search"
             | "fs_batch_search"
             | "fs_quick_outline"
             | "fs_patch"
             | "fs_write"
+            | "fs_write_binary"
+            | "fs_extract_zip"
             | "fs_delete"
             | "fs_move"
             | "fs_apply_edits"
@@ -1052,6 +1114,9 @@ pub async fn dispatch_tool(
         "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
         "fs_write" => tool_fs_write(state, &client.token_name, args).await?,
+        "fs_create_transfer_url" => tool_fs_create_transfer_url(state, client, args).await?,
+        "fs_write_binary" => tool_fs_write_binary(state, &client.token_name, args).await?,
+        "fs_extract_zip" => tool_fs_extract_zip(state, args).await?,
         "fs_delete" => tool_fs_delete(state, &client.token_name, args).await?,
         "fs_move" => tool_fs_move(state, &client.token_name, args).await?,
         "fs_apply_edits" => {
@@ -2326,17 +2391,401 @@ async fn tool_fs_read_image(state: &Arc<AppState>, args: &JsonObject) -> Result<
     }
     let bytes = tokio::fs::read(&resolved.abs_path).await?;
     let mime = detect_image_mime(&resolved.abs_path, &bytes)
-        .ok_or_else(|| anyhow!("UNSUPPORTED_IMAGE: only PNG, JPEG, and WebP images are supported"))?;
+        .ok_or_else(|| anyhow!("UNSUPPORTED_IMAGE: only PNG, JPEG, WebP, and GIF images are supported"))?;
+    let info = crate::transfer::inspect_image_metadata(&bytes, mime);
     let b64 = STANDARD.encode(&bytes);
+    let meta_json = serde_json::to_string_pretty(&json!({
+        "path": resolved.rel_path,
+        "workspace": resolved.workspace_name,
+        "mime": info.mime,
+        "format": info.format,
+        "width": info.width,
+        "height": info.height,
+        "color_mode": info.color_mode,
+        "size_bytes": info.size_bytes,
+        "sha256": info.sha256,
+    }))?;
     Ok(vec![
         Content::image(b64, mime),
-        Content::text(format!(
-            "Image '{}' ({}, {} bytes)",
-            resolved.rel_path,
-            mime,
-            bytes.len()
-        )),
+        Content::text(meta_json),
     ])
+}
+
+async fn tool_fs_create_transfer_url(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let ws = workspace_arg(args);
+    let rel = arg_str(args, "path").ok_or_else(|| anyhow!("missing required parameter 'path'"))?;
+    let mode_str = arg_str(args, "mode")
+        .ok_or_else(|| anyhow!("missing required parameter 'mode' ('download' or 'upload')"))?
+        .trim()
+        .to_ascii_lowercase();
+    let mode = match mode_str.as_str() {
+        "download" => crate::transfer::TransferMode::Download,
+        "upload" => crate::transfer::TransferMode::Upload,
+        other => bail!("INVALID_ARGS: mode must be 'download' or 'upload' (got '{}')", other),
+    };
+
+    let (transfer_cfg, resolved) = {
+        let cfg = state.config.read().await;
+        if !cfg.transfer.enabled {
+            bail!("TRANSFER_DISABLED: presigned transfer URLs are disabled in server config");
+        }
+        if mode == crate::transfer::TransferMode::Upload {
+            if cfg.security.mode == crate::config::SecurityMode::Readonly {
+                bail!("READONLY_MODE: upload transfer URLs are blocked in global readonly mode");
+            }
+            if !cfg.is_tool_enabled_for_policy(&client.policy_id, "fs_write") {
+                bail!(
+                    "POLICY_DENIED: policy '{}' does not permit write/upload operations",
+                    client.policy_id
+                );
+            }
+        }
+        let require_write = mode == crate::transfer::TransferMode::Upload;
+        let res = resolve_workspace_path(&cfg, ws, rel, require_write)?;
+        (cfg.transfer.clone(), res)
+    };
+
+    if mode == crate::transfer::TransferMode::Download {
+        let meta = tokio::fs::metadata(&resolved.abs_path)
+            .await
+            .map_err(|_| anyhow!("NOT_FOUND: '{}' does not exist", resolved.rel_path))?;
+        if !meta.is_file() {
+            bail!("INVALID_PATH: '{}' is not a regular file", resolved.rel_path);
+        }
+    }
+
+    let ttl_secs = arg_u64(args, "ttl_secs")
+        .unwrap_or(transfer_cfg.default_ttl_secs)
+        .clamp(30, 900);
+    let max_uses = arg_u64(args, "max_uses").unwrap_or(1).clamp(1, 10) as u32;
+    let server_max_upload = transfer_cfg
+        .max_upload_bytes
+        .clamp(1024 * 1024, 500 * 1024 * 1024);
+    let max_bytes = arg_u64(args, "max_bytes")
+        .map(|n| n.clamp(1, server_max_upload))
+        .unwrap_or(server_max_upload);
+    let expected_sha256 = arg_str(args, "expected_sha256")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if let Some(ref sha) = expected_sha256 {
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("INVALID_ARGS: expected_sha256 must be a 64-character hex string");
+        }
+    }
+    let allowed_extensions: Vec<String> = args
+        .get("allowed_extensions")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let overwrite = arg_bool(args, "overwrite").unwrap_or(false);
+
+    if mode == crate::transfer::TransferMode::Upload {
+        if !allowed_extensions.is_empty() {
+            let norm_exts: Vec<String> = allowed_extensions
+                .iter()
+                .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|e| !e.is_empty())
+                .collect();
+            let target_ext = resolved
+                .abs_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !norm_exts.is_empty() && !norm_exts.iter().any(|e| e == &target_ext) {
+                bail!(
+                    "EXTENSION_NOT_ALLOWED: target path '{}' has extension '.{}' not in allowed_extensions {:?}",
+                    resolved.rel_path,
+                    target_ext,
+                    norm_exts
+                );
+            }
+        }
+        if resolved.abs_path.exists() && !overwrite {
+            bail!(
+                "FILE_EXISTS: '{}' already exists and overwrite=false",
+                resolved.rel_path
+            );
+        }
+    }
+
+    let (ticket, sig) = state.transfer.issue_ticket(crate::transfer::IssueTicketParams {
+        mode,
+        workspace: resolved.workspace_name.clone(),
+        rel_path: resolved.rel_path.clone(),
+        token_name: client.token_name.clone(),
+        ttl_secs,
+        max_uses,
+        max_bytes,
+        expected_sha256,
+        allowed_extensions,
+        overwrite,
+    });
+
+    let base_url = crate::transfer::resolve_transfer_base_url(state).await;
+    let endpoint = match mode {
+        crate::transfer::TransferMode::Download => "download",
+        crate::transfer::TransferMode::Upload => "upload",
+    };
+    let url = format!(
+        "{}/api/transfer/{}?nonce={}&exp={}&sig={}",
+        base_url, endpoint, ticket.nonce, ticket.exp, sig
+    );
+
+    let method = match mode {
+        crate::transfer::TransferMode::Download => "GET",
+        crate::transfer::TransferMode::Upload => "PUT (or POST)",
+    };
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "url": url,
+        "method": method,
+        "mode": mode.as_str(),
+        "workspace": ticket.workspace,
+        "path": ticket.rel_path,
+        "expires_at_unix": ticket.exp,
+        "ttl_secs": ttl_secs,
+        "max_uses": ticket.max_uses,
+        "max_bytes": ticket.max_bytes,
+        "overwrite": ticket.overwrite,
+        "allowed_extensions": ticket.allowed_extensions,
+        "expected_sha256": ticket.expected_sha256,
+    }))?)
+}
+
+async fn tool_fs_write_binary(
+    state: &Arc<AppState>,
+    token_name: &str,
+    args: &JsonObject,
+) -> Result<String> {
+    let ws = workspace_arg(args);
+    let rel = arg_str(args, "path").ok_or_else(|| anyhow!("missing required parameter 'path'"))?;
+    let data_b64 = arg_str(args, "data_base64")
+        .ok_or_else(|| anyhow!("missing required parameter 'data_base64'"))?;
+    let mode = arg_str(args, "mode")
+        .unwrap_or("overwrite")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(mode.as_str(), "overwrite" | "append") {
+        bail!("INVALID_ARGS: mode must be 'overwrite' or 'append'");
+    }
+    let finalize = arg_bool(args, "finalize").unwrap_or(true);
+    let expected_sha256 = arg_str(args, "expected_sha256")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let (max_chunk_b64, max_upload_bytes, resolved) = {
+        let cfg = state.config.read().await;
+        let max_chunk = cfg.transfer.max_chunk_base64_bytes.clamp(65_536, 8 * 1024 * 1024);
+        let max_total = cfg.transfer.max_upload_bytes.clamp(1024 * 1024, 500 * 1024 * 1024);
+        let res = resolve_workspace_path(&cfg, ws, rel, true)?;
+        (max_chunk, max_total, res)
+    };
+
+    let cleaned_b64: String = data_b64.chars().filter(|c| !c.is_whitespace()).collect();
+    if cleaned_b64.len() > max_chunk_b64 {
+        bail!(
+            "CHUNK_TOO_LARGE: data_base64 is {} bytes (limit {} bytes per call). Split into smaller chunks with mode='append' and finalize=false/true, or use fs_create_transfer_url.",
+            cleaned_b64.len(),
+            max_chunk_b64
+        );
+    }
+
+    let chunk_bytes = STANDARD
+        .decode(&cleaned_b64)
+        .map_err(|e| anyhow!("INVALID_BASE64: failed to decode data_base64 ({})", e))?;
+
+    let _file_guard = state.file_lock(&resolved.abs_path).lock_owned().await;
+    let parent = resolved
+        .abs_path
+        .parent()
+        .ok_or_else(|| anyhow!("INVALID_PATH: target path has no parent directory"))?;
+    tokio::fs::create_dir_all(parent).await?;
+
+    let fname = resolved
+        .abs_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow!("INVALID_PATH: missing filename"))?;
+    let staging_path = parent.join(format!(".{}.mcpbox.part", fname));
+
+    // Reject pre-existing symlink at staging_path to prevent symlink write escape
+    if let Ok(meta) = tokio::fs::symlink_metadata(&staging_path).await {
+        if meta.file_type().is_symlink() {
+            bail!(
+                "SYMLINK_BLOCKED: staging path '{}' is a symbolic link",
+                staging_path.display()
+            );
+        }
+    }
+
+    if mode == "overwrite" {
+        if (chunk_bytes.len() as u64) > max_upload_bytes {
+            bail!(
+                "UPLOAD_TOO_LARGE: file exceeds max_upload_bytes ({} bytes)",
+                max_upload_bytes
+            );
+        }
+        tokio::fs::write(&staging_path, &chunk_bytes).await?;
+    } else {
+        let existing_len = tokio::fs::metadata(&staging_path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if existing_len.saturating_add(chunk_bytes.len() as u64) > max_upload_bytes {
+            bail!(
+                "UPLOAD_TOO_LARGE: staged file would exceed max_upload_bytes ({} bytes)",
+                max_upload_bytes
+            );
+        }
+        let mut f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&staging_path)
+            .await?;
+        tokio::io::AsyncWriteExt::write_all(&mut f, &chunk_bytes).await?;
+        tokio::io::AsyncWriteExt::flush(&mut f).await?;
+    }
+
+    let staged_len = tokio::fs::metadata(&staging_path).await?.len();
+
+    if !finalize {
+        return Ok(serde_json::to_string_pretty(&json!({
+            "finalized": false,
+            "workspace": resolved.workspace_name,
+            "path": resolved.rel_path,
+            "chunk_bytes": chunk_bytes.len(),
+            "staged_bytes": staged_len,
+        }))?);
+    }
+
+    // Stream-compute SHA-256 of completed staging file in 64 KiB chunks (O(1) RAM)
+    let (actual_sha256, final_size) = {
+        let mut f = tokio::fs::File::open(&staging_path).await?;
+        let mut hasher = sha2::Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = tokio::io::AsyncReadExt::read(&mut f, &mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            total = total.saturating_add(n as u64);
+        }
+        (hex::encode(hasher.finalize()), total)
+    };
+    if let Some(ref exp) = expected_sha256 {
+        if !crate::crypto::ct_eq(actual_sha256.as_bytes(), exp.as_bytes()) {
+            let _ = tokio::fs::remove_file(&staging_path).await;
+            bail!(
+                "SHA256_MISMATCH: expected '{}', got '{}' (staging file cleaned up)",
+                exp,
+                actual_sha256
+            );
+        }
+    }
+
+    let existed = resolved.abs_path.exists();
+    let mut snapshot_id: Option<i64> = None;
+    if existed {
+        if let Ok(meta) = tokio::fs::metadata(&resolved.abs_path).await {
+            if meta.len() <= 2 * 1024 * 1024 {
+                if let Ok(orig) = tokio::fs::read(&resolved.abs_path).await {
+                    let batch_id = uuid::Uuid::new_v4().to_string();
+                    let task_id = infer_active_task_id(state, ws, &resolved.workspace_name).await;
+                    if let Ok(sid) = state.db.insert_snapshot_with_task(
+                        &batch_id,
+                        token_name,
+                        &resolved.workspace_name,
+                        &resolved.rel_path,
+                        &resolved.abs_path.to_string_lossy(),
+                        "write_binary",
+                        true,
+                        Some(&orig),
+                        &task_id,
+                    ) {
+                        snapshot_id = Some(sid);
+                    }
+                }
+            }
+        }
+    }
+
+    crate::transfer::atomic_replace_file(&staging_path, &resolved.abs_path).await?;
+    state.mark_file_read(token_name, &resolved.abs_path).await;
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "finalized": true,
+        "workspace": resolved.workspace_name,
+        "path": resolved.rel_path,
+        "size_bytes": final_size,
+        "sha256": actual_sha256,
+        "existed": existed,
+        "snapshot_id": snapshot_id,
+    }))?)
+}
+
+async fn tool_fs_extract_zip(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let ws = workspace_arg(args);
+    let zip_rel = arg_str(args, "zip_path")
+        .ok_or_else(|| anyhow!("missing required parameter 'zip_path'"))?;
+    let dest_rel = arg_str(args, "dest_dir").unwrap_or(".");
+    let overwrite = arg_bool(args, "overwrite").unwrap_or(false);
+
+    let (zip_resolved, dest_resolved, max_files, max_total_bytes) = {
+        let cfg = state.config.read().await;
+        let zr = resolve_workspace_path(&cfg, ws, zip_rel, true)?;
+        let dr = resolve_workspace_path(&cfg, ws, dest_rel, true)?;
+        let cap_files = cfg.transfer.max_zip_extract_files.clamp(1, 20_000);
+        let cap_bytes = cfg
+            .transfer
+            .max_zip_extract_bytes
+            .clamp(1024 * 1024, 2 * 1024 * 1024 * 1024);
+        let mf = arg_u64(args, "max_files")
+            .map(|n| (n as usize).clamp(1, cap_files))
+            .unwrap_or(cap_files);
+        let mb = arg_u64(args, "max_total_bytes")
+            .map(|n| n.clamp(1, cap_bytes))
+            .unwrap_or(cap_bytes);
+        (zr, dr, mf, mb)
+    };
+
+    let zip_abs = zip_resolved.abs_path.clone();
+    if !zip_abs.is_file() {
+        bail!("NOT_FOUND: zip archive '{}' does not exist or is not a file", zip_resolved.rel_path);
+    }
+    let dest_abs = dest_resolved.abs_path.clone();
+    let root_abs = dest_resolved.root.clone();
+
+    let summary = tokio::task::spawn_blocking(move || {
+        crate::transfer::extract_zip_safely(
+            &zip_abs,
+            &dest_abs,
+            &root_abs,
+            overwrite,
+            max_files,
+            max_total_bytes,
+        )
+    })
+    .await??;
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "workspace": dest_resolved.workspace_name,
+        "zip_path": zip_resolved.rel_path,
+        "dest_dir": dest_resolved.rel_path,
+        "file_count": summary.file_count,
+        "total_bytes": summary.total_bytes,
+        "files": summary.files,
+    }))?)
 }
 
 fn detect_image_mime_strict(bytes: &[u8]) -> Option<&'static str> {

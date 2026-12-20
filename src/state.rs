@@ -9,6 +9,7 @@ use crate::rustxng::RustXngSidecarManager;
 use crate::security::AuthenticatedClient;
 use crate::term_pool::TerminalPool;
 use crate::tool_pinning::ToolPinManager;
+use crate::transfer::TransferManager;
 use crate::tunnel::TunnelSidecarManager;
 use crate::upstream_mcp::UpstreamMcpPool;
 use chrono::{DateTime, Utc};
@@ -40,6 +41,7 @@ pub struct AppState {
     pub plugins: Arc<PluginManager>,
     pub approvals: Arc<ApprovalManager>,
     pub tool_pins: Arc<ToolPinManager>,
+    pub transfer: Arc<TransferManager>,
     pub rate_limiter: Arc<RateLimiter>,
     pub ui_cache: Arc<UiElementCache>,
     pub read_files: RwLock<HashSet<String>>,
@@ -74,6 +76,7 @@ impl AppState {
         let active_bind = config.server.bind.clone();
         let plugins = Arc::new(PluginManager::new(&config_path));
         let tool_pins = Arc::new(ToolPinManager::new(&config_path));
+        let transfer = Arc::new(TransferManager::new(&config_path));
         Arc::new(Self {
             config_path,
             config: RwLock::new(config),
@@ -86,6 +89,7 @@ impl AppState {
             plugins,
             approvals: Arc::new(ApprovalManager::new()),
             tool_pins,
+            transfer,
             rate_limiter: Arc::new(RateLimiter::new()),
             ui_cache: Arc::new(UiElementCache::new()),
             read_files: RwLock::new(HashSet::new()),

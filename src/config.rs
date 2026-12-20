@@ -43,6 +43,68 @@ pub struct AppConfig {
     /// Built-in RustXNG metasearch & web grounding sidecar plugin configuration
     #[serde(default)]
     pub rustxng: RustXngConfig,
+    /// Presigned binary/image transfer URL & chunked binary write / ZIP extraction limits
+    #[serde(default)]
+    pub transfer: TransferConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferConfig {
+    /// Enable presigned download/upload transfer URL endpoints (`/api/transfer/*`)
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Optional explicit public HTTPS base URL (e.g. "https://box.blank8.win"). Empty = auto-detect from Tunnel / request origin / bind.
+    #[serde(default)]
+    pub public_base_url: String,
+    /// Default TTL in seconds for presigned URLs (30..=900, default: 300)
+    #[serde(default = "default_transfer_ttl_secs")]
+    pub default_ttl_secs: u64,
+    /// Max allowed upload file size in bytes (default: 50 MiB)
+    #[serde(default = "default_transfer_max_upload_bytes")]
+    pub max_upload_bytes: u64,
+    /// Max base64 payload bytes per single `fs_write_binary` chunk call (default: 1.5 MiB)
+    #[serde(default = "default_transfer_max_chunk_base64_bytes")]
+    pub max_chunk_base64_bytes: usize,
+    /// Max total decompressed bytes for `fs_extract_zip` (default: 200 MiB)
+    #[serde(default = "default_transfer_max_zip_bytes")]
+    pub max_zip_extract_bytes: u64,
+    /// Max file count for `fs_extract_zip` (default: 2000)
+    #[serde(default = "default_transfer_max_zip_files")]
+    pub max_zip_extract_files: usize,
+}
+
+fn default_transfer_ttl_secs() -> u64 {
+    300
+}
+
+fn default_transfer_max_upload_bytes() -> u64 {
+    50 * 1024 * 1024
+}
+
+fn default_transfer_max_chunk_base64_bytes() -> usize {
+    1_500_000
+}
+
+fn default_transfer_max_zip_bytes() -> u64 {
+    200 * 1024 * 1024
+}
+
+fn default_transfer_max_zip_files() -> usize {
+    2000
+}
+
+impl Default for TransferConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            public_base_url: String::new(),
+            default_ttl_secs: default_transfer_ttl_secs(),
+            max_upload_bytes: default_transfer_max_upload_bytes(),
+            max_chunk_base64_bytes: default_transfer_max_chunk_base64_bytes(),
+            max_zip_extract_bytes: default_transfer_max_zip_bytes(),
+            max_zip_extract_files: default_transfer_max_zip_files(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -921,7 +983,7 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 26] = [
+const READONLY_TOOLS: [&str; 27] = [
     "workspace_list",
     "skill_list",
     "skill_read",
@@ -935,6 +997,7 @@ const READONLY_TOOLS: [&str; 26] = [
     "fs_read",
     "fs_read_batch",
     "fs_read_image",
+    "fs_create_transfer_url",
     "fs_search",
     "fs_batch_search",
     "fs_quick_outline",
@@ -950,7 +1013,7 @@ const READONLY_TOOLS: [&str; 26] = [
     "desktop_ui_tree",
 ];
 
-const MEDIUM_TOOLS: [&str; 14] = [
+const MEDIUM_TOOLS: [&str; 16] = [
     "model_ask",
     "task_create",
     "task_update",
@@ -959,6 +1022,8 @@ const MEDIUM_TOOLS: [&str; 14] = [
     "worktree_finish",
     "fs_patch",
     "fs_write",
+    "fs_write_binary",
+    "fs_extract_zip",
     "fs_delete",
     "fs_move",
     "fs_apply_edits",
@@ -1129,6 +1194,7 @@ impl AppConfig {
             quick_phrases: QuickPhrasesConfig::default(),
             magpie: MagpieConfig::default(),
             rustxng: RustXngConfig::default(),
+            transfer: TransferConfig::default(),
         }
     }
 

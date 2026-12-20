@@ -2,7 +2,7 @@
 
 跨平台单文件二进制 HTTP MCP 服务端（Rust + 嵌入式 React / Ant Design 5 管理控制台 + SQLite 审计与快照存储），让远端与本地 AI 客户端（Google Gemini、Claude Desktop、Claude Code、Cursor、VS Code Copilot 等）在严格安全边界内高效操控本机或服务器。
 
-## 核心架构（v0.18.4）
+## 核心架构（v0.20.0）
 
 ### 一、核心能力（Core）
 - **权限与安全加固（Permissions & Crypto）**
@@ -18,6 +18,11 @@
   - **上游 MCP 代理**：支持纳管外部 `stdio` / `Streamable HTTP` MCP Server，空闲 `stdio` 进程 15 分钟自动休眠释放内存。
 - **项目与代码操控（Projects）**
   - 工作区路径沙箱（RO/RW 独立授权）、单文件/批量写入自动 SQLite 快照与一键回滚。
+  - **二进制文件与图片资产双向传输**：
+    - `fs_create_transfer_url`：生成短时效（30~900s）、一次性/限次 HMAC 签名下载/上传 URL（`/api/transfer/download`、`/api/transfer/upload`），零 LLM Token 消耗，不泄露主 Bearer Token，支持单文件体积上限、扩展名白名单、SHA-256 校验与覆盖快照。
+    - `fs_write_binary`：纯 MCP 协议分片 base64 二进制原子写入（`.part` 暂存 + `finalize` 时 SHA-256 校验与原子替换）。
+    - `fs_extract_zip`：安全解压工作区 `.zip` 压缩包（内置 Zip Slip、符号链接、文件数与解压炸弹总字节防护）。
+    - `fs_read_image`：在返回 MCP image 内容块的同时附带 `width`、`height`、`format`、`color_mode`、`size_bytes`、`sha256` 完整元信息。
   - `fs_patch` 支持多 hunk 原子编辑、失败行号+字符级 Diff 诊断及 `fuzzy=true` 高置信度模糊回退。
   - 内置 Git Worktree 并发隔离、持久交互式终端（`term_open`/`term_send`/`term_close`）、受控 Shell 与后台进程池、Windows UIA 桌面自动化（含隐私应用遮罩与密码框保护）。
 - **任务与记录（Tasks & Records）**
@@ -63,7 +68,8 @@
 - **MCP 虚拟工具分组**：`http://127.0.0.1:8787/mcp/g/<group_id>`（或 `/mcp?group=<group_id>`）
 - **OpenAPI 3.1 桥接**：`http://127.0.0.1:8787/api/openapi/openapi.json` 与交互调试页 `http://127.0.0.1:8787/api/openapi/docs`
 - **嵌入式 Web 控制台**：`http://127.0.0.1:8787/`（使用管理员密码登录，与 MCP Token 严格隔离）
-- **实时审计 WebSocket**：`ws://127.0.0.1:8787/api/admin/ws?token=<ADMIN_SESSION_TOKEN>`
+- **短时签名资产传输**：`GET /api/transfer/download` 与 `PUT|POST /api/transfer/upload`（通过 `fs_create_transfer_url` 签发，无需主 Bearer Token）
+- **标准探针与离线预检**：`GET /healthz`、`GET /readyz` 及 `mcp-server-box check-config`
 
 ## 跨平台构建
 - Linux 静态编译（musl）：`bash scripts/build-linux-musl.sh`
