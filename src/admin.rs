@@ -5252,11 +5252,29 @@ async fn plugin_route_gate_middleware(
         Some((crate::plugins::BUILTIN_QUICK_PHRASES, "常用短语"))
     } else if path.starts_with("/api/admin/tunnel") {
         Some((crate::plugins::BUILTIN_TUNNEL, "内网穿透"))
+    } else if path.starts_with("/api/admin/ops-toolbox")
+        && !crate::plugins::is_plugin_visible(crate::plugins::BUILTIN_OPS_TOOLBOX)
+    {
+        Some((crate::plugins::BUILTIN_OPS_TOOLBOX, "运维工具箱"))
+    } else if path.starts_with("/api/admin/channels")
+        && !crate::plugins::is_plugin_visible(crate::plugins::BUILTIN_CHANNELS)
+    {
+        Some((crate::plugins::BUILTIN_CHANNELS, "渠道"))
     } else {
         None
     };
 
     if let Some((spec, label)) = required {
+        if !crate::plugins::is_plugin_visible(spec) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": format!("PLUGIN_DEV_ONLY: 插件「{}」当前仅在 dev 模式下可用。", label),
+                    "plugin_spec": spec,
+                })),
+            )
+                .into_response();
+        }
         if !state.plugins.is_enabled(spec).await {
             return (
                 StatusCode::FORBIDDEN,

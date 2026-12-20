@@ -32,6 +32,31 @@ pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_CHANNELS,
 ];
 
+/// Built-in plugins temporarily hidden outside `dev` mode until testing completes.
+pub const DEV_ONLY_BUILTINS: &[&str] = &[
+    BUILTIN_AI_CHAT,
+    BUILTIN_OPS_TOOLBOX,
+    BUILTIN_CHANNELS,
+];
+
+/// Returns true if the given plugin id or spec is restricted to `dev` mode.
+pub fn is_dev_only_plugin(id_or_spec: &str) -> bool {
+    let trimmed = id_or_spec.trim();
+    DEV_ONLY_BUILTINS.iter().any(|&spec| {
+        spec == trimmed || spec.strip_prefix("builtin:") == Some(trimmed)
+    })
+}
+
+/// Evaluates whether a plugin should be visible/active under the given `dev_mode` flag.
+pub fn is_plugin_visible_in(id_or_spec: &str, dev_mode: bool) -> bool {
+    !is_dev_only_plugin(id_or_spec) || dev_mode
+}
+
+/// Evaluates whether a plugin is visible/active in the current runtime mode.
+pub fn is_plugin_visible(id_or_spec: &str) -> bool {
+    is_plugin_visible_in(id_or_spec, crate::is_dev_mode())
+}
+
 fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -361,6 +386,9 @@ impl PluginManager {
     }
 
     pub async fn is_enabled(&self, plugin_id_or_spec: &str) -> bool {
+        if !is_plugin_visible(plugin_id_or_spec) {
+            return false;
+        }
         let loaded = self.loaded.read().await;
         loaded
             .iter()
@@ -371,6 +399,9 @@ impl PluginManager {
 
     /// Non-blocking enabled check for OS tray/UI thread; returns true if lock is contended.
     pub fn try_is_enabled(&self, plugin_id_or_spec: &str) -> bool {
+        if !is_plugin_visible(plugin_id_or_spec) {
+            return false;
+        }
         if let Ok(loaded) = self.loaded.try_read() {
             loaded
                 .iter()
@@ -383,7 +414,13 @@ impl PluginManager {
     }
 
     pub async fn list_plugins(&self) -> Vec<LoadedPlugin> {
-        self.loaded.read().await.clone()
+        self.loaded
+            .read()
+            .await
+            .iter()
+            .filter(|p| is_plugin_visible(&p.spec))
+            .cloned()
+            .collect()
     }
 
     pub async fn get_settings(&self) -> (bool, String) {
@@ -404,6 +441,9 @@ impl PluginManager {
     }
 
     pub async fn set_enabled(&self, id_or_spec: &str, enabled: bool) -> Result<LoadedPlugin> {
+        if !is_plugin_visible(id_or_spec) {
+            return Err(anyhow!("该插件仅在 dev 模式下可用: {}", id_or_spec));
+        }
         {
             let mut pf = self.state.write().await;
             let loaded = self.loaded.read().await;
@@ -588,7 +628,7 @@ impl PluginManager {
             .read()
             .await
             .iter()
-            .find(|p| p.id == id || p.spec == id)
+            .find(|p| (p.id == id || p.spec == id) && is_plugin_visible(&p.spec))
             .cloned()
     }
 
@@ -2901,16 +2941,28 @@ mod tests {
         let cfg_path = dir.path().join("config.toml");
         let mgr = PluginManager::new(&cfg_path);
 
-        // 1. All builtins are registered and enabled by default
+        // 1. Non-dev builtins are registered and enabled by default; dev-only builtins are hidden
         let list = mgr.list_plugins().await;
-        assert_eq!(list.len(), ALL_BUILTINS.len());
-        for spec in ALL_BUILTINS {
-            assert!(mgr.is_enabled(spec).await, "expected {} enabled", spec);
+        let expected_visible = ALL_BUILTINS
+            .iter()
+            .filter(|&&spec| !is_dev_only_plugin(spec))
+            .count();
+        assert_eq!(list.len(), expected_visible);
+        for &spec in ALL_BUILTINS {
+            if is_dev_only_plugin(spec) {
+                assert!(!mgr.is_enabled(spec).await, "expected dev-only {} disabled outside dev mode", spec);
+                assert!(mgr.get_by_id(spec).await.is_none(), "expected dev-only {} hidden outside dev mode", spec);
+                assert!(mgr.set_enabled(spec, true).await.is_err(), "expected set_enabled rejected for dev-only {}", spec);
+                assert!(is_plugin_visible_in(spec, true), "expected dev-only {} visible in dev mode", spec);
+                assert!(!is_plugin_visible_in(spec, false), "expected dev-only {} hidden outside dev mode", spec);
+            } else {
+                assert!(mgr.is_enabled(spec).await, "expected {} enabled", spec);
+            }
         }
 
-        // 2. Toggle a built-in plugin OFF and verify persistence in plugins.json
-        mgr.set_enabled("ai-chat", false).await.unwrap();
-        assert!(!mgr.is_enabled(BUILTIN_AI_CHAT).await);
+        // 2. Toggle a visible built-in plugin OFF and verify persistence in plugins.json
+        mgr.set_enabled("sessions-usage", false).await.unwrap();
+        assert!(!mgr.is_enabled(BUILTIN_SESSIONS_USAGE).await);
         let raw = std::fs::read_to_string(dir.path().join("plugins.json")).unwrap();
         assert!(raw.contains("\"off\": true"));
 
