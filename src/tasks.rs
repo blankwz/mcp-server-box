@@ -583,6 +583,7 @@ pub fn update_workspace_task(
         }
         task.title = t.to_string();
     }
+    let status_explicit = patch.status.is_some();
     if let Some(status) = patch.status {
         task.status = normalize_status(&status)?;
     }
@@ -603,6 +604,14 @@ pub fn update_workspace_task(
     }
     if let Some(body) = patch.body {
         task.body = body.replace("\r\n", "\n");
+        // Auto-advance `in_progress` -> `in_review` when all checklist items are completed
+        // and caller did not explicitly lock status.
+        if !status_explicit && task.status == "in_progress" {
+            let (done, total) = count_markdown_checklist(&task.body);
+            if total > 0 && done == total {
+                task.status = "in_review".to_string();
+            }
+        }
     }
 
     let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
@@ -822,11 +831,25 @@ pub fn find_recent_active_task_id(workspace_root: &Path, max_age_hours: i64) -> 
     tasks.into_iter().next().map(|t| t.id)
 }
 
+/// Find the most recently updated `in_progress` task within `max_age_hours`.
+pub fn find_recent_in_progress_task_id(workspace_root: &Path, max_age_hours: i64) -> Option<String> {
+    let mut tasks = list_workspace_tasks(workspace_root, Some("in_progress")).ok()?;
+    let cutoff = Utc::now() - Duration::hours(max_age_hours.max(1));
+    tasks.retain(|t| {
+        DateTime::parse_from_rfc3339(&t.updated_at)
+            .map(|dt| dt.with_timezone(&Utc) >= cutoff)
+            .unwrap_or(true)
+    });
+    tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    tasks.into_iter().next().map(|t| t.id)
+}
+
 fn append_user_continuation_to_task(
     workspace_root: &Path,
     task_id: &str,
     clean_source: &str,
     archived_content: &str,
+    raw_user_content: &str,
     allow_reopen_done: bool,
 ) -> Result<ProjectTask> {
     let mut task = get_workspace_task(workspace_root, task_id)?;
@@ -839,9 +862,12 @@ fn append_user_continuation_to_task(
         "{}\n\n### 续聊补充（来自 {}）\n\n{}\n",
         trimmed, clean_source, clean_text
     );
-    if task.status == "in_review"
+    // Do not revert an already-delivered `in_review` task back to `in_progress`
+    // when the follow-up is only a packaging/build/read-only prompt.
+    let is_non_dev_followup = classify_auto_user_input(raw_user_content) == AutoInputKind::LogOnly;
+    if (task.status == "in_review" && !is_non_dev_followup)
         || task.status == "blocked"
-        || (task.status == "done" && allow_reopen_done)
+        || (task.status == "done" && allow_reopen_done && !is_non_dev_followup)
     {
         task.status = "in_progress".to_string();
     }
@@ -911,6 +937,7 @@ pub fn upsert_remote_agent_task_with_mode(
                         &id,
                         clean_source,
                         archived_content,
+                        raw_user_content,
                         clean_explicit_id.is_some(),
                     )?;
                     Ok(AgentTaskSyncOutcome {
@@ -931,6 +958,7 @@ pub fn upsert_remote_agent_task_with_mode(
                         &id,
                         clean_source,
                         archived_content,
+                        raw_user_content,
                         false,
                     )?;
                     return Ok(AgentTaskSyncOutcome {
@@ -957,6 +985,7 @@ pub fn upsert_remote_agent_task_with_mode(
                         &id,
                         clean_source,
                         archived_content,
+                        raw_user_content,
                         false,
                     )?;
                     return Ok(AgentTaskSyncOutcome {
@@ -976,6 +1005,7 @@ pub fn upsert_remote_agent_task_with_mode(
                                 &id,
                                 clean_source,
                                 archived_content,
+                                raw_user_content,
                                 false,
                             )?;
                             Ok(AgentTaskSyncOutcome {
@@ -1006,13 +1036,17 @@ pub fn upsert_remote_agent_task_with_mode(
             }
         },
         "agent_output" => {
-            let target_id = existing_id.or_else(|| {
-                if mode == AgentTaskMode::ContinueTask {
-                    find_recent_active_task_id(workspace_root, 24)
-                } else {
-                    None
-                }
-            });
+            // Always fall back to the most recent `in_progress` task when `session_key`/`task_id`
+            // is omitted or changed across turns so completed turns never leave tasks stuck in `in_progress`.
+            let target_id = existing_id
+                .or_else(|| find_recent_in_progress_task_id(workspace_root, 24))
+                .or_else(|| {
+                    if mode == AgentTaskMode::ContinueTask {
+                        find_recent_active_task_id(workspace_root, 24)
+                    } else {
+                        None
+                    }
+                });
             if let Some(id) = target_id {
                 let mut task = get_workspace_task(workspace_root, &id)?;
                 let clean_reply = archived_content.trim();
@@ -1132,4 +1166,227 @@ pub fn find_active_in_progress_task_id(workspace_root: &Path) -> Option<String> 
     }
     in_prog.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Some(in_prog[0].id.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Project Vision Document (`.mcp-server-box/VISION.md`)
+// ---------------------------------------------------------------------------
+
+pub const VISION_REL_PATH: &str = ".mcp-server-box/VISION.md";
+
+pub fn workspace_vision_path(workspace_root: &Path) -> PathBuf {
+    workspace_root.join(".mcp-server-box").join("VISION.md")
+}
+
+pub fn read_workspace_vision(workspace_root: &Path) -> Option<String> {
+    let p = workspace_vision_path(workspace_root);
+    let raw = std::fs::read_to_string(&p).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
+pub fn write_workspace_vision(workspace_root: &Path, content: &str) -> Result<PathBuf> {
+    let p = workspace_vision_path(workspace_root);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let normalized = content.replace("\r\n", "\n");
+    std::fs::write(&p, normalized)?;
+    Ok(p)
+}
+
+pub fn read_workspace_readme_snippet(
+    workspace_root: &Path,
+    max_bytes: usize,
+) -> Option<(String, String)> {
+    const CANDIDATES: &[&str] = &[
+        "README.md",
+        "README_zh.md",
+        "README.zh-CN.md",
+        "readme.md",
+        "README.txt",
+    ];
+    for name in CANDIDATES {
+        let p = workspace_root.join(name);
+        if p.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                let mut cut = raw.len().min(max_bytes);
+                while cut > 0 && !raw.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                return Some(((*name).to_string(), raw[..cut].to_string()));
+            }
+        }
+    }
+    None
+}
+
+pub fn build_vision_markdown(
+    project_name: &str,
+    purpose: &str,
+    problem: &str,
+    final_form: &str,
+    todos: &str,
+) -> String {
+    let p = if purpose.trim().is_empty() {
+        "（待补充：项目诞生的初衷与核心目的）"
+    } else {
+        purpose.trim()
+    };
+    let prob = if problem.trim().is_empty() {
+        "（待补充：当前要解决的核心痛点）"
+    } else {
+        problem.trim()
+    };
+    let form = if final_form.trim().is_empty() {
+        "（待补充：项目演进到理想终态时的形态与体验）"
+    } else {
+        final_form.trim()
+    };
+    let todo = if todos.trim().is_empty() {
+        "- [ ] 梳理近期关键里程碑与核心待办"
+    } else {
+        todos.trim()
+    };
+    format!(
+        "# {} — 愿景说明\n\n\
+         ## 1. 为什么会出现（项目目的）\n\n{}\n\n\
+         ## 2. 解决了什么问题\n\n{}\n\n\
+         ## 3. 最终形态会是什么\n\n{}\n\n\
+         ## 4. 还有哪些待做的任务\n\n{}\n",
+        project_name, p, prob, form, todo
+    )
+}
+
+pub fn build_fallback_vision_from_readme(workspace_root: &Path, project_name: &str) -> String {
+    let readme = read_workspace_readme_snippet(workspace_root, 6000);
+    let open_tasks: Vec<String> = list_workspace_tasks(workspace_root, None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.status != "done")
+        .take(12)
+        .map(|t| format!("- [ ] `[{}]` {}（{}）", t.id, t.title, t.status))
+        .collect();
+
+    let (purpose, problem, final_form) = if let Some((fname, content)) = readme {
+        let non_empty_lines: Vec<&str> = content
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("![") && !l.starts_with("[!["))
+            .take(18)
+            .collect();
+        let excerpt = non_empty_lines.join("\n");
+        (
+            format!("基于 `{}` 自动提炼的项目背景与定位：\n\n{}", fname, excerpt),
+            format!("围绕「{}」核心使用场景，减少重复手工操作、打通工具链与自动化协作。", project_name),
+            format!("成为开箱即用、稳定可控、可持续演进的「{}」完整工作台。", project_name),
+        )
+    } else {
+        (
+            format!("项目「{}」尚未包含 README.md，建议点击「AI 追问完善」补充项目初衷。", project_name),
+            "待补充：结合实际业务痛点明确要解决的核心问题。".to_string(),
+            "待补充：描述项目打磨完成后的理想最终形态。".to_string(),
+        )
+    };
+
+    let todos = if open_tasks.is_empty() {
+        "- [ ] 暂无未完成任务，可根据新需求随时补充".to_string()
+    } else {
+        open_tasks.join("\n")
+    };
+
+    build_vision_markdown(project_name, &purpose, &problem, &final_form, &todos)
+}
+
+#[cfg(test)]
+mod vision_and_status_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn agent_output_without_session_key_advances_in_progress_task() {
+        let dir = tempdir().unwrap();
+        let out_in = upsert_remote_agent_task_with_mode(
+            dir.path(),
+            "Gemini",
+            "",
+            "user_input",
+            "新增功能A",
+            "新增功能A",
+            "新增功能A",
+            AgentTaskMode::NewTask,
+            None,
+        )
+        .unwrap();
+        let tid = out_in.task.as_ref().unwrap().id.clone();
+        assert_eq!(out_in.task.unwrap().status, "in_progress");
+
+        // agent_output with empty session_key & NewTask mode must still advance the in_progress task to in_review
+        let out_done = upsert_remote_agent_task_with_mode(
+            dir.path(),
+            "Gemini",
+            "",
+            "agent_output",
+            "完成功能A",
+            "已完成功能A并验证通过",
+            "已完成功能A并验证通过",
+            AgentTaskMode::NewTask,
+            None,
+        )
+        .unwrap();
+        let updated = out_done.task.unwrap();
+        assert_eq!(updated.id, tid);
+        assert_eq!(updated.status, "in_review");
+    }
+
+    #[test]
+    fn checklist_completion_auto_advances_in_progress_to_in_review() {
+        let dir = tempdir().unwrap();
+        let t = create_workspace_task(
+            dir.path(),
+            "测试子任务",
+            Some("medium"),
+            Some("- [ ] step 1\n- [ ] step 2"),
+            None,
+        )
+        .unwrap();
+        let t2 = update_workspace_task(
+            dir.path(),
+            &t.id,
+            TaskUpdatePatch {
+                status: Some("in_progress".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(t2.status, "in_progress");
+
+        // Updating body with all items checked and no explicit status should advance to in_review
+        let t3 = update_workspace_task(
+            dir.path(),
+            &t.id,
+            TaskUpdatePatch {
+                body: Some("- [x] step 1\n- [x] step 2".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(t3.status, "in_review");
+    }
+
+    #[test]
+    fn workspace_vision_roundtrip_and_readme_fallback() {
+        let dir = tempdir().unwrap();
+        assert!(read_workspace_vision(dir.path()).is_none());
+        std::fs::write(dir.path().join("README.md"), "# DemoProj\nA fast local tool.").unwrap();
+        let generated = build_fallback_vision_from_readme(dir.path(), "DemoProj");
+        assert!(generated.contains("为什么会出现"));
+        assert!(generated.contains("DemoProj"));
+        write_workspace_vision(dir.path(), &generated).unwrap();
+        assert_eq!(read_workspace_vision(dir.path()).unwrap(), generated);
+    }
 }

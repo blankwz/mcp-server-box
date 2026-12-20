@@ -50,6 +50,7 @@ import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
 import type { HostSkillItem, SkillsOverviewResp } from '../tools/SkillsSection';
 import { ProjectTasksTab } from './ProjectTasksTab';
 import { ProjectTimelineTab } from './ProjectTimelineTab';
+import { ProjectVisionCard } from './ProjectVisionCard';
 
 export type ProjectWorkbenchTab = 'tasks' | 'timeline' | 'skills' | 'overview';
 
@@ -384,6 +385,17 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <h2 className="proj-wb-title">{folder.name}</h2>
+              <Tooltip title={`复制项目名称「${folder.name}」给 AI 使用`}>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<CopyOutlined />}
+                  onClick={() => {
+                    navigator.clipboard?.writeText(folder.name);
+                    message.success(`已复制项目名称「${folder.name}」`);
+                  }}
+                />
+              </Tooltip>
               <Tag color={isRw ? 'orange' : 'green'} style={{ margin: 0 }}>
                 {isRw ? 'RW 可修改' : 'RO 只读'}
               </Tag>
@@ -450,6 +462,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Project Vision Card (`.mcp-server-box/VISION.md`) */}
+      <ProjectVisionCard workspaceName={folder.name} />
 
       {/* Full-Width Section Navigation */}
       {isMobile ? (

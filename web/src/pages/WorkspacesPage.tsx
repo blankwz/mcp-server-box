@@ -67,6 +67,9 @@ export const WorkspacesPage: React.FC = () => {
   const [auditLatest, setAuditLatest] = useState<Record<string, string>>({});
   const [skillCounts, setSkillCounts] = useState<Record<string, number>>({});
   const [openTaskCounts, setOpenTaskCounts] = useState<Record<string, number>>({});
+  const [taskStats, setTaskStats] = useState<
+    Record<string, { todo: number; inProgress: number; done: number }>
+  >({});
   const [loading, setLoading] = useState(true);
 
   const [viewMode, setViewMode] = useState<'list' | 'kanban'>(() => {
@@ -121,18 +124,27 @@ export const WorkspacesPage: React.FC = () => {
           apiFetch<ProjectTasksResp>(
             `/api/admin/workspaces/${encodeURIComponent(w.name)}/tasks`
           )
-            .then((r) => ({
-              name: w.name,
-              open: (r.tasks || []).filter((t) => t.status !== 'done').length,
-            }))
-            .catch(() => ({ name: w.name, open: 0 }))
+            .then((r) => {
+              const arr = r.tasks || [];
+              return {
+                name: w.name,
+                open: arr.filter((t) => t.status !== 'done').length,
+                todo: arr.filter((t) => t.status === 'todo').length,
+                inProgress: arr.filter((t) => t.status === 'in_progress').length,
+                done: arr.filter((t) => t.status === 'done').length,
+              };
+            })
+            .catch(() => ({ name: w.name, open: 0, todo: 0, inProgress: 0, done: 0 }))
         )
       );
       const tc: Record<string, number> = {};
+      const ts: Record<string, { todo: number; inProgress: number; done: number }> = {};
       for (const tr of taskResps) {
         tc[tr.name] = tr.open;
+        ts[tr.name] = { todo: tr.todo, inProgress: tr.inProgress, done: tr.done };
       }
       setOpenTaskCounts(tc);
+      setTaskStats(ts);
 
       const sm: Record<string, { count: number; latest?: string }> = {};
       for (const s of snaps) {
@@ -190,7 +202,7 @@ export const WorkspacesPage: React.FC = () => {
   const openAddModal = () => {
     setEditingWs(null);
     form.resetFields();
-    form.setFieldsValue({ allowWrite: false, name: '', aliasesText: '', description: '' });
+    form.setFieldsValue({ allowWrite: true, name: '', path: '' });
     setAddOpen(true);
   };
 
@@ -200,8 +212,6 @@ export const WorkspacesPage: React.FC = () => {
       name: ws.name,
       path: ws.path,
       allowWrite: ws.permission === 'RW',
-      aliasesText: (ws.aliases || []).join(', '),
-      description: ws.description || '',
     });
     setAddOpen(true);
   };
@@ -213,10 +223,6 @@ export const WorkspacesPage: React.FC = () => {
       vals.name?.trim() ||
       cleanedPath.split(/[\\/]/).filter(Boolean).pop() ||
       'project';
-    const aliases = String(vals.aliasesText || '')
-      .split(/[,，\n]/)
-      .map((s: string) => s.trim())
-      .filter(Boolean);
     const permission: 'RO' | 'RW' = vals.allowWrite ? 'RW' : 'RO';
     try {
       if (editingWs) {
@@ -225,8 +231,8 @@ export const WorkspacesPage: React.FC = () => {
           body: JSON.stringify({
             path: vals.path,
             permission,
-            description: vals.description || '',
-            aliases,
+            description: editingWs.description || '',
+            aliases: editingWs.aliases || [],
           }),
         });
         message.success('文件夹设置已更新');
@@ -237,8 +243,8 @@ export const WorkspacesPage: React.FC = () => {
             name: autoName,
             path: vals.path,
             permission,
-            description: vals.description || '',
-            aliases,
+            description: '',
+            aliases: [],
           }),
         });
         message.success(`已添加文件夹「${autoName}」`);
@@ -384,10 +390,18 @@ export const WorkspacesPage: React.FC = () => {
           setEditingWs(null);
         }}
       >
-        <Form form={form} layout="vertical" initialValues={{ allowWrite: false }}>
+        <Form form={form} layout="vertical" initialValues={{ allowWrite: true }}>
+          <Form.Item
+            name="name"
+            label="显示名称"
+            extra={<span className="text-12 text-secondary">用于让 AI 识别并定位此项目文件夹空间（留空将自动使用目录名）</span>}
+          >
+            <Input placeholder="例如：mcp_server_box 或 我的前端项目" disabled={!!editingWs} />
+          </Form.Item>
+
           <Form.Item
             name="path"
-            label="选择文件夹"
+            label="项目路径"
             rules={[{ required: true, message: '请选择或输入本机目录路径' }]}
           >
             <Input
@@ -408,36 +422,10 @@ export const WorkspacesPage: React.FC = () => {
             name="allowWrite"
             label="允许 AI 修改此文件夹"
             valuePropName="checked"
-            extra={<span className="text-12 text-secondary">开启后，配合左侧「允许 AI 修改」总开关即可编辑代码，每次改动均可撤销</span>}
+            extra={<span className="text-12 text-secondary">默认允许修改；关闭后将禁止 AI 写入此目录（只读模式）</span>}
           >
-            <Switch checkedChildren="可修改" unCheckedChildren="只读" />
+            <Switch checkedChildren="允许修改" unCheckedChildren="禁止写入" />
           </Form.Item>
-
-          <Collapse
-            size="small"
-            items={[
-              {
-                key: 'meta',
-                label: '让 AI 更好地找到它（可选）',
-                children: (
-                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                    <div className="text-12 text-secondary">
-                      AI 可以用这些名字和说明来识别并定位这个文件夹。
-                    </div>
-                    <Form.Item name="name" label="显示名称">
-                      <Input placeholder="留空自动使用文件夹名" disabled={!!editingWs} />
-                    </Form.Item>
-                    <Form.Item name="aliasesText" label="常用别名（逗号分隔）">
-                      <Input placeholder="例如：工具箱项目, 前端仓库" />
-                    </Form.Item>
-                    <Form.Item name="description" label="项目简介">
-                      <Input.TextArea rows={2} placeholder="简要说明这个项目的用途与技术栈" />
-                    </Form.Item>
-                  </Space>
-                ),
-              },
-            ]}
-          />
         </Form>
       </Modal>
 
@@ -765,32 +753,20 @@ export const WorkspacesPage: React.FC = () => {
                     }}
                   >
                     <div style={{ minWidth: 0, flex: 1 }}>
-                      <Space size={6} wrap>
+                      <Space size={6} wrap align="center">
                         <span className="text-14 fw-600 text-primary">{rec.name}</span>
-                        {(openTaskCounts[rec.name] ?? 0) > 0 && (
-                          <Tag
-                            color="blue"
-                            style={{ margin: 0, fontSize: 11 }}
+                        <Tooltip title={`复制显示名称「${rec.name}」给 AI 使用`}>
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<CopyOutlined />}
                             onClick={(e) => {
                               e.stopPropagation();
-                              openProjectWorkbench(rec, 'tasks');
+                              navigator.clipboard?.writeText(rec.name);
+                              message.success(`已复制项目名称「${rec.name}」`);
                             }}
-                          >
-                            {openTaskCounts[rec.name]} 个待办
-                          </Tag>
-                        )}
-                        {(skillCounts[rec.name] ?? 0) > 0 && (
-                          <Tag
-                            color="geekblue"
-                            style={{ margin: 0, fontSize: 11 }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openProjectWorkbench(rec, 'skills');
-                            }}
-                          >
-                            {skillCounts[rec.name]} 个 Skill
-                          </Tag>
-                        )}
+                          />
+                        </Tooltip>
                       </Space>
                       <div
                         className="font-mono text-12 text-secondary"
@@ -798,6 +774,20 @@ export const WorkspacesPage: React.FC = () => {
                       >
                         {rec.path}
                       </div>
+                      <Space size={6} wrap style={{ marginTop: 8 }}>
+                        <Tag style={{ margin: 0, fontSize: 11 }}>
+                          {taskStats[rec.name]?.todo ?? 0} 待办
+                        </Tag>
+                        <Tag
+                          color={(taskStats[rec.name]?.inProgress ?? 0) > 0 ? 'processing' : 'default'}
+                          style={{ margin: 0, fontSize: 11 }}
+                        >
+                          {taskStats[rec.name]?.inProgress ?? 0} 进行中
+                        </Tag>
+                        <Tag color="success" style={{ margin: 0, fontSize: 11 }}>
+                          {taskStats[rec.name]?.done ?? 0} 完成
+                        </Tag>
+                      </Space>
                     </div>
                     <div onClick={(e) => e.stopPropagation()}>
                       <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
@@ -892,30 +882,26 @@ export const WorkspacesPage: React.FC = () => {
                         <FolderOutlined />
                       </div>
                       <div style={{ minWidth: 0 }}>
-                        <Space size={6} wrap>
+                        <Space size={4} align="center">
                           <span className="text-15 fw-600 text-primary" style={{ fontSize: 15 }}>
                             {rec.name}
                           </span>
-                          {rec.aliases?.slice(0, 2).map((al) => (
-                            <Tag key={al} style={{ margin: 0, fontSize: 11 }}>
-                              {al}
-                            </Tag>
-                          ))}
+                          <Tooltip title={`复制显示名称「${rec.name}」给 AI 使用`}>
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<CopyOutlined />}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigator.clipboard?.writeText(rec.name);
+                                message.success(`已复制项目名称「${rec.name}」`);
+                              }}
+                            />
+                          </Tooltip>
                         </Space>
-                        {rec.description && (
-                          <div
-                            className="text-12 text-secondary"
-                            style={{
-                              marginTop: 2,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                              maxWidth: 210,
-                            }}
-                          >
-                            {rec.description}
-                          </div>
-                        )}
+                        <div className="text-12 text-tertiary" style={{ marginTop: 1 }}>
+                          显示名称 · 供 AI 识别工作区
+                        </div>
                       </div>
                     </div>
 
@@ -948,46 +934,30 @@ export const WorkspacesPage: React.FC = () => {
 
                   <div className="pc-ws-card-foot">
                     <Space size={6} wrap onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        className={`pc-ws-pill-btn${openCnt > 0 ? ' highlight-blue' : ''}`}
+                      <Tag
+                        style={{ margin: 0, cursor: 'pointer' }}
                         onClick={() => openProjectWorkbench(rec, 'tasks')}
                       >
-                        <CheckSquareOutlined />
-                        <span>{openCnt > 0 ? `${openCnt} 个待办` : '待办任务'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="pc-ws-pill-btn"
-                        onClick={() => openProjectWorkbench(rec, 'timeline')}
+                        {taskStats[rec.name]?.todo ?? 0} 待办
+                      </Tag>
+                      <Tag
+                        color={(taskStats[rec.name]?.inProgress ?? 0) > 0 ? 'processing' : 'default'}
+                        style={{ margin: 0, cursor: 'pointer' }}
+                        onClick={() => openProjectWorkbench(rec, 'tasks')}
                       >
-                        <ClockCircleOutlined />
-                        <span>时间线</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="pc-ws-pill-btn"
-                        onClick={() => openProjectWorkbench(rec, 'skills')}
+                        {taskStats[rec.name]?.inProgress ?? 0} 进行中
+                      </Tag>
+                      <Tag
+                        color="success"
+                        style={{ margin: 0, cursor: 'pointer' }}
+                        onClick={() => openProjectWorkbench(rec, 'tasks')}
                       >
-                        <BookOutlined />
-                        <span>{skCnt > 0 ? `${skCnt} Skills` : 'Skills'}</span>
-                      </button>
-                      {conns.length > 0 && (
-                        <Tooltip title={conns.map((c) => c.name).join('、')}>
-                          <button
-                            type="button"
-                            className="pc-ws-pill-btn"
-                            onClick={() => navigate('connections', { conn: conns[0].name })}
-                          >
-                            <LinkOutlined />
-                            <span>{conns.length} 连接</span>
-                          </button>
-                        </Tooltip>
-                      )}
+                        {taskStats[rec.name]?.done ?? 0} 完成
+                      </Tag>
                     </Space>
 
                     <span className="text-12 text-tertiary">
-                      {latest ? <RelativeTime value={latest} /> : isRw ? '可修改' : '只读'}
+                      {latest ? <RelativeTime value={latest} /> : isRw ? '允许修改' : '禁止写入'}
                     </span>
                   </div>
                 </div>
