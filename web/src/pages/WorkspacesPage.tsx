@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Button,
   Card,
-  Collapse,
   Dropdown,
   Form,
   Input,
@@ -11,7 +10,6 @@ import {
   Skeleton,
   Space,
   Switch,
-  Table,
   Tag,
   Tooltip,
   message,
@@ -21,14 +19,12 @@ import {
   AppstoreOutlined,
   BookOutlined,
   CheckSquareOutlined,
-  ClockCircleOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
   FolderOutlined,
-  LinkOutlined,
   MoreOutlined,
   PlusOutlined,
   SafetyCertificateOutlined,
@@ -830,9 +826,6 @@ export const WorkspacesPage: React.FC = () => {
             {filteredList.map((rec) => {
               const sm = snapMeta[rec.name];
               const latest = sm?.latest || auditLatest[rec.name];
-              const conns = getConnsForFolder(rec.name);
-              const openCnt = openTaskCounts[rec.name] ?? 0;
-              const skCnt = skillCounts[rec.name] ?? 0;
               const isRw = rec.permission === 'RW';
               const items: MenuProps['items'] = [
                 {

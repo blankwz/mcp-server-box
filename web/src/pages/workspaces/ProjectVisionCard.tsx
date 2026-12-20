@@ -70,6 +70,14 @@ export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceN
   }, [workspaceName]);
 
   useEffect(() => {
+    // Reset interview & edit modal state when switching projects
+    setInterviewOpen(false);
+    setEditOpen(false);
+    setPurpose('');
+    setProblem('');
+    setFinalForm('');
+    setTodos('');
+    setEditContent('');
     void loadVision();
   }, [loadVision]);
 

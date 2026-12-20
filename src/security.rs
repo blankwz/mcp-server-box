@@ -623,6 +623,7 @@ pub fn validate_command_with_denylist(
 }
 
 /// Validate command against policy whitelist and built-in dangerous command guard.
+#[allow(dead_code)]
 pub fn validate_command_whitelist(command: &str, whitelist: &[String]) -> Result<()> {
     validate_command_with_denylist(command, whitelist, &[])
 }

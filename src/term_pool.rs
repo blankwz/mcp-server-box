@@ -306,6 +306,7 @@ impl TerminalPool {
         Some(entry.info.workspace.clone())
     }
 
+    #[allow(dead_code)]
     pub async fn active_count(&self) -> usize {
         self.sessions.read().await.len()
     }

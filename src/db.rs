@@ -478,6 +478,7 @@ pub struct OAuthRefreshRow {
     pub allowed_workspaces: Vec<String>,
     pub expires_at: String,
     pub replaced_at: Option<String>,
+    #[allow(dead_code)]
     pub replaced_by_hash: Option<String>,
 }
 
@@ -1103,7 +1104,7 @@ impl Database {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub fn insert_agent_conversation(
         &self,
         workspace: &str,

@@ -473,6 +473,7 @@ fn next_task_id(dir: &Path) -> String {
 
 /// Automatically detect multi-requirement numbered lists (e.g. `1、...`, `2、...` or `1. ...`, `2. ...`)
 /// in a task body and append a `## 拆解子任务` Markdown checklist if one does not already exist.
+#[allow(dead_code)]
 pub fn auto_split_subtasks_in_body(body: &str) -> String {
     if body.contains("## 拆解子任务")
         || body.contains("- [ ]")
@@ -1136,6 +1137,7 @@ fn create_remote_task_file(
 }
 
 /// Backward-compatible wrapper using `AgentTaskMode::Auto`.
+#[allow(dead_code)]
 pub fn upsert_remote_agent_task(
     workspace_root: &Path,
     source_agent: &str,
@@ -1173,6 +1175,7 @@ pub fn find_active_in_progress_task_id(workspace_root: &Path) -> Option<String> 
 // ---------------------------------------------------------------------------
 
 pub const VISION_REL_PATH: &str = ".mcp-server-box/VISION.md";
+const MAX_VISION_BYTES: usize = 256 * 1024;
 
 pub fn workspace_vision_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join(".mcp-server-box").join("VISION.md")
@@ -1180,6 +1183,11 @@ pub fn workspace_vision_path(workspace_root: &Path) -> PathBuf {
 
 pub fn read_workspace_vision(workspace_root: &Path) -> Option<String> {
     let p = workspace_vision_path(workspace_root);
+    if let Ok(meta) = std::fs::symlink_metadata(&p) {
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
     let raw = std::fs::read_to_string(&p).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1190,9 +1198,25 @@ pub fn read_workspace_vision(workspace_root: &Path) -> Option<String> {
 }
 
 pub fn write_workspace_vision(workspace_root: &Path, content: &str) -> Result<PathBuf> {
-    let p = workspace_vision_path(workspace_root);
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)?;
+    if content.len() > MAX_VISION_BYTES {
+        bail!(
+            "VISION_TOO_LARGE: 愿景说明超过大小上限（{} bytes > {} bytes）",
+            content.len(),
+            MAX_VISION_BYTES
+        );
+    }
+    let meta_dir = workspace_root.join(".mcp-server-box");
+    if let Ok(meta) = std::fs::symlink_metadata(&meta_dir) {
+        if meta.file_type().is_symlink() {
+            bail!("VISION_SYMLINK_BLOCKED: .mcp-server-box 不能为符号链接");
+        }
+    }
+    std::fs::create_dir_all(&meta_dir)?;
+    let p = meta_dir.join("VISION.md");
+    if let Ok(meta) = std::fs::symlink_metadata(&p) {
+        if meta.file_type().is_symlink() {
+            bail!("VISION_SYMLINK_BLOCKED: .mcp-server-box/VISION.md 不能为符号链接");
+        }
     }
     let normalized = content.replace("\r\n", "\n");
     std::fs::write(&p, normalized)?;
@@ -1388,5 +1412,8 @@ mod vision_and_status_tests {
         assert!(generated.contains("DemoProj"));
         write_workspace_vision(dir.path(), &generated).unwrap();
         assert_eq!(read_workspace_vision(dir.path()).unwrap(), generated);
+
+        let oversized = "x".repeat(MAX_VISION_BYTES + 1);
+        assert!(write_workspace_vision(dir.path(), &oversized).is_err());
     }
 }

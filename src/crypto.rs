@@ -454,6 +454,7 @@ pub fn verify_totp_step(secret_b32: &str, code: &str) -> Option<u64> {
     None
 }
 
+#[allow(dead_code)]
 pub fn verify_totp(secret_b32: &str, code: &str) -> bool {
     verify_totp_step(secret_b32, code).is_some()
 }
