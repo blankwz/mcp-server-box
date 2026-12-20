@@ -33,6 +33,7 @@ import {
   GlobalOutlined,
   InfoCircleOutlined,
   LinkOutlined,
+  MessageOutlined,
   PlusOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -122,6 +123,8 @@ export function renderPluginIcon(icon?: string | null, kind?: string) {
       return <SearchOutlined />;
     case 'tool':
       return <ToolOutlined />;
+    case 'message':
+      return <MessageOutlined />;
     default:
       if (kind === 'tools') return <ToolOutlined />;
       return <AppstoreOutlined />;

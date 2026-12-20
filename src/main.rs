@@ -17,6 +17,7 @@ mod protocol_bridge;
 mod rate_limit;
 mod redaction;
 mod rustxng;
+mod channels;
 mod security;
 mod service;
 mod skills;
@@ -695,6 +696,10 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .head(web::mcp_icon_handler)
                 .with_state(Arc::clone(&state)),
         )
+        .route(
+            "/api/channels/webhook/{id}",
+            axum::routing::post(channels::inbound_webhook_handler).with_state(Arc::clone(&state)),
+        )
         .fallback(web::static_handler)
         .layer(TraceLayer::new_for_http());
 
@@ -831,6 +836,9 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
 
     // Spawn physical emergency stop monitor (Double-Esc within 800ms activates Kill Switch on Windows)
     desktop_uia::spawn_double_esc_watcher(Arc::clone(&state));
+
+    // Spawn Telegram long-polling loop for built-in Channels plugin (`builtin:channels`)
+    channels::spawn_telegram_poller(Arc::clone(&state));
 
     let tray_shutdown_rx = if cfg!(target_os = "windows") && enable_tray {
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();

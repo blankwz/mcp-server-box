@@ -18,6 +18,7 @@ pub const BUILTIN_TUNNEL: &str = "builtin:tunnel";
 pub const BUILTIN_PROTOCOL_BRIDGE: &str = "builtin:protocol-bridge";
 pub const BUILTIN_RUSTXNG: &str = "builtin:rustxng";
 pub const BUILTIN_OPS_TOOLBOX: &str = "builtin:ops-toolbox";
+pub const BUILTIN_CHANNELS: &str = "builtin:channels";
 
 pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_AI_CHAT,
@@ -28,6 +29,7 @@ pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_PROTOCOL_BRIDGE,
     BUILTIN_RUSTXNG,
     BUILTIN_OPS_TOOLBOX,
+    BUILTIN_CHANNELS,
 ];
 
 fn is_false(v: &bool) -> bool {
@@ -2104,6 +2106,42 @@ fn build_builtin_plugin(entry: &PluginEntry) -> LoadedPlugin {
             root_dir: None,
             server_entry: None,
         },
+        BUILTIN_CHANNELS => LoadedPlugin {
+            id: "channels".to_string(),
+            spec: BUILTIN_CHANNELS.to_string(),
+            name: "渠道".to_string(),
+            version: ver,
+            description: "Unified multi-channel IM gateway (Telegram, Feishu/Lark, DingTalk, WeCom, Discord, Slack, QQ OneBot 11) with embedded Magpie channel plugin marketplace.".to_string(),
+            summary_zh: "原生多渠道 IM 网关（支持 Telegram 双向长轮询、飞书/Lark、钉钉、企业微信、Discord、Slack、QQ OneBot 11）与内嵌 Magpie 渠道插件市场：一站式搜索、安装、配置并进入渠道插件。".to_string(),
+            kind: "page".to_string(),
+            builtin: true,
+            enabled,
+            icon: Some("message".to_string()),
+            page: Some(MagpiePageManifest {
+                title: "Channels".to_string(),
+                titles: BTreeMap::from([("zh".to_string(), "渠道".to_string())]),
+                file: "builtin://channels".to_string(),
+                icon: Some("message".to_string()),
+                replaces: None,
+            }),
+            panels: vec![],
+            panel_urls: vec![],
+            permissions: vec![],
+            actions: vec![],
+            options: opts,
+            default_options: json!({}),
+            page_token: None,
+            page_url: None,
+            tools: vec![
+                "channel_list".to_string(),
+                "channel_send".to_string(),
+                "channel_history".to_string(),
+            ],
+            source_type: "builtin".to_string(),
+            load_error: None,
+            root_dir: None,
+            server_entry: None,
+        },
         other => LoadedPlugin {
             id: sanitize_plugin_id(other),
             spec: other.to_string(),
@@ -2799,6 +2837,18 @@ fn parse_magpie_registry(raw: &Value, installed_specs: &[String]) -> Vec<Discove
 
 fn fallback_discover_catalog(installed_specs: &[String]) -> Vec<DiscoverPluginItem> {
     let presets = [
+        (
+            "@magpie-community/page-feishu-sidebar",
+            "Feishu Sidebar 飞书侧边栏",
+            "page",
+            "Magpie 社区渠道插件：生成 AppLink 在飞书桌面端左侧边栏直接打开与使用网关。",
+        ),
+        (
+            "@magpie-community/page-chat",
+            "Magpie Chat 多模型对话",
+            "page",
+            "Magpie 社区对话页面插件：支持连接本地 MCP 工具、指令与技能进行多模型流式对话。",
+        ),
         (
             "@magpie-community/page-usage",
             "Usage Glance 用量速览",

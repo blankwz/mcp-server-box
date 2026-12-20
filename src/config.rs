@@ -49,6 +49,9 @@ pub struct AppConfig {
     /// Built-in Ops Toolbox plugin (scheduled log/security analysis, AI-generated approved scripts, reports & SMTP/Webhook alerts)
     #[serde(default)]
     pub ops_toolbox: OpsToolboxConfig,
+    /// Multi-channel IM gateway (Telegram, Feishu, DingTalk, WeCom, Discord, Slack, QQ OneBot 11)
+    #[serde(default)]
+    pub channels: ChannelsConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +260,105 @@ impl Default for TransferConfig {
             max_zip_extract_files: default_transfer_max_zip_files(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    #[default]
+    Telegram,
+    Feishu,
+    Dingtalk,
+    Wecom,
+    Discord,
+    Slack,
+    QqOnebot,
+}
+
+impl ChannelKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ChannelKind::Telegram => "telegram",
+            ChannelKind::Feishu => "feishu",
+            ChannelKind::Dingtalk => "dingtalk",
+            ChannelKind::Wecom => "wecom",
+            ChannelKind::Discord => "discord",
+            ChannelKind::Slack => "slack",
+            ChannelKind::QqOnebot => "qq_onebot",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelAccessMode {
+    /// Only senders listed in `allowed_senders` can trigger inbound AI replies (OpenClaw safe default)
+    #[default]
+    Allowlist,
+    /// Allow any sender in the connected chat/group to trigger inbound AI replies
+    Open,
+    /// Outbound sends/notifications only; ignore inbound chat messages
+    OutboundOnly,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: ChannelKind,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub access_mode: ChannelAccessMode,
+    #[serde(default)]
+    pub allowed_senders: Vec<String>,
+    /// Bot token (Telegram / Discord / Slack), encrypted at rest
+    #[serde(default)]
+    pub bot_token: String,
+    /// App ID (Feishu / Lark / QQ)
+    #[serde(default)]
+    pub app_id: String,
+    /// App Secret / DingTalk Sign Secret / OneBot Access Token, encrypted at rest
+    #[serde(default)]
+    pub app_secret: String,
+    /// Outbound Webhook URL or OneBot 11 HTTP API base URL
+    #[serde(default)]
+    pub webhook_url: String,
+    /// Inbound callback verification token
+    #[serde(default)]
+    pub verify_token: String,
+    /// Default target chat_id / receive_id / channel_id / group:123 / private:456
+    #[serde(default)]
+    pub default_target: String,
+    /// Auto-reply to inbound messages via local Magpie LLM gateway
+    #[serde(default = "default_true")]
+    pub auto_reply: bool,
+    /// Optional Magpie model override
+    #[serde(default)]
+    pub model: String,
+    /// Optional system prompt for inbound AI replies
+    #[serde(default)]
+    pub system_prompt: String,
+    /// Enable background long-polling (Telegram getUpdates)
+    #[serde(default)]
+    pub poll_enabled: bool,
+    #[serde(default = "default_channel_status")]
+    pub last_status: String,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_activity_at: Option<String>,
+}
+
+fn default_channel_status() -> String {
+    "idle".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelsConfig {
+    #[serde(default)]
+    pub items: Vec<ChannelConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1348,6 +1450,7 @@ impl AppConfig {
             rustxng: RustXngConfig::default(),
             transfer: TransferConfig::default(),
             ops_toolbox: OpsToolboxConfig::default(),
+            channels: ChannelsConfig::default(),
         }
     }
 
