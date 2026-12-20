@@ -25,6 +25,7 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { PortPreviewsCard } from '../../components/PortPreviewsCard';
 import { StatusDot } from '../../components/ui';
 import { useResponsive } from '../../utils/responsive';
 
@@ -546,6 +547,7 @@ export const TunnelSettingsTab: React.FC = () => {
           </Empty>
         </div>
       )}
+      <PortPreviewsCard />
     </Space>
   );
 };

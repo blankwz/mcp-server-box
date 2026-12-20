@@ -517,6 +517,92 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             ann_readonly(false),
         ),
         make_tool(
+            "preview_expose_port",
+            "Temporarily expose a localhost (127.0.0.1) development port over the active HTTPS tunnel with HMAC-signed Cookie auth, WebSocket forwarding, TTL limit, and sensitive port blocking.",
+            json!({
+                "type": "object",
+                "required": ["port"],
+                "properties": {
+                    "port": { "type": "integer", "description": "Local TCP port on 127.0.0.1 to expose (e.g. 5173, 3000, 8000)" },
+                    "ttl_secs": { "type": "integer", "description": "Expiration TTL in seconds (60-14400, default: 1800)" },
+                    "label": { "type": "string", "description": "Optional human-readable label (e.g. 'Vite Dev Server')" }
+                }
+            }),
+            ann_exec(true),
+        ),
+        make_tool(
+            "preview_list",
+            "List currently active temporary localhost port previews with remaining TTL and preview URLs.",
+            json!({
+                "type": "object",
+                "properties": {}
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "preview_revoke",
+            "Immediately revoke an active temporary localhost port preview by preview_id.",
+            json!({
+                "type": "object",
+                "required": ["preview_id"],
+                "properties": {
+                    "preview_id": { "type": "string", "description": "Preview ID returned by preview_expose_port or preview_list" }
+                }
+            }),
+            ann_write(true),
+        ),
+        make_tool(
+            "ask_user",
+            "Create a non-blocking persistent async question card in SQLite and optionally notify configured IM channels (Telegram/Feishu/DingTalk/WeCom/QQ/Discord/Slack). Returns question_id immediately so cloud AI never times out.",
+            json!({
+                "type": "object",
+                "required": ["question"],
+                "properties": {
+                    "question": { "type": "string", "description": "Clear question for the human user" },
+                    "options": {
+                        "type": "array",
+                        "description": "Optional list of quick-reply choices (max 10)",
+                        "items": { "type": "string" }
+                    },
+                    "workspace": { "type": "string", "description": "Optional related workspace name" },
+                    "task_id": { "type": "string", "description": "Optional related task ID (e.g. 'T-052')" },
+                    "session_key": { "type": "string", "description": "Optional conversation session_key" },
+                    "ttl_hours": { "type": "integer", "description": "Expiration window in hours (1-168, default: 24)" },
+                    "notify_channels": {
+                        "type": "array",
+                        "description": "Optional list of channel IDs or names to notify (omit to notify all enabled channels with a default target)",
+                        "items": { "type": "string" }
+                    }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "ask_user_status",
+            "Check the current status and user answer of a persistent async question by question_id (e.g. 'Q-001').",
+            json!({
+                "type": "object",
+                "required": ["question_id"],
+                "properties": {
+                    "question_id": { "type": "string", "description": "Question ID returned by ask_user (e.g. 'Q-001')" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "ask_user_list",
+            "List persistent async questions stored in SQLite, optionally filtered by status ('pending', 'answered', 'expired', 'cancelled') or workspace.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "description": "Optional status filter: pending, answered, expired, cancelled, or all" },
+                    "workspace": { "type": "string", "description": "Optional workspace filter" },
+                    "limit": { "type": "integer", "description": "Max records to return (1-200, default: 20)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
             "fs_batch_search",
             "Run up to 20 literal/regex/glob queries concurrently in a single call to minimize remote round-trips (auto-spools outputs > 10 KiB to log file).",
             json!({
@@ -1128,6 +1214,12 @@ pub async fn dispatch_tool(
         "fs_read_batch" => tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
         "fs_search" => tool_fs_search(state, args).await?,
         "fs_find_files" => tool_fs_find_files(state, args).await?,
+        "preview_expose_port" => tool_preview_expose_port(state, client, args).await?,
+        "preview_list" => tool_preview_list(state).await?,
+        "preview_revoke" => tool_preview_revoke(state, args).await?,
+        "ask_user" => tool_ask_user(state, client, args).await?,
+        "ask_user_status" => tool_ask_user_status(state, args).await?,
+        "ask_user_list" => tool_ask_user_list(state, args).await?,
         "fs_batch_search" => tool_fs_batch_search(state, args).await?,
         "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
@@ -4982,4 +5074,142 @@ async fn tool_fs_find_files(state: &Arc<AppState>, args: &JsonObject) -> Result<
     .await?;
 
     Ok(serde_json::to_string_pretty(&result)?)
+}
+
+async fn tool_preview_expose_port(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let port = args
+        .get("port")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| anyhow!("missing required integer argument: port"))?;
+    if port == 0 || port > u16::MAX as u64 {
+        bail!("INVALID_PORT: port must be between 1 and 65535");
+    }
+    let ttl_secs = args
+        .get("ttl_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(crate::port_preview::DEFAULT_PREVIEW_TTL_SECS);
+    let label = arg_str(args, "label").unwrap_or("").to_string();
+
+    let entry = state.port_previews.expose(
+        port as u16,
+        ttl_secs,
+        label,
+        client.token_name.clone(),
+        &state.active_bind,
+    )?;
+    let preview_url = crate::port_preview::build_preview_url(state, &entry).await;
+    Ok(serde_json::to_string_pretty(&json!({
+        "preview_id": entry.id,
+        "port": entry.port,
+        "label": entry.label,
+        "expires_at": entry.expires_at,
+        "preview_url": preview_url,
+    }))?)
+}
+
+async fn tool_preview_list(state: &Arc<AppState>) -> Result<String> {
+    let base = crate::transfer::resolve_transfer_base_url(state).await;
+    let items = state.port_previews.list(&base);
+    Ok(serde_json::to_string_pretty(&json!({
+        "count": items.len(),
+        "items": items,
+    }))?)
+}
+
+async fn tool_preview_revoke(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let id = arg_str(args, "preview_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: preview_id"))?;
+    if state.port_previews.revoke(id).is_some() {
+        Ok(serde_json::to_string_pretty(&json!({
+            "revoked": true,
+            "preview_id": id,
+        }))?)
+    } else {
+        bail!("NOT_FOUND: port preview '{}' not found or already expired", id);
+    }
+}
+
+async fn tool_ask_user(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let question = arg_str(args, "question")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: question"))?;
+    let options: Vec<String> = args
+        .get("options")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let notify_channels: Vec<String> = args
+        .get("notify_channels")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let workspace = arg_str(args, "workspace").unwrap_or("").to_string();
+    let task_id = arg_str(args, "task_id").unwrap_or("").to_string();
+    let session_key = arg_str(args, "session_key").unwrap_or("").to_string();
+    let ttl_hours = args
+        .get("ttl_hours")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(crate::ask_user::DEFAULT_QUESTION_TTL_HOURS);
+
+    let res = crate::ask_user::create_question_and_notify(
+        state,
+        crate::ask_user::CreateQuestionParams {
+            workspace,
+            task_id,
+            session_key,
+            source_agent: client.token_name.clone(),
+            question: question.to_string(),
+            options,
+            ttl_hours,
+            notify_channels,
+        },
+    )
+    .await?;
+    Ok(serde_json::to_string_pretty(&res)?)
+}
+
+async fn tool_ask_user_status(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let qid = arg_str(args, "question_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: question_id"))?;
+    match state.db.get_async_question(&qid.to_ascii_uppercase())? {
+        Some(q) => Ok(serde_json::to_string_pretty(&q)?),
+        None => bail!("NOT_FOUND: async question '{}' not found", qid),
+    }
+}
+
+async fn tool_ask_user_list(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let status = arg_str(args, "status");
+    let workspace = arg_str(args, "workspace");
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(20)
+        .clamp(1, 200);
+    let items = state.db.list_async_questions(status, workspace, limit)?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "count": items.len(),
+        "items": items,
+    }))?)
 }

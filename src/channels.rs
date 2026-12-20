@@ -880,7 +880,20 @@ pub async fn process_inbound_message(
         }
     }
 
-    if !allowed || !ch.auto_reply {
+    if !allowed {
+        return;
+    }
+
+    // Handle verified allowlisted slash commands (/reply Q-xxx ..., /approve <id>, /deny <id>)
+    // even when AI auto_reply is disabled.
+    if let Some(cmd_reply) =
+        crate::ask_user::try_handle_inbound_command(&state, &ch, &sender_name, &text)
+    {
+        let _ = send_channel_message(&state, &ch, Some(peer_id.as_str()), &cmd_reply).await;
+        return;
+    }
+
+    if !ch.auto_reply {
         return;
     }
 

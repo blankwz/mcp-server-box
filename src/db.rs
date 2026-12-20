@@ -166,7 +166,42 @@ CREATE TABLE IF NOT EXISTS channel_messages (
 
 CREATE INDEX IF NOT EXISTS idx_channel_msgs_created ON channel_messages(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_channel_msgs_channel ON channel_messages(channel_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS async_questions (
+    id            TEXT PRIMARY KEY,
+    workspace     TEXT NOT NULL DEFAULT '',
+    task_id       TEXT NOT NULL DEFAULT '',
+    session_key   TEXT NOT NULL DEFAULT '',
+    source_agent  TEXT NOT NULL DEFAULT '',
+    question      TEXT NOT NULL,
+    options_json  TEXT NOT NULL DEFAULT '[]',
+    status        TEXT NOT NULL DEFAULT 'pending',
+    answer        TEXT,
+    answered_by   TEXT,
+    created_at    TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    answered_at   TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_async_questions_status ON async_questions(status, created_at DESC);
 "#;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AsyncQuestionRecord {
+    pub id: String,
+    pub workspace: String,
+    pub task_id: String,
+    pub session_key: String,
+    pub source_agent: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub status: String,
+    pub answer: Option<String>,
+    pub answered_by: Option<String>,
+    pub created_at: String,
+    pub expires_at: String,
+    pub answered_at: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpsReportRow {
@@ -2325,6 +2360,170 @@ impl Database {
         };
         Ok(n)
     }
+
+    pub fn expire_overdue_async_questions(&self) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE async_questions SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?1",
+            params![now],
+        )?;
+        Ok(n)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_async_question(
+        &self,
+        workspace: &str,
+        task_id: &str,
+        session_key: &str,
+        source_agent: &str,
+        question: &str,
+        options: &[String],
+        expires_at: &str,
+    ) -> Result<AsyncQuestionRecord> {
+        let conn = self.conn.lock().unwrap();
+        let next_num: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(CAST(SUBSTR(id, 3) AS INTEGER)), 0) + 1 FROM async_questions WHERE id LIKE 'Q-%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        let id = format!("Q-{:03}", next_num);
+        let now = Utc::now().to_rfc3339();
+        let options_json = serde_json::to_string(options).unwrap_or_else(|_| "[]".to_string());
+        conn.execute(
+            "INSERT INTO async_questions (id, workspace, task_id, session_key, source_agent, question, options_json, status, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9)",
+            params![
+                id,
+                workspace,
+                task_id,
+                session_key,
+                source_agent,
+                question,
+                options_json,
+                now,
+                expires_at,
+            ],
+        )?;
+        Ok(AsyncQuestionRecord {
+            id,
+            workspace: workspace.to_string(),
+            task_id: task_id.to_string(),
+            session_key: session_key.to_string(),
+            source_agent: source_agent.to_string(),
+            question: question.to_string(),
+            options: options.to_vec(),
+            status: "pending".to_string(),
+            answer: None,
+            answered_by: None,
+            created_at: now,
+            expires_at: expires_at.to_string(),
+            answered_at: None,
+        })
+    }
+
+    pub fn get_async_question(&self, id: &str) -> Result<Option<AsyncQuestionRecord>> {
+        let _ = self.expire_overdue_async_questions();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace, task_id, session_key, source_agent, question, options_json, status, answer, answered_by, created_at, expires_at, answered_at
+             FROM async_questions WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![id])?;
+        if let Some(r) = rows.next()? {
+            Ok(Some(map_async_question_row(r)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn list_async_questions(
+        &self,
+        status: Option<&str>,
+        workspace: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AsyncQuestionRecord>> {
+        let _ = self.expire_overdue_async_questions();
+        let conn = self.conn.lock().unwrap();
+        let lim = limit.clamp(1, 200) as i64;
+        let mut sql = String::from(
+            "SELECT id, workspace, task_id, session_key, source_agent, question, options_json, status, answer, answered_by, created_at, expires_at, answered_at FROM async_questions WHERE 1=1",
+        );
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+            binds.push(st.to_string());
+            sql.push_str(&format!(" AND status = ?{}", binds.len()));
+        }
+        if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            binds.push(ws.to_string());
+            sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+        }
+        sql.push_str(&format!(" ORDER BY created_at DESC LIMIT {}", lim));
+
+        let mut stmt = conn.prepare(&sql)?;
+        let param_refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut rows = stmt.query(param_refs.as_slice())?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(map_async_question_row(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn answer_async_question(
+        &self,
+        id: &str,
+        answer: &str,
+        answered_by: &str,
+    ) -> Result<Option<AsyncQuestionRecord>> {
+        let _ = self.expire_overdue_async_questions();
+        let now = Utc::now().to_rfc3339();
+        let changed = {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE async_questions SET status = 'answered', answer = ?1, answered_by = ?2, answered_at = ?3
+                 WHERE id = ?4 AND status = 'pending'",
+                params![answer, answered_by, now, id],
+            )?
+        };
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.get_async_question(id)
+    }
+
+    pub fn cancel_async_question(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE async_questions SET status = 'cancelled' WHERE id = ?1 AND status = 'pending'",
+            params![id],
+        )?;
+        Ok(n > 0)
+    }
+}
+
+fn map_async_question_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AsyncQuestionRecord> {
+    let options_json: String = row.get(6)?;
+    let options: Vec<String> = serde_json::from_str(&options_json).unwrap_or_default();
+    Ok(AsyncQuestionRecord {
+        id: row.get(0)?,
+        workspace: row.get(1)?,
+        task_id: row.get(2)?,
+        session_key: row.get(3)?,
+        source_agent: row.get(4)?,
+        question: row.get(5)?,
+        options,
+        status: row.get(7)?,
+        answer: row.get(8)?,
+        answered_by: row.get(9)?,
+        created_at: row.get(10)?,
+        expires_at: row.get(11)?,
+        answered_at: row.get(12)?,
+    })
 }
 
 fn map_ops_report_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OpsReportRecord> {

@@ -45,6 +45,11 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/status", get(get_status))
         .route("/api/admin/config/reload", post(reload_config_api))
         .route("/api/admin/config/reload-status", get(get_reload_status_api))
+        .route("/api/admin/previews", get(list_previews_api).post(create_preview_api))
+        .route("/api/admin/previews/{id}", delete(revoke_preview_api))
+        .route("/api/admin/questions", get(list_questions_api))
+        .route("/api/admin/questions/{id}/answer", post(answer_question_api))
+        .route("/api/admin/questions/{id}/cancel", post(cancel_question_api))
         .route("/api/admin/mode", put(set_mode))
         .route("/api/admin/kill-switch", post(set_kill_switch))
         .route("/api/admin/processes", get(list_processes))
@@ -7414,4 +7419,142 @@ async fn reload_config_api(State(state): State<Arc<AppState>>) -> Response {
 
 async fn get_reload_status_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.hot_reload.status())
+}
+
+#[derive(Deserialize)]
+struct CreatePreviewReq {
+    port: u16,
+    #[serde(default)]
+    ttl_secs: Option<u64>,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+async fn list_previews_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let base = crate::transfer::resolve_transfer_base_url(&state).await;
+    let items = state.port_previews.list(&base);
+    Json(json!({ "items": items }))
+}
+
+async fn create_preview_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreatePreviewReq>,
+) -> Response {
+    let ttl = req
+        .ttl_secs
+        .unwrap_or(crate::port_preview::DEFAULT_PREVIEW_TTL_SECS);
+    let label = req.label.unwrap_or_default();
+    match state
+        .port_previews
+        .expose(req.port, ttl, label, "admin".to_string(), &state.active_bind)
+    {
+        Ok(entry) => {
+            let preview_url = crate::port_preview::build_preview_url(&state, &entry).await;
+            Json(json!({
+                "ok": true,
+                "id": entry.id,
+                "port": entry.port,
+                "label": entry.label,
+                "expires_at": entry.expires_at,
+                "preview_url": preview_url,
+            }))
+            .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn revoke_preview_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    if state.port_previews.revoke(&id).is_some() {
+        Json(json!({ "ok": true, "id": id })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("端口预览 '{}' 不存在或已过期", id) })),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct ListQuestionsQuery {
+    status: Option<String>,
+    workspace: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_questions_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ListQuestionsQuery>,
+) -> Response {
+    match state.db.list_async_questions(
+        q.status.as_deref(),
+        q.workspace.as_deref(),
+        q.limit.unwrap_or(50),
+    ) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct AnswerQuestionReq {
+    answer: String,
+}
+
+async fn answer_question_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<AnswerQuestionReq>,
+) -> Response {
+    let ans = req.answer.trim();
+    if ans.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "答复内容不能为空" })),
+        )
+            .into_response();
+    }
+    match state
+        .db
+        .answer_async_question(&id.to_ascii_uppercase(), ans, "web_admin")
+    {
+        Ok(Some(rec)) => Json(json!({ "ok": true, "question": rec })).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("提问 '{}' 不存在或已处理", id) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn cancel_question_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.db.cancel_async_question(&id.to_ascii_uppercase()) {
+        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("提问 '{}' 不存在或不可取消", id) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }

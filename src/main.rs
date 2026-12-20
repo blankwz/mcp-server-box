@@ -1,5 +1,6 @@
 mod admin;
 mod approval;
+mod ask_user;
 mod client_sync;
 mod config;
 mod crypto;
@@ -14,6 +15,7 @@ mod mcp;
 mod oauth;
 mod ops_toolbox;
 mod plugins;
+mod port_preview;
 mod proc_pool;
 mod protocol_bridge;
 mod rate_limit;
@@ -647,6 +649,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         )
         .merge(mcp_router)
         .merge(transfer::transfer_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
+        .merge(port_preview::preview_router(Arc::clone(&state)))
         .merge(protocol_bridge::openapi_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(oauth::oauth_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(admin::admin_router(Arc::clone(&state)).layer(local_admin_cors))
@@ -1240,7 +1243,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 54);
+        assert_eq!(tools.len(), 60);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),

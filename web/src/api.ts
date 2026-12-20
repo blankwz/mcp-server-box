@@ -310,3 +310,30 @@ export interface OAuthClientItem {
   redirect_uris: string[];
   created_at: string;
 }
+
+export interface PortPreviewItem {
+  id: string;
+  port: number;
+  label: string;
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+  remaining_secs: number;
+  preview_url: string;
+}
+
+export interface AsyncQuestionItem {
+  id: string;
+  workspace: string;
+  task_id: string;
+  session_key: string;
+  source_agent: string;
+  question: string;
+  options: string[];
+  status: string;
+  answer: string | null;
+  answered_by: string | null;
+  created_at: string;
+  expires_at: string;
+  answered_at: string | null;
+}

@@ -4,6 +4,7 @@ use crate::db::{AuditLogRecord, Database};
 use crate::desktop_uia::UiElementCache;
 use crate::hot_reload::HotReloadManager;
 use crate::plugins::PluginManager;
+use crate::port_preview::PortPreviewManager;
 use crate::proc_pool::ProcessPool;
 use crate::rate_limit::RateLimiter;
 use crate::rustxng::RustXngSidecarManager;
@@ -43,6 +44,7 @@ pub struct AppState {
     pub approvals: Arc<ApprovalManager>,
     pub tool_pins: Arc<ToolPinManager>,
     pub transfer: Arc<TransferManager>,
+    pub port_previews: Arc<PortPreviewManager>,
     pub hot_reload: Arc<HotReloadManager>,
     pub rate_limiter: Arc<RateLimiter>,
     pub ui_cache: Arc<UiElementCache>,
@@ -79,6 +81,7 @@ impl AppState {
         let plugins = Arc::new(PluginManager::new(&config_path));
         let tool_pins = Arc::new(ToolPinManager::new(&config_path));
         let transfer = Arc::new(TransferManager::new(&config_path));
+        let port_previews = Arc::new(PortPreviewManager::new(&config_path));
         let hot_reload = Arc::new(HotReloadManager::new(&config_path));
         Arc::new(Self {
             config_path,
@@ -93,6 +96,7 @@ impl AppState {
             approvals: Arc::new(ApprovalManager::new()),
             tool_pins,
             transfer,
+            port_previews,
             hot_reload,
             rate_limiter: Arc::new(RateLimiter::new()),
             ui_cache: Arc::new(UiElementCache::new()),

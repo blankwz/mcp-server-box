@@ -1237,7 +1237,7 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 28] = [
+const READONLY_TOOLS: [&str; 31] = [
     "workspace_list",
     "skill_list",
     "skill_read",
@@ -1266,10 +1266,16 @@ const READONLY_TOOLS: [&str; 28] = [
     "net_probe",
     "desktop_windows",
     "desktop_ui_tree",
+    "preview_list",
+    "ask_user_status",
+    "ask_user_list",
 ];
 
-const MEDIUM_TOOLS: [&str; 16] = [
+const MEDIUM_TOOLS: [&str; 19] = [
     "model_ask",
+    "ask_user",
+    "preview_expose_port",
+    "preview_revoke",
     "task_create",
     "task_update",
     "worktree_create",

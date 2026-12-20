@@ -23,6 +23,7 @@ import {
   apiFetch,
 } from '../api';
 import { EmptyState, RelativeTime, StatusDot } from '../components/ui';
+import { AsyncQuestionsCard } from '../components/AsyncQuestionsCard';
 import { useNavigation } from '../utils/navigation';
 import { TOOL_VERB_MAP, extractTargetFromArgs } from '../utils/terminology';
 import { FirstTimeWizard } from './home/FirstTimeWizard';
@@ -473,6 +474,7 @@ export const DashboardPage: React.FC<Props> = ({ status, onRefreshStatus }) => {
           </div>
         )}
       </Card>
+      <AsyncQuestionsCard />
     </Space>
   );
 };
