@@ -164,9 +164,13 @@ export const TOOL_VERB_MAP: Record<string, { verb: string; category: 'read' | 'w
 };
 
 export function extractTargetFromArgs(argsSummary: string): string {
-  if (!argsSummary) return '';
+  const trimmed = (argsSummary || '').trim();
+  if (!trimmed || trimmed === '{}' || trimmed === '[]' || trimmed === 'null') return '';
   try {
-    const parsed = JSON.parse(argsSummary);
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length === 0) {
+      return '';
+    }
     const candidate =
       parsed.path ||
       parsed.rel_path ||
@@ -186,9 +190,9 @@ export function extractTargetFromArgs(argsSummary: string): string {
   } catch {
     // fallback to plain string parsing
   }
-  const match = argsSummary.match(/(?:path|file|command|cmd|query)\s*[:=]\s*["']?([^"',}\s]+)/i);
+  const match = trimmed.match(/(?:path|file|command|cmd|query)\s*[:=]\s*["']?([^"',}\s]+)/i);
   if (match && match[1]) return match[1];
-  return argsSummary.length > 60 ? `${argsSummary.slice(0, 60)}…` : argsSummary;
+  return trimmed.length > 60 ? `${trimmed.slice(0, 60)}…` : trimmed;
 }
 
 export interface BlockedDiagnosis {

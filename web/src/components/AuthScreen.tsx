@@ -1,14 +1,14 @@
-import React from 'react';
-import { Button, Form, Input, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, Form, Input } from 'antd';
 import {
   CheckCircleOutlined,
-  CopyOutlined,
   LockOutlined,
   SafetyCertificateOutlined,
   UserOutlined,
 } from '@ant-design/icons';
+import { CopyText, StatusChip } from './ui';
+import styles from './AuthScreen.module.css';
 
-interface AuthScreenProps {
+export interface AuthScreenProps {
   mode: 'setup' | 'login';
   defaultUsername: string;
   version?: string;
@@ -20,122 +20,66 @@ interface AuthScreenProps {
 const RESET_CMD = 'mcp-server-box reset-password';
 
 const BRAND_POINTS = [
-  '工作空间级路径边界与 RO / RW 权限隔离',
-  '细粒度工具白名单、只读/写入实时热切换与一键熔断',
-  '全链路工具调用审计与文件写入快照一键回滚',
+  'AI 只能访问你允许的文件夹',
+  '每个操作都有记录',
+  '改错了一键撤销',
 ];
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({
+export function AuthScreen({
   mode,
   defaultUsername,
   version,
   loading,
   onSetup,
   onLogin,
-}) => {
-  const handleCopyReset = async () => {
-    try {
-      await navigator.clipboard.writeText(RESET_CMD);
-      message.success('已复制重置命令');
-    } catch {
-      message.error('复制失败，请手动复制');
-    }
-  };
-
+}: AuthScreenProps) {
   return (
-    <div className="login-shell">
-      <div className="login-brand">
-        <div>
-          <Space size={10} align="center">
-            <div
-              className="console-sider-logo"
-              style={{ background: '#ffffff', color: '#000000' }}
-            >
-              ◆
-            </div>
-            <span
-              className="text-16 fw-600"
-              style={{ color: '#ffffff', fontFamily: 'var(--font-display)' }}
-            >
-              mcp-server-box
-            </span>
-            {version && (
-              <Tag
-                style={{
-                  marginInlineEnd: 0,
-                  background: 'rgba(41, 151, 255, 0.16)',
-                  color: '#2997ff',
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: 12,
-                  fontWeight: 600,
-                }}
-              >
-                v{version}
-              </Tag>
-            )}
-          </Space>
-          <div style={{ marginTop: 64 }}>
-            <div
-              style={{
-                fontFamily: 'var(--font-display)',
-                fontSize: 40,
-                fontWeight: 600,
-                lineHeight: 1.1,
-                letterSpacing: '-0.28px',
-                color: '#ffffff',
-                marginBottom: 16,
-              }}
-            >
-              开发者安全受控 HTTP MCP 控制台
-            </div>
-            <div
-              style={{
-                fontSize: 17,
-                lineHeight: 1.47,
-                letterSpacing: '-0.374px',
-                color: '#cccccc',
-                maxWidth: 440,
-              }}
-            >
-              为本地与远程 AI 客户端提供可控的工作空间访问、策略治理与全量操作审计。
-            </div>
+    <div className={styles.shell}>
+      <div className={styles.brandPane}>
+        <div className={styles.brandTop}>
+          <div className={styles.brandHeader}>
+            <span className={styles.brandLogo}>◆</span>
+            <span className={styles.brandName}>MCP Box</span>
+            {version && <span className={styles.versionChip}>v{version}</span>}
           </div>
 
-          <div style={{ marginTop: 40, display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {BRAND_POINTS.map((point) => (
-              <div key={point} style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-                <CheckCircleOutlined style={{ marginTop: 4, color: '#2997ff' }} />
-                <span style={{ fontSize: 14, lineHeight: 1.43, color: '#cccccc' }}>
-                  {point}
-                </span>
-              </div>
-            ))}
+          <div className={styles.heroBlock}>
+            <h1 className={styles.heroTitle}>安静、可控的本机 AI 接入控制台</h1>
+            <p className={styles.heroSubtitle}>
+              把 Claude Code、Cursor、Gemini 等 AI 应用安全连接到你的项目目录，权限、记录与回退随时由你掌控。
+            </p>
+
+            <div className={styles.pointList}>
+              {BRAND_POINTS.map((point) => (
+                <div key={point} className={styles.pointRow}>
+                  <CheckCircleOutlined className={styles.pointIcon} />
+                  <span className={styles.pointText}>{point}</span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="text-12" style={{ color: '#7a7a7a' }}>
-          <Space size={8}>
-            <SafetyCertificateOutlined />
-            <span>本地优先 · 零外部依赖 · 凭证隔离</span>
-          </Space>
+        <div className={styles.brandFoot}>
+          <SafetyCertificateOutlined />
+          <span>本地运行 · 零外部依赖 · 数据保存在本机</span>
         </div>
       </div>
 
-      <div className="login-form-pane">
-        <div className="login-form-box">
+      <div className={styles.formPane}>
+        <div className={styles.formBox}>
           {mode === 'setup' ? (
             <>
-              <div style={{ marginBottom: 24 }}>
-                <Tag color="geekblue" style={{ marginBottom: 8 }}>
-                  首次启动初始化
-                </Tag>
-                <Typography.Title level={4} style={{ margin: '0 0 4px' }}>
-                  设置管理员账号与密码
-                </Typography.Title>
-                <div className="text-13 text-secondary">
-                  这是管理本机 MCP Box 的密码，不是给 AI 用的
+              <div className={styles.formHead}>
+                <div>
+                  <StatusChip tone="accent">首次启动初始化</StatusChip>
                 </div>
+                <h2 className="mb-title">设置管理员账号与密码</h2>
+                <p className="mb-text-sm mb-muted">
+                  这是管理本机 MCP Box 的密码，不是给 AI 用的
+                </p>
               </div>
+
               <Form
                 layout="vertical"
                 initialValues={{ username: defaultUsername || 'admin' }}
@@ -144,22 +88,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <Form.Item
                   name="username"
                   label="管理员账号"
-                  extra={<span className="text-12 text-secondary">可自由修改，用于登录管理控制台</span>}
+                  extra={<span className="mb-text-xs mb-muted">用于登录本机管理控制台</span>}
                   rules={[{ required: true, message: '请输入管理员账号' }]}
                 >
-                  <Input prefix={<UserOutlined />} placeholder="例如 admin 或你的用户名" size="large" />
+                  <Input
+                    prefix={<UserOutlined className="mb-tertiary" />}
+                    placeholder="例如 admin"
+                    size="large"
+                  />
                 </Form.Item>
                 <Form.Item
                   name="password"
                   label="管理员密码"
-                  extra={<span className="text-12 text-secondary">长度至少 6 位</span>}
+                  extra={<span className="mb-text-xs mb-muted">长度至少 6 位</span>}
                   rules={[
                     { required: true, message: '请设置管理员密码' },
                     { min: 6, message: '密码长度至少 6 位' },
                   ]}
                 >
                   <Input.Password
-                    prefix={<LockOutlined />}
+                    prefix={<LockOutlined className="mb-tertiary" />}
                     placeholder="输入新密码"
                     size="large"
                     autoFocus
@@ -171,7 +119,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   rules={[{ required: true, message: '请再次输入密码确认' }]}
                 >
                   <Input.Password
-                    prefix={<LockOutlined />}
+                    prefix={<LockOutlined className="mb-tertiary" />}
                     placeholder="再次输入新密码"
                     size="large"
                   />
@@ -183,14 +131,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </>
           ) : (
             <>
-              <div style={{ marginBottom: 24 }}>
-                <Typography.Title level={4} style={{ margin: '0 0 4px' }}>
-                  登录控制台
-                </Typography.Title>
-                <div className="text-13 text-secondary">
-                  使用管理员账号进入 mcp-server-box
-                </div>
+              <div className={styles.formHead}>
+                <h2 className="mb-title">登录控制台</h2>
+                <p className="mb-text-sm mb-muted">使用本机管理员账号进入 MCP Box</p>
               </div>
+
               <Form
                 layout="vertical"
                 initialValues={{ username: defaultUsername || 'admin' }}
@@ -201,28 +146,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   label="管理员账号"
                   rules={[{ required: true, message: '请输入管理员账号' }]}
                 >
-                  <Input prefix={<UserOutlined />} placeholder="输入管理员账号" size="large" />
+                  <Input
+                    prefix={<UserOutlined className="mb-tertiary" />}
+                    placeholder="输入管理员账号"
+                    size="large"
+                  />
                 </Form.Item>
                 <Form.Item
                   name="password"
                   label="管理员密码"
-                  extra={<span className="text-12 text-secondary">与 MCP Bearer Token 隔离</span>}
                   rules={[{ required: true, message: '请输入管理员密码' }]}
                 >
                   <Input.Password
-                    prefix={<LockOutlined />}
+                    prefix={<LockOutlined className="mb-tertiary" />}
                     placeholder="输入管理员密码"
                     size="large"
                     autoFocus
                   />
                 </Form.Item>
-                <Form.Item
-                  name="totp_code"
-                  label="双因素动态码（如已开启 2FA）"
-                >
+                <Form.Item name="totp_code" label="两步验证码（如已开启）">
                   <Input
-                    prefix={<SafetyCertificateOutlined />}
-                    placeholder="未开启 2FA 可留空；开启后填 6 位验证码"
+                    prefix={<SafetyCertificateOutlined className="mb-tertiary" />}
+                    placeholder="未开启可留空；开启后填 6 位验证码"
                     size="large"
                     maxLength={8}
                   />
@@ -232,28 +177,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </Button>
               </Form>
 
-              <div className="surface-subtle" style={{ marginTop: 24 }}>
-                <div className="text-12 text-secondary" style={{ marginBottom: 8 }}>
-                  忘记密码？在终端运行以下命令重置：
-                </div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                  }}
-                >
-                  <code className="font-mono text-12 text-primary">{RESET_CMD}</code>
-                  <Tooltip title="复制命令">
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<CopyOutlined />}
-                      onClick={handleCopyReset}
-                    />
-                  </Tooltip>
-                </div>
+              <div className={styles.resetBox}>
+                <span className="mb-text-xs mb-muted">忘记密码？在终端运行以下命令重置：</span>
+                <CopyText text={RESET_CMD} />
               </div>
             </>
           )}
@@ -261,4 +187,4 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       </div>
     </div>
   );
-};
+}

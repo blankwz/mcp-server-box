@@ -1,0 +1,167 @@
+.shell {
+  min-height: 100vh;
+  display: flex;
+  background: var(--mb-bg-app);
+}
+
+.brandPane {
+  width: 44%;
+  min-height: 100vh;
+  background-color: var(--mb-brand-bg);
+  background-image:
+    linear-gradient(to right, var(--mb-brand-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--mb-brand-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  color: var(--mb-brand-text);
+  padding: 48px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border-right: 1px solid var(--mb-brand-grid);
+}
+
+.brandTop {
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+}
+
+.brandHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brandLogo {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--mb-radius-control);
+  background: var(--mb-accent-solid);
+  color: var(--mb-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.brandName {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--mb-brand-text);
+}
+
+.versionChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  height: 20px;
+  border-radius: var(--mb-radius-chip);
+  background: var(--mb-brand-accent-subtle);
+  color: var(--mb-brand-accent);
+  font-family: var(--mb-font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.heroBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 440px;
+}
+
+.heroTitle {
+  margin: 0;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  color: var(--mb-brand-text);
+}
+
+.heroSubtitle {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--mb-brand-text-secondary);
+}
+
+.pointList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.pointRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--mb-radius-control);
+  background: var(--mb-brand-surface);
+  border: 1px solid var(--mb-brand-grid);
+}
+
+.pointIcon {
+  color: var(--mb-brand-accent);
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.pointText {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--mb-brand-text);
+}
+
+.brandFoot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--mb-brand-text-tertiary);
+}
+
+.formPane {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px;
+  background: var(--mb-bg-surface);
+}
+
+.formBox {
+  width: 100%;
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.formHead {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.resetBox {
+  padding: 12px;
+  border-radius: var(--mb-radius-control);
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .brandPane {
+    display: none;
+  }
+}

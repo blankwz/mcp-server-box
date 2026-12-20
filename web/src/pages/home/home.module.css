@@ -1,0 +1,177 @@
+.flowWrap {
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.flowGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.flowNode {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-control);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.flowNodeActive {
+  border-color: var(--mb-accent);
+  background: var(--mb-accent-subtle);
+}
+
+.flowNodeDone {
+  border-color: var(--mb-success);
+}
+
+.flowEyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mb-text-secondary);
+}
+
+.flowEyebrowActive {
+  color: var(--mb-accent);
+}
+
+.flowSubtitle {
+  font-family: var(--mb-font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--mb-text-secondary);
+  word-break: break-all;
+}
+
+.mentalChain {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mentalStep {
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-control);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wizardRoot {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.cardGrid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cardGrid4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cardGrid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.optionCard {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--mb-dur-fast) var(--mb-ease), background-color var(--mb-dur-fast) var(--mb-ease);
+}
+
+.optionCard:hover {
+  border-color: var(--mb-accent);
+}
+
+.optionCardActive {
+  border-color: var(--mb-accent);
+  background: var(--mb-accent-subtle);
+}
+
+.panelBox {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.verifyBox {
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.verifyIcon {
+  font-size: 24px;
+}
+
+.inputNarrow {
+  max-width: 560px;
+}
+
+.browseAddon {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fullSelect {
+  width: 100%;
+}
+
+.flexInput {
+  flex: 1;
+  min-width: 240px;
+}
+
+@media (max-width: 960px) {
+  .flowGrid,
+  .mentalChain,
+  .cardGrid3,
+  .cardGrid4,
+  .cardGrid2 {
+    grid-template-columns: 1fr;
+  }
+}

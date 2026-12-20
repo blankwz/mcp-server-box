@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Card, Input, Popconfirm, Space, Tag, Typography, message } from 'antd';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Input, Popconfirm, Space, message } from 'antd';
 import { CheckOutlined, CloseOutlined, QuestionCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { AsyncQuestionItem, apiFetch } from '../api';
+import { Section, StatusChip } from './ui';
 
-export const AsyncQuestionsCard: React.FC = () => {
+export function AsyncQuestionsCard() {
   const [items, setItems] = useState<AsyncQuestionItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -12,7 +13,9 @@ export const AsyncQuestionsCard: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<{ items: AsyncQuestionItem[] }>('/api/admin/questions?status=pending&limit=20');
+      const res = await apiFetch<{ items: AsyncQuestionItem[] }>(
+        '/api/admin/questions?status=pending&limit=20'
+      );
       setItems(res.items || []);
     } catch {
       // ignore transient errors
@@ -22,7 +25,7 @@ export const AsyncQuestionsCard: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const submitAnswer = async (id: string, answer: string) => {
@@ -64,98 +67,74 @@ export const AsyncQuestionsCard: React.FC = () => {
     }
   };
 
-  if (items.length === 0) {
-    return null;
-  }
+  if (items.length === 0) return null;
 
   return (
-    <Card
-      size="small"
+    <Section
       title={
-        <Space size={8}>
-          <QuestionCircleOutlined style={{ color: '#fa8c16' }} />
-          <span>待答复的 AI 异步提问（{items.length}）</span>
-        </Space>
+        <span className="mb-row">
+          <QuestionCircleOutlined className="mb-warning" />
+          <span>待答复的 AI 提问（{items.length}）</span>
+        </span>
       }
-      extra={
-        <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={load}>
-          刷新
-        </Button>
+      actions={
+        <Button size="small" type="text" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()} />
       }
     >
-      <Space direction="vertical" style={{ width: '100%' }} size={12}>
+      <div className="mb-stack-8">
         {items.map((q) => (
-          <div
-            key={q.id}
-            style={{
-              padding: '10px 12px',
-              borderRadius: 8,
-              border: '1px solid var(--border-secondary)',
-            }}
-          >
-            <Space direction="vertical" style={{ width: '100%' }} size={8}>
-              <Space wrap size={6}>
-                <Tag color="orange">{q.id}</Tag>
-                {q.workspace && <Tag>{q.workspace}</Tag>}
-                {q.task_id && <Tag color="blue">{q.task_id}</Tag>}
-                {q.source_agent && (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    来自 {q.source_agent}
-                  </Typography.Text>
-                )}
-              </Space>
+          <div key={q.id} className="mb-subtle-box mb-stack-8">
+            <div className="mb-row-wrap">
+              <StatusChip tone="warning">{q.id}</StatusChip>
+              {q.workspace && <StatusChip tone="neutral">{q.workspace}</StatusChip>}
+              {q.source_agent && <span className="mb-text-xs mb-muted">来自 {q.source_agent}</span>}
+            </div>
 
-              <Typography.Paragraph style={{ marginBottom: 0, whiteSpace: 'pre-wrap' }}>
-                {q.question}
-              </Typography.Paragraph>
+            <div className="mb-text-sm">{q.question}</div>
 
-              {q.options && q.options.length > 0 && (
-                <Space wrap size={6}>
-                  {q.options.map((opt, idx) => (
-                    <Button
-                      key={idx}
-                      size="small"
-                      loading={submitting === q.id}
-                      onClick={() => submitAnswer(q.id, opt)}
-                    >
-                      {idx + 1}. {opt}
-                    </Button>
-                  ))}
-                </Space>
-              )}
-
-              <Space.Compact style={{ width: '100%' }}>
-                <Input
-                  size="small"
-                  value={drafts[q.id] ?? ''}
-                  onChange={(e) => setDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                  placeholder="输入自定义答复并提交..."
-                  onPressEnter={() => submitAnswer(q.id, drafts[q.id] ?? '')}
-                />
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<CheckOutlined />}
-                  loading={submitting === q.id}
-                  onClick={() => submitAnswer(q.id, drafts[q.id] ?? '')}
-                >
-                  答复
-                </Button>
-                <Popconfirm
-                  title="确认取消该异步提问？"
-                  okText="取消提问"
-                  cancelText="返回"
-                  onConfirm={() => cancelQuestion(q.id)}
-                >
-                  <Button size="small" danger icon={<CloseOutlined />} loading={submitting === q.id}>
-                    取消
+            {q.options && q.options.length > 0 && (
+              <div className="mb-row-wrap">
+                {q.options.map((opt, idx) => (
+                  <Button
+                    key={idx}
+                    size="small"
+                    loading={submitting === q.id}
+                    onClick={() => void submitAnswer(q.id, opt)}
+                  >
+                    {idx + 1}. {opt}
                   </Button>
-                </Popconfirm>
-              </Space.Compact>
-            </Space>
+                ))}
+              </div>
+            )}
+
+            <Space.Compact>
+              <Input
+                value={drafts[q.id] ?? ''}
+                onChange={(e) => setDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                placeholder="输入答复内容…"
+                onPressEnter={() => void submitAnswer(q.id, drafts[q.id] ?? '')}
+              />
+              <Button
+                icon={<CheckOutlined />}
+                loading={submitting === q.id}
+                onClick={() => void submitAnswer(q.id, drafts[q.id] ?? '')}
+              >
+                答复
+              </Button>
+              <Popconfirm
+                title="确认取消该提问？"
+                okText="取消提问"
+                cancelText="返回"
+                onConfirm={() => void cancelQuestion(q.id)}
+              >
+                <Button danger icon={<CloseOutlined />} loading={submitting === q.id}>
+                  取消
+                </Button>
+              </Popconfirm>
+            </Space.Compact>
           </div>
         ))}
-      </Space>
-    </Card>
+      </div>
+    </Section>
   );
-};
+}
