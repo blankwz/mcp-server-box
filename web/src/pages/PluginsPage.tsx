@@ -118,6 +118,8 @@ export function renderPluginIcon(icon?: string | null, kind?: string) {
       return <CopyOutlined />;
     case 'global':
       return <GlobalOutlined />;
+    case 'search':
+      return <SearchOutlined />;
     default:
       if (kind === 'tools') return <ToolOutlined />;
       return <AppstoreOutlined />;

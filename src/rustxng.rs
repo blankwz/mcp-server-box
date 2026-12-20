@@ -51,8 +51,8 @@ struct RustXngRuntime {
 
 pub struct RustXngSidecarManager {
     runtime: Mutex<RustXngRuntime>,
-    /// URLs returned by `rustxng_search` in recent sessions (enforces RustXNG's no-arbitrary-URL invariant).
-    session_urls: std::sync::Mutex<HashMap<String, Instant>>,
+    /// Per-token scoped URLs returned by `rustxng_search` (enforces RustXNG's no-arbitrary-URL invariant without cross-token leaks).
+    session_urls: std::sync::Mutex<HashMap<(String, String), Instant>>,
     http: reqwest::Client,
 }
 
@@ -93,16 +93,17 @@ impl RustXngSidecarManager {
         }
     }
 
-    /// Record URLs returned by `rustxng_search` so `rustxng_read_page`/`rustxng_scrape_page` can read them.
-    pub fn record_search_urls(&self, urls: &[String]) {
+    /// Record URLs returned by `rustxng_search` scoped to `session_scope` (e.g. token name).
+    pub fn record_search_urls(&self, session_scope: &str, urls: &[String]) {
         let now = Instant::now();
         let ttl = Duration::from_secs(SESSION_URL_TTL_SECS);
+        let scope = session_scope.trim().to_string();
         let mut map = self.session_urls.lock().unwrap();
         map.retain(|_, ts| now.duration_since(*ts) <= ttl);
         for u in urls {
             let trimmed = u.trim();
             if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-                map.insert(trimmed.to_string(), now);
+                map.insert((scope.clone(), trimmed.to_string()), now);
             }
         }
         while map.len() > MAX_SESSION_URLS {
@@ -118,12 +119,12 @@ impl RustXngSidecarManager {
         }
     }
 
-    pub fn is_url_allowed_in_session(&self, url: &str) -> bool {
+    pub fn is_url_allowed_in_session(&self, session_scope: &str, url: &str) -> bool {
         let now = Instant::now();
         let ttl = Duration::from_secs(SESSION_URL_TTL_SECS);
         let mut map = self.session_urls.lock().unwrap();
         map.retain(|_, ts| now.duration_since(*ts) <= ttl);
-        map.contains_key(url.trim())
+        map.contains_key(&(session_scope.trim().to_string(), url.trim().to_string()))
     }
 
     pub fn cached_session_url_count(&self) -> usize {
@@ -220,7 +221,13 @@ impl RustXngSidecarManager {
             }
         }
 
-        let candidates = Self::discover_binaries(&cfg.bin_path, config_dir);
+        let configured_bin = cfg.bin_path.clone();
+        let cfg_dir_owned = config_dir.to_path_buf();
+        let candidates = tokio::task::spawn_blocking(move || {
+            Self::discover_binaries(&configured_bin, &cfg_dir_owned)
+        })
+        .await
+        .unwrap_or_default();
         let bin = candidates
             .first()
             .map(|c| PathBuf::from(&c.path))
@@ -266,11 +273,23 @@ impl RustXngSidecarManager {
         rt.last_error = None;
         drop(rt);
 
-        // Wait up to 6s for /healthz to answer
+        // Wait up to 6s for /healthz to answer; fail fast if child exits prematurely
         let base_url = Self::effective_base_url(cfg);
         let health_url = format!("{}/healthz", base_url);
         for _ in 0..24 {
             tokio::time::sleep(Duration::from_millis(250)).await;
+            {
+                let mut rt = self.runtime.lock().await;
+                if let Some(child) = rt.child.as_mut() {
+                    if let Ok(Some(exit)) = child.try_wait() {
+                        rt.child = None;
+                        rt.pid = None;
+                        let msg = format!("rustxng 边车启动后提前退出 ({})", exit);
+                        rt.last_error = Some(msg.clone());
+                        bail!("{}", msg);
+                    }
+                }
+            }
             if let Ok(resp) = self.http.get(&health_url).send().await {
                 if resp.status().is_success() {
                     return Ok(pid);
@@ -298,7 +317,13 @@ impl RustXngSidecarManager {
     pub async fn status(&self, cfg: &RustXngConfig, config_dir: &Path) -> RustXngStatusSnapshot {
         let is_external = !cfg.external_url.trim().is_empty();
         let base_url = Self::effective_base_url(cfg);
-        let candidates = Self::discover_binaries(&cfg.bin_path, config_dir);
+        let configured_bin = cfg.bin_path.clone();
+        let cfg_dir_owned = config_dir.to_path_buf();
+        let candidates = tokio::task::spawn_blocking(move || {
+            Self::discover_binaries(&configured_bin, &cfg_dir_owned)
+        })
+        .await
+        .unwrap_or_default();
         let resolved_bin_path = candidates.first().map(|c| c.path.clone());
 
         let (sidecar_running, pid, last_error) = {
@@ -376,6 +401,7 @@ impl RustXngSidecarManager {
     pub async fn execute_search(
         &self,
         cfg: &RustXngConfig,
+        session_scope: &str,
         args: &JsonObject,
     ) -> Result<String> {
         let query = args
@@ -492,7 +518,7 @@ impl RustXngSidecarManager {
             compact.push(entry);
         }
 
-        self.record_search_urls(&urls_to_record);
+        self.record_search_urls(session_scope, &urls_to_record);
 
         let out = json!({
             "query": query,
@@ -507,6 +533,7 @@ impl RustXngSidecarManager {
     pub async fn execute_read_page(
         &self,
         cfg: &RustXngConfig,
+        session_scope: &str,
         args: &JsonObject,
         structured_markdown: bool,
     ) -> Result<String> {
@@ -520,8 +547,8 @@ impl RustXngSidecarManager {
         // Validate scheme + public IP (SSRF defense)
         validate_outbound_url(target_url, false)?;
 
-        // Enforce RustXNG's session URL invariant when enabled
-        if cfg.session_url_guard && !self.is_url_allowed_in_session(target_url) {
+        // Enforce RustXNG's per-token session URL invariant when enabled
+        if cfg.session_url_guard && !self.is_url_allowed_in_session(session_scope, target_url) {
             bail!(
                 "SESSION_URL_GUARD: URL '{}' was not returned by `rustxng_search` in this session. Call `rustxng_search` first, or disable `session_url_guard` in RustXNG plugin settings.",
                 target_url
@@ -724,14 +751,19 @@ mod tests {
     #[test]
     fn session_url_guard_tracks_and_validates_urls() {
         let mgr = RustXngSidecarManager::new();
-        assert!(!mgr.is_url_allowed_in_session("https://example.com/a"));
-        mgr.record_search_urls(&[
-            "https://example.com/a".to_string(),
-            "javascript:alert(1)".to_string(),
-        ]);
-        assert!(mgr.is_url_allowed_in_session("https://example.com/a"));
-        assert!(!mgr.is_url_allowed_in_session("javascript:alert(1)"));
-        assert!(!mgr.is_url_allowed_in_session("https://example.com/b"));
+        assert!(!mgr.is_url_allowed_in_session("tok_a", "https://example.com/a"));
+        mgr.record_search_urls(
+            "tok_a",
+            &[
+                "https://example.com/a".to_string(),
+                "javascript:alert(1)".to_string(),
+            ],
+        );
+        assert!(mgr.is_url_allowed_in_session("tok_a", "https://example.com/a"));
+        // Cross-token isolation: tok_b cannot read URLs searched by tok_a
+        assert!(!mgr.is_url_allowed_in_session("tok_b", "https://example.com/a"));
+        assert!(!mgr.is_url_allowed_in_session("tok_a", "javascript:alert(1)"));
+        assert!(!mgr.is_url_allowed_in_session("tok_a", "https://example.com/b"));
     }
 
     #[test]

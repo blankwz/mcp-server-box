@@ -935,6 +935,49 @@ pub fn truncate_output(mut text: String, max_bytes: usize) -> String {
     text
 }
 
+/// Extract the trusted request host for DNS Rebinding (`server.allowed_hosts`) validation.
+/// Reverse-proxy host headers (`X-Forwarded-Host`, `Forwarded: host=...`) are ONLY trusted when
+/// the TCP peer is a local loopback address; direct LAN connections always validate the raw `Host` header.
+pub fn extract_trusted_request_host(headers: &http::HeaderMap, peer_ip: &str) -> String {
+    let hdr = |name: &str| -> Option<String> {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    let normalized_peer = peer_ip.strip_prefix("::ffff:").unwrap_or(peer_ip).trim();
+    let is_loopback_peer = normalized_peer
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false);
+
+    if is_loopback_peer {
+        let xf_host = hdr("x-forwarded-host")
+            .and_then(|v| v.split(',').next().map(str::trim).map(ToString::to_string))
+            .filter(|s| !s.is_empty());
+        let fwd_host = hdr("forwarded").as_deref().and_then(|raw| {
+            raw.split(',').next().and_then(|entry| {
+                entry.split(';').find_map(|part| {
+                    let (k, v) = part.trim().split_once('=')?;
+                    if k.trim().eq_ignore_ascii_case("host") {
+                        let clean = v.trim().trim_matches('"');
+                        if !clean.is_empty() {
+                            return Some(clean.to_string());
+                        }
+                    }
+                    None
+                })
+            })
+        });
+        if let Some(h) = xf_host.or(fwd_host) {
+            return h;
+        }
+    }
+    hdr("host").unwrap_or_default()
+}
+
 /// Normalize a `Host` / `X-Forwarded-Host` header value by stripping port (handling IPv6 `[::1]:8787`) and lowercasing.
 fn normalize_host_without_port(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
@@ -1088,6 +1131,13 @@ pub fn enforce_output_budget_contents(
     let mut truncated_any = false;
     for item in contents.iter_mut() {
         if let rmcp::model::RawContent::Text(txt) = &mut item.raw {
+            if remaining == 0 {
+                if !txt.text.is_empty() {
+                    truncated_any = true;
+                    txt.text = "[OUTPUT_TRUNCATED: omitted]".to_string();
+                }
+                continue;
+            }
             if txt.text.len() > remaining {
                 truncated_any = true;
                 let total = txt.text.len();
@@ -1127,6 +1177,16 @@ mod rustxng_hardening_tests {
         assert!(check_allowed_host(&rules, "blank8.win").is_ok());
         assert!(check_allowed_host(&rules, "evil-blank8.win").is_err());
         assert!(check_allowed_host(&rules, "attacker.com").is_err());
+
+        // Direct non-loopback peer cannot spoof X-Forwarded-Host to bypass allowed_hosts
+        let mut hdrs = http::HeaderMap::new();
+        hdrs.insert(http::header::HOST, "attacker.com".parse().unwrap());
+        hdrs.insert("x-forwarded-host", "box.blank8.win".parse().unwrap());
+        assert_eq!(extract_trusted_request_host(&hdrs, "192.168.1.50"), "attacker.com");
+        assert!(check_allowed_host(&rules, &extract_trusted_request_host(&hdrs, "192.168.1.50")).is_err());
+        // Loopback tunnel/proxy peer trusts X-Forwarded-Host
+        assert_eq!(extract_trusted_request_host(&hdrs, "127.0.0.1"), "box.blank8.win");
+        assert!(check_allowed_host(&rules, &extract_trusted_request_host(&hdrs, "127.0.0.1")).is_ok());
     }
 
     #[test]

@@ -5039,6 +5039,9 @@ async fn toggle_plugin_enabled_api(
             if plugin.spec == crate::plugins::BUILTIN_TUNNEL && !plugin.enabled {
                 state.tunnel.shutdown().await;
             }
+            if plugin.spec == crate::plugins::BUILTIN_RUSTXNG && !plugin.enabled {
+                state.rustxng.shutdown().await;
+            }
             if plugin.spec == crate::plugins::BUILTIN_QUICK_PHRASES {
                 crate::tray::reload_quick_phrase_hotkey();
             }
@@ -6275,7 +6278,7 @@ async fn test_rustxng_search_api(
     if let Some(mr) = req.max_results {
         args.insert("max_results".to_string(), serde_json::Value::Number(mr.into()));
     }
-    match state.rustxng.execute_search(&cfg, &args).await {
+    match state.rustxng.execute_search(&cfg, "__admin_test__", &args).await {
         Ok(text) => {
             let parsed: serde_json::Value =
                 serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));

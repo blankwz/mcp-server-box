@@ -84,6 +84,7 @@ export const RustXngPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [acting, setActing] = useState(false);
+  const [pluginEnabled, setPluginEnabled] = useState(true);
   const [status, setStatus] = useState<RustXngStatusSnapshot | null>(null);
   const [cfg, setCfg] = useState<RustXngConfig>({
     auto_start: false,
@@ -106,6 +107,7 @@ export const RustXngPage: React.FC = () => {
     setLoading(true);
     try {
       const res = await apiFetch<RustXngStatusResponse>('/api/admin/rustxng/status');
+      setPluginEnabled(res.plugin_enabled);
       setCfg(res.config);
       setStatus(res.status);
     } catch (e: any) {
@@ -232,6 +234,16 @@ export const RustXngPage: React.FC = () => {
           </Space>
         }
       >
+        {!pluginEnabled && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="插件「RustXNG 元搜索」当前未启用"
+            description="请先在插件中心启用此插件，AI 客户端才能在 MCP tools/list 中发现并调用 rustxng_search / rustxng_read_page / rustxng_scrape_page。"
+          />
+        )}
+
         <Alert
           type="info"
           showIcon

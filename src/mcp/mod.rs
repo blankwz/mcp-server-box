@@ -915,9 +915,24 @@ impl ServerHandler for McpBoxHandler {
                 }
             }
             let exec_res = match tool_name.as_str() {
-                "rustxng_search" => self.state.rustxng.execute_search(&rx_cfg, &args).await,
-                "rustxng_read_page" => self.state.rustxng.execute_read_page(&rx_cfg, &args, false).await,
-                "rustxng_scrape_page" => self.state.rustxng.execute_read_page(&rx_cfg, &args, true).await,
+                "rustxng_search" => {
+                    self.state
+                        .rustxng
+                        .execute_search(&rx_cfg, &client.token_name, &args)
+                        .await
+                }
+                "rustxng_read_page" => {
+                    self.state
+                        .rustxng
+                        .execute_read_page(&rx_cfg, &client.token_name, &args, false)
+                        .await
+                }
+                "rustxng_scrape_page" => {
+                    self.state
+                        .rustxng
+                        .execute_read_page(&rx_cfg, &client.token_name, &args, true)
+                        .await
+                }
                 _ => unreachable!(),
             };
             match exec_res {
@@ -1667,10 +1682,11 @@ pub async fn mcp_auth_middleware(
     let client_ip = extract_client_ip(req.headers(), &peer_ip);
     let route_info = extract_request_route_info(req.headers(), &peer_ip);
 
-    // DNS Rebinding defense: enforce `server.allowed_hosts` on `/mcp` when configured
+    // DNS Rebinding defense: enforce `server.allowed_hosts` on `/mcp` using trusted host extraction
     {
         let cfg = state.config.read().await;
-        if let Err(err) = crate::security::check_allowed_host(&cfg.server.allowed_hosts, &route_info.request_host) {
+        let trusted_host = crate::security::extract_trusted_request_host(req.headers(), &peer_ip);
+        if let Err(err) = crate::security::check_allowed_host(&cfg.server.allowed_hosts, &trusted_host) {
             return (
                 StatusCode::FORBIDDEN,
                 axum::Json(serde_json::json!({
