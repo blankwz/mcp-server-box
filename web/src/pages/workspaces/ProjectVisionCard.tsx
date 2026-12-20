@@ -1,16 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Alert,
-  Button,
-  Card,
-  Input,
-  Modal,
-  Space,
-  Tag,
-  Tooltip,
-  Typography,
-  message,
-} from 'antd';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Input, Modal, message } from 'antd';
 import {
   CompassOutlined,
   CopyOutlined,
@@ -20,9 +9,8 @@ import {
   SaveOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
-
-const { Text } = Typography;
-const { TextArea } = Input;
+import { Banner, Section, StatusChip } from '../../components/ui';
+import styles from './workspaces.module.css';
 
 interface VisionResp {
   workspace: string;
@@ -37,12 +25,10 @@ export interface ProjectVisionCardProps {
   workspaceName: string;
 }
 
-export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceName }) => {
-  const [loading, setLoading] = useState(false);
+export function ProjectVisionCard({ workspaceName }: ProjectVisionCardProps) {
   const [data, setData] = useState<VisionResp | null>(null);
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
 
-  // Interview modal ("拷问用户" 4 questions)
   const [interviewOpen, setInterviewOpen] = useState(false);
   const [purpose, setPurpose] = useState('');
   const [problem, setProblem] = useState('');
@@ -50,29 +36,25 @@ export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceN
   const [todos, setTodos] = useState('');
   const [generating, setGenerating] = useState(false);
 
-  // Manual Markdown editor modal
   const [editOpen, setEditOpen] = useState(false);
   const [editContent, setEditContent] = useState('');
   const [saving, setSaving] = useState(false);
 
   const loadVision = useCallback(async () => {
-    setLoading(true);
     try {
       const resp = await apiFetch<VisionResp>(
         `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/vision`
       );
       setData(resp);
-    } catch (e: unknown) {
-      message.error(`加载愿景说明失败：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setLoading(false);
+    } catch {
+      // ignore if vision not initialized
     }
   }, [workspaceName]);
 
   useEffect(() => {
-    // Reset interview & edit modal state when switching projects
     setInterviewOpen(false);
     setEditOpen(false);
+    setExpanded(false);
     setPurpose('');
     setProblem('');
     setFinalForm('');
@@ -84,7 +66,7 @@ export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceN
   const handleGenerateFromReadme = async () => {
     setGenerating(true);
     try {
-      const resp = await apiFetch<{ ok: boolean; used_ai: boolean; content: string }>(
+      const resp = await apiFetch<{ used_ai: boolean }>(
         `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/vision/generate`,
         {
           method: 'POST',
@@ -92,13 +74,11 @@ export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceN
         }
       );
       message.success(
-        resp.used_ai
-          ? 'AI 已根据 README 与任务列表生成《愿景说明》并写入项目目录'
-          : '已根据 README 与任务列表提炼《愿景说明》并写入项目目录'
+        resp.used_ai ? 'AI 已根据 README 生成《愿景说明》' : '已根据 README 提炼《愿景说明》'
       );
       await loadVision();
     } catch (e: unknown) {
-      message.error(`生成失败：${e instanceof Error ? e.message : String(e)}`);
+      message.error(e instanceof Error ? e.message : '生成失败');
     } finally {
       setGenerating(false);
     }
@@ -106,12 +86,12 @@ export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceN
 
   const handleSubmitInterview = async () => {
     if (!purpose.trim() && !problem.trim() && !finalForm.trim() && !todos.trim()) {
-      message.warning('请至少回答一个问题，或点击「忽略，直接根据 README 分析」');
+      message.warning('请至少填写一项，或选择根据 README 自动分析');
       return;
     }
     setGenerating(true);
     try {
-      const resp = await apiFetch<{ ok: boolean; used_ai: boolean; content: string }>(
+      await apiFetch(
         `/api/admin/workspaces/${encodeURIComponent(workspaceName)}/vision/generate`,
         {
           method: 'POST',
@@ -124,15 +104,11 @@ export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceN
           }),
         }
       );
-      message.success(
-        resp.used_ai
-          ? 'AI 已整理润色并保存《愿景说明》至 .mcp-server-box/VISION.md'
-          : '已生成并保存《愿景说明》至 .mcp-server-box/VISION.md'
-      );
+      message.success('已保存《愿景说明》至 .mcp-server-box/VISION.md');
       setInterviewOpen(false);
       await loadVision();
     } catch (e: unknown) {
-      message.error(`生成失败：${e instanceof Error ? e.message : String(e)}`);
+      message.error(e instanceof Error ? e.message : '生成失败');
     } finally {
       setGenerating(false);
     }
@@ -149,54 +125,41 @@ export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceN
       setEditOpen(false);
       await loadVision();
     } catch (e: unknown) {
-      message.error(`保存失败：${e instanceof Error ? e.message : String(e)}`);
+      message.error(e instanceof Error ? e.message : '保存失败');
     } finally {
       setSaving(false);
     }
   };
 
-  const copyInterviewPromptForRemoteAi = () => {
-    const prompt = `请针对项目文件夹「${workspaceName}」帮我完善《愿景说明》（写入 .mcp-server-box/VISION.md）：请先向我追问（1. 为什么会出现/什么目的；2. 解决了什么问题；3. 最终形态会是什么；4. 还有哪些待做的任务），直到信息完整再写入文件；如果我说忽略，请直接分析项目 README 和任务列表帮我生成。`;
-    navigator.clipboard?.writeText(prompt);
-    message.success('已复制 AI 拷问提示词，可直接发给 Gemini / Claude');
+  const copyPromptForAi = () => {
+    const prompt = `请针对项目文件夹「${workspaceName}」帮我完善《愿景说明》（写入 .mcp-server-box/VISION.md）：先追问目的、解决的痛点、最终形态和关键待办，确认后再落盘。`;
+    void navigator.clipboard?.writeText(prompt);
+    message.success('已复制愿景追问提示词');
   };
 
   return (
     <>
-      <Card
-        size="small"
-        loading={loading && !data}
+      <Section
         title={
-          <Space size={8}>
-            <CompassOutlined style={{ color: 'var(--color-primary)' }} />
-            <span>项目愿景说明</span>
-            <Tag style={{ margin: 0, fontSize: 11 }}>.mcp-server-box/VISION.md</Tag>
-            {data?.exists ? (
-              <Tag color="success" style={{ margin: 0, fontSize: 11 }}>
-                已建立
-              </Tag>
-            ) : (
-              <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>
-                待建立
-              </Tag>
-            )}
-          </Space>
+          <span className="mb-row">
+            <CompassOutlined className="mb-accent" />
+            <span>项目愿景 (.mcp-server-box/VISION.md)</span>
+            <StatusChip tone={data?.exists ? 'success' : 'neutral'}>
+              {data?.exists ? '已建立' : '未建立'}
+            </StatusChip>
+          </span>
         }
-        extra={
+        actions={
           data?.exists ? (
-            <Space size={6} wrap>
-              <Button
-                size="small"
-                icon={<RobotOutlined />}
-                onClick={() => setInterviewOpen(true)}
-              >
-                AI 追问完善
+            <>
+              <Button size="small" icon={<RobotOutlined />} onClick={() => setInterviewOpen(true)}>
+                AI 完善
               </Button>
               <Button
                 size="small"
                 icon={<FileSearchOutlined />}
                 loading={generating}
-                onClick={handleGenerateFromReadme}
+                onClick={() => void handleGenerateFromReadme()}
               >
                 从 README 更新
               </Button>
@@ -211,77 +174,51 @@ export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceN
                 编辑
               </Button>
               <Button size="small" type="text" onClick={() => setExpanded((v) => !v)}>
-                {expanded ? '收起' : '展开'}
+                {expanded ? '收起' : '展开全文'}
               </Button>
-            </Space>
+            </>
           ) : (
-            <Tooltip title="复制提示词发给外部 AI 拷问完善">
-              <Button size="small" icon={<CopyOutlined />} onClick={copyInterviewPromptForRemoteAi}>
-                复制给 AI
-              </Button>
-            </Tooltip>
+            <Button size="small" icon={<CopyOutlined />} onClick={copyPromptForAi}>
+              复制提示词给 AI
+            </Button>
           )
         }
       >
         {!data?.exists ? (
-          <Space direction="vertical" size={10} style={{ width: '100%' }}>
-            <Alert
-              type="info"
-              showIcon
-              message="当前项目尚未建立《愿景说明》"
-              description="记录项目为什么会出现（目的）、解决了什么问题、最终形态是什么，以及还有哪些待做任务。文件保存在项目目录 .mcp-server-box/VISION.md，方便你和 AI 随时对齐大方向。"
-            />
-            <Space size={8} wrap>
-              <Button
-                type="primary"
-                icon={<RobotOutlined />}
-                onClick={() => setInterviewOpen(true)}
-              >
-                开始 AI 追问（4 题建立愿景）
+          <div className="mb-stack-8">
+            <Banner tone="info">
+              记录项目的初衷、核心问题与最终形态，保存在项目目录中方便 AI 对齐方向。
+            </Banner>
+            <div className="mb-row-wrap">
+              <Button icon={<RobotOutlined />} onClick={() => setInterviewOpen(true)}>
+                4 题问答建立愿景
               </Button>
               <Button
                 icon={<FileSearchOutlined />}
                 loading={generating}
-                onClick={handleGenerateFromReadme}
+                onClick={() => void handleGenerateFromReadme()}
               >
-                忽略追问，直接根据 README 自动分析
+                根据 README 自动提炼
               </Button>
-            </Space>
-          </Space>
+            </div>
+          </div>
         ) : expanded ? (
-          <pre
-            style={{
-              margin: 0,
-              padding: '10px 12px',
-              borderRadius: 6,
-              background: 'var(--bg-subtle)',
-              border: '1px solid var(--border-secondary)',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
-              fontFamily: 'inherit',
-              fontSize: 13,
-              lineHeight: 1.65,
-              maxHeight: 360,
-              overflow: 'auto',
-            }}
-          >
-            {data.content}
-          </pre>
+          <pre className={styles.visionPre}>{data.content}</pre>
         ) : (
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            已折叠《愿景说明》（点击右上角「展开」查看全文）
-          </Text>
+          <div className="mb-subtle-box mb-text-xs mb-muted">
+            {data.content.slice(0, 180)}
+            {data.content.length > 180 ? '…' : ''}
+          </div>
         )}
-      </Card>
+      </Section>
 
-      {/* AI 拷问引导弹窗 */}
       <Modal
-        title={`AI 愿景追问 — ${workspaceName}`}
+        title={`AI 愿景问答 — ${workspaceName}`}
         open={interviewOpen}
         onCancel={() => setInterviewOpen(false)}
         width={640}
         footer={
-          <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+          <div className="mb-row-between">
             <Button
               icon={<FileSearchOutlined />}
               loading={generating}
@@ -290,97 +227,60 @@ export const ProjectVisionCard: React.FC<ProjectVisionCardProps> = ({ workspaceN
                 await handleGenerateFromReadme();
               }}
             >
-              忽略，直接根据 README 分析
+              直接根据 README 分析
             </Button>
-            <Space>
+            <div className="mb-row">
               <Button onClick={() => setInterviewOpen(false)}>取消</Button>
               <Button
                 type="primary"
                 icon={<RobotOutlined />}
                 loading={generating}
-                onClick={handleSubmitInterview}
+                onClick={() => void handleSubmitInterview()}
               >
-                生成并写入《愿景说明》
+                生成并保存
               </Button>
-            </Space>
-          </Space>
+            </div>
+          </div>
         }
       >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            回答以下 4 个核心问题（可只填几句关键词，AI 会自动整理并落盘到项目目录的{' '}
-            <code>.mcp-server-box/VISION.md</code>）：
-          </Text>
-          <div>
-            <Text strong style={{ fontSize: 13 }}>
-              1. 为什么会出现这个项目？（最初目的 / 动机）
-            </Text>
-            <TextArea
-              rows={2}
-              style={{ marginTop: 4 }}
-              placeholder="例如：为了把家里电脑的本地文件和工具安全暴露给云端 AI 使用..."
-              value={purpose}
-              onChange={(e) => setPurpose(e.target.value)}
-            />
+        <div className="mb-stack-12">
+          <div className="mb-stack-4">
+            <span className="mb-text-xs mb-fw-500">1. 为什么创建这个项目？</span>
+            <Input.TextArea rows={2} value={purpose} onChange={(e) => setPurpose(e.target.value)} />
           </div>
-          <div>
-            <Text strong style={{ fontSize: 13 }}>
-              2. 它解决了什么核心痛点 / 问题？
-            </Text>
-            <TextArea
-              rows={2}
-              style={{ marginTop: 4 }}
-              placeholder="例如：解决远程 AI 无法读写本地代码、无法安全执行命令与审计回滚的问题..."
-              value={problem}
-              onChange={(e) => setProblem(e.target.value)}
-            />
+          <div className="mb-stack-4">
+            <span className="mb-text-xs mb-fw-500">2. 它解决了什么核心问题？</span>
+            <Input.TextArea rows={2} value={problem} onChange={(e) => setProblem(e.target.value)} />
           </div>
-          <div>
-            <Text strong style={{ fontSize: 13 }}>
-              3. 你心目中它的最终形态会是什么？
-            </Text>
-            <TextArea
-              rows={2}
-              style={{ marginTop: 4 }}
-              placeholder="例如：单文件开箱即用的个人 AI 基础设施工作台，集成项目任务、多渠道机器人与自动化运维..."
-              value={finalForm}
-              onChange={(e) => setFinalForm(e.target.value)}
-            />
+          <div className="mb-stack-4">
+            <span className="mb-text-xs mb-fw-500">3. 期望的最终形态是什么？</span>
+            <Input.TextArea rows={2} value={finalForm} onChange={(e) => setFinalForm(e.target.value)} />
           </div>
-          <div>
-            <Text strong style={{ fontSize: 13 }}>
-              4. 还有哪些待做的关键任务？（留空将自动汇总项目当前未完成任务）
-            </Text>
-            <TextArea
-              rows={2}
-              style={{ marginTop: 4 }}
-              placeholder="留空自动从当前任务列表提取，或手动补充未来里程碑..."
-              value={todos}
-              onChange={(e) => setTodos(e.target.value)}
-            />
+          <div className="mb-stack-4">
+            <span className="mb-text-xs mb-fw-500">4. 还有哪些关键待办？（可留空自动汇总）</span>
+            <Input.TextArea rows={2} value={todos} onChange={(e) => setTodos(e.target.value)} />
           </div>
-        </Space>
+        </div>
       </Modal>
 
-      {/* 手动编辑 Markdown 弹窗 */}
       <Modal
         title={`编辑《愿景说明》— ${workspaceName}`}
         open={editOpen}
         onCancel={() => setEditOpen(false)}
-        onOk={handleSaveManual}
+        onOk={() => void handleSaveManual()}
         confirmLoading={saving}
         okText="保存"
         cancelText="取消"
         okButtonProps={{ icon: <SaveOutlined /> }}
         width={720}
       >
-        <TextArea
+        <Input.TextArea
           rows={14}
-          style={{ fontFamily: 'monospace', fontSize: 13 }}
+          className={styles.monoTextarea}
           value={editContent}
           onChange={(e) => setEditContent(e.target.value)}
         />
       </Modal>
     </>
   );
-};
+}

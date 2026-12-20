@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Button, Input, List, Modal, Skeleton, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { useEffect, useState } from 'react';
+import { Button, Input, Modal, Space, Tooltip, message } from 'antd';
 import {
   ArrowUpOutlined,
   BranchesOutlined,
@@ -8,6 +8,8 @@ import {
   HomeOutlined,
 } from '@ant-design/icons';
 import { BrowseFsEntry, BrowseFsResponse, apiFetch } from '../../api';
+import { EmptyState, ListSkeleton, StatusChip } from '../../components/ui';
+import styles from './workspaces.module.css';
 
 export interface DirBrowserModalProps {
   open: boolean;
@@ -16,12 +18,12 @@ export interface DirBrowserModalProps {
   onConfirm: (dirPath: string) => void;
 }
 
-export const DirBrowserModal: React.FC<DirBrowserModalProps> = ({
+export function DirBrowserModal({
   open,
   initialPath,
   onCancel,
   onConfirm,
-}) => {
+}: DirBrowserModalProps) {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<BrowseFsResponse | null>(null);
   const [pathInput, setPathInput] = useState('');
@@ -36,8 +38,8 @@ export const DirBrowserModal: React.FC<DirBrowserModalProps> = ({
       const cur = res.current_path === '__drives__' ? '' : res.current_path;
       setPathInput(cur);
       setSelectedDir(cur);
-    } catch (e: any) {
-      message.error(e.message);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '读取目录失败');
     } finally {
       setLoading(false);
     }
@@ -45,7 +47,7 @@ export const DirBrowserModal: React.FC<DirBrowserModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      loadDir(initialPath || undefined);
+      void loadDir(initialPath || undefined);
     }
   }, [open, initialPath]);
 
@@ -57,129 +59,107 @@ export const DirBrowserModal: React.FC<DirBrowserModalProps> = ({
     onConfirm(selectedDir);
   };
 
+  const entries = data?.entries || [];
+
   return (
     <Modal
       title={
-        <Space>
+        <span className="mb-row">
           <FolderOpenOutlined />
-          <span>选择服务器目录</span>
-        </Space>
+          <span>选择本机目录</span>
+        </span>
       }
       open={open}
       onCancel={onCancel}
       width={620}
       footer={
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 12,
-          }}
-        >
-          <Typography.Text
-            type="secondary"
-            ellipsis={{ tooltip: selectedDir }}
-            className="text-12 font-mono"
-            style={{ maxWidth: 380, textAlign: 'left' }}
-          >
+        <div className="mb-row-between">
+          <span className="mb-mono mb-text-xs mb-muted mb-truncate" title={selectedDir}>
             已选：{selectedDir || '未选择'}
-          </Typography.Text>
-          <Space>
+          </span>
+          <div className="mb-row">
             <Button onClick={onCancel}>取消</Button>
             <Button type="primary" disabled={!selectedDir} onClick={handleConfirm}>
               选择此目录
             </Button>
-          </Space>
+          </div>
         </div>
       }
     >
-      <Space direction="vertical" size={12} style={{ width: '100%' }}>
-        <Space.Compact style={{ width: '100%' }}>
+      <div className="mb-stack-12">
+        <Space.Compact className={styles.fullWidth}>
           <Tooltip title="返回上级目录">
             <Button
               icon={<ArrowUpOutlined />}
               disabled={!data?.parent_path}
-              onClick={() => data?.parent_path && loadDir(data.parent_path)}
+              onClick={() => data?.parent_path && void loadDir(data.parent_path)}
             />
           </Tooltip>
           <Tooltip title="回到默认目录">
-            <Button icon={<HomeOutlined />} onClick={() => loadDir(undefined)} />
+            <Button icon={<HomeOutlined />} onClick={() => void loadDir(undefined)} />
           </Tooltip>
           <Input
             value={pathInput}
             onChange={(e) => setPathInput(e.target.value)}
-            onPressEnter={() => loadDir(pathInput)}
+            onPressEnter={() => void loadDir(pathInput)}
             placeholder="输入绝对路径后按回车跳转"
           />
-          <Button onClick={() => loadDir(pathInput)}>跳转</Button>
+          <Button onClick={() => void loadDir(pathInput)}>跳转</Button>
         </Space.Compact>
 
-        <div
-          style={{
-            border: '1px solid var(--border-secondary)',
-            borderRadius: 8,
-            height: 320,
-            overflowY: 'auto',
-            padding: 4,
-          }}
-        >
+        <div className={styles.dirList}>
           {loading ? (
-            <div style={{ padding: 12 }}>
-              <Skeleton active paragraph={{ rows: 5 }} />
-            </div>
-          ) : (
-            <List
-              size="small"
-              dataSource={data?.entries || []}
-              locale={{ emptyText: '此目录下没有子文件夹（可直接点击右下角选择当前目录）' }}
-              renderItem={(ent: BrowseFsEntry) => {
-                const isSelected = selectedDir === ent.path;
-                return (
-                  <List.Item
-                    className="clickable-row"
-                    onClick={() => setSelectedDir(ent.path)}
-                    onDoubleClick={() => loadDir(ent.path)}
-                    style={{
-                      padding: '8px 12px',
-                      borderRadius: 6,
-                      background: isSelected ? 'var(--color-primary-bg)' : undefined,
-                    }}
-                    actions={[
-                      <Button
-                        key="enter"
-                        size="small"
-                        type="link"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          loadDir(ent.path);
-                        }}
-                      >
-                        进入
-                      </Button>,
-                    ]}
-                  >
-                    <Space size={8}>
-                      <FolderOutlined className="text-warning text-16" />
-                      <span className={isSelected ? 'fw-600 text-accent' : 'text-primary'}>
-                        {ent.name}
-                      </span>
-                      {ent.has_git && (
-                        <Tag color="purple" icon={<BranchesOutlined />} style={{ margin: 0 }}>
-                          Git
-                        </Tag>
-                      )}
-                    </Space>
-                  </List.Item>
-                );
-              }}
+            <ListSkeleton rows={4} />
+          ) : entries.length === 0 ? (
+            <EmptyState
+              title="当前目录下没有子文件夹"
+              description="可直接点击右下角「选择此目录」使用当前打开的目录。"
             />
+          ) : (
+            entries.map((ent: BrowseFsEntry) => {
+              const isSelected = selectedDir === ent.path;
+              return (
+                <div
+                  key={ent.path}
+                  className={
+                    isSelected
+                      ? `${styles.dirRow} ${styles.dirRowSelected} mb-row-between`
+                      : `${styles.dirRow} mb-row-between`
+                  }
+                  onClick={() => setSelectedDir(ent.path)}
+                  onDoubleClick={() => void loadDir(ent.path)}
+                >
+                  <div className="mb-row">
+                    <FolderOutlined className="mb-warning" />
+                    <span className={isSelected ? 'mb-text-sm mb-fw-600 mb-accent' : 'mb-text-sm'}>
+                      {ent.name}
+                    </span>
+                    {ent.has_git && (
+                      <StatusChip tone="accent" icon={<BranchesOutlined />}>
+                        Git
+                      </StatusChip>
+                    )}
+                  </div>
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void loadDir(ent.path);
+                    }}
+                  >
+                    进入
+                  </Button>
+                </div>
+              );
+            })
           )}
         </div>
-        <div className="text-12 text-secondary">
-          单击文件夹选中，双击或点击「进入」浏览子目录；也可直接选择当前打开的目录。
-        </div>
-      </Space>
+
+        <span className="mb-text-xs mb-muted">
+          单击选中，双击或点击「进入」打开子目录。
+        </span>
+      </div>
     </Modal>
   );
-};
+}
