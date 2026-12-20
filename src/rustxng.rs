@@ -28,6 +28,7 @@ pub struct RustXngBinaryCandidate {
 #[derive(Debug, Clone, Serialize)]
 pub struct RustXngStatusSnapshot {
     pub running: bool,
+    pub managed_by_sidecar: bool,
     pub mode: String, // "sidecar" | "external"
     pub base_url: String,
     pub healthz_ok: bool,
@@ -102,7 +103,7 @@ impl RustXngSidecarManager {
         map.retain(|_, ts| now.duration_since(*ts) <= ttl);
         for u in urls {
             let trimmed = u.trim();
-            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            if validate_outbound_url(trimmed, false).is_ok() {
                 map.insert((scope.clone(), trimmed.to_string()), now);
             }
         }
@@ -365,6 +366,7 @@ impl RustXngSidecarManager {
             } else {
                 sidecar_running || healthz_ok
             },
+            managed_by_sidecar: sidecar_running,
             mode: if is_external {
                 "external".to_string()
             } else {

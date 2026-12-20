@@ -978,7 +978,8 @@ pub fn extract_trusted_request_host(headers: &http::HeaderMap, peer_ip: &str) ->
     hdr("host").unwrap_or_default()
 }
 
-/// Normalize a `Host` / `X-Forwarded-Host` header value by stripping port (handling IPv6 `[::1]:8787`) and lowercasing.
+/// Normalize a `Host` / `X-Forwarded-Host` header value by stripping port (handling IPv6 `[::1]:8787`),
+/// trailing FQDN dot, and lowercasing.
 fn normalize_host_without_port(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
@@ -990,35 +991,42 @@ fn normalize_host_without_port(raw: &str) -> String {
         }
     }
     // IPv4 or hostname with optional :port
-    if trimmed.matches(':').count() == 1 {
-        if let Some((host, _port)) = trimmed.rsplit_once(':') {
-            return host.to_string();
-        }
-    }
-    trimmed
+    let host_only = if trimmed.matches(':').count() == 1 {
+        trimmed
+            .rsplit_once(':')
+            .map(|(host, _port)| host)
+            .unwrap_or(&trimmed)
+    } else {
+        trimmed.as_str()
+    };
+    host_only.trim_end_matches('.').to_string()
 }
 
 /// Validate `request_host` against `server.allowed_hosts` (DNS Rebinding protection, inspired by RustXNG `mcp.allowed_hosts`).
-/// When `allowed_hosts` is empty, all hosts are allowed for backward compatibility with tunnels & reverse proxies.
+/// When `allowed_hosts` has no non-empty entries, all hosts are allowed for backward compatibility with tunnels & reverse proxies.
 /// Supports exact hostnames (port-insensitive), `localhost`/`127.0.0.1`/`::1`, and wildcard subdomains (`*.example.com`).
 pub fn check_allowed_host(allowed_hosts: &[String], request_host: &str) -> Result<()> {
-    if allowed_hosts.is_empty() {
+    let active_rules: Vec<String> = allowed_hosts
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if active_rules.is_empty() {
         return Ok(());
     }
     let norm_req = normalize_host_without_port(request_host);
     if norm_req.is_empty() {
         bail!("HOST_NOT_ALLOWED: missing Host header while server.allowed_hosts is enforced");
     }
-    for rule in allowed_hosts {
-        let r = rule.trim().to_ascii_lowercase();
-        if r.is_empty() {
-            continue;
-        }
+    for r in active_rules {
         if r == "*" {
             return Ok(());
         }
-        if let Some(suffix) = r.strip_prefix("*.") {
-            if norm_req == suffix || norm_req.ends_with(&format!(".{}", suffix)) {
+        if let Some(raw_suffix) = r.strip_prefix("*.") {
+            let suffix = normalize_host_without_port(raw_suffix);
+            if !suffix.is_empty()
+                && (norm_req == suffix || norm_req.ends_with(&format!(".{}", suffix)))
+            {
                 return Ok(());
             }
         } else {
@@ -1095,24 +1103,37 @@ pub fn validate_outbound_url(raw_url: &str, allow_private: bool) -> Result<url::
         .host_str()
         .ok_or_else(|| anyhow!("INVALID_URL: missing host in '{}'", raw_url))?;
     if !allow_private {
-        let lower = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
-        if lower == "localhost"
-            || lower.ends_with(".localhost")
-            || lower.ends_with(".local")
-            || lower.ends_with(".internal")
-        {
-            bail!(
-                "SSRF_BLOCKED: outbound request to local/internal hostname '{}' is forbidden",
-                host
-            );
-        }
-        if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
-            if is_non_global_ip(ip) {
-                bail!(
-                    "SSRF_BLOCKED: outbound request to non-global IP '{}' is forbidden",
-                    ip
-                );
+        match parsed.host() {
+            Some(url::Host::Ipv4(v4)) => {
+                if is_non_global_ip(std::net::IpAddr::V4(v4)) {
+                    bail!(
+                        "SSRF_BLOCKED: outbound request to non-global IP '{}' is forbidden",
+                        v4
+                    );
+                }
             }
+            Some(url::Host::Ipv6(v6)) => {
+                if is_non_global_ip(std::net::IpAddr::V6(v6)) {
+                    bail!(
+                        "SSRF_BLOCKED: outbound request to non-global IP '{}' is forbidden",
+                        v6
+                    );
+                }
+            }
+            Some(url::Host::Domain(dom)) => {
+                let lower = dom.trim_end_matches('.').to_ascii_lowercase();
+                if lower == "localhost"
+                    || lower.ends_with(".localhost")
+                    || lower.ends_with(".local")
+                    || lower.ends_with(".internal")
+                {
+                    bail!(
+                        "SSRF_BLOCKED: outbound request to local/internal hostname '{}' is forbidden",
+                        host
+                    );
+                }
+            }
+            None => bail!("INVALID_URL: missing host in '{}'", raw_url),
         }
     }
     Ok(parsed)
@@ -1193,10 +1214,14 @@ mod rustxng_hardening_tests {
     fn outbound_url_blocks_ssrf_targets() {
         assert!(validate_outbound_url("https://example.com/docs", false).is_ok());
         assert!(validate_outbound_url("http://127.0.0.1:8787/admin", false).is_err());
+        assert!(validate_outbound_url("http://2130706433/admin", false).is_err());
+        assert!(validate_outbound_url("http://0177.0.0.1/admin", false).is_err());
         assert!(validate_outbound_url("http://169.254.169.254/latest/meta-data", false).is_err());
         assert!(validate_outbound_url("http://[::ffff:127.0.0.1]/", false).is_err());
         assert!(validate_outbound_url("http://[64:ff9b::127.0.0.1]/", false).is_err());
         assert!(validate_outbound_url("http://localhost:8080", false).is_err());
+        assert!(validate_outbound_url("http://localhost.:8080/admin", false).is_err());
+        assert!(validate_outbound_url("http://app.local./api", false).is_err());
         assert!(validate_outbound_url("file:///etc/passwd", false).is_err());
         assert!(validate_outbound_url("http://127.0.0.1:8080/ok", true).is_ok());
     }

@@ -51,6 +51,7 @@ interface RustXngBinaryCandidate {
 
 interface RustXngStatusSnapshot {
   running: boolean;
+  managed_by_sidecar: boolean;
   mode: 'sidecar' | 'external' | string;
   base_url: string;
   healthz_ok: boolean;
@@ -214,12 +215,14 @@ export const RustXngPage: React.FC = () => {
               刷新
             </Button>
             {status?.mode !== 'external' &&
-              (status?.running ? (
+              (status?.managed_by_sidecar ? (
                 <Popconfirm title="停止本地 RustXNG 边车进程？" onConfirm={handleStop}>
                   <Button size="small" danger icon={<StopOutlined />} loading={acting}>
                     停止边车
                   </Button>
                 </Popconfirm>
+              ) : status?.healthz_ok ? (
+                <Tag color="cyan">检测到外部 RustXNG 正在监听该端口</Tag>
               ) : (
                 <Button
                   size="small"

@@ -6212,6 +6212,8 @@ async fn update_rustxng_config_api(
             )
                 .into_response();
         }
+        // Switching to external mode: cleanly stop any previously managed local sidecar to avoid orphan processes
+        let _ = state.rustxng.stop().await;
     }
 
     {
