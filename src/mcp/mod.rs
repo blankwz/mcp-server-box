@@ -905,6 +905,13 @@ impl ServerHandler for McpBoxHandler {
                 if let Err(e) = crate::security::check_kill_switch(&cfg) {
                     return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
                 }
+                if tool_name == "channel_send"
+                    && matches!(cfg.security.mode, crate::config::SecurityMode::Readonly)
+                {
+                    return Ok(CallToolResult::error(vec![Content::text(
+                        "READONLY_MODE: 当前处于只读安全模式，禁止通过 MCP 发送外部渠道消息。",
+                    )]));
+                }
                 (
                     cfg.security.approval.clone(),
                     cfg.security.redaction.clone(),

@@ -63,6 +63,50 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     arr
 }
 
+/// Constant-time equality comparison for secrets/tokens to prevent timing side-channels.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Scrub raw secrets (e.g., Telegram Bot Token in URLs) from error strings before logging/persisting.
+pub fn sanitize_secret_error(err: &str, secrets: &[&str]) -> String {
+    let mut out = err.to_string();
+    for s in secrets {
+        let trimmed = s.trim();
+        if trimmed.len() >= 6 {
+            out = out.replace(trimmed, "***REDACTED***");
+        }
+    }
+    out
+}
+
+/// Check JSON business error codes returned by Feishu (`code != 0`) and DingTalk/WeCom (`errcode != 0`).
+pub fn check_platform_json_ok(platform: &str, body: &str) -> Result<()> {
+    let Ok(val) = serde_json::from_str::<Value>(body) else {
+        return Ok(());
+    };
+    if let Some(code) = val.get("errcode").and_then(|v| v.as_i64()) {
+        if code != 0 {
+            let msg = val.get("errmsg").and_then(|v| v.as_str()).unwrap_or("unknown");
+            return Err(anyhow!("{} 返回业务错误 errcode={}: {}", platform, code, msg));
+        }
+    }
+    if let Some(code) = val.get("code").and_then(|v| v.as_i64()) {
+        if code != 0 {
+            let msg = val.get("msg").and_then(|v| v.as_str()).unwrap_or("unknown");
+            return Err(anyhow!("{} 返回业务错误 code={}: {}", platform, code, msg));
+        }
+    }
+    Ok(())
+}
+
 /// DingTalk custom robot signature: Base64(HMAC-SHA256(secret, "{timestamp_ms}\n{secret}"))
 pub fn compute_dingtalk_sign(secret: &str, timestamp_ms: i64) -> String {
     let string_to_sign = format!("{}\n{}", timestamp_ms, secret);
@@ -468,17 +512,27 @@ pub async fn send_channel_message(
             } else if target.is_empty() {
                 Err(anyhow!("Telegram 渠道未指定目标 chat_id"))
             } else {
-                let url = format!("https://api.telegram.org/bot{}/sendMessage", bot_token.trim());
+                let tok = bot_token.trim();
+                let url = format!("https://api.telegram.org/bot{}/sendMessage", tok);
                 let resp = client
                     .post(&url)
                     .json(&json!({ "chat_id": target, "text": text }))
                     .send()
                     .await
-                    .context("Telegram sendMessage 网络请求失败")?;
+                    .map_err(|e| {
+                        anyhow!(
+                            "Telegram sendMessage 网络请求失败: {}",
+                            sanitize_secret_error(&e.to_string(), &[tok])
+                        )
+                    })?;
                 if !resp.status().is_success() {
                     let st = resp.status();
                     let body = resp.text().await.unwrap_or_default();
-                    Err(anyhow!("Telegram API 返回 {}: {}", st, body))
+                    Err(anyhow!(
+                        "Telegram API 返回 {}: {}",
+                        st,
+                        sanitize_secret_error(&body, &[tok])
+                    ))
                 } else {
                     Ok(())
                 }
@@ -486,6 +540,8 @@ pub async fn send_channel_message(
         }
         ChannelKind::Feishu => {
             if !ch.webhook_url.trim().is_empty() {
+                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                    .context("飞书 Webhook URL 未通过 SSRF 安全校验")?;
                 let mut payload = json!({
                     "msg_type": "text",
                     "content": { "text": text }
@@ -502,12 +558,12 @@ pub async fn send_channel_message(
                     .send()
                     .await
                     .context("飞书 Webhook 请求失败")?;
-                if !resp.status().is_success() {
-                    let st = resp.status();
-                    let body = resp.text().await.unwrap_or_default();
+                let st = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if !st.is_success() {
                     Err(anyhow!("飞书 Webhook 返回 {}: {}", st, body))
                 } else {
-                    Ok(())
+                    check_platform_json_ok("飞书 Webhook", &body)
                 }
             } else if !ch.app_id.trim().is_empty() && !app_secret.trim().is_empty() {
                 if target.is_empty() {
@@ -549,12 +605,12 @@ pub async fn send_channel_message(
                         .send()
                         .await
                         .context("飞书应用发信失败")?;
-                    if !resp.status().is_success() {
-                        let st = resp.status();
-                        let body = resp.text().await.unwrap_or_default();
+                    let st = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    if !st.is_success() {
                         Err(anyhow!("飞书应用 API 返回 {}: {}", st, body))
                     } else {
-                        Ok(())
+                        check_platform_json_ok("飞书应用 API", &body)
                     }
                 }
             } else {
@@ -565,6 +621,8 @@ pub async fn send_channel_message(
             if ch.webhook_url.trim().is_empty() {
                 Err(anyhow!("钉钉渠道未配置 Webhook URL"))
             } else {
+                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                    .context("钉钉 Webhook URL 未通过 SSRF 安全校验")?;
                 let mut url = ch.webhook_url.trim().to_string();
                 if !app_secret.trim().is_empty() {
                     let ts = chrono::Utc::now().timestamp_millis();
@@ -582,13 +640,18 @@ pub async fn send_channel_message(
                     }))
                     .send()
                     .await
-                    .context("钉钉 Webhook 请求失败")?;
-                if !resp.status().is_success() {
-                    let st = resp.status();
-                    let body = resp.text().await.unwrap_or_default();
+                    .map_err(|e| {
+                        anyhow!(
+                            "钉钉 Webhook 请求失败: {}",
+                            sanitize_secret_error(&e.to_string(), &[app_secret.trim()])
+                        )
+                    })?;
+                let st = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if !st.is_success() {
                     Err(anyhow!("钉钉 Webhook 返回 {}: {}", st, body))
                 } else {
-                    Ok(())
+                    check_platform_json_ok("钉钉 Webhook", &body)
                 }
             }
         }
@@ -596,6 +659,8 @@ pub async fn send_channel_message(
             if ch.webhook_url.trim().is_empty() {
                 Err(anyhow!("企业微信渠道未配置 Webhook URL"))
             } else {
+                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                    .context("企业微信 Webhook URL 未通过 SSRF 安全校验")?;
                 let resp = client
                     .post(ch.webhook_url.trim())
                     .json(&json!({
@@ -605,17 +670,19 @@ pub async fn send_channel_message(
                     .send()
                     .await
                     .context("企业微信 Webhook 请求失败")?;
-                if !resp.status().is_success() {
-                    let st = resp.status();
-                    let body = resp.text().await.unwrap_or_default();
+                let st = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if !st.is_success() {
                     Err(anyhow!("企业微信 Webhook 返回 {}: {}", st, body))
                 } else {
-                    Ok(())
+                    check_platform_json_ok("企业微信 Webhook", &body)
                 }
             }
         }
         ChannelKind::Discord => {
             if !ch.webhook_url.trim().is_empty() {
+                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                    .context("Discord Webhook URL 未通过 SSRF 安全校验")?;
                 let resp = client
                     .post(ch.webhook_url.trim())
                     .json(&json!({ "content": text }))
@@ -651,6 +718,8 @@ pub async fn send_channel_message(
         }
         ChannelKind::Slack => {
             if !ch.webhook_url.trim().is_empty() {
+                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                    .context("Slack Webhook URL 未通过 SSRF 安全校验")?;
                 let resp = client
                     .post(ch.webhook_url.trim())
                     .json(&json!({ "text": text }))
@@ -686,6 +755,10 @@ pub async fn send_channel_message(
         ChannelKind::QqOnebot => {
             if ch.webhook_url.trim().is_empty() {
                 Err(anyhow!("QQ OneBot 11 渠道未配置 HTTP API 基址"))
+            } else if !ch.webhook_url.trim().starts_with("http://")
+                && !ch.webhook_url.trim().starts_with("https://")
+            {
+                Err(anyhow!("QQ OneBot 11 API 基址必须以 http:// 或 https:// 开头"))
             } else if target.is_empty() {
                 Err(anyhow!("QQ OneBot 11 渠道未指定目标（格式: group:群号 或 private:QQ号）"))
             } else {
@@ -828,6 +901,7 @@ pub async fn process_inbound_message(
     };
     messages.push(json!({ "role": "system", "content": sys }));
 
+    let mut has_latest_user_msg = false;
     if let Ok(recent) = state.db.list_channel_messages(Some(&ch.id), 20) {
         let mut peer_hist: Vec<_> = recent
             .into_iter()
@@ -835,6 +909,11 @@ pub async fn process_inbound_message(
             .take(6)
             .collect();
         peer_hist.reverse();
+        if let Some(last) = peer_hist.last() {
+            if last.direction == "inbound" && last.content == text {
+                has_latest_user_msg = true;
+            }
+        }
         for m in peer_hist {
             let role = if m.direction == "inbound" {
                 "user"
@@ -843,7 +922,8 @@ pub async fn process_inbound_message(
             };
             messages.push(json!({ "role": role, "content": m.content }));
         }
-    } else {
+    }
+    if !has_latest_user_msg {
         messages.push(json!({ "role": "user", "content": text }));
     }
 
@@ -943,7 +1023,7 @@ pub async fn inbound_webhook_handler(
         let matched = [hdr_tok, auth_tok, query_tok, body_tok]
             .into_iter()
             .flatten()
-            .any(|cand| cand == expected);
+            .any(|cand| constant_time_eq(cand.as_bytes(), expected.as_bytes()));
         if !matched {
             return (
                 StatusCode::UNAUTHORIZED,
@@ -1013,6 +1093,29 @@ pub fn spawn_telegram_poller(state: Arc<AppState>) {
             for ch in tg_channels {
                 let token = crypto::decrypt_secret(&state.config_path, &ch.bot_token);
                 if token.trim().is_empty() {
+                    continue;
+                }
+                // On first poll after startup, advance cursor past historical backlog so old messages aren't replayed
+                if !offsets.contains_key(&ch.id) {
+                    let init_url = format!(
+                        "https://api.telegram.org/bot{}/getUpdates?offset=-1&limit=1&timeout=0",
+                        token.trim()
+                    );
+                    let mut init_offset = 0i64;
+                    if let Ok(resp) = client.get(&init_url).send().await {
+                        if let Ok(val) = resp.json::<Value>().await {
+                            if let Some(last_uid) = val
+                                .get("result")
+                                .and_then(|v| v.as_array())
+                                .and_then(|a| a.last())
+                                .and_then(|u| u.get("update_id"))
+                                .and_then(|v| v.as_i64())
+                            {
+                                init_offset = last_uid + 1;
+                            }
+                        }
+                    }
+                    offsets.insert(ch.id.clone(), init_offset);
                     continue;
                 }
                 let next_offset = offsets.get(&ch.id).copied().unwrap_or(0);
@@ -1313,5 +1416,21 @@ mod tests {
         let cleared = db.clear_channel_messages(Some("ch_1")).unwrap();
         assert_eq!(cleared, 1);
         assert!(db.list_channel_messages(Some("ch_1"), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn secret_sanitization_constant_time_and_platform_error_checks() {
+        assert!(constant_time_eq(b"secret-123", b"secret-123"));
+        assert!(!constant_time_eq(b"secret-123", b"secret-124"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+
+        let err = "error sending request for url (https://api.telegram.org/bot123456:ABCDEF_SECRET/sendMessage)";
+        let scrubbed = sanitize_secret_error(err, &["123456:ABCDEF_SECRET"]);
+        assert!(!scrubbed.contains("ABCDEF_SECRET"));
+        assert!(scrubbed.contains("***REDACTED***"));
+
+        assert!(check_platform_json_ok("钉钉", r#"{"errcode":0,"errmsg":"ok"}"#).is_ok());
+        assert!(check_platform_json_ok("钉钉", r#"{"errcode":310000,"errmsg":"sign not match"}"#).is_err());
+        assert!(check_platform_json_ok("飞书", r#"{"code":19021,"msg":"sign match fail"}"#).is_err());
     }
 }
