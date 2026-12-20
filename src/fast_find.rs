@@ -185,6 +185,28 @@ fn find_everything_es_cli() -> Option<PathBuf> {
     None
 }
 
+fn sanitize_everything_query_tokens(query: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for raw in query.split_whitespace() {
+        let cleaned = raw.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        // Reject Everything boolean/prefix operators or CLI flag-like tokens so queries cannot break out of path:"..."
+        if cleaned.starts_with('-')
+            || cleaned.contains('"')
+            || cleaned.contains('|')
+            || cleaned.contains('<')
+            || cleaned.contains('>')
+            || cleaned.contains(':')
+        {
+            return None;
+        }
+        out.push(cleaned.to_string());
+    }
+    Some(out)
+}
+
 async fn try_everything_http(
     canon_ws: &Path,
     canon_dir: &Path,
@@ -196,10 +218,11 @@ async fn try_everything_http(
     if !(base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost")) {
         return None;
     }
+    let safe_tokens = sanitize_everything_query_tokens(query)?;
     let mut search_expr = format!("path:\"{}\"", canon_dir.display());
-    if !query.trim().is_empty() {
+    for tok in &safe_tokens {
         search_expr.push(' ');
-        search_expr.push_str(query.trim());
+        search_expr.push_str(tok);
     }
     if !exts.is_empty() {
         search_expr.push_str(" ext:");
@@ -265,13 +288,14 @@ async fn try_everything_cli(
     limit: usize,
 ) -> Option<(Vec<FastFindEntry>, bool)> {
     let es_bin = find_everything_es_cli()?;
+    let safe_tokens = sanitize_everything_query_tokens(query)?;
     let fetch_count = (limit * 3).clamp(100, 1500);
     let mut cmd = tokio::process::Command::new(es_bin);
     cmd.arg("-n")
         .arg(fetch_count.to_string())
         .arg("-path")
         .arg(canon_dir.as_os_str());
-    for token in query.split_whitespace() {
+    for token in &safe_tokens {
         cmd.arg(token);
     }
     if !exts.is_empty() {
@@ -325,7 +349,7 @@ async fn try_spotlight(
     limit: usize,
 ) -> Option<(Vec<FastFindEntry>, bool)> {
     let q = query.trim();
-    if q.is_empty() {
+    if q.is_empty() || q.starts_with('-') {
         return None;
     }
     let mut cmd = tokio::process::Command::new("mdfind");
@@ -650,5 +674,11 @@ mod tests {
             &[],
         )
         .is_none());
+
+        // Everything query sanitizer blocks CLI flags and search operator injection
+        assert!(sanitize_everything_query_tokens("main rs").is_some());
+        assert!(sanitize_everything_query_tokens("-export-csv out.csv").is_none());
+        assert!(sanitize_everything_query_tokens("foo | c:\\windows").is_none());
+        assert!(sanitize_everything_query_tokens("path:c:\\").is_none());
     }
 }

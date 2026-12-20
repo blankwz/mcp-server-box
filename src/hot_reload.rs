@@ -159,6 +159,22 @@ fn is_loopback_bind(bind: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
+fn is_valid_bind_addr(bind: &str) -> bool {
+    if bind.parse::<SocketAddr>().is_ok() {
+        return true;
+    }
+    if let Some((host, port_str)) = bind.rsplit_once(':') {
+        let host_clean = host.trim();
+        if !host_clean.is_empty()
+            && !host_clean.contains(char::is_whitespace)
+            && port_str.parse::<u16>().map(|p| p > 0).unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Fail-closed validation for hot-reloaded configuration (reusing `check-config` rules).
 /// Returns `Ok(warnings)` if valid and safe to swap into memory, or `Err(reason)` to abort reload.
 pub fn validate_config_for_reload(cfg: &AppConfig) -> Result<Vec<String>, String> {
@@ -166,9 +182,9 @@ pub fn validate_config_for_reload(cfg: &AppConfig) -> Result<Vec<String>, String
     if bind_trimmed.is_empty() {
         return Err("server.bind 不能为空".to_string());
     }
-    if bind_trimmed.parse::<SocketAddr>().is_err() {
+    if !is_valid_bind_addr(bind_trimmed) {
         return Err(format!(
-            "server.bind '{}' 不是合法的 IP:Port 监听地址",
+            "server.bind '{}' 不是合法的 Host:Port 监听地址",
             bind_trimmed
         ));
     }

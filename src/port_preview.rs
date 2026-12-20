@@ -1,5 +1,5 @@
 use crate::crypto::{ct_eq, derive_transfer_signing_key, hmac_sha256_hex};
-use crate::security::check_kill_switch;
+use crate::security::{check_allowed_host, check_kill_switch, extract_trusted_request_host};
 use crate::state::AppState;
 use crate::transfer::resolve_transfer_base_url;
 use anyhow::{bail, Result};
@@ -235,7 +235,13 @@ async fn preview_root_handler(
     req: Request,
 ) -> Response {
     if let Some(tok) = q.token.as_deref() {
-        return Redirect::temporary(&format!("/p/{}/?token={}", id, tok)).into_response();
+        let rest_query = strip_token_from_query(req.uri().query());
+        let loc = if rest_query.is_empty() {
+            format!("/p/{}/?token={}", id, tok)
+        } else {
+            format!("/p/{}/?token={}&{}", id, tok, rest_query)
+        };
+        return Redirect::temporary(&loc).into_response();
     }
     handle_preview_request(state, id, String::new(), None, req).await
 }
@@ -275,6 +281,37 @@ fn is_hop_by_hop(name: &str) -> bool {
     )
 }
 
+fn strip_token_from_query(query: Option<&str>) -> String {
+    let Some(q) = query else {
+        return String::new();
+    };
+    q.split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or("");
+            !key.is_empty() && key != "token"
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn is_https_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+}
+
+fn sanitize_ws_path(path: &str) -> Result<String> {
+    if path.bytes().any(|b| b < 0x20 || b == 0x7F || b == b' ') {
+        bail!("INVALID_WS_PATH: WebSocket path contains illegal control or whitespace characters");
+    }
+    if !path.starts_with('/') {
+        return Ok(format!("/{}", path));
+    }
+    Ok(path.to_string())
+}
+
 async fn handle_preview_request(
     state: Arc<AppState>,
     id: String,
@@ -287,6 +324,10 @@ async fn handle_preview_request(
         if let Err(e) = check_kill_switch(&cfg) {
             return (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response();
         }
+        let trusted_host = extract_trusted_request_host(req.headers(), "127.0.0.1");
+        if let Err(e) = check_allowed_host(&cfg.server.allowed_hosts, &trusted_host) {
+            return (StatusCode::FORBIDDEN, e.to_string()).into_response();
+        }
     }
 
     // 1. Token in query string -> verify, set HttpOnly scoped Cookie, and 302 strip token from URL
@@ -295,17 +336,29 @@ async fn handle_preview_request(
             return (StatusCode::UNAUTHORIZED, "Invalid or expired port preview token").into_response();
         };
         let remaining = (entry.expires_at - Utc::now()).num_seconds().max(1);
+        let secure_attr = if is_https_request(req.headers()) {
+            "; Secure"
+        } else {
+            ""
+        };
         let cookie = format!(
-            "{}={}; HttpOnly; SameSite=Lax; Path=/p/{}; Max-Age={}",
+            "{}={}; HttpOnly; SameSite=Lax{}; Path=/p/{}; Max-Age={}",
             cookie_name(&id),
             entry.token,
+            secure_attr,
             id,
             remaining
         );
-        let target_loc = if rest.is_empty() {
+        let kept_query = strip_token_from_query(req.uri().query());
+        let base_loc = if rest.is_empty() {
             format!("/p/{}/", id)
         } else {
             format!("/p/{}/{}", id, rest)
+        };
+        let target_loc = if kept_query.is_empty() {
+            base_loc
+        } else {
+            format!("{}?{}", base_loc, kept_query)
         };
         let mut resp = Redirect::temporary(&target_loc).into_response();
         if let Ok(v) = HeaderValue::from_str(&cookie) {
@@ -332,7 +385,11 @@ async fn handle_preview_request(
 
     let orig_query = req.uri().query().map(String::from);
     if is_ws {
-        let target_path = build_upstream_path(&rest, orig_query.as_deref());
+        let raw_target_path = build_upstream_path(&rest, orig_query.as_deref());
+        let target_path = match sanitize_ws_path(&raw_target_path) {
+            Ok(p) => p,
+            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        };
         let port = entry.port;
         use axum::extract::FromRequestParts;
         let (mut parts, _body) = req.into_parts();
@@ -394,6 +451,18 @@ async fn handle_preview_request(
         let name = k.as_str().to_ascii_lowercase();
         if is_hop_by_hop(&name) || name == "set-cookie" {
             continue;
+        }
+        // Rewrite root-relative Location redirects so local apps stay scoped under /p/{id}
+        if name == "location" {
+            if let Ok(loc) = v.to_str() {
+                if loc.starts_with('/') && !loc.starts_with("//") && !loc.starts_with(&format!("/p/{}", id)) {
+                    let rewritten = format!("/p/{}{}", id, loc);
+                    if let Ok(hv) = HeaderValue::from_str(&rewritten) {
+                        resp_headers.append(header::LOCATION, hv);
+                        continue;
+                    }
+                }
+            }
         }
         if let (Ok(hn), Ok(hv)) = (
             HeaderName::from_bytes(k.as_str().as_bytes()),
@@ -597,6 +666,12 @@ mod tests {
         assert!(PortPreviewManager::validate_target_port(22, "127.0.0.1:8787").is_err());
         assert!(PortPreviewManager::validate_target_port(3306, "127.0.0.1:8787").is_err());
         assert!(PortPreviewManager::validate_target_port(5173, "127.0.0.1:8787").is_ok());
+
+        // WS path sanitization blocks CRLF & space injection
+        assert!(sanitize_ws_path("/ws?foo=1").is_ok());
+        assert!(sanitize_ws_path("/ws\r\nX-Injected: 1").is_err());
+        assert!(sanitize_ws_path("/ws HTTP/1.1").is_err());
+        assert_eq!(strip_token_from_query(Some("a=1&token=abc&b=2")), "a=1&b=2");
     }
 
     #[tokio::test]

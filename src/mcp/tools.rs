@@ -1219,7 +1219,7 @@ pub async fn dispatch_tool(
         "preview_revoke" => tool_preview_revoke(state, args).await?,
         "ask_user" => tool_ask_user(state, client, args).await?,
         "ask_user_status" => tool_ask_user_status(state, args).await?,
-        "ask_user_list" => tool_ask_user_list(state, args).await?,
+        "ask_user_list" => tool_ask_user_list(state, client, args).await?,
         "fs_batch_search" => tool_fs_batch_search(state, args).await?,
         "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
@@ -5162,7 +5162,16 @@ async fn tool_ask_user(
                 .collect()
         })
         .unwrap_or_default();
-    let workspace = arg_str(args, "workspace").unwrap_or("").to_string();
+    let workspace = arg_str(args, "workspace").unwrap_or("").trim().to_string();
+    if !workspace.is_empty() {
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(&workspace)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| workspace.clone())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
     let task_id = arg_str(args, "task_id").unwrap_or("").to_string();
     let session_key = arg_str(args, "session_key").unwrap_or("").to_string();
     let ttl_hours = args
@@ -5198,9 +5207,22 @@ async fn tool_ask_user_status(state: &Arc<AppState>, args: &JsonObject) -> Resul
     }
 }
 
-async fn tool_ask_user_list(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+async fn tool_ask_user_list(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     let status = arg_str(args, "status");
-    let workspace = arg_str(args, "workspace");
+    let workspace = arg_str(args, "workspace").map(str::trim).filter(|s| !s.is_empty());
+    if let Some(ws) = workspace {
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| ws.to_string())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())

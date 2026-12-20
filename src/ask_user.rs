@@ -75,7 +75,11 @@ pub async fn create_question_and_notify(
     }
     im_text.push_str(&format!("\n\n回复方式: {}", reply_hint));
 
-    let channels_to_notify: Vec<ChannelConfig> = {
+    let channels_to_notify: Vec<ChannelConfig> = if state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+        .await
+    {
         let cfg = state.config.read().await;
         if params.notify_channels.is_empty() {
             cfg.channels
@@ -98,6 +102,8 @@ pub async fn create_question_and_notify(
                 .cloned()
                 .collect()
         }
+    } else {
+        Vec::new()
     };
 
     let mut notified_channels = Vec::new();
@@ -150,6 +156,12 @@ pub fn try_handle_inbound_command(
                 Ok(None) => return Some(format!("未找到异步提问 '{}'", normalized_id)),
                 Err(e) => return Some(format!("查询提问失败: {}", e)),
             };
+            if existing.status != "pending" {
+                return Some(format!(
+                    "提问 '{}' 当前状态为 {}，无法重复答复",
+                    normalized_id, existing.status
+                ));
+            }
             // Allow numeric shortcut (e.g. "1" -> option 1 text) when options exist
             let resolved_answer = if let Ok(idx) = answer_raw.parse::<usize>() {
                 if idx >= 1 && idx <= existing.options.len() {
