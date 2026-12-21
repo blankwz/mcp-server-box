@@ -5,6 +5,7 @@ mod bot_factory;
 mod cli_worker;
 mod client_sync;
 mod config;
+mod cooldown;
 mod crypto;
 mod db;
 mod desktop;
@@ -13,7 +14,9 @@ mod doctor;
 mod fast_find;
 mod gemini_api;
 mod hot_reload;
+mod inflight;
 mod install_skill;
+mod instance_lock;
 mod magpie;
 mod mcp;
 mod oauth;
@@ -147,6 +150,21 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         no_open: bool,
     },
+    /// Push a secret/key from stdin (never in CLI args/history) to a remote mcp-server-box Admin API
+    RemotePush {
+        /// Remote mcp-server-box base URL (e.g. https://home.example.com)
+        #[arg(long)]
+        url: String,
+        /// Target secret slot: gemini-api-key
+        #[arg(long, default_value = "gemini-api-key")]
+        target: String,
+        /// Admin username for login (default: admin)
+        #[arg(long, default_value = "admin")]
+        username: String,
+        /// Preview the request with redacted secrets without sending anything
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -231,6 +249,12 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(Commands::ResetPassword { config }) => {
+            if let Some(active) = instance_lock::check_active_instance(&config) {
+                eprintln!(
+                    "Warning: mcp-server-box (PID {}) is currently running at {}. Stop it or reload config after resetting password.",
+                    active.pid, active.bind
+                );
+            }
             let mut cfg = config::AppConfig::load(&config)?;
             cfg.admin.password_hash.clear();
             cfg.admin.totp_enabled = false;
@@ -247,6 +271,12 @@ async fn main() -> Result<()> {
             show_console,
             no_open,
         }) => cmd_dev_launch(port, show_console, !no_open).await,
+        Some(Commands::RemotePush {
+            url,
+            target,
+            username,
+            dry_run,
+        }) => cmd_remote_push(&url, &target, &username, dry_run).await,
     }
 }
 
@@ -489,6 +519,13 @@ fn deduplicate_oauth_tokens(tokens: &mut Vec<config::TokenConfig>) {
 }
 
 fn cmd_init(config_path: PathBuf, workspace: Option<PathBuf>, force: bool) -> Result<()> {
+    if let Some(active) = instance_lock::check_active_instance(&config_path) {
+        anyhow::bail!(
+            "cannot overwrite config while mcp-server-box (PID {}, bind {}) is running; stop it first.",
+            active.pid,
+            active.bind
+        );
+    }
     if config_path.exists() && !force {
         anyhow::bail!(
             "config file '{}' already exists (pass --force to overwrite)",
@@ -518,6 +555,105 @@ fn cmd_init(config_path: PathBuf, workspace: Option<PathBuf>, force: bool) -> Re
     println!(" MCP Token     : {}  (save this now!)", mcp_token);
     println!("============================================================");
     println!("Next step: run `mcp-server-box run --config {}`", config_path.display());
+    Ok(())
+}
+
+/// Push a secret/key from stdin to a remote mcp-server-box Admin API (never passed in CLI args/history).
+/// Reads two lines from stdin: line 1 = Admin password, line 2 = secret value (e.g. GEMINI_API_KEY).
+async fn cmd_remote_push(url: &str, target: &str, username: &str, dry_run: bool) -> Result<()> {
+    let base = url.trim().trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        anyhow::bail!("--url must start with http:// or https://");
+    }
+    let normalized_target = target.trim().to_ascii_lowercase();
+    if normalized_target != "gemini-api-key" {
+        anyhow::bail!(
+            "unsupported --target '{}'; currently supported: gemini-api-key",
+            target
+        );
+    }
+
+    if dry_run {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "dry_run": true,
+                "login_endpoint": format!("{}/api/admin/login", base),
+                "push_endpoint": format!("{}/api/admin/gemini-api/config", base),
+                "username": username,
+                "target": normalized_target,
+                "payload_preview": { "api_key": "<REDACTED_FROM_STDIN>" }
+            }))?
+        );
+        return Ok(());
+    }
+
+    use std::io::BufRead;
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    eprintln!("Enter remote Admin password (line 1) and secret value (line 2) via stdin:");
+    let admin_password = lines
+        .next()
+        .transpose()?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing Admin password on stdin line 1"))?;
+    let secret_value = lines
+        .next()
+        .transpose()?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing secret value on stdin line 2"))?;
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+
+    let login_resp = client
+        .post(format!("{}/api/admin/login", base))
+        .json(&serde_json::json!({
+            "username": username,
+            "password": admin_password,
+        }))
+        .send()
+        .await
+        .context("failed to connect to remote /api/admin/login")?;
+    if !login_resp.status().is_success() {
+        let code = login_resp.status();
+        let body = login_resp.text().await.unwrap_or_default();
+        anyhow::bail!("remote admin login failed (HTTP {}): {}", code, body);
+    }
+    let login_json: serde_json::Value = login_resp.json().await?;
+    let token = login_json
+        .get("token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("remote login response missing admin token"))?;
+
+    let push_resp = client
+        .put(format!("{}/api/admin/gemini-api/config", base))
+        .header("x-admin-token", token)
+        .json(&serde_json::json!({
+            "api_key": secret_value,
+        }))
+        .send()
+        .await
+        .context("failed to push secret to remote /api/admin/gemini-api/config")?;
+    if !push_resp.status().is_success() {
+        let code = push_resp.status();
+        let body = push_resp.text().await.unwrap_or_default();
+        anyhow::bail!("remote secret push failed (HTTP {}): {}", code, body);
+    }
+
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "ok": true,
+            "remote": base,
+            "target": normalized_target,
+            "secret": "<REDACTED>"
+        }))?
+    );
     Ok(())
 }
 
@@ -551,6 +687,29 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
     let cfg = config::AppConfig::load(&config_path)?;
     let bind_addr = cfg.server.bind.clone();
     let ui_url = format_browser_ui_url(&bind_addr);
+
+    // Single-instance lock per data directory: if already running, bring up existing Web UI or fail clearly.
+    let _instance_lock = match instance_lock::acquire_instance_lock(&config_path, &bind_addr, &ui_url)
+    {
+        Ok(guard) => guard,
+        Err(active) => {
+            if open_browser {
+                tracing::info!(
+                    pid = active.pid,
+                    ui_url = %active.ui_url,
+                    "Existing mcp-server-box instance detected; opening Web UI instead of spawning duplicate"
+                );
+                tray::open_browser(&active.ui_url);
+                return Ok(());
+            }
+            anyhow::bail!(
+                "mcp-server-box is already running for this data directory (PID {}, bind {}, UI {}). Stop the existing instance or use `mcp-server-box dev` for an isolated test instance.",
+                active.pid,
+                active.bind,
+                active.ui_url
+            );
+        }
+    };
     let config_dir = config_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

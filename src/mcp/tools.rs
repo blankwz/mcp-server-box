@@ -1790,6 +1790,7 @@ async fn tool_model_list(state: &Arc<AppState>, args: &JsonObject) -> Result<Str
     let items: Vec<Value> = models
         .into_iter()
         .map(|m| {
+            let cooldown = state.cooldowns.check_model(&magpie_cfg.base_url, &m.id);
             json!({
                 "id": m.id,
                 "display_name": m.display_name,
@@ -1799,12 +1800,15 @@ async fn tool_model_list(state: &Arc<AppState>, args: &JsonObject) -> Result<Str
                 "max_output_tokens": m.max_output_tokens,
                 "reasoning": m.reasoning,
                 "pricing": m.pricing,
+                "cooldown": cooldown,
             })
         })
         .collect();
+    let active_cooldowns = state.cooldowns.list_active();
     Ok(serde_json::to_string_pretty(&json!({
         "default_model": magpie_cfg.default_model,
         "count": items.len(),
+        "active_cooldowns": active_cooldowns,
         "models": items,
     }))?)
 }
@@ -1947,6 +1951,16 @@ async fn tool_model_ask(
         return Err(anyhow!(
             "模型 '{}' 不在 Magpie 允许白名单中，请检查系统设置。",
             model
+        ));
+    }
+
+    if let Some(cd) = state.cooldowns.check_model(&magpie_cfg.base_url, &model) {
+        return Err(anyhow!(
+            "MODEL_COOLDOWN ({:?}): '{}' 处于冷却期（剩余 {}s，原因：{}），请稍后重试或切换其他模型。",
+            cd.scope,
+            model,
+            cd.remaining_secs,
+            cd.reason
         ));
     }
 
@@ -2093,6 +2107,7 @@ async fn tool_model_ask(
 
     match call_res {
         Ok(mut res) => {
+            state.cooldowns.record_success(&magpie_cfg.base_url, &model);
             // Re-evaluate cost_usd using resolved_model pricing first (important for auto/* routing groups)
             if let Some(resolved_pricing) = cached_models
                 .iter()
@@ -2192,6 +2207,18 @@ async fn tool_model_ask(
         }
         Err(e) => {
             let err_msg = e.to_string();
+            // Detect HTTP status code in Magpie error message and record tiered cooldown
+            for code in [401u16, 403, 429, 503, 529] {
+                if err_msg.contains(&format!("HTTP {}", code))
+                    || err_msg.contains(&format!("status {}", code))
+                    || err_msg.contains(&format!("({})", code))
+                {
+                    state
+                        .cooldowns
+                        .record_http_error(&magpie_cfg.base_url, &model, code, &err_msg);
+                    break;
+                }
+            }
             let status_str = if err_msg.starts_with("aborted:") {
                 "aborted"
             } else {

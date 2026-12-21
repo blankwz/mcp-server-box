@@ -747,6 +747,9 @@ pub struct SecurityConfig {
     /// Per-token sliding-window rate limit (requests per minute; 0 = unlimited)
     #[serde(default)]
     pub max_requests_per_minute: u32,
+    /// Persistent tool rename/alias map (`old_tool_name -> canonical_tool_name`) for backward compatibility
+    #[serde(default)]
+    pub tool_aliases: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1568,6 +1571,7 @@ impl AppConfig {
                 redaction: crate::redaction::RedactionConfig::default(),
                 approval: crate::approval::ApprovalConfig::default(),
                 max_requests_per_minute: 0,
+                tool_aliases: std::collections::BTreeMap::new(),
             },
             policies: default_policies(),
             workspaces: vec![WorkspaceConfig {

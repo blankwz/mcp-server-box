@@ -338,3 +338,31 @@ export interface AsyncQuestionItem {
   expires_at: string;
   answered_at: string | null;
 }
+
+export interface InflightRequestItem {
+  id: string;
+  tool_name: string;
+  alias_of?: string;
+  client_name: string;
+  workspace: string;
+  args_summary: string;
+  started_at: string;
+  elapsed_ms: number;
+  cancelling: boolean;
+  cancellable: boolean;
+}
+
+export interface CooldownStatusItem {
+  scope: 'model' | 'gateway';
+  key: string;
+  reason: string;
+  status_code: number;
+  remaining_secs: number;
+  until: string;
+}
+
+export interface InflightResponse {
+  items: InflightRequestItem[];
+  count: number;
+  cooldowns: CooldownStatusItem[];
+}

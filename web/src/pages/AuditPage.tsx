@@ -20,6 +20,7 @@ import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { ActivityTimeline } from './audit/ActivityTimeline';
 import { AgentLogsTimeline } from './audit/AgentLogsTimeline';
 import { AuditDetailDrawer } from './audit/AuditDetailDrawer';
+import { InflightRequestsBox } from './audit/InflightRequestsBox';
 import { SnapshotDiffDrawer } from './audit/SnapshotDiffDrawer';
 import {
   AUDIT_CHIPS,
@@ -126,6 +127,8 @@ export function AuditPage() {
         <AgentLogsTimeline />
       ) : (
         <>
+          <InflightRequestsBox />
+
           {ctrl.runningProcs.length > 0 && (
             <div className={styles.procBox}>
               <div className="mb-text-sm mb-fw-600">

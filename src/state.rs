@@ -1,8 +1,10 @@
 use crate::approval::ApprovalManager;
 use crate::config::AppConfig;
+use crate::cooldown::CooldownTracker;
 use crate::db::{AuditLogRecord, Database};
 use crate::desktop_uia::UiElementCache;
 use crate::hot_reload::HotReloadManager;
+use crate::inflight::InflightTracker;
 use crate::plugins::PluginManager;
 use crate::port_preview::PortPreviewManager;
 use crate::proc_pool::ProcessPool;
@@ -47,6 +49,8 @@ pub struct AppState {
     pub port_previews: Arc<PortPreviewManager>,
     pub hot_reload: Arc<HotReloadManager>,
     pub rate_limiter: Arc<RateLimiter>,
+    pub inflight: Arc<InflightTracker>,
+    pub cooldowns: Arc<CooldownTracker>,
     pub ui_cache: Arc<UiElementCache>,
     pub read_files: RwLock<HashSet<String>>,
     pub file_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
@@ -99,6 +103,8 @@ impl AppState {
             port_previews,
             hot_reload,
             rate_limiter: Arc::new(RateLimiter::new()),
+            inflight: Arc::new(InflightTracker::new()),
+            cooldowns: Arc::new(CooldownTracker::new()),
             ui_cache: Arc::new(UiElementCache::new()),
             read_files: RwLock::new(HashSet::new()),
             file_locks: StdMutex::new(HashMap::new()),

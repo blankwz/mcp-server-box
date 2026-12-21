@@ -77,6 +77,8 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/kill-switch", post(set_kill_switch))
         .route("/api/admin/processes", get(list_processes))
         .route("/api/admin/processes/{id}/stop", post(stop_process))
+        .route("/api/admin/inflight", get(list_inflight_api))
+        .route("/api/admin/inflight/{id}/cancel", post(cancel_inflight_api))
         .route("/api/admin/workspaces", get(list_workspaces).post(add_workspace))
         .route(
             "/api/admin/workspaces/{name}",
@@ -731,6 +733,31 @@ async fn stop_process(
     match state.proc_pool.stop_process(&id).await {
         Ok(info) => Json(info).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn list_inflight_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let items = state.inflight.list();
+    let cooldowns = state.cooldowns.list_active();
+    Json(json!({
+        "items": items,
+        "count": items.len(),
+        "cooldowns": cooldowns,
+    }))
+}
+
+async fn cancel_inflight_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if state.inflight.cancel(&id) {
+        Json(json!({ "cancelled": true, "id": id })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("in-flight request '{}' not found or already finished", id) })),
+        )
+            .into_response()
     }
 }
 

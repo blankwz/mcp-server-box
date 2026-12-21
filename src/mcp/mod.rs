@@ -1655,6 +1655,19 @@ impl ServerHandler for McpBoxHandler {
             }
         }
 
+        // Resolve persistent tool aliases (`security.tool_aliases`: old_name -> canonical_name)
+        let mut alias_of: Option<String> = None;
+        {
+            let cfg = self.state.config.read().await;
+            if let Some(target) = cfg.security.tool_aliases.get(&tool_name) {
+                let canonical = target.trim();
+                if !canonical.is_empty() && canonical != tool_name {
+                    alias_of = Some(tool_name.clone());
+                    tool_name = canonical.to_string();
+                }
+            }
+        }
+
         // Gate 0b: Builtin plugin gate (gemini-api)
         if tool_name.starts_with("gemini_api_") {
             if !self
@@ -1664,7 +1677,7 @@ impl ServerHandler for McpBoxHandler {
                 .await
             {
                 let msg = format!(
-                    "PLUGIN_DISABLED: tool '{}' requires enabling builtin plugin 'builtin:gemini-api'",
+                    "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:gemini-api]: tool '{}' requires enabling builtin plugin 'builtin:gemini-api' in Admin UI -> Plugins.",
                     tool_name
                 );
                 let dur = started.elapsed().as_millis() as i64;
@@ -1698,7 +1711,7 @@ impl ServerHandler for McpBoxHandler {
                 .await
             {
                 let msg = format!(
-                    "PLUGIN_DISABLED: tool '{}' requires enabling builtin plugin 'builtin:bot-factory'",
+                    "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:bot-factory]: tool '{}' requires enabling builtin plugin 'builtin:bot-factory' in Admin UI -> Plugins.",
                     tool_name
                 );
                 let dur = started.elapsed().as_millis() as i64;
@@ -1726,7 +1739,8 @@ impl ServerHandler for McpBoxHandler {
             let profile = cfg.tool_profile_for_token(&client.token_name);
             if !crate::config::tool_allowed_by_profile(&profile, &tool_name) {
                 Err(anyhow::anyhow!(
-                    "TOOL_PROFILE_BLOCKED: tool '{}' is not permitted under token profile '{}'",
+                    "TOOL_PROFILE_BLOCKED [reason=profile_blocked, profile={}]: tool '{}' is not permitted under token profile '{}'. Adjust the token's tool_profile in Admin UI -> Tokens if needed.",
+                    profile,
                     tool_name,
                     profile
                 ))
@@ -1796,8 +1810,27 @@ impl ServerHandler for McpBoxHandler {
             }
         }
 
+        // Register in-flight request for live Admin UI visibility & one-click cancellation
+        let (inflight_id, cancel_rx, _inflight_guard) = self.state.inflight.register(
+            &tool_name,
+            alias_of.clone(),
+            &client.token_name,
+            &audit_workspace,
+            &args_summary,
+        );
+
         // Execute tool (includes Gate 5: path sandbox / env masking / probe host / policy cmd whitelist)
-        match tools::dispatch_tool(&self.state, &client, &tool_name, &args).await {
+        let exec_res = tokio::select! {
+            res = tools::dispatch_tool(&self.state, &client, &tool_name, &args) => res,
+            _ = cancel_rx => Err(anyhow::anyhow!(
+                "CANCELLED_BY_ADMIN: in-flight request '{}' for tool '{}' was cancelled from Admin UI",
+                inflight_id,
+                tool_name
+            )),
+        };
+        drop(_inflight_guard);
+
+        match exec_res {
             Ok(mut contents) => {
                 let (redaction_cfg, max_output_bytes) = {
                     let c = self.state.config.read().await;
@@ -1814,6 +1847,9 @@ impl ServerHandler for McpBoxHandler {
                 };
                 if truncated_budget {
                     final_summary.push_str(" [truncated]");
+                }
+                if let Some(ref orig) = alias_of {
+                    final_summary.push_str(&format!(" [alias_of:{}]", orig));
                 }
                 let dur = started.elapsed().as_millis() as i64;
                 let resp_bytes: usize = contents
@@ -1856,6 +1892,7 @@ impl ServerHandler for McpBoxHandler {
                     || msg.starts_with("HOTKEY_BLOCKED")
                     || msg.starts_with("RAW_COORDINATES_DENIED")
                     || msg.starts_with("INTERRUPTED_BY_USER")
+                    || msg.starts_with("CANCELLED_BY_ADMIN")
                 {
                     "blocked"
                 } else {
