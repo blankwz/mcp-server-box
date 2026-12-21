@@ -253,6 +253,9 @@ CREATE TABLE IF NOT EXISTS bot_blueprints (
     last_run_at          TEXT,
     last_outcome         TEXT,
     last_summary         TEXT,
+    watermark            TEXT NOT NULL DEFAULT '',
+    active_window_hours  INTEGER NOT NULL DEFAULT 0,
+    pending_publish      TEXT NOT NULL DEFAULT '',
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL
 );
@@ -343,6 +346,12 @@ pub struct BotBlueprintRecord {
     pub last_run_at: Option<String>,
     pub last_outcome: Option<String>,
     pub last_summary: Option<String>,
+    #[serde(default)]
+    pub watermark: String,
+    #[serde(default)]
+    pub active_window_hours: i64,
+    #[serde(default)]
+    pub pending_publish: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -770,6 +779,38 @@ impl Database {
             if !cols.iter().any(|c| c == "task_id") {
                 conn.execute(
                     "ALTER TABLE agent_conversations ADD COLUMN task_id TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+        }
+        let bot_table_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_blueprints')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if bot_table_exists {
+            let mut stmt = conn.prepare("PRAGMA table_info(bot_blueprints)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .collect();
+            if !cols.iter().any(|c| c == "watermark") {
+                conn.execute(
+                    "ALTER TABLE bot_blueprints ADD COLUMN watermark TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            if !cols.iter().any(|c| c == "active_window_hours") {
+                conn.execute(
+                    "ALTER TABLE bot_blueprints ADD COLUMN active_window_hours INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )?;
+            }
+            if !cols.iter().any(|c| c == "pending_publish") {
+                conn.execute(
+                    "ALTER TABLE bot_blueprints ADD COLUMN pending_publish TEXT NOT NULL DEFAULT ''",
                     [],
                 )?;
             }
@@ -3061,7 +3102,7 @@ impl Database {
             )?;
         }
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, created_at, updated_at
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at
              FROM bot_blueprints WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![id], map_bot_blueprint_row)?)
@@ -3071,7 +3112,7 @@ impl Database {
     pub fn get_bot_blueprint(&self, id: &str) -> Result<Option<BotBlueprintRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, created_at, updated_at
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at
              FROM bot_blueprints WHERE id = ?1",
         )?;
         let mut rows = stmt.query(params![id])?;
@@ -3091,7 +3132,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, created_at, updated_at FROM bot_blueprints WHERE 1=1",
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at FROM bot_blueprints WHERE 1=1",
         );
         let mut binds: Vec<String> = Vec::new();
         if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
@@ -3156,11 +3197,41 @@ impl Database {
             params![next_fail, next_status, now, outcome, summary, memory_notes, id],
         )?;
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, created_at, updated_at
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at
              FROM bot_blueprints WHERE id = ?1",
         )?;
         let rec = stmt.query_row(params![id], map_bot_blueprint_row)?;
         Ok(Some((rec, tripped_now)))
+    }
+
+    /// Update incremental patrol state (`watermark`, `active_window_hours`, `pending_publish`) on a Bot Blueprint.
+    pub fn update_bot_blueprint_patrol_state(
+        &self,
+        id: &str,
+        watermark: Option<&str>,
+        active_window_hours: Option<i64>,
+        pending_publish: Option<&str>,
+    ) -> Result<Option<BotBlueprintRecord>> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let clamped_win = active_window_hours.map(|h| h.clamp(0, 24 * 365));
+        let n = conn.execute(
+            "UPDATE bot_blueprints
+             SET watermark = COALESCE(?1, watermark),
+                 active_window_hours = COALESCE(?2, active_window_hours),
+                 pending_publish = COALESCE(?3, pending_publish),
+                 updated_at = ?4
+             WHERE id = ?5",
+            params![watermark, clamped_win, pending_publish, now, id],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at
+             FROM bot_blueprints WHERE id = ?1",
+        )?;
+        Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
     }
 
     pub fn delete_bot_blueprint(&self, id: &str) -> Result<bool> {
@@ -3189,8 +3260,11 @@ fn map_bot_blueprint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotBluepri
         last_run_at: row.get(14)?,
         last_outcome: row.get(15)?,
         last_summary: row.get(16)?,
-        created_at: row.get(17)?,
-        updated_at: row.get(18)?,
+        watermark: row.get(17)?,
+        active_window_hours: row.get(18)?,
+        pending_publish: row.get(19)?,
+        created_at: row.get(20)?,
+        updated_at: row.get(21)?,
     })
 }
 

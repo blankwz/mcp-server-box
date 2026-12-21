@@ -3351,6 +3351,7 @@ async fn update_workspace_task_api(
         body: req.body,
         progress_note: req.progress_note,
         actor: Some("admin".to_string()),
+        ..Default::default()
     };
     match crate::tasks::update_workspace_task(&root, &task_id, patch) {
         Ok(task) => Json(json!({ "ok": true, "task": task })).into_response(),

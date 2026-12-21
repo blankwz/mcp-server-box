@@ -187,24 +187,29 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "skill_list",
-            "List enabled local host & project workspace skills (SKILL.md) with compact metadata (name, description, scope/workspace, file_count). Supports optional substring query filtering.",
+            "List enabled local/project skills (SKILL.md). Supports query/scope/workspace filter, pagination, and compact=true table.",
             json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Optional case-insensitive substring filter on skill name, description, or workspace" }
+                    "query": { "type": "string", "description": "Optional substring filter" },
+                    "scope": { "type": "string", "enum": ["all", "project", "global"], "description": "Filter scope (default: all)" },
+                    "workspace": { "type": "string", "description": "Optional workspace filter" },
+                    "compact": { "type": "boolean", "description": "Compact Markdown table mode" },
+                    "limit": { "type": "integer", "description": "Max items (1-200)" },
+                    "offset": { "type": "integer", "description": "Pagination offset" }
                 }
             }),
             ann_readonly(false),
         ),
         make_tool(
             "skill_read",
-            "Read the full SKILL.md instructions (or a bundled relative reference/script file) of an enabled local host skill by name.",
+            "Read SKILL.md or a relative reference file of an enabled skill.",
             json!({
                 "type": "object",
                 "required": ["name"],
                 "properties": {
-                    "name": { "type": "string", "description": "Skill name from skill_list (or the available skills hint)" },
-                    "file": { "type": "string", "description": "Optional relative file path inside the skill directory (defaults to 'SKILL.md', e.g. 'references/guide.md')" }
+                    "name": { "type": "string", "description": "Skill name" },
+                    "file": { "type": "string", "description": "Relative file path (default: SKILL.md)" }
                 }
             }),
             ann_readonly(false),
@@ -327,20 +332,23 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "task_update",
-            "Update a project task's status, priority, title, branch, or body, and/or append a timestamped progress_note under '## 进展记录' (requires RW workspace).",
+            "Update task metadata/body, append progress_note, or record verification evidence (RW workspace).",
             json!({
                 "type": "object",
                 "required": ["task_id"],
                 "properties": {
-                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
-                    "task_id": { "type": "string", "description": "Task ID to update (e.g. 'T-001')" },
-                    "status": { "type": "string", "enum": ["todo", "in_progress", "in_review", "blocked", "done"], "description": "New task status (use 'in_progress' when starting, 'in_review' when ready for human check, 'blocked' if stuck)" },
-                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"], "description": "Optional updated priority" },
-                    "task_type": { "type": "string", "enum": ["feature", "bug", "optimize", "research", "chore"], "description": "Optional updated task type tag: feature(需求), bug(修复), optimize(优化), research(调研), chore(维护/打包)" },
-                    "title": { "type": "string", "description": "Optional updated title" },
-                    "branch": { "type": "string", "description": "Optional Git branch name" },
-                    "progress_note": { "type": "string", "description": "Optional concise progress/result note to append with timestamp under '## 进展记录'" },
-                    "body": { "type": "string", "description": "Optional full Markdown body replacement (omit if only appending progress_note)" }
+                    "workspace": { "type": "string", "description": "Workspace name or alias" },
+                    "task_id": { "type": "string", "description": "Task ID (e.g. T-001)" },
+                    "status": { "type": "string", "enum": ["todo", "in_progress", "in_review", "blocked", "done"], "description": "New status" },
+                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"], "description": "Updated priority" },
+                    "task_type": { "type": "string", "enum": ["feature", "bug", "optimize", "research", "chore"], "description": "Updated task type" },
+                    "title": { "type": "string", "description": "Updated title" },
+                    "branch": { "type": "string", "description": "Git branch name" },
+                    "progress_note": { "type": "string", "description": "Note appended to '## 进展记录'" },
+                    "verification_status": { "type": "string", "enum": ["passed", "failed", "unproven"], "description": "Verification status" },
+                    "verification_command": { "type": "string", "description": "Verification command" },
+                    "verification_summary": { "type": "string", "description": "Verification output summary" },
+                    "body": { "type": "string", "description": "Full Markdown body replacement" }
                 }
             }),
             ann_write(true),
@@ -389,15 +397,17 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "worktree_finish",
-            "Safely finalize an isolated task Git worktree: auto-commit pending changes in the worktree, check main repo cleanliness, merge into main with --no-ff (auto-aborting on conflict without touching main), and cleanly remove the worktree & merged branch (-d).",
+            "Finalize an isolated task worktree: commit, safe --no-ff merge if main is clean, clean up branch/worktree, and record verification.",
             json!({
                 "type": "object",
                 "required": ["task_id"],
                 "properties": {
-                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
-                    "task_id": { "type": "string", "description": "Task ID whose worktree should be finalized (e.g. 'T-001')" },
-                    "commit_message": { "type": "string", "description": "Optional Git commit message if the worktree has uncommitted changes" },
-                    "auto_merge": { "type": "boolean", "description": "Whether to auto-merge into main and clean up branch/worktree when main is clean and conflict-free (default: true)" }
+                    "workspace": { "type": "string", "description": "Workspace name or alias" },
+                    "task_id": { "type": "string", "description": "Task ID (e.g. T-001)" },
+                    "commit_message": { "type": "string", "description": "Optional commit message" },
+                    "auto_merge": { "type": "boolean", "description": "Auto-merge into main (default: true)" },
+                    "verification_status": { "type": "string", "enum": ["passed", "failed", "unproven"], "description": "Verification status" },
+                    "verification_command": { "type": "string", "description": "Verification command" }
                 }
             }),
             ann_write(false),
@@ -808,22 +818,24 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "bot_create",
-            "[Plugin: bot-factory] Create or update a Bot Blueprint from a built-in template_id or custom settings (autonomy_level L1/L2/L3, tool_profile, notify_condition, cooldown_mins, max_failures circuit breaker).",
+            "[Plugin: bot-factory] Create/update a Bot Blueprint (autonomy L1/L2/L3, tool_profile, watermark, active_window_hours, cooldown, circuit breaker).",
             json!({
                 "type": "object",
                 "properties": {
-                    "bot_id": { "type": "string", "description": "Optional existing bot ID (e.g. 'B-001') to update; omit to create new" },
-                    "template_id": { "type": "string", "description": "Optional preset template ID: sre-watchdog, nightly-coder, pm-guardian, intel-curator, desktop-rpa" },
-                    "name": { "type": "string", "description": "Display name for the Bot" },
-                    "workspace": { "type": "string", "description": "Optional bound workspace name" },
-                    "autonomy_level": { "type": "string", "description": "Autonomy tier: L1 (read-only), L2 (ask_user approval), or L3 (isolated worktree)" },
-                    "tool_profile": { "type": "string", "description": "Bound Tool Profile: coding-core, ops-readonly, patrol-only, desktop-rpa, or full" },
-                    "prompt": { "type": "string", "description": "Bot instructions/check prompt" },
-                    "notify_condition": { "type": "string", "description": "Silent-when-healthy notification condition" },
-                    "cooldown_mins": { "type": "integer", "description": "Cooldown minutes between runs to prevent repeat alerts (default: 60)" },
-                    "max_failures": { "type": "integer", "description": "Consecutive failure threshold for automatic circuit breaker trip (default: 3)" },
-                    "memory_notes": { "type": "string", "description": "Optional persistent per-Bot memory notes" },
-                    "status": { "type": "string", "description": "Status: active, paused, or tripped (setting active resets failure counter)" }
+                    "bot_id": { "type": "string", "description": "Existing bot ID to update" },
+                    "template_id": { "type": "string", "description": "Preset template ID" },
+                    "name": { "type": "string", "description": "Bot display name" },
+                    "workspace": { "type": "string", "description": "Bound workspace" },
+                    "autonomy_level": { "type": "string", "description": "L1, L2, or L3" },
+                    "tool_profile": { "type": "string", "description": "Bound Tool Profile" },
+                    "prompt": { "type": "string", "description": "Bot check prompt" },
+                    "notify_condition": { "type": "string", "description": "Silent-when-healthy rule" },
+                    "cooldown_mins": { "type": "integer", "description": "Cooldown mins (default: 60)" },
+                    "max_failures": { "type": "integer", "description": "Circuit breaker threshold (default: 3)" },
+                    "memory_notes": { "type": "string", "description": "Persistent Bot memory notes" },
+                    "watermark": { "type": "string", "description": "Incremental patrol cursor" },
+                    "active_window_hours": { "type": "integer", "description": "Lookback hours (0 = unlimited)" },
+                    "status": { "type": "string", "description": "active, paused, or tripped" }
                 }
             }),
             ann_write(false),
@@ -863,7 +875,9 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "bot_id": { "type": "string", "description": "Bot ID (e.g. 'B-001')" },
                     "outcome": { "type": "string", "description": "Run outcome: ok, skipped, or failed" },
                     "summary": { "type": "string", "description": "Concise summary of this run" },
-                    "memory_notes": { "type": "string", "description": "Optional updated per-Bot memory notes (e.g. ignored false alarms)" }
+                    "memory_notes": { "type": "string", "description": "Optional updated per-Bot memory notes" },
+                    "watermark": { "type": "string", "description": "Optional updated incremental patrol cursor" },
+                    "pending_publish": { "type": "string", "description": "Staged publish payload (empty string \"\" clears)" }
                 }
             }),
             ann_write(false),
@@ -1687,6 +1701,16 @@ async fn tool_skill_list(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_lowercase());
+    let scope_filter = arg_str(args, "scope")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let ws_filter = arg_str(args, "workspace")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let compact = arg_bool(args, "compact").unwrap_or(false);
+    let limit = arg_u64(args, "limit").unwrap_or(200).clamp(1, 200) as usize;
+    let offset = arg_u64(args, "offset").unwrap_or(0) as usize;
+
     let cfg = state.config.read().await;
     let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
         .workspaces
@@ -1699,19 +1723,78 @@ async fn tool_skill_list(
         .collect();
     let skills = crate::skills::discover_local_skills(&cfg.skills, &authorized_ws);
     let total = skills.len();
-    let items: Vec<Value> = skills
+    let filtered: Vec<_> = skills
         .into_iter()
-        .filter(|s| match &query {
-            None => true,
-            Some(q) => {
-                s.name.to_lowercase().contains(q)
-                    || s.description.to_lowercase().contains(q)
-                    || s.workspace
-                        .as_deref()
-                        .map(|w| w.to_lowercase().contains(q))
-                        .unwrap_or(false)
+        .filter(|s| {
+            if let Some(ref sc) = scope_filter {
+                let is_proj = s.workspace.is_some();
+                if (sc == "project" && !is_proj) || (sc == "global" && is_proj) {
+                    return false;
+                }
+            }
+            if let Some(ref wf) = ws_filter {
+                let matches_ws = s
+                    .workspace
+                    .as_deref()
+                    .map(|w| w.to_lowercase() == *wf || w.to_lowercase().contains(wf))
+                    .unwrap_or(false);
+                if !matches_ws {
+                    return false;
+                }
+            }
+            match &query {
+                None => true,
+                Some(q) => {
+                    s.name.to_lowercase().contains(q)
+                        || s.description.to_lowercase().contains(q)
+                        || s.workspace
+                            .as_deref()
+                            .map(|w| w.to_lowercase().contains(q))
+                            .unwrap_or(false)
+                }
             }
         })
+        .collect();
+    let matched = filtered.len();
+    let page: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
+
+    if compact {
+        let mut lines = Vec::with_capacity(page.len() + 4);
+        lines.push(format!(
+            "# Skills (enabled={}, total={}, matched={}, showing={}..{})",
+            cfg.skills.enabled,
+            total,
+            matched,
+            offset,
+            offset + page.len()
+        ));
+        lines.push("| name | scope | files | description |".to_string());
+        lines.push("| --- | --- | ---: | --- |".to_string());
+        for s in &page {
+            let scope = s
+                .workspace
+                .as_deref()
+                .map(|w| format!("project:{}", w))
+                .unwrap_or_else(|| "global".to_string());
+            let desc: String = s
+                .description
+                .replace(['\r', '\n', '|'], " ")
+                .chars()
+                .take(72)
+                .collect();
+            lines.push(format!(
+                "| {} | {} | {} | {} |",
+                s.name,
+                scope,
+                s.files.len(),
+                desc
+            ));
+        }
+        return Ok(lines.join("\n"));
+    }
+
+    let items: Vec<Value> = page
+        .into_iter()
         .map(|s| {
             let short_desc: String = s.description.chars().take(120).collect();
             json!({
@@ -1724,12 +1807,18 @@ async fn tool_skill_list(
             })
         })
         .collect();
-    Ok(serde_json::to_string_pretty(&json!({
+    let mut payload = json!({
         "enabled": cfg.skills.enabled,
         "total": total,
+        "matched": matched,
         "count": items.len(),
+        "offset": offset,
         "skills": items,
-    }))?)
+    });
+    if items.len() > 40 {
+        payload["hint"] = json!("Tip: pass compact=true, scope='project'|'global', workspace, or query to avoid large JSON output truncation.");
+    }
+    Ok(serde_json::to_string_pretty(&payload)?)
 }
 
 async fn tool_skill_read(
@@ -2547,6 +2636,9 @@ async fn tool_task_update(
         worktree_path: None,
         body: arg_str(args, "body").map(ToString::to_string),
         progress_note: arg_str(args, "progress_note").map(ToString::to_string),
+        verification_status: arg_str(args, "verification_status").map(ToString::to_string),
+        verification_command: arg_str(args, "verification_command").map(ToString::to_string),
+        verification_summary: arg_str(args, "verification_summary").map(ToString::to_string),
         actor: Some(format!("ai:{}", token_name)),
     };
     let task = crate::tasks::update_workspace_task(&resolved.abs_path, task_id, patch)?;
@@ -2695,6 +2787,8 @@ async fn tool_worktree_finish(
         .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'task_id' is required"))?;
     let commit_message = arg_str(args, "commit_message");
     let auto_merge = arg_bool(args, "auto_merge").unwrap_or(true);
+    let verification_status = arg_str(args, "verification_status").map(ToString::to_string);
+    let verification_command = arg_str(args, "verification_command").map(ToString::to_string);
 
     let cfg = state.config.read().await;
     let resolved = resolve_workspace_path(&cfg, base_ws, ".", true)?;
@@ -2710,12 +2804,32 @@ async fn tool_worktree_finish(
         worktree_path: if outcome.cleaned { Some(String::new()) } else { None },
         branch: if outcome.cleaned { Some(String::new()) } else { None },
         progress_note: Some(outcome.detail.clone()),
+        verification_status: verification_status.clone(),
+        verification_command: verification_command.clone(),
         actor: Some(format!("ai:{}", token_name)),
         ..Default::default()
     };
-    let _ = crate::tasks::update_workspace_task(&resolved.abs_path, task_id, patch);
+    let updated_task = crate::tasks::update_workspace_task(&resolved.abs_path, task_id, patch).ok();
+    let effective_verify = updated_task
+        .as_ref()
+        .map(|t| t.verification_status.as_str())
+        .filter(|s| !s.is_empty())
+        .or(verification_status.as_deref())
+        .unwrap_or("unproven");
 
-    Ok(serde_json::to_string_pretty(&outcome)?)
+    let mut out_val = serde_json::to_value(&outcome)?;
+    if let Some(obj) = out_val.as_object_mut() {
+        obj.insert("verification_status".to_string(), json!(effective_verify));
+        if let Some(cmd) = updated_task
+            .as_ref()
+            .map(|t| t.verification_command.as_str())
+            .filter(|s| !s.is_empty())
+            .or(verification_command.as_deref())
+        {
+            obj.insert("verification_command".to_string(), json!(cmd));
+        }
+    }
+    Ok(serde_json::to_string_pretty(&out_val)?)
 }
 
 async fn tool_workspace_list(
@@ -6313,9 +6427,11 @@ async fn tool_bot_create(
         .and_then(|v| v.as_i64())
         .or_else(|| tpl.as_ref().map(|t| t.max_failures));
     let memory_notes = arg_str(args, "memory_notes");
+    let watermark = arg_str(args, "watermark");
+    let active_window_hours = args.get("active_window_hours").and_then(|v| v.as_i64());
     let status = crate::bot_factory::validate_bot_status(arg_str(args, "status").unwrap_or(""))?;
 
-    let rec = state.db.upsert_bot_blueprint(
+    let mut rec = state.db.upsert_bot_blueprint(
         bot_id,
         name,
         role,
@@ -6330,6 +6446,16 @@ async fn tool_bot_create(
         max_failures,
         &status,
     )?;
+    if watermark.is_some() || active_window_hours.is_some() {
+        if let Some(updated) = state.db.update_bot_blueprint_patrol_state(
+            &rec.id,
+            watermark,
+            active_window_hours,
+            None,
+        )? {
+            rec = updated;
+        }
+    }
     Ok(serde_json::to_string_pretty(&rec)?)
 }
 
@@ -6396,12 +6522,16 @@ async fn tool_bot_record_run(state: &Arc<AppState>, args: &JsonObject) -> Result
         .ok_or_else(|| anyhow!("missing required argument: outcome"))?;
     let summary = arg_str(args, "summary").unwrap_or("").trim();
     let memory_notes = arg_str(args, "memory_notes");
+    let watermark = arg_str(args, "watermark");
+    let pending_publish = arg_str(args, "pending_publish");
     match crate::bot_factory::record_run_and_alert_if_tripped(
         state,
         bot_id,
         outcome,
         summary,
         memory_notes,
+        watermark,
+        pending_publish,
     )
     .await?
     {

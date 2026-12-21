@@ -8,6 +8,7 @@ pub const TASKS_REL_DIR: &str = ".mcp-server-box/tasks";
 pub const VALID_STATUSES: [&str; 5] = ["todo", "in_progress", "in_review", "blocked", "done"];
 pub const VALID_PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
 pub const VALID_TASK_TYPES: [&str; 5] = ["feature", "bug", "optimize", "research", "chore"];
+pub const VALID_VERIFICATION_STATUSES: [&str; 3] = ["passed", "failed", "unproven"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectTaskSummary {
@@ -24,6 +25,12 @@ pub struct ProjectTaskSummary {
     pub source: String,
     #[serde(default)]
     pub session_key: String,
+    #[serde(default)]
+    pub verification_status: String,
+    #[serde(default)]
+    pub verification_command: String,
+    #[serde(default)]
+    pub verified_at: String,
     #[serde(default)]
     pub checklist_total: usize,
     #[serde(default)]
@@ -67,6 +74,12 @@ pub struct ProjectTask {
     pub source: String,
     #[serde(default)]
     pub session_key: String,
+    #[serde(default)]
+    pub verification_status: String,
+    #[serde(default)]
+    pub verification_command: String,
+    #[serde(default)]
+    pub verified_at: String,
     pub created_at: String,
     pub updated_at: String,
     pub rel_path: String,
@@ -83,7 +96,23 @@ pub struct TaskUpdatePatch {
     pub worktree_path: Option<String>,
     pub body: Option<String>,
     pub progress_note: Option<String>,
+    pub verification_status: Option<String>,
+    pub verification_command: Option<String>,
+    pub verification_summary: Option<String>,
     pub actor: Option<String>,
+}
+
+pub fn normalize_verification_status(raw: &str) -> Result<String> {
+    let s = raw.trim().to_lowercase();
+    if VALID_VERIFICATION_STATUSES.contains(&s.as_str()) {
+        Ok(s)
+    } else {
+        bail!(
+            "INVALID_VERIFICATION_STATUS: '{}' (expected one of: {})",
+            raw,
+            VALID_VERIFICATION_STATUSES.join(", ")
+        )
+    }
 }
 
 pub fn normalize_status(raw: &str) -> Result<String> {
@@ -261,6 +290,9 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
     let mut worktree_path = String::new();
     let mut source = String::new();
     let mut session_key = String::new();
+    let mut verification_status = String::new();
+    let mut verification_command = String::new();
+    let mut verified_at = String::new();
     let mut created_at = String::new();
     let mut updated_at = String::new();
     let mut body = normalized.clone();
@@ -304,6 +336,13 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
                         "worktree_path" => worktree_path = val,
                         "source" => source = val,
                         "session_key" => session_key = val,
+                        "verification_status" => {
+                            if let Ok(norm) = normalize_verification_status(&val) {
+                                verification_status = norm;
+                            }
+                        }
+                        "verification_command" => verification_command = val,
+                        "verified_at" => verified_at = val,
                         "created_at" => created_at = val,
                         "updated_at" => updated_at = val,
                         _ => {}
@@ -327,6 +366,9 @@ fn parse_task_markdown(fallback_id: &str, rel_path: String, raw: &str) -> Projec
         worktree_path,
         source,
         session_key,
+        verification_status,
+        verification_command,
+        verified_at,
         created_at,
         updated_at,
         rel_path,
@@ -356,6 +398,21 @@ fn render_task_markdown(task: &ProjectTask) -> String {
     }
     if !task.session_key.is_empty() {
         out.push_str(&format!("session_key: {}\n", quote_yaml(&task.session_key)));
+    }
+    if !task.verification_status.is_empty() {
+        out.push_str(&format!(
+            "verification_status: {}\n",
+            task.verification_status
+        ));
+    }
+    if !task.verification_command.is_empty() {
+        out.push_str(&format!(
+            "verification_command: {}\n",
+            quote_yaml(&task.verification_command)
+        ));
+    }
+    if !task.verified_at.is_empty() {
+        out.push_str(&format!("verified_at: {}\n", task.verified_at));
     }
     out.push_str(&format!("created_at: {}\n", task.created_at));
     out.push_str(&format!("updated_at: {}\n", task.updated_at));
@@ -419,6 +476,9 @@ pub fn list_workspace_tasks(
             worktree_path: task.worktree_path,
             source: task.source,
             session_key: task.session_key,
+            verification_status: task.verification_status,
+            verification_command: task.verification_command,
+            verified_at: task.verified_at,
             checklist_total,
             checklist_done,
             created_at: task.created_at,
@@ -559,6 +619,9 @@ pub fn create_workspace_task(
         worktree_path: String::new(),
         source: String::new(),
         session_key: String::new(),
+        verification_status: String::new(),
+        verification_command: String::new(),
+        verified_at: String::new(),
         created_at: now.clone(),
         updated_at: now,
         rel_path: format!("{}/{}.md", TASKS_REL_DIR, id),
@@ -617,29 +680,78 @@ pub fn update_workspace_task(
 
     let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let now_short = Utc::now().format("%Y-%m-%d %H:%M").to_string();
-    task.updated_at = now_iso;
+    task.updated_at = now_iso.clone();
 
-    if let Some(note) = patch.progress_note {
-        let clean_note = note.trim();
-        if !clean_note.is_empty() {
-            let actor = patch
-                .actor
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("ai");
-            let entry = format!(
-                "- [{}] ({}) [{}]: {}",
-                now_short, actor, task.status, clean_note
-            );
-            let trimmed = task.body.trim_end();
-            if trimmed.contains("## 进展记录") {
-                task.body = format!("{}\n{}\n", trimmed, entry);
-            } else if trimmed.is_empty() {
-                task.body = format!("## 进展记录\n\n{}\n", entry);
-            } else {
-                task.body = format!("{}\n\n## 进展记录\n\n{}\n", trimmed, entry);
+    // Prove-It-Works verification evidence tracking
+    let mut verification_note_opt: Option<String> = None;
+    if let Some(vs_raw) = patch.verification_status {
+        let trimmed = vs_raw.trim();
+        if !trimmed.is_empty() {
+            let norm = normalize_verification_status(trimmed)?;
+            task.verification_status = norm.clone();
+            if norm == "passed" || norm == "failed" {
+                task.verified_at = now_iso.clone();
             }
+        }
+    }
+    if let Some(vcmd) = patch.verification_command {
+        let trimmed = vcmd.trim();
+        if !trimmed.is_empty() {
+            task.verification_command = trimmed.to_string();
+        }
+    }
+    if matches!(task.status.as_str(), "in_review" | "done") && task.verification_status.is_empty() {
+        // Explicitly disclose when a task enters review/done without runtime verification evidence
+        task.verification_status = "unproven".to_string();
+    }
+    if let Some(vsum) = patch.verification_summary {
+        let clean_vsum = vsum.trim();
+        if !clean_vsum.is_empty() {
+            let tag = if task.verification_status.is_empty() {
+                "unproven"
+            } else {
+                &task.verification_status
+            };
+            let cmd_part = if task.verification_command.is_empty() {
+                String::new()
+            } else {
+                format!(" `{}`", task.verification_command)
+            };
+            verification_note_opt = Some(format!(
+                "[verify:{}]{} — {}",
+                tag, cmd_part, clean_vsum
+            ));
+        }
+    }
+
+    let combined_note = match (
+        patch.progress_note.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        verification_note_opt.as_deref(),
+    ) {
+        (Some(p), Some(v)) => Some(format!("{} | {}", p, v)),
+        (Some(p), None) => Some(p.to_string()),
+        (None, Some(v)) => Some(v.to_string()),
+        (None, None) => None,
+    };
+
+    if let Some(clean_note) = combined_note {
+        let actor = patch
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("ai");
+        let entry = format!(
+            "- [{}] ({}) [{}]: {}",
+            now_short, actor, task.status, clean_note
+        );
+        let trimmed = task.body.trim_end();
+        if trimmed.contains("## 进展记录") {
+            task.body = format!("{}\n{}\n", trimmed, entry);
+        } else if trimmed.is_empty() {
+            task.body = format!("## 进展记录\n\n{}\n", entry);
+        } else {
+            task.body = format!("{}\n\n## 进展记录\n\n{}\n", trimmed, entry);
         }
     }
 
@@ -1126,6 +1238,9 @@ fn create_remote_task_file(
         worktree_path: String::new(),
         source: clean_source.to_string(),
         session_key: clean_session.to_string(),
+        verification_status: String::new(),
+        verification_command: String::new(),
+        verified_at: String::new(),
         created_at: now.clone(),
         updated_at: now,
         rel_path: format!("{}/{}.md", TASKS_REL_DIR, id),
@@ -1415,5 +1530,47 @@ mod vision_and_status_tests {
 
         let oversized = "x".repeat(MAX_VISION_BYTES + 1);
         assert!(write_workspace_vision(dir.path(), &oversized).is_err());
+    }
+
+    #[test]
+    fn task_verification_trail_marks_unproven_and_persists_passed_evidence() {
+        let dir = tempdir().unwrap();
+        let t = create_workspace_task(dir.path(), "验证阶梯测试", Some("high"), None, None).unwrap();
+        assert!(t.verification_status.is_empty());
+
+        // Moving directly to in_review without evidence explicitly marks unproven
+        let unproven = update_workspace_task(
+            dir.path(),
+            &t.id,
+            TaskUpdatePatch {
+                status: Some("in_review".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(unproven.verification_status, "unproven");
+
+        // Recording passed evidence persists across reload
+        let passed = update_workspace_task(
+            dir.path(),
+            &t.id,
+            TaskUpdatePatch {
+                status: Some("done".to_string()),
+                verification_status: Some("passed".to_string()),
+                verification_command: Some("cargo test".to_string()),
+                verification_summary: Some("142/142 passed".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(passed.verification_status, "passed");
+        assert_eq!(passed.verification_command, "cargo test");
+        assert!(!passed.verified_at.is_empty());
+        assert!(passed.body.contains("[verify:passed] `cargo test` — 142/142 passed"));
+
+        let reloaded = get_workspace_task(dir.path(), &t.id).unwrap();
+        assert_eq!(reloaded.verification_status, "passed");
+        assert_eq!(reloaded.verification_command, "cargo test");
+        assert_eq!(reloaded.verified_at, passed.verified_at);
     }
 }

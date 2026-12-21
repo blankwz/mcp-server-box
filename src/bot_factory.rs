@@ -171,12 +171,23 @@ pub fn is_bot_due(bot: &BotBlueprintRecord, now: DateTime<Utc>) -> bool {
 pub struct BotHeartbeatPayload {
     pub server_time_utc: String,
     pub due_bots: Vec<BotBlueprintRecord>,
+    pub staged_publish_bots: Vec<BotBlueprintRecord>,
     pub cooling_down_count: usize,
     pub tripped_bots: Vec<BotBlueprintRecord>,
     pub pending_directives: Vec<ScheduleDirectiveRecord>,
     pub answered_questions: Vec<AsyncQuestionRecord>,
     pub active_workers: Vec<CliWorkerRecord>,
     pub agent_instructions: String,
+}
+
+/// Anti-starvation FIFO sort for due bots: never-run bots first, then oldest `last_run_at` ASC, then `id` ASC.
+pub fn sort_due_bots_fifo(bots: &mut [BotBlueprintRecord]) {
+    bots.sort_by(|a, b| match (&a.last_run_at, &b.last_run_at) {
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, None) => a.id.cmp(&b.id),
+        (Some(ta), Some(tb)) => ta.cmp(tb).then_with(|| a.id.cmp(&b.id)),
+    });
 }
 
 pub fn build_bot_heartbeat(
@@ -187,10 +198,14 @@ pub fn build_bot_heartbeat(
     let now = Utc::now();
     let all_bots = state.db.list_bot_blueprints(None, workspace, limit.clamp(1, 100))?;
     let mut due_bots = Vec::new();
+    let mut staged_publish_bots = Vec::new();
     let mut cooling_down_count = 0usize;
     let mut tripped_bots = Vec::new();
 
     for b in all_bots {
+        if !b.pending_publish.trim().is_empty() {
+            staged_publish_bots.push(b.clone());
+        }
         if b.status == "tripped" {
             tripped_bots.push(b);
         } else if b.status == "active" {
@@ -201,6 +216,7 @@ pub fn build_bot_heartbeat(
             }
         }
     }
+    sort_due_bots_fifo(&mut due_bots);
 
     let pending_directives = state.db.list_schedule_directives(Some("pending"), 50)?;
     let answered_questions = state.db.list_async_questions(Some("answered"), workspace, 20)?;
@@ -213,9 +229,15 @@ pub fn build_bot_heartbeat(
             pending_directives.len()
         ));
     }
+    if !staged_publish_bots.is_empty() {
+        tips.push(format!(
+            "PUBLISH_QUEUE: {} Bot(s) have staged `pending_publish` payloads ready for lightweight delivery; flush them without re-reading raw diffs and clear with `bot_record_run(..., pending_publish=\"\")`.",
+            staged_publish_bots.len()
+        ));
+    }
     if !due_bots.is_empty() {
         tips.push(format!(
-            "{} due Bot(s) ready to run. Respect each Bot's autonomy_level (L1 read-only, L2 ask_user before mutating, L3 isolated worktree) and notify_condition (stay silent when healthy), then call bot_record_run.",
+            "{} due Bot(s) ready in FIFO order. Honor each Bot's `watermark` (incremental scan only), `active_window_hours`, `autonomy_level` (L1/L2/L3), and `notify_condition`, then update `watermark` via `bot_record_run`.",
             due_bots.len()
         ));
     }
@@ -232,6 +254,7 @@ pub fn build_bot_heartbeat(
     Ok(BotHeartbeatPayload {
         server_time_utc: now.to_rfc3339(),
         due_bots,
+        staged_publish_bots,
         cooling_down_count,
         tripped_bots,
         pending_directives,
@@ -247,11 +270,26 @@ pub async fn record_run_and_alert_if_tripped(
     outcome: &str,
     summary: &str,
     memory_notes: Option<&str>,
+    watermark: Option<&str>,
+    pending_publish: Option<&str>,
 ) -> Result<Option<(BotBlueprintRecord, bool)>> {
     let outcome = validate_run_outcome(outcome)?;
-    let res = state
+    let norm_id = bot_id.to_ascii_uppercase();
+    let mut res = state
         .db
-        .record_bot_blueprint_run(&bot_id.to_ascii_uppercase(), &outcome, summary, memory_notes)?;
+        .record_bot_blueprint_run(&norm_id, &outcome, summary, memory_notes)?;
+    if let Some((ref mut bot, _)) = res {
+        if watermark.is_some() || pending_publish.is_some() {
+            if let Some(updated) = state.db.update_bot_blueprint_patrol_state(
+                &norm_id,
+                watermark,
+                None,
+                pending_publish,
+            )? {
+                *bot = updated;
+            }
+        }
+    }
     if let Some((ref bot, true)) = res {
         if state
             .plugins
@@ -486,5 +524,63 @@ mod tests {
         assert!(tripped2);
         assert_eq!(after2.status, "tripped");
         assert_eq!(after2.consecutive_failures, 2);
+    }
+
+    #[test]
+    fn bot_watermark_staged_publish_and_fifo_ordering() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("bots_fifo.db")).unwrap();
+
+        let b1 = db
+            .upsert_bot_blueprint(
+                None, "Bot A", "custom", "ws", "patrol-only", "L1", "p1", "", "hourly",
+                Some(0), None, Some(3), "active",
+            )
+            .unwrap();
+        let b2 = db
+            .upsert_bot_blueprint(
+                None, "Bot B", "custom", "ws", "patrol-only", "L1", "p2", "", "hourly",
+                Some(0), None, Some(3), "active",
+            )
+            .unwrap();
+        let b3 = db
+            .upsert_bot_blueprint(
+                None, "Bot C", "custom", "ws", "patrol-only", "L1", "p3", "", "hourly",
+                Some(0), None, Some(3), "active",
+            )
+            .unwrap();
+
+        // Update watermark, active_window_hours, and staged pending_publish on b1
+        let updated = db
+            .update_bot_blueprint_patrol_state(
+                &b1.id,
+                Some("sha:abc123"),
+                Some(24),
+                Some("| item | status |\n| PR-1 | ready |"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.watermark, "sha:abc123");
+        assert_eq!(updated.active_window_hours, 24);
+        assert!(updated.pending_publish.contains("PR-1"));
+
+        // Clearing pending_publish with Some("") leaves watermark & active_window_hours intact
+        let cleared = db
+            .update_bot_blueprint_patrol_state(&b1.id, None, None, Some(""))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.watermark, "sha:abc123");
+        assert_eq!(cleared.active_window_hours, 24);
+        assert!(cleared.pending_publish.is_empty());
+
+        // FIFO ordering: never-run (b2) before older-run (b1) before newer-run (b3)
+        let mut list = vec![b1, b2, b3];
+        list[0].last_run_at = Some("2026-12-21T01:00:00Z".to_string());
+        list[1].last_run_at = None;
+        list[2].last_run_at = Some("2026-12-21T03:00:00Z".to_string());
+        sort_due_bots_fifo(&mut list);
+        assert_eq!(list[0].name, "Bot B");
+        assert_eq!(list[1].name, "Bot A");
+        assert_eq!(list[2].name, "Bot C");
     }
 }
