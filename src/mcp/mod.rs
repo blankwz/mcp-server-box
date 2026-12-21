@@ -334,6 +334,7 @@ impl ServerHandler for McpBoxHandler {
             .plugins
             .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
             .await;
+        let token_profile = cfg.tool_profile_for_token(&client.token_name);
         let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
             .into_iter()
             .filter(|t| {
@@ -341,6 +342,9 @@ impl ServerHandler for McpBoxHandler {
                 if !magpie_plugin_on
                     && matches!(name, "model_list" | "model_ask" | "session_list")
                 {
+                    return false;
+                }
+                if !crate::config::tool_allowed_by_profile(&token_profile, name) {
                     return false;
                 }
                 // Always expose all tools enabled by the token's bound policy so switching global

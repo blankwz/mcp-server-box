@@ -148,7 +148,15 @@ Windows、macOS 和 Linux 都支持。桌面端可以带系统托盘运行，Lin
 
 ## 进阶参考（开发者与高级用户）
 
-### 内置插件一览（v0.23.3）
+### 主动协作与安全治理新能力（v0.26.0 - v0.27.0）
+
+- **定时巡检检测卡片与反向定时器指令**：在控制台首页创建巡检检测卡片，配合云端 AI（如 Gemini 定时任务）定时拉取 `patrol_heartbeat` 自动巡检并回写结果；本地可随时下发反向指令（`patrol_directive_create`）通知远端 AI 自动调整巡检频率、暂停或恢复定时器。
+- **无头 CLI Worker 后台托管**：通过 `worker_dispatch` 或控制台直接派发本机已安装的 `claude`、`codex`、`gemini` 无头命令行工具在独立 Git Worktree 分支中完成编码任务，完成后自动暴露本地预览端口（`preview_expose_port`）并通过 IM 通道推送摘要与预览链接。
+- **Tool Profile 按场景裁剪工具集**：在令牌配置中设置 `tool_profile`（支持 `full`、`coding-core`、`ops-readonly`、`patrol-only`、`desktop-rpa`），只向对应 AI 客户端暴露必要工具，大幅节省上下文 Token 并提升工具调用准确率。
+- **隧道自愈看门狗**：当开启内网穿透自动启动时，后台每 60 秒自动检查隧道进程与公网 `/healthz` 存活状态，连续失败自动拉起隧道并通过 IM 通道发送离线与恢复通知。
+- **验证门禁自动回滚与统一运行时间线**：`fs_apply_edits` 支持 `auto_rollback_on_verify_fail: true`，验证命令失败时自动按 `batch_id` 回滚本批次全部文件改动；也可随时调用 `fs_rollback_batch` 一键回滚任意批次，或通过 `run_timeline` 查看对话、文件快照、Worker 与巡检卡片的统一时间线。
+
+### 内置插件一览（v0.27.0）
 
 | 插件标识 | 中文名称 | 核心能力 |
 | --- | --- | --- |

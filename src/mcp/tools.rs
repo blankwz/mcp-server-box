@@ -709,6 +709,31 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             ann_readonly(false),
         ),
         make_tool(
+            "fs_rollback_batch",
+            "Atomically roll back all file snapshots belonging to a specific batch_id (returned by fs_apply_edits), restoring previous file contents or removing newly created files.",
+            json!({
+                "type": "object",
+                "required": ["batch_id"],
+                "properties": {
+                    "batch_id": { "type": "string", "description": "Exact batch_id returned by fs_apply_edits" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "run_timeline",
+            "Query a unified Run Timeline aggregating recent remote agent conversations, file edit snapshot batches, headless CLI workers, and active patrol cards for a workspace or keyword.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional workspace filter" },
+                    "keyword": { "type": "string", "description": "Optional session_key, task_id, or batch_id keyword filter" },
+                    "limit": { "type": "integer", "description": "Max items per category (1-50, default: 15)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
             "fs_batch_search",
             "Run up to 20 literal/regex/glob queries concurrently in a single call to minimize remote round-trips (auto-spools outputs > 10 KiB to log file).",
             json!({
@@ -871,6 +896,7 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
                     "dry_run": { "type": "boolean", "description": "Preview diff without writing to disk (default: false)" },
                     "verify_command": { "type": "string", "description": "Optional whitelisted verification command executed after commit (up to 45s)" },
+                    "auto_rollback_on_verify_fail": { "type": "boolean", "description": "If true and verify_command fails (non-zero exit or error), automatically roll back all files in this batch_id from SQLite snapshots (default: false)" },
                     "edits": {
                         "type": "array",
                         "description": "Ordered list of patch hunks to apply",
@@ -1333,6 +1359,8 @@ pub async fn dispatch_tool(
         "worker_dispatch" => tool_worker_dispatch(state, client, args).await?,
         "worker_status" => tool_worker_status(state, args).await?,
         "worker_list" => tool_worker_list(state, client, args).await?,
+        "fs_rollback_batch" => tool_fs_rollback_batch(state, args).await?,
+        "run_timeline" => tool_run_timeline(state, client, args).await?,
         "fs_batch_search" => tool_fs_batch_search(state, args).await?,
         "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
@@ -5138,17 +5166,42 @@ async fn tool_fs_apply_edits(
     );
 
     // Optional post-commit verification command (subject to whitelist + global readwrite mode)
+    let auto_rollback = args
+        .get("auto_rollback_on_verify_fail")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     if let Some(cmd_str) = verify_cmd {
         let mut v_args = serde_json::Map::new();
         v_args.insert("workspace".to_string(), json!(ws));
         v_args.insert("command".to_string(), json!(cmd_str));
         let v_res = tool_shell_exec(state, policy_id, &v_args).await;
-        match v_res {
+        let verify_failed = match &v_res {
             Ok(v_out) => {
                 report.push_str(&format!("\n\n=== verify_command result ===\n{}", v_out));
+                // Non-zero exit code reported by shell_exec
+                v_out.contains("exit_code:") && !v_out.contains("exit_code: 0")
             }
             Err(e) => {
                 report.push_str(&format!("\n\n=== verify_command error ===\n{}", e));
+                true
+            }
+        };
+        if verify_failed && auto_rollback {
+            match rollback_batch_snapshots(state, &batch_id).await {
+                Ok(restored) => {
+                    report.push_str(&format!(
+                        "\n\n=== AUTO_ROLLBACK ===\nverify_command failed; automatically rolled back {} file(s) for batch_id={}: {:?}",
+                        restored.len(),
+                        batch_id,
+                        restored
+                    ));
+                }
+                Err(rb_err) => {
+                    report.push_str(&format!(
+                        "\n\n=== AUTO_ROLLBACK_ERROR ===\n{}",
+                        rb_err
+                    ));
+                }
             }
         }
     }
@@ -5569,5 +5622,91 @@ async fn tool_worker_list(
     Ok(serde_json::to_string_pretty(&json!({
         "count": items.len(),
         "items": items,
+    }))?)
+}
+
+async fn rollback_batch_snapshots(state: &Arc<AppState>, batch_id: &str) -> Result<Vec<String>> {
+    let ids = state.db.list_snapshot_ids_by_batch(batch_id)?;
+    if ids.is_empty() {
+        bail!("NOT_FOUND: no snapshots found for batch_id '{}'", batch_id);
+    }
+    let mut restored = Vec::new();
+    for sid in ids {
+        if let Some(snap) = state.db.get_snapshot(sid)? {
+            let target = std::path::PathBuf::from(&snap.summary.abs_path);
+            if snap.summary.existed {
+                if let Some(parent) = target.parent() {
+                    let _ = tokio::fs::create_dir_all(parent).await;
+                }
+                if let Some(blob) = snap.original_blob {
+                    tokio::fs::write(&target, blob).await?;
+                }
+            } else if target.exists() {
+                let _ = tokio::fs::remove_file(&target).await;
+            }
+            let _ = state.db.mark_snapshot_rolled_back(sid);
+            restored.push(snap.summary.rel_path);
+        }
+    }
+    Ok(restored)
+}
+
+async fn tool_fs_rollback_batch(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let batch_id = arg_str(args, "batch_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: batch_id"))?;
+    let restored = rollback_batch_snapshots(state, batch_id).await?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "rolled_back": true,
+        "batch_id": batch_id,
+        "restored_count": restored.len(),
+        "restored_files": restored,
+    }))?)
+}
+
+async fn tool_run_timeline(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let workspace = arg_str(args, "workspace").map(str::trim).filter(|s| !s.is_empty());
+    if let Some(ws) = workspace {
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| ws.to_string())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
+    let keyword = arg_str(args, "keyword").map(str::trim).filter(|s| !s.is_empty());
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(15)
+        .clamp(1, 50);
+
+    let conversations = state
+        .db
+        .list_agent_conversations(workspace, keyword, limit)?;
+    let snapshots = state
+        .db
+        .list_snapshots(workspace, None, keyword, None, limit as i64)?;
+    let workers = state.db.list_cli_workers(workspace, None, limit)?;
+    let patrol_cards = state.db.list_patrol_cards(Some("active"), workspace, limit)?;
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "workspace": workspace.unwrap_or("all"),
+        "keyword": keyword.unwrap_or(""),
+        "conversation_count": conversations.len(),
+        "snapshot_count": snapshots.len(),
+        "worker_count": workers.len(),
+        "active_patrol_count": patrol_cards.len(),
+        "conversations": conversations,
+        "snapshots": snapshots,
+        "workers": workers,
+        "patrol_cards": patrol_cards,
     }))?)
 }

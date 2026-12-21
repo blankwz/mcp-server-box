@@ -898,6 +898,7 @@ async fn token_endpoint(
         created_at: now,
         expires_at: Some(now + Duration::seconds(expires_in_secs)),
         ip_whitelist: vec![],
+        tool_profile: String::new(),
         revoked: false,
     };
 

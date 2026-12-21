@@ -743,3 +743,139 @@ pub async fn sync_default_local_port(
     tracing::info!(local_port = local_port, "Pre-filled tunnel-gui nodes[0].port");
     Ok(true)
 }
+
+/// Pure helper: decide whether watchdog should trigger auto-restart based on
+/// consecutive probe failures (requires >= 2 consecutive failures to avoid flapping).
+pub fn should_trigger_watchdog_restart(consecutive_failures: u32, running: bool) -> bool {
+    !running || consecutive_failures >= 2
+}
+
+/// Spawn background tunnel self-healing watchdog (checks every 60s when `tunnel.auto_start` is true).
+/// - If the managed tunnel process exited or its public `/healthz` fails twice in a row,
+///   sends an IM offline alert (once per outage), restarts the tunnel, and sends an IM recovery alert.
+pub fn spawn_tunnel_watchdog(state: std::sync::Arc<crate::state::AppState>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        // Skip immediate startup tick while tunnel is still booting
+        ticker.tick().await;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .build()
+            .unwrap_or_default();
+        let mut consecutive_failures: u32 = 0;
+        let mut outage_notified = false;
+
+        loop {
+            ticker.tick().await;
+            let tunnel_cfg = {
+                let cfg = state.config.read().await;
+                cfg.tunnel.clone()
+            };
+            if !tunnel_cfg.auto_start {
+                consecutive_failures = 0;
+                outage_notified = false;
+                continue;
+            }
+            let config_dir = state
+                .config_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let local_port = TunnelSidecarManager::parse_bind_port(&state.active_bind);
+            if TunnelSidecarManager::resolve_bin_path(&tunnel_cfg.bin_path, config_dir).is_none() {
+                continue;
+            }
+
+            let st = state
+                .tunnel
+                .status(&tunnel_cfg, config_dir, local_port)
+                .await;
+
+            let mut public_ok = true;
+            if st.running {
+                let public_base = crate::transfer::resolve_transfer_base_url(&state).await;
+                if !public_base.is_empty()
+                    && !public_base.contains("127.0.0.1")
+                    && !public_base.contains("localhost")
+                    && (public_base.starts_with("https://") || public_base.starts_with("http://"))
+                {
+                    let health_url = format!("{}/healthz", public_base.trim_end_matches('/'));
+                    public_ok = http
+                        .get(&health_url)
+                        .send()
+                        .await
+                        .map(|r| r.status().is_success())
+                        .unwrap_or(false);
+                }
+            }
+
+            if st.running && public_ok {
+                if outage_notified {
+                    tracing::info!("Tunnel watchdog: public tunnel recovered");
+                    notify_im_watchdog(&state, "[隧道自愈通知] mcp-server-box 公网隧道已恢复在线。")
+                        .await;
+                }
+                consecutive_failures = 0;
+                outage_notified = false;
+                continue;
+            }
+
+            consecutive_failures = consecutive_failures.saturating_add(1);
+            if !should_trigger_watchdog_restart(consecutive_failures, st.running) {
+                continue;
+            }
+
+            tracing::warn!(
+                running = st.running,
+                public_ok = public_ok,
+                consecutive_failures = consecutive_failures,
+                "Tunnel watchdog detected outage; attempting auto-restart"
+            );
+
+            if !outage_notified {
+                notify_im_watchdog(
+                    &state,
+                    "[隧道告警] 检测到 mcp-server-box 内网穿透离线或 /healthz 探活连续失败，看门狗正在尝试自动重连…",
+                )
+                .await;
+                outage_notified = true;
+            }
+
+            state.tunnel.shutdown().await;
+            match state
+                .tunnel
+                .start(&tunnel_cfg, config_dir, local_port)
+                .await
+            {
+                Ok(_) => {
+                    tracing::info!("Tunnel watchdog successfully restarted tunnel process");
+                    consecutive_failures = 0;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "Tunnel watchdog restart attempt failed");
+                }
+            }
+        }
+    });
+}
+
+async fn notify_im_watchdog(state: &std::sync::Arc<crate::state::AppState>, text: &str) {
+    if !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+        .await
+    {
+        return;
+    }
+    let channels: Vec<crate::config::ChannelConfig> = {
+        let cfg = state.config.read().await;
+        cfg.channels
+            .items
+            .iter()
+            .filter(|c| c.enabled && !c.default_target.trim().is_empty())
+            .cloned()
+            .collect()
+    };
+    for ch in channels {
+        let _ = crate::channels::send_channel_message(state, &ch, None, text).await;
+    }
+}

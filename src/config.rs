@@ -1163,7 +1163,96 @@ pub struct TokenConfig {
     #[serde(default)]
     pub ip_whitelist: Vec<String>,
     #[serde(default)]
+    pub tool_profile: String,
+    #[serde(default)]
     pub revoked: bool,
+}
+
+/// Built-in Tool Profile presets to trim exposed MCP tools by scenario
+/// and reduce LLM context token overhead.
+pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "" | "full" => true,
+        "coding-core" => matches!(
+            tool_name,
+            "workspace_list"
+                | "fs_tree"
+                | "fs_read"
+                | "fs_read_batch"
+                | "fs_search"
+                | "fs_find_files"
+                | "fs_batch_search"
+                | "fs_quick_outline"
+                | "fs_patch"
+                | "fs_write"
+                | "fs_apply_edits"
+                | "fs_rollback_batch"
+                | "fs_delete"
+                | "fs_move"
+                | "shell_exec"
+                | "task_list"
+                | "task_get"
+                | "task_create"
+                | "task_update"
+                | "worktree_list"
+                | "worktree_create"
+                | "worktree_finish"
+                | "worktree_remove"
+                | "agent_log"
+                | "run_timeline"
+        ),
+        "ops-readonly" => matches!(
+            tool_name,
+            "workspace_list"
+                | "sys_overview"
+                | "sys_processes"
+                | "sys_log_tail"
+                | "env_ports"
+                | "env_runtime"
+                | "env_vars"
+                | "net_probe"
+                | "local_http_probe"
+                | "ops_task_list"
+                | "ops_report_list"
+                | "fs_read"
+                | "fs_search"
+                | "fs_find_files"
+                | "run_timeline"
+        ),
+        "patrol-only" => matches!(
+            tool_name,
+            "workspace_list"
+                | "patrol_heartbeat"
+                | "patrol_card_upsert"
+                | "patrol_directive_create"
+                | "patrol_directive_ack"
+                | "ask_user"
+                | "ask_user_status"
+                | "ask_user_list"
+                | "worker_dispatch"
+                | "worker_status"
+                | "worker_list"
+                | "task_list"
+                | "task_get"
+                | "task_update"
+                | "agent_log"
+                | "run_timeline"
+        ),
+        "desktop-rpa" => matches!(
+            tool_name,
+            "workspace_list"
+                | "desktop_windows"
+                | "desktop_screenshot"
+                | "desktop_ui_tree"
+                | "desktop_ui_act"
+                | "desktop_input"
+                | "desktop_clipboard"
+                | "desktop_open"
+                | "desktop_close_window"
+                | "agent_log"
+        ),
+        _ => true,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1444,6 +1533,7 @@ impl AppConfig {
                 expires_at: None,
                 allowed_workspaces: vec![],
                 ip_whitelist: vec![],
+                tool_profile: String::new(),
                 revoked: false,
             }],
             oauth_clients: vec![],
@@ -1651,6 +1741,14 @@ impl AppConfig {
 
     pub fn get_policy(&self, policy_id: &str) -> Option<&PolicyProfile> {
         self.policies.iter().find(|p| p.id == policy_id)
+    }
+
+    pub fn tool_profile_for_token(&self, token_name: &str) -> String {
+        self.tokens
+            .iter()
+            .find(|t| !t.revoked && t.name == token_name)
+            .map(|t| t.tool_profile.clone())
+            .unwrap_or_default()
     }
 
     pub fn is_tool_enabled_for_policy(&self, policy_id: &str, tool_name: &str) -> bool {

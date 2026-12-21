@@ -753,6 +753,8 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
 
     // Spawn tunnel-preserving config.toml hot-reload watcher (2s poll + 500ms debounce)
     hot_reload::spawn_config_watcher(Arc::clone(&state));
+    // Spawn tunnel self-healing watchdog (checks every 60s when tunnel.auto_start=true)
+    tunnel::spawn_tunnel_watchdog(Arc::clone(&state));
 
     let state_reaper = Arc::clone(&state);
     tokio::spawn(async move {
@@ -1243,9 +1245,26 @@ mod tests {
     }
 
     #[test]
+    fn test_tool_profile_filtering_and_watchdog_threshold() {
+        assert!(crate::config::tool_allowed_by_profile("", "desktop_screenshot"));
+        assert!(crate::config::tool_allowed_by_profile("full", "desktop_screenshot"));
+        assert!(crate::config::tool_allowed_by_profile("coding-core", "fs_apply_edits"));
+        assert!(crate::config::tool_allowed_by_profile("coding-core", "fs_rollback_batch"));
+        assert!(!crate::config::tool_allowed_by_profile("coding-core", "desktop_screenshot"));
+        assert!(crate::config::tool_allowed_by_profile("ops-readonly", "sys_overview"));
+        assert!(!crate::config::tool_allowed_by_profile("ops-readonly", "fs_write"));
+        assert!(crate::config::tool_allowed_by_profile("patrol-only", "patrol_heartbeat"));
+        assert!(!crate::config::tool_allowed_by_profile("patrol-only", "shell_exec"));
+
+        assert!(!crate::tunnel::should_trigger_watchdog_restart(1, true));
+        assert!(crate::tunnel::should_trigger_watchdog_restart(2, true));
+        assert!(crate::tunnel::should_trigger_watchdog_restart(0, false));
+    }
+
+    #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 67);
+        assert_eq!(tools.len(), 69);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),

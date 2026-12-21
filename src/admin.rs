@@ -1051,6 +1051,7 @@ async fn create_token(
             created_at: now,
             expires_at,
             ip_whitelist: req.ip_whitelist,
+            tool_profile: String::new(),
             revoked: false,
         });
     }
