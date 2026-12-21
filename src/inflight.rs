@@ -48,6 +48,13 @@ impl Drop for InflightGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    NotFound,
+    Cancelled,
+    AlreadyCancelling,
+}
+
 impl InflightTracker {
     pub fn new() -> Self {
         Self {
@@ -111,18 +118,18 @@ impl InflightTracker {
         out
     }
 
-    pub fn cancel(&self, id: &str) -> bool {
+    pub fn cancel(&self, id: &str) -> CancelOutcome {
         if let Ok(mut map) = self.entries.lock() {
             if let Some(entry) = map.get_mut(id) {
-                entry.cancelling = true;
                 if let Some(tx) = entry.cancel_tx.take() {
+                    entry.cancelling = true;
                     let _ = tx.send(());
-                    return true;
+                    return CancelOutcome::Cancelled;
                 }
-                return true;
+                return CancelOutcome::AlreadyCancelling;
             }
         }
-        false
+        CancelOutcome::NotFound
     }
 }
 
@@ -145,10 +152,12 @@ mod tests {
         assert_eq!(list[0].id, id);
         assert!(list[0].cancellable);
 
-        assert!(tracker.cancel(&id));
+        assert_eq!(tracker.cancel(&id), CancelOutcome::Cancelled);
+        assert_eq!(tracker.cancel(&id), CancelOutcome::AlreadyCancelling);
         assert!(rx.await.is_ok());
 
         drop(guard);
         assert!(tracker.list().is_empty());
+        assert_eq!(tracker.cancel(&id), CancelOutcome::NotFound);
     }
 }

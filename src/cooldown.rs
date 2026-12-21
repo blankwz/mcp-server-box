@@ -129,10 +129,11 @@ impl CooldownTracker {
         }
     }
 
-    /// Clear any model-level cooldown after a successful call.
+    /// Clear both model-level and gateway-level cooldowns after a successful call.
     pub fn record_success(&self, gateway: &str, model: &str) {
         if let Ok(mut map) = self.entries.lock() {
             map.remove(&Self::model_key(gateway, model));
+            map.remove(&Self::gateway_key(gateway));
         }
     }
 

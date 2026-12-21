@@ -745,6 +745,24 @@ impl ServerHandler for McpBoxHandler {
             }
         }
 
+        // Resolve persistent tool aliases (`security.tool_aliases`: old_name -> canonical_name)
+        // Must run BEFORE Tool Pinning and external/rest/upstream dispatch so aliases work uniformly
+        // and can never bypass SHA-256 Rug-Pull pinning or target lazy meta-tools (`mcp_tool_*`).
+        let mut alias_of: Option<String> = None;
+        {
+            let cfg = self.state.config.read().await;
+            if let Some(target) = cfg.security.tool_aliases.get(&tool_name) {
+                let canonical = target.trim();
+                if !canonical.is_empty()
+                    && canonical != tool_name
+                    && !canonical.starts_with("mcp_tool_")
+                {
+                    alias_of = Some(tool_name.clone());
+                    tool_name = canonical.to_string();
+                }
+            }
+        }
+
         // Enforce SHA-256 Tool Pinning (block quarantined Rug-Pull tampered tools)
         if let Some(tampered) = self.state.tool_pins.tampered_by_tool_name(&tool_name) {
             let msg = format!(
@@ -1651,19 +1669,6 @@ impl ServerHandler for McpBoxHandler {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::error(vec![Content::text(msg)]));
-                }
-            }
-        }
-
-        // Resolve persistent tool aliases (`security.tool_aliases`: old_name -> canonical_name)
-        let mut alias_of: Option<String> = None;
-        {
-            let cfg = self.state.config.read().await;
-            if let Some(target) = cfg.security.tool_aliases.get(&tool_name) {
-                let canonical = target.trim();
-                if !canonical.is_empty() && canonical != tool_name {
-                    alias_of = Some(tool_name.clone());
-                    tool_name = canonical.to_string();
                 }
             }
         }

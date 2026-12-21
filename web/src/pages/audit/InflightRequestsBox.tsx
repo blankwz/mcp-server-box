@@ -23,9 +23,20 @@ export function InflightRequestsBox() {
   useEffect(() => {
     void load();
     const timer = window.setInterval(() => {
-      void load();
+      if (!document.hidden) {
+        void load();
+      }
     }, 2000);
-    return () => window.clearInterval(timer);
+    const onVis = () => {
+      if (!document.hidden) {
+        void load();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, []);
 
   const handleCancel = async (id: string) => {

@@ -750,14 +750,18 @@ async fn cancel_inflight_api(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if state.inflight.cancel(&id) {
-        Json(json!({ "cancelled": true, "id": id })).into_response()
-    } else {
-        (
+    match state.inflight.cancel(&id) {
+        crate::inflight::CancelOutcome::Cancelled => {
+            Json(json!({ "cancelled": true, "already_cancelling": false, "id": id })).into_response()
+        }
+        crate::inflight::CancelOutcome::AlreadyCancelling => {
+            Json(json!({ "cancelled": true, "already_cancelling": true, "id": id })).into_response()
+        }
+        crate::inflight::CancelOutcome::NotFound => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": format!("in-flight request '{}' not found or already finished", id) })),
         )
-            .into_response()
+            .into_response(),
     }
 }
 

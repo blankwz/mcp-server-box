@@ -1,5 +1,7 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
@@ -39,7 +41,7 @@ pub fn lock_path_for_config(config_path: &Path) -> PathBuf {
     dir.join("mcp-server-box.lock")
 }
 
-fn is_pid_alive(pid: u32) -> bool {
+fn is_mcp_server_box_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -49,11 +51,18 @@ fn is_pid_alive(pid: u32) -> bool {
     let mut sys = System::new();
     let target = Pid::from_u32(pid);
     sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
-    sys.process(target).is_some()
+    match sys.process(target) {
+        Some(proc_info) => {
+            // Guard against OS PID reuse after a crash: verify the process name matches mcp-server-box
+            let name = proc_info.name().to_string_lossy().to_ascii_lowercase();
+            name.contains("mcp-server-box") || name.contains("mcp_server_box")
+        }
+        None => false,
+    }
 }
 
 /// Check if another live `mcp-server-box` process holds the lock for this config directory.
-/// Automatically removes stale lock files whose PID no longer exists.
+/// Automatically removes stale lock files whose PID no longer exists or was reused by another app.
 pub fn check_active_instance(config_path: &Path) -> Option<ActiveInstanceInfo> {
     let path = lock_path_for_config(config_path);
     let raw = std::fs::read_to_string(&path).ok()?;
@@ -67,29 +76,27 @@ pub fn check_active_instance(config_path: &Path) -> Option<ActiveInstanceInfo> {
     if info.pid == std::process::id() {
         return None;
     }
-    if is_pid_alive(info.pid) {
+    if is_mcp_server_box_pid_alive(info.pid) {
         Some(info)
     } else {
-        // Stale lock from a crashed process — clean up automatically
+        // Stale lock from a crashed process or reused PID — clean up automatically
         let _ = std::fs::remove_file(&path);
         None
     }
 }
 
-/// Acquire a single-instance lock for the given config directory.
+/// Acquire a single-instance lock atomically (`O_CREAT | O_EXCL`) for the given config directory.
 /// Returns `Err(ActiveInstanceInfo)` if another live instance is already running.
 pub fn acquire_instance_lock(
     config_path: &Path,
     bind: &str,
     ui_url: &str,
 ) -> Result<InstanceLockGuard, ActiveInstanceInfo> {
-    if let Some(active) = check_active_instance(config_path) {
-        return Err(active);
-    }
     let path = lock_path_for_config(config_path);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+
     let pid = std::process::id();
     let info = ActiveInstanceInfo {
         pid,
@@ -98,8 +105,32 @@ pub fn acquire_instance_lock(
         started_at: Utc::now().to_rfc3339(),
         lock_path: path.to_string_lossy().to_string(),
     };
-    if let Ok(json) = serde_json::to_string_pretty(&info) {
-        let _ = std::fs::write(&path, json);
+    let json = serde_json::to_string_pretty(&info).unwrap_or_default();
+
+    for attempt in 0..2 {
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                let _ = f.write_all(json.as_bytes());
+                let _ = f.sync_all();
+                return Ok(InstanceLockGuard { path, pid });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Some(active) = check_active_instance(config_path) {
+                    return Err(active);
+                }
+                // Either same PID or stale lock was just cleaned up; retry once
+                if attempt == 0 {
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+                // Fallback if file still exists for our own PID
+                return Ok(InstanceLockGuard { path, pid });
+            }
+            Err(_) => {
+                // Non-fatal filesystem permission issue: do not block server startup
+                return Ok(InstanceLockGuard { path, pid });
+            }
+        }
     }
     Ok(InstanceLockGuard { path, pid })
 }
@@ -137,6 +168,25 @@ mod tests {
             lock_path: lock_file.to_string_lossy().to_string(),
         };
         std::fs::write(&lock_file, serde_json::to_string(&stale).unwrap()).unwrap();
+        assert!(check_active_instance(&cfg).is_none());
+        assert!(!lock_file.exists());
+    }
+
+    #[test]
+    fn cleans_reused_pid_belonging_to_unrelated_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        let lock_file = lock_path_for_config(&cfg);
+        // PID 4 (Windows System) or PID 1 (Unix init) is always alive but never named mcp-server-box
+        let unrelated_pid = if cfg!(windows) { 4 } else { 1 };
+        let reused = ActiveInstanceInfo {
+            pid: unrelated_pid,
+            bind: "127.0.0.1:8787".to_string(),
+            ui_url: "http://127.0.0.1:8787/".to_string(),
+            started_at: Utc::now().to_rfc3339(),
+            lock_path: lock_file.to_string_lossy().to_string(),
+        };
+        std::fs::write(&lock_file, serde_json::to_string(&reused).unwrap()).unwrap();
         assert!(check_active_instance(&cfg).is_none());
         assert!(!lock_file.exists());
     }

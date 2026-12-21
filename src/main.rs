@@ -435,6 +435,17 @@ async fn cmd_desktop_launch() -> Result<()> {
         }
     }
 
+    // If another live instance already owns this data directory, open its actual Web UI URL immediately.
+    if let Some(active) = instance_lock::check_active_instance(&config_path) {
+        tracing::info!(
+            pid = active.pid,
+            ui_url = %active.ui_url,
+            "Active mcp-server-box instance detected via lock; opening existing Web UI"
+        );
+        tray::open_browser(&active.ui_url);
+        return Ok(());
+    }
+
     // If port is already occupied (AddrInUse), open browser directly instead of crashing.
     // If the configured LAN IP is no longer available (AddrNotAvailable, e.g. Wi-Fi/DHCP changed),
     // fall back to 127.0.0.1:<port> so the user can still open the console and update the NIC IP.
@@ -562,8 +573,20 @@ fn cmd_init(config_path: PathBuf, workspace: Option<PathBuf>, force: bool) -> Re
 /// Reads two lines from stdin: line 1 = Admin password, line 2 = secret value (e.g. GEMINI_API_KEY).
 async fn cmd_remote_push(url: &str, target: &str, username: &str, dry_run: bool) -> Result<()> {
     let base = url.trim().trim_end_matches('/');
-    if !(base.starts_with("http://") || base.starts_with("https://")) {
+    let parsed_url = url::Url::parse(base).context("invalid --url format")?;
+    let scheme = parsed_url.scheme();
+    if scheme != "http" && scheme != "https" {
         anyhow::bail!("--url must start with http:// or https://");
+    }
+    if scheme == "http" {
+        let host = parsed_url.host_str().unwrap_or("");
+        let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]");
+        if !is_loopback {
+            anyhow::bail!(
+                "refusing to send credentials over plaintext http:// to non-loopback host '{}'; use https:// instead",
+                host
+            );
+        }
     }
     let normalized_target = target.trim().to_ascii_lowercase();
     if normalized_target != "gemini-api-key" {
