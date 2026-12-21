@@ -4601,7 +4601,8 @@ async fn tool_desktop_screenshot(
         } else {
             (0, 0, res.width.unwrap_or(0) as i32, res.height.unwrap_or(0) as i32)
         };
-        if !elements.is_empty() || (!targeting_window && !desktop_policy.excluded_apps.is_empty()) {
+        let privacy_patterns = desktop_policy.all_privacy_block_patterns();
+        if !elements.is_empty() || (!targeting_window && !privacy_patterns.is_empty()) {
             if let Ok(processed) = crate::desktop_uia::postprocess_windows_screenshot(
                 &res.base64,
                 quality,
@@ -4610,7 +4611,7 @@ async fn tool_desktop_screenshot(
                 sw,
                 sh,
                 elements,
-                &desktop_policy.excluded_apps,
+                &privacy_patterns,
                 !targeting_window,
             )
             .await

@@ -227,6 +227,278 @@ pub fn sync_local_client(
     sync_config_to_path(&path, root_key, client_id, sname, endpoint_url, bearer_token)
 }
 
+// ---------------------------------------------------------------------------
+// Reverse Import: Discover & import existing `mcpServers` from local clients
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoveredUpstreamServer {
+    pub client_id: String,
+    pub client_name: String,
+    pub source_path: String,
+    pub name: String,
+    pub suggested_id: String,
+    pub transport: crate::config::UpstreamTransport,
+    pub url: Option<String>,
+    pub has_auth_token: bool,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env_keys: Vec<String>,
+    pub already_in_upstreams: bool,
+    pub is_self_entry: bool,
+}
+
+fn sanitize_upstream_id(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch.to_ascii_lowercase());
+        } else if ch.is_whitespace() || ch == '.' || ch == '/' {
+            if !out.ends_with('_') && !out.is_empty() {
+                out.push('_');
+            }
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "imported_mcp".to_string()
+    } else if trimmed.len() > 48 {
+        trimmed[..48].to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn extract_bearer_from_entry(obj: &Map<String, Value>) -> Option<String> {
+    let headers = obj.get("headers").and_then(|v| v.as_object())?;
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("authorization") {
+            if let Some(s) = v.as_str() {
+                let trimmed = s.trim();
+                if let Some(tok) = trimmed
+                    .strip_prefix("Bearer ")
+                    .or_else(|| trimmed.strip_prefix("bearer "))
+                {
+                    let t = tok.trim();
+                    if !t.is_empty() {
+                        return Some(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_entry_to_upstream(
+    name: &str,
+    entry: &Value,
+) -> Option<(crate::config::UpstreamMcpConfig, Vec<String>)> {
+    let obj = entry.as_object()?;
+    let suggested_id = sanitize_upstream_id(name);
+    let url = obj
+        .get("url")
+        .or_else(|| obj.get("serverUrl"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let command = obj
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let (transport, url, auth_token, command, args, env, env_keys) = if let Some(u) = url {
+        let tok = extract_bearer_from_entry(obj);
+        (
+            crate::config::UpstreamTransport::Http,
+            Some(u),
+            tok,
+            None,
+            vec![],
+            std::collections::BTreeMap::new(),
+            vec![],
+        )
+    } else if let Some(cmd) = command {
+        let args: Vec<String> = obj
+            .get("args")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut env = std::collections::BTreeMap::new();
+        let mut env_keys = Vec::new();
+        if let Some(env_obj) = obj.get("env").and_then(|v| v.as_object()) {
+            for (k, v) in env_obj {
+                if let Some(s) = v.as_str() {
+                    env.insert(k.clone(), s.to_string());
+                    env_keys.push(k.clone());
+                }
+            }
+        }
+        (
+            crate::config::UpstreamTransport::Stdio,
+            None,
+            None,
+            Some(cmd),
+            args,
+            env,
+            env_keys,
+        )
+    } else {
+        return None;
+    };
+
+    let cfg = crate::config::UpstreamMcpConfig {
+        id: suggested_id.clone(),
+        name: name.trim().to_string(),
+        enabled: true,
+        transport,
+        url,
+        auth_token,
+        command,
+        args,
+        env,
+        tool_prefix: suggested_id,
+        timeout_secs: 30,
+    };
+    Some((cfg, env_keys))
+}
+
+/// Parse discovered servers from a single JSON value (testable without filesystem paths).
+pub fn parse_client_servers_from_value(
+    client_id: &str,
+    client_name: &str,
+    source_path: &str,
+    root_key: &str,
+    val: &Value,
+    existing_upstream_ids: &[String],
+    self_server_name: &str,
+) -> Vec<DiscoveredUpstreamServer> {
+    let Some(servers_obj) = val.get(root_key).and_then(|v| v.as_object()) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for (name, entry) in servers_obj {
+        let Some((cfg, env_keys)) = parse_entry_to_upstream(name, entry) else {
+            continue;
+        };
+        let is_self_entry = name.eq_ignore_ascii_case("mcp-server-box")
+            || (!self_server_name.trim().is_empty()
+                && name.eq_ignore_ascii_case(self_server_name.trim()))
+            || cfg
+                .url
+                .as_deref()
+                .map(|u| u.contains("/mcp/g/") || u.ends_with("/mcp") && u.contains("127.0.0.1:8787"))
+                .unwrap_or(false);
+        let already_in_upstreams = existing_upstream_ids
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&cfg.id));
+        out.push(DiscoveredUpstreamServer {
+            client_id: client_id.to_string(),
+            client_name: client_name.to_string(),
+            source_path: source_path.to_string(),
+            name: name.clone(),
+            suggested_id: cfg.id,
+            transport: cfg.transport,
+            url: cfg.url,
+            has_auth_token: cfg.auth_token.is_some(),
+            command: cfg.command,
+            args: cfg.args,
+            env_keys,
+            already_in_upstreams,
+            is_self_entry,
+        });
+    }
+    out
+}
+
+/// Scan all detected local AI client configs and return importable MCP server previews (no secret values leaked).
+pub fn discover_local_client_servers(
+    existing_upstream_ids: &[String],
+    self_server_name: &str,
+) -> Vec<DiscoveredUpstreamServer> {
+    let mut out = Vec::new();
+    for (id, label, path_opt, root_key) in client_targets() {
+        let Some(path) = path_opt else { continue };
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        out.extend(parse_client_servers_from_value(
+            id,
+            label,
+            &path.to_string_lossy(),
+            root_key,
+            &val,
+            existing_upstream_ids,
+            self_server_name,
+        ));
+    }
+    out
+}
+
+/// Extract selected servers from a specific local client config file into `UpstreamMcpConfig` entries.
+pub fn extract_importable_upstreams_from_path(
+    path: &Path,
+    root_key: &str,
+    selected_names: &[String],
+    existing_upstream_ids: &[String],
+) -> Result<(Vec<crate::config::UpstreamMcpConfig>, Vec<String>)> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read '{}'", path.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .with_context(|| format!("'{}' is not valid JSON", path.display()))?;
+    let servers_obj = val
+        .get(root_key)
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| anyhow!("missing '{}' object in '{}'", root_key, path.display()))?;
+
+    let mut imported = Vec::new();
+    let mut skipped = Vec::new();
+    let mut used_ids: Vec<String> = existing_upstream_ids.to_vec();
+
+    for name in selected_names {
+        let Some(entry) = servers_obj.get(name) else {
+            skipped.push(format!("{}（未找到）", name));
+            continue;
+        };
+        let Some((cfg, _)) = parse_entry_to_upstream(name, entry) else {
+            skipped.push(format!("{}（缺少 url 或 command）", name));
+            continue;
+        };
+        if used_ids.iter().any(|id| id.eq_ignore_ascii_case(&cfg.id)) {
+            skipped.push(format!("{}（ID '{}' 已存在）", name, cfg.id));
+            continue;
+        }
+        used_ids.push(cfg.id.clone());
+        imported.push(cfg);
+    }
+
+    Ok((imported, skipped))
+}
+
+pub fn extract_importable_upstreams(
+    client_id: &str,
+    selected_names: &[String],
+    existing_upstream_ids: &[String],
+) -> Result<(Vec<crate::config::UpstreamMcpConfig>, Vec<String>)> {
+    let (_, _, path_opt, root_key) = client_targets()
+        .into_iter()
+        .find(|(id, _, _, _)| *id == client_id)
+        .ok_or_else(|| anyhow!("unsupported client_id '{}'", client_id))?;
+    let path = path_opt.ok_or_else(|| anyhow!("unable to resolve home/config directory"))?;
+    extract_importable_upstreams_from_path(&path, root_key, selected_names, existing_upstream_ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +540,64 @@ mod tests {
             "tok",
         );
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn reverse_discover_and_import_upstreams_from_client_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("claude_desktop_config.json");
+        std::fs::write(
+            &cfg,
+            r#"{
+                "mcpServers": {
+                    "mcp-server-box": { "url": "http://127.0.0.1:8787/mcp" },
+                    "Desktop Commander": {
+                        "command": "npx",
+                        "args": ["-y", "@wonderwhy-er/desktop-commander"],
+                        "env": { "API_SECRET": "shhh" }
+                    },
+                    "remote-api": {
+                        "url": "https://example.com/mcp",
+                        "headers": { "Authorization": "Bearer secret_tok_123" }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let val: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        let found = parse_client_servers_from_value(
+            "claude_desktop",
+            "Claude Desktop",
+            &cfg.to_string_lossy(),
+            "mcpServers",
+            &val,
+            &["existing_one".to_string()],
+            "mcp-server-box",
+        );
+        assert_eq!(found.len(), 3);
+        let self_item = found.iter().find(|s| s.name == "mcp-server-box").unwrap();
+        assert!(self_item.is_self_entry);
+        let stdio_item = found.iter().find(|s| s.name == "Desktop Commander").unwrap();
+        assert_eq!(stdio_item.suggested_id, "desktop_commander");
+        assert_eq!(stdio_item.env_keys, vec!["API_SECRET"]);
+        let http_item = found.iter().find(|s| s.name == "remote-api").unwrap();
+        assert!(http_item.has_auth_token);
+
+        let (imported, skipped) = extract_importable_upstreams_from_path(
+            &cfg,
+            "mcpServers",
+            &[
+                "Desktop Commander".to_string(),
+                "remote-api".to_string(),
+                "missing".to_string(),
+            ],
+            &["remote-api".to_string()],
+        )
+        .unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].id, "desktop_commander");
+        assert_eq!(imported[0].env.get("API_SECRET").map(String::as_str), Some("shhh"));
+        assert_eq!(skipped.len(), 2);
     }
 }

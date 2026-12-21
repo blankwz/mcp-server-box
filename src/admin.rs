@@ -168,6 +168,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             get(list_tool_groups_api).post(create_tool_group_api),
         )
         .route(
+            "/api/admin/tool-groups/budgets",
+            get(list_tool_group_budgets_api),
+        )
+        .route(
             "/api/admin/tool-groups/{id}",
             put(update_tool_group_api).delete(delete_tool_group_api),
         )
@@ -182,6 +186,18 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/admin/clients/detect", get(detect_local_clients_api))
         .route("/api/admin/clients/sync", post(sync_local_client_api))
+        .route(
+            "/api/admin/clients/discover-upstreams",
+            get(discover_local_client_upstreams_api),
+        )
+        .route(
+            "/api/admin/clients/import-upstreams",
+            post(import_local_client_upstreams_api),
+        )
+        .route(
+            "/api/admin/protocol-bridge/jsonl-prompt",
+            get(export_jsonl_prompt_api),
+        )
         .route(
             "/api/admin/protocol-bridge/rest-tools",
             get(list_rest_bridges_api).post(create_rest_bridge_api),
@@ -5500,12 +5516,18 @@ async fn get_security_guards(State(state): State<Arc<AppState>>) -> impl IntoRes
     let cfg = state.config.read().await;
     let pending = state.approvals.list_pending();
     let session_approved = state.approvals.list_session_approved();
+    let desktop_blocked_window_keywords = cfg
+        .policies
+        .first()
+        .map(|p| p.desktop_policy.blocked_window_keywords.clone())
+        .unwrap_or_else(crate::config::default_blocked_window_keywords);
     Json(json!({
         "redaction": cfg.security.redaction,
         "approval": cfg.security.approval,
         "max_requests_per_minute": cfg.security.max_requests_per_minute,
         "allowed_hosts": cfg.server.allowed_hosts,
         "max_output_bytes": cfg.security.max_output_bytes,
+        "desktop_blocked_window_keywords": desktop_blocked_window_keywords,
         "pending_approvals": pending,
         "session_approved": session_approved,
     }))
@@ -5518,6 +5540,7 @@ struct UpdateSecurityGuardsReq {
     max_requests_per_minute: Option<u32>,
     allowed_hosts: Option<Vec<String>>,
     max_output_bytes: Option<usize>,
+    desktop_blocked_window_keywords: Option<Vec<String>>,
 }
 
 async fn update_security_guards(
@@ -5538,6 +5561,16 @@ async fn update_security_guards(
         }
         if let Some(max_bytes) = req.max_output_bytes {
             cfg.security.max_output_bytes = max_bytes.clamp(4096, 512 * 1024);
+        }
+        if let Some(kws) = req.desktop_blocked_window_keywords {
+            let cleaned: Vec<String> = kws
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            for p in &mut cfg.policies {
+                p.desktop_policy.blocked_window_keywords = cleaned.clone();
+            }
         }
         if let Some(mut r) = req.redaction {
             r.custom_patterns = r
@@ -5769,6 +5802,84 @@ async fn list_tool_groups_api(State(state): State<Arc<AppState>>) -> impl IntoRe
     Json(groups)
 }
 
+async fn list_tool_group_budgets_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let all_tools = crate::protocol_bridge::collect_tools_for_scope(&state, None, None).await;
+    let total_bytes: usize = all_tools
+        .iter()
+        .map(crate::protocol_bridge::estimate_tool_schema_bytes)
+        .sum();
+    let total_tokens = crate::protocol_bridge::estimate_tokens_from_bytes(total_bytes);
+
+    let groups_cfg = state.config.read().await.tool_groups.clone();
+    let mut group_budgets = Vec::with_capacity(groups_cfg.len());
+    const LAZY_META_TOKENS: usize = 420;
+
+    for g in &groups_cfg {
+        let matched: Vec<_> = all_tools
+            .iter()
+            .filter(|t| g.matches_tool(t.name.as_ref()))
+            .collect();
+        let eager_bytes: usize = matched
+            .iter()
+            .map(|t| crate::protocol_bridge::estimate_tool_schema_bytes(t))
+            .sum();
+        let eager_tokens = crate::protocol_bridge::estimate_tokens_from_bytes(eager_bytes);
+        let effective_tool_count = if g.lazy_mode { 3 } else { matched.len() };
+        let effective_tokens = if g.lazy_mode {
+            LAZY_META_TOKENS.min(eager_tokens)
+        } else {
+            eager_tokens
+        };
+        let saved_pct = if eager_tokens > effective_tokens && eager_tokens > 0 {
+            ((eager_tokens - effective_tokens) * 100) / eager_tokens
+        } else {
+            0
+        };
+        group_budgets.push(json!({
+            "id": g.id,
+            "name": g.name,
+            "lazy_mode": g.lazy_mode,
+            "tool_count": matched.len(),
+            "eager_schema_bytes": eager_bytes,
+            "eager_estimated_tokens": eager_tokens,
+            "effective_tool_count": effective_tool_count,
+            "effective_estimated_tokens": effective_tokens,
+            "saved_pct": saved_pct,
+            "budget_level": crate::protocol_bridge::budget_level_for_tokens(effective_tokens),
+        }));
+    }
+
+    let profile_names = ["full", "coding-core", "ops-readonly", "patrol-only", "desktop-rpa"];
+    let mut profile_budgets = Vec::with_capacity(profile_names.len());
+    for prof in profile_names {
+        let matched: Vec<_> = all_tools
+            .iter()
+            .filter(|t| crate::config::tool_allowed_by_profile(prof, t.name.as_ref()))
+            .collect();
+        let bytes: usize = matched
+            .iter()
+            .map(|t| crate::protocol_bridge::estimate_tool_schema_bytes(t))
+            .sum();
+        let tokens = crate::protocol_bridge::estimate_tokens_from_bytes(bytes);
+        profile_budgets.push(json!({
+            "profile": prof,
+            "tool_count": matched.len(),
+            "schema_bytes": bytes,
+            "estimated_tokens": tokens,
+            "budget_level": crate::protocol_bridge::budget_level_for_tokens(tokens),
+        }));
+    }
+
+    Json(json!({
+        "total_available_tools": all_tools.len(),
+        "total_schema_bytes": total_bytes,
+        "total_estimated_tokens": total_tokens,
+        "total_budget_level": crate::protocol_bridge::budget_level_for_tokens(total_tokens),
+        "groups": group_budgets,
+        "profiles": profile_budgets,
+    }))
+}
+
 fn sanitize_group_id(raw: &str) -> Result<String, String> {
     let id = raw.trim().to_string();
     if id.is_empty() || id.len() > 64 {
@@ -5963,6 +6074,133 @@ async fn sync_local_client_api(
         )
             .into_response(),
     }
+}
+
+async fn discover_local_client_upstreams_api(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let (existing_ids, self_title) = {
+        let cfg = state.config.read().await;
+        let ids: Vec<String> = cfg.upstreams.iter().map(|u| u.id.clone()).collect();
+        let title = cfg
+            .server
+            .mcp_title
+            .clone()
+            .unwrap_or_else(|| "mcp-server-box".to_string());
+        (ids, title)
+    };
+    let servers = crate::client_sync::discover_local_client_servers(&existing_ids, &self_title);
+    Json(json!({ "servers": servers }))
+}
+
+#[derive(Deserialize)]
+struct ImportLocalClientUpstreamsReq {
+    client_id: String,
+    names: Vec<String>,
+}
+
+async fn import_local_client_upstreams_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ImportLocalClientUpstreamsReq>,
+) -> impl IntoResponse {
+    if req.names.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "请至少选择一个要导入的 MCP 服务" })),
+        )
+            .into_response();
+    }
+    let existing_ids: Vec<String> = state
+        .config
+        .read()
+        .await
+        .upstreams
+        .iter()
+        .map(|u| u.id.clone())
+        .collect();
+    let (imported, skipped) = match crate::client_sync::extract_importable_upstreams(
+        &req.client_id,
+        &req.names,
+        &existing_ids,
+    ) {
+        Ok(res) => res,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let imported_ids: Vec<String> = imported.iter().map(|u| u.id.clone()).collect();
+    if !imported.is_empty() {
+        {
+            let mut cfg = state.config.write().await;
+            cfg.upstreams.extend(imported.clone());
+        }
+        if let Err(e) = state.persist_config().await {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+        // Trigger background probe for newly imported upstreams
+        let upstreams_pool = state.upstream_pool.clone();
+        tokio::spawn(async move {
+            for u in imported {
+                let _ = upstreams_pool.refresh_upstream(&u).await;
+            }
+        });
+    }
+
+    Json(json!({
+        "ok": true,
+        "imported_count": imported_ids.len(),
+        "imported_ids": imported_ids,
+        "skipped": skipped,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct JsonlPromptQuery {
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
+}
+
+async fn export_jsonl_prompt_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<JsonlPromptQuery>,
+) -> impl IntoResponse {
+    let tools_list = crate::protocol_bridge::collect_tools_for_scope(
+        &state,
+        q.group.as_deref(),
+        q.profile.as_deref(),
+    )
+    .await;
+    let title = state
+        .config
+        .read()
+        .await
+        .server
+        .mcp_title
+        .clone()
+        .unwrap_or_else(|| "mcp-server-box".to_string());
+    let prompt = crate::protocol_bridge::compile_jsonl_tool_prompt(&tools_list, &title);
+    let char_count = prompt.chars().count();
+    let estimated_tokens = crate::protocol_bridge::estimate_tokens_from_bytes(prompt.len());
+    Json(json!({
+        "prompt": prompt,
+        "tool_count": tools_list.len(),
+        "char_count": char_count,
+        "estimated_tokens": estimated_tokens,
+        "group": q.group.unwrap_or_default(),
+        "profile": q.profile.unwrap_or_default(),
+    }))
 }
 
 async fn list_rest_bridges_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {

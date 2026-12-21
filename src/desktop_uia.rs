@@ -112,10 +112,10 @@ pub fn check_desktop_app_policy(
 ) -> Result<()> {
     let proc_lower = process_name.trim().to_ascii_lowercase();
     let proc_stem = proc_lower.strip_suffix(".exe").unwrap_or(&proc_lower);
-    let title_lower = window_title.trim().to_ascii_lowercase();
+    let title_lower = window_title.trim().to_lowercase();
 
     for ex in &policy.excluded_apps {
-        let pat = ex.trim().to_ascii_lowercase();
+        let pat = ex.trim().to_lowercase();
         if pat.is_empty() {
             continue;
         }
@@ -129,6 +129,20 @@ pub fn check_desktop_app_policy(
                 process_name,
                 ex
             );
+        }
+    }
+
+    if !title_lower.is_empty() {
+        for kw in &policy.blocked_window_keywords {
+            let pat = kw.trim().to_lowercase();
+            if !pat.is_empty() && title_lower.contains(&pat) {
+                bail!(
+                    "DESKTOP_SENSITIVE_WINDOW_BLOCKED: target window '{}' (process '{}') matches blocked site/window keyword '{}'",
+                    window_title,
+                    process_name,
+                    kw.trim()
+                );
+            }
         }
     }
 
@@ -1316,6 +1330,30 @@ pub fn spawn_double_esc_watcher(state: Arc<AppState>) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = state;
+    }
+}
+
+#[cfg(test)]
+mod sensitive_window_tests {
+    use super::*;
+
+    #[test]
+    fn blocked_window_keywords_guard_banking_and_incognito_tabs() {
+        let policy = DesktopPolicy::default();
+        assert!(check_desktop_app_policy(&policy, "chrome.exe", "GitHub - rust-lang/rust").is_ok());
+        let err_cn = check_desktop_app_policy(&policy, "chrome.exe", "招商银行个人网上银行 - Chrome")
+            .unwrap_err()
+            .to_string();
+        assert!(err_cn.contains("DESKTOP_SENSITIVE_WINDOW_BLOCKED"));
+        let err_en = check_desktop_app_policy(&policy, "msedge.exe", "Checkout - Payment Gateway")
+            .unwrap_err()
+            .to_string();
+        assert!(err_en.contains("DESKTOP_SENSITIVE_WINDOW_BLOCKED"));
+        let err_inc = check_desktop_app_policy(&policy, "chrome.exe", "New Tab - Incognito")
+            .unwrap_err()
+            .to_string();
+        assert!(err_inc.contains("DESKTOP_SENSITIVE_WINDOW_BLOCKED"));
+        assert!(policy.all_privacy_block_patterns().iter().any(|p| p == "网银"));
     }
 }
 

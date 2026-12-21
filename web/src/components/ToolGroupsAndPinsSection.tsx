@@ -48,8 +48,44 @@ const SUGGESTED_PATTERNS = [
   'sys_*',
 ];
 
+export interface ToolGroupBudget {
+  id: string;
+  name: string;
+  lazy_mode: boolean;
+  tool_count: number;
+  eager_schema_bytes: number;
+  eager_estimated_tokens: number;
+  effective_tool_count: number;
+  effective_estimated_tokens: number;
+  saved_pct: number;
+  budget_level: 'healthy' | 'warn' | 'heavy';
+}
+
+export interface ProfileBudget {
+  profile: string;
+  tool_count: number;
+  schema_bytes: number;
+  estimated_tokens: number;
+  budget_level: 'healthy' | 'warn' | 'heavy';
+}
+
+interface BudgetsResponse {
+  total_available_tools: number;
+  total_estimated_tokens: number;
+  total_budget_level: 'healthy' | 'warn' | 'heavy';
+  groups: ToolGroupBudget[];
+  profiles: ProfileBudget[];
+}
+
+function budgetTone(level?: string): 'success' | 'warning' | 'danger' {
+  if (level === 'heavy') return 'danger';
+  if (level === 'warn') return 'warning';
+  return 'success';
+}
+
 export function ToolGroupsAndPinsSection() {
   const [groups, setGroups] = useState<ToolGroupItem[]>([]);
+  const [budgets, setBudgets] = useState<BudgetsResponse | null>(null);
   const [pins, setPins] = useState<ToolPinItem[]>([]);
   const [tamperedCount, setTamperedCount] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
@@ -59,13 +95,15 @@ export function ToolGroupsAndPinsSection() {
 
   const load = useCallback(async () => {
     try {
-      const [gList, pRes] = await Promise.all([
+      const [gList, pRes, bRes] = await Promise.all([
         apiFetch<ToolGroupItem[]>('/api/admin/tool-groups'),
         apiFetch<{ pins: ToolPinItem[]; tampered_count: number }>('/api/admin/security/tool-pins'),
+        apiFetch<BudgetsResponse>('/api/admin/tool-groups/budgets').catch(() => null),
       ]);
       setGroups(gList || []);
       setPins(pRes.pins || []);
       setTamperedCount(pRes.tampered_count || 0);
+      setBudgets(bRes);
     } catch {
       // ignore initial error
     }
@@ -175,6 +213,30 @@ export function ToolGroupsAndPinsSection() {
         }
       >
         <div className={styles.guardPanel}>
+          {budgets && (
+            <div className="mb-subtle-box mb-stack-8">
+              <div className="mb-row-between">
+                <span className="mb-text-xs mb-fw-600">
+                  全局工具上下文预算：{budgets.total_available_tools} 个可用工具 · 约{' '}
+                  {budgets.total_estimated_tokens.toLocaleString()} tokens
+                </span>
+                <StatusChip tone={budgetTone(budgets.total_budget_level)}>
+                  {budgets.total_budget_level === 'heavy'
+                    ? '偏高（建议按分组/Profile 裁剪）'
+                    : budgets.total_budget_level === 'warn'
+                      ? '中等'
+                      : '精简健康'}
+                </StatusChip>
+              </div>
+              <div className="mb-row-wrap">
+                {budgets.profiles.map((p) => (
+                  <StatusChip key={p.profile} tone={budgetTone(p.budget_level)}>
+                    {p.profile}: {p.tool_count} 工具 · ~{p.estimated_tokens.toLocaleString()} tok
+                  </StatusChip>
+                ))}
+              </div>
+            </div>
+          )}
           {groups.length === 0 ? (
             <EmptyState
               title="暂无虚拟工具分组"
@@ -198,6 +260,16 @@ export function ToolGroupsAndPinsSection() {
                             3 元工具懒加载
                           </StatusChip>
                         )}
+                        {(() => {
+                          const gb = budgets?.groups.find((x) => x.id === g.id);
+                          if (!gb) return null;
+                          return (
+                            <StatusChip tone={budgetTone(gb.budget_level)}>
+                              {gb.tool_count} 工具 · ~{gb.effective_estimated_tokens.toLocaleString()}{' '}
+                              tok{gb.saved_pct > 0 ? `（省 ${gb.saved_pct}%）` : ''}
+                            </StatusChip>
+                          );
+                        })()}
                       </div>
                       {g.description && <div className="mb-text-xs mb-muted">{g.description}</div>}
                       <div className="mb-text-xs mb-muted">
