@@ -1692,47 +1692,38 @@ pub async fn dispatch_tool(
     Ok(vec![Content::text(truncate_output(raw, max_bytes))])
 }
 
-async fn tool_skill_list(
-    state: &Arc<AppState>,
-    client: &AuthenticatedClient,
-    args: &JsonObject,
+fn format_skill_list_output(
+    enabled: bool,
+    skills: Vec<crate::skills::DiscoveredSkill>,
+    query: Option<&str>,
+    scope_filter: Option<&str>,
+    ws_filter: Option<&str>,
+    compact: bool,
+    limit: usize,
+    offset: usize,
 ) -> Result<String> {
-    let query = arg_str(args, "query")
+    let total = skills.len();
+    let q_norm = query
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_lowercase());
-    let scope_filter = arg_str(args, "scope")
+    let sc_norm = scope_filter
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty() && s != "all");
-    let ws_filter = arg_str(args, "workspace")
+    let ws_norm = ws_filter
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
-    let compact = arg_bool(args, "compact").unwrap_or(false);
-    let limit = arg_u64(args, "limit").unwrap_or(200).clamp(1, 200) as usize;
-    let offset = arg_u64(args, "offset").unwrap_or(0) as usize;
 
-    let cfg = state.config.read().await;
-    let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
-        .workspaces
-        .iter()
-        .filter(|ws| {
-            client.allowed_workspaces.is_empty()
-                || client.allowed_workspaces.iter().any(|w| w == &ws.name)
-        })
-        .cloned()
-        .collect();
-    let skills = crate::skills::discover_local_skills(&cfg.skills, &authorized_ws);
-    let total = skills.len();
     let filtered: Vec<_> = skills
         .into_iter()
         .filter(|s| {
-            if let Some(ref sc) = scope_filter {
+            if let Some(ref sc) = sc_norm {
                 let is_proj = s.workspace.is_some();
                 if (sc == "project" && !is_proj) || (sc == "global" && is_proj) {
                     return false;
                 }
             }
-            if let Some(ref wf) = ws_filter {
+            if let Some(ref wf) = ws_norm {
                 let matches_ws = s
                     .workspace
                     .as_deref()
@@ -1742,7 +1733,7 @@ async fn tool_skill_list(
                     return false;
                 }
             }
-            match &query {
+            match &q_norm {
                 None => true,
                 Some(q) => {
                     s.name.to_lowercase().contains(q)
@@ -1762,7 +1753,7 @@ async fn tool_skill_list(
         let mut lines = Vec::with_capacity(page.len() + 4);
         lines.push(format!(
             "# Skills (enabled={}, total={}, matched={}, showing={}..{})",
-            cfg.skills.enabled,
+            enabled,
             total,
             matched,
             offset,
@@ -1808,7 +1799,7 @@ async fn tool_skill_list(
         })
         .collect();
     let mut payload = json!({
-        "enabled": cfg.skills.enabled,
+        "enabled": enabled,
         "total": total,
         "matched": matched,
         "count": items.len(),
@@ -1819,6 +1810,41 @@ async fn tool_skill_list(
         payload["hint"] = json!("Tip: pass compact=true, scope='project'|'global', workspace, or query to avoid large JSON output truncation.");
     }
     Ok(serde_json::to_string_pretty(&payload)?)
+}
+
+async fn tool_skill_list(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let query = arg_str(args, "query");
+    let scope_filter = arg_str(args, "scope");
+    let ws_filter = arg_str(args, "workspace");
+    let compact = arg_bool(args, "compact").unwrap_or(false);
+    let limit = arg_u64(args, "limit").unwrap_or(200).clamp(1, 200) as usize;
+    let offset = arg_u64(args, "offset").unwrap_or(0) as usize;
+
+    let cfg = state.config.read().await;
+    let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
+        .workspaces
+        .iter()
+        .filter(|ws| {
+            client.allowed_workspaces.is_empty()
+                || client.allowed_workspaces.iter().any(|w| w == &ws.name)
+        })
+        .cloned()
+        .collect();
+    let skills = crate::skills::discover_local_skills(&cfg.skills, &authorized_ws);
+    format_skill_list_output(
+        cfg.skills.enabled,
+        skills,
+        query,
+        scope_filter,
+        ws_filter,
+        compact,
+        limit,
+        offset,
+    )
 }
 
 async fn tool_skill_read(
@@ -2787,7 +2813,13 @@ async fn tool_worktree_finish(
         .ok_or_else(|| anyhow!("INVALID_ARGUMENT: 'task_id' is required"))?;
     let commit_message = arg_str(args, "commit_message");
     let auto_merge = arg_bool(args, "auto_merge").unwrap_or(true);
-    let verification_status = arg_str(args, "verification_status").map(ToString::to_string);
+    let verification_status = match arg_str(args, "verification_status")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(crate::tasks::normalize_verification_status(raw)?),
+        None => None,
+    };
     let verification_command = arg_str(args, "verification_command").map(ToString::to_string);
 
     let cfg = state.config.read().await;
@@ -6827,5 +6859,72 @@ async fn tool_expose_manage(
             Ok(serde_json::to_string_pretty(&view)?)
         }
         other => bail!("INVALID_ACTION: unsupported action '{}' (use create | list | close)", other),
+    }
+}
+
+#[cfg(test)]
+mod skill_list_tests {
+    use super::*;
+    use crate::skills::DiscoveredSkill;
+    use std::path::PathBuf;
+
+    fn sample_skill(name: &str, ws: Option<&str>, desc: &str) -> DiscoveredSkill {
+        DiscoveredSkill {
+            name: name.to_string(),
+            description: desc.to_string(),
+            path: format!("/tmp/{}/SKILL.md", name),
+            source_dir: ws.unwrap_or("~/.claude/skills").to_string(),
+            workspace: ws.map(ToString::to_string),
+            files: vec!["SKILL.md".to_string(), "references/guide.md".to_string()],
+            enabled: true,
+            managed: false,
+            dir_path: PathBuf::from(format!("/tmp/{}", name)),
+        }
+    }
+
+    #[test]
+    fn test_skill_list_compact_scope_workspace_and_pagination() {
+        let skills = vec![
+            sample_skill("alpha", Some("mcp_server_box"), "Pipe | and\nnewline desc"),
+            sample_skill("beta", Some("fav"), "Bookmark helper"),
+            sample_skill("gamma", None, "Global review skill"),
+            sample_skill("delta", None, "Global deploy skill"),
+        ];
+
+        // Compact table sanitizes pipe/newline and respects scope + pagination
+        let compact_out = format_skill_list_output(
+            true,
+            skills.clone(),
+            None,
+            Some("project"),
+            Some("mcp_server_box"),
+            true,
+            10,
+            0,
+        )
+        .unwrap();
+        assert!(compact_out.contains("total=4, matched=1, showing=0..1"));
+        assert!(compact_out.contains("| alpha | project:mcp_server_box | 2 | Pipe   and newline desc |"));
+        assert!(!compact_out.contains("beta"));
+        assert!(!compact_out.contains("gamma"));
+
+        // Global scope + offset/limit pagination in JSON mode
+        let json_out = format_skill_list_output(
+            true,
+            skills,
+            None,
+            Some("global"),
+            None,
+            false,
+            1,
+            1,
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&json_out).unwrap();
+        assert_eq!(v["total"], 4);
+        assert_eq!(v["matched"], 2);
+        assert_eq!(v["count"], 1);
+        assert_eq!(v["offset"], 1);
+        assert_eq!(v["skills"][0]["name"], "delta");
     }
 }

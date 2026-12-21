@@ -168,10 +168,19 @@ pub fn is_bot_due(bot: &BotBlueprintRecord, now: DateTime<Utc>) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct StagedPublishEntry {
+    pub id: String,
+    pub name: String,
+    pub workspace: String,
+    pub watermark: String,
+    pub pending_publish: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct BotHeartbeatPayload {
     pub server_time_utc: String,
     pub due_bots: Vec<BotBlueprintRecord>,
-    pub staged_publish_bots: Vec<BotBlueprintRecord>,
+    pub staged_publish_bots: Vec<StagedPublishEntry>,
     pub cooling_down_count: usize,
     pub tripped_bots: Vec<BotBlueprintRecord>,
     pub pending_directives: Vec<ScheduleDirectiveRecord>,
@@ -190,21 +199,32 @@ pub fn sort_due_bots_fifo(bots: &mut [BotBlueprintRecord]) {
     });
 }
 
-pub fn build_bot_heartbeat(
-    state: &Arc<AppState>,
-    workspace: Option<&str>,
+/// Partition bots into FIFO-ordered due bots (truncated to `limit`), slim staged-publish entries (excluding paused),
+/// cooling-down count, and tripped bots.
+pub fn partition_heartbeat_bots(
+    all_bots: Vec<BotBlueprintRecord>,
+    now: DateTime<Utc>,
     limit: usize,
-) -> Result<BotHeartbeatPayload> {
-    let now = Utc::now();
-    let all_bots = state.db.list_bot_blueprints(None, workspace, limit.clamp(1, 100))?;
+) -> (
+    Vec<BotBlueprintRecord>,
+    Vec<StagedPublishEntry>,
+    usize,
+    Vec<BotBlueprintRecord>,
+) {
     let mut due_bots = Vec::new();
     let mut staged_publish_bots = Vec::new();
     let mut cooling_down_count = 0usize;
     let mut tripped_bots = Vec::new();
 
     for b in all_bots {
-        if !b.pending_publish.trim().is_empty() {
-            staged_publish_bots.push(b.clone());
+        if b.status != "paused" && !b.pending_publish.trim().is_empty() {
+            staged_publish_bots.push(StagedPublishEntry {
+                id: b.id.clone(),
+                name: b.name.clone(),
+                workspace: b.workspace.clone(),
+                watermark: b.watermark.clone(),
+                pending_publish: b.pending_publish.clone(),
+            });
         }
         if b.status == "tripped" {
             tripped_bots.push(b);
@@ -217,6 +237,20 @@ pub fn build_bot_heartbeat(
         }
     }
     sort_due_bots_fifo(&mut due_bots);
+    due_bots.truncate(limit.clamp(1, 100));
+    (due_bots, staged_publish_bots, cooling_down_count, tripped_bots)
+}
+
+pub fn build_bot_heartbeat(
+    state: &Arc<AppState>,
+    workspace: Option<&str>,
+    limit: usize,
+) -> Result<BotHeartbeatPayload> {
+    let now = Utc::now();
+    // Fetch full pool (up to 200) BEFORE FIFO sorting so SQL `ORDER BY updated_at DESC` never starves older bots
+    let all_bots = state.db.list_bot_blueprints(None, workspace, 200)?;
+    let (due_bots, staged_publish_bots, cooling_down_count, tripped_bots) =
+        partition_heartbeat_bots(all_bots, now, limit);
 
     let pending_directives = state.db.list_schedule_directives(Some("pending"), 50)?;
     let answered_questions = state.db.list_async_questions(Some("answered"), workspace, 20)?;
@@ -573,14 +607,30 @@ mod tests {
         assert_eq!(cleared.active_window_hours, 24);
         assert!(cleared.pending_publish.is_empty());
 
-        // FIFO ordering: never-run (b2) before older-run (b1) before newer-run (b3)
-        let mut list = vec![b1, b2, b3];
-        list[0].last_run_at = Some("2026-12-21T01:00:00Z".to_string());
-        list[1].last_run_at = None;
-        list[2].last_run_at = Some("2026-12-21T03:00:00Z".to_string());
-        sort_due_bots_fifo(&mut list);
-        assert_eq!(list[0].name, "Bot B");
-        assert_eq!(list[1].name, "Bot A");
-        assert_eq!(list[2].name, "Bot C");
+        // FIFO ordering: never-run (b2) before older-run (b1) before newer-run (b3),
+        // and truncating to limit=2 preserves the oldest/never-run bots without starvation.
+        let mut b1_done = cleared;
+        b1_done.last_run_at = Some("2026-12-21T01:00:00Z".to_string());
+        b1_done.pending_publish = "ready-active".to_string();
+        let mut b2_never = b2;
+        b2_never.last_run_at = None;
+        let mut b3_paused = b3;
+        b3_paused.status = "paused".to_string();
+        b3_paused.pending_publish = "should-be-skipped-when-paused".to_string();
+
+        let (due, staged, _, _) =
+            partition_heartbeat_bots(vec![b1_done.clone(), b2_never, b3_paused], Utc::now(), 1);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].name, "Bot B");
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].id, b1_done.id);
+        assert_eq!(staged[0].pending_publish, "ready-active");
+
+        // Oversized pending_publish (> 16 KiB) is rejected
+        let huge = "x".repeat(16 * 1024 + 1);
+        let err = db
+            .update_bot_blueprint_patrol_state(&b1_done.id, None, None, Some(&huge))
+            .unwrap_err();
+        assert!(err.to_string().contains("PENDING_PUBLISH_TOO_LARGE"));
     }
 }

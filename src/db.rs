@@ -3212,6 +3212,16 @@ impl Database {
         active_window_hours: Option<i64>,
         pending_publish: Option<&str>,
     ) -> Result<Option<BotBlueprintRecord>> {
+        const MAX_BOT_PENDING_PUBLISH_BYTES: usize = 16 * 1024;
+        if let Some(pp) = pending_publish {
+            if pp.len() > MAX_BOT_PENDING_PUBLISH_BYTES {
+                anyhow::bail!(
+                    "PENDING_PUBLISH_TOO_LARGE: payload is {} bytes (max {} bytes); stage a compact summary/table instead of raw diffs",
+                    pp.len(),
+                    MAX_BOT_PENDING_PUBLISH_BYTES
+                );
+            }
+        }
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         let clamped_win = active_window_hours.map(|h| h.clamp(0, 24 * 365));

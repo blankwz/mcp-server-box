@@ -244,8 +244,8 @@ pub fn install_embedded_skill(
                     }
                     ("unchanged", None)
                 }
-                Some(cur) if baseline_hash.is_none() || baseline_hash == Some(cur) => {
-                    // Either legacy pre-baseline install or untouched baseline file -> safe clean upgrade
+                Some(cur) if baseline_hash == Some(cur) => {
+                    // Untouched baseline file -> safe clean upgrade
                     if dry_run {
                         ("would_update", None)
                     } else {
@@ -256,12 +256,19 @@ pub fn install_embedded_skill(
                     }
                 }
                 Some(_) => {
-                    // User modified this file after previous baseline -> preserve local edit & emit `.upstream` sidecar
+                    // User modified this file (or pre-baseline legacy file differs) -> preserve local edit & emit `.upstream` sidecar
                     let sidecar_path = PathBuf::from(format!("{}.upstream", target_file.display()));
-                    let msg = format!(
-                        "检测到本地定制改动，已保留原文件并将新版本写入 {}",
-                        sidecar_path.display()
-                    );
+                    let msg = if baseline_hash.is_none() {
+                        format!(
+                            "检测到无基线的已有文件，为防覆盖本地定制已保留原文件，并将新版本写入 {}",
+                            sidecar_path.display()
+                        )
+                    } else {
+                        format!(
+                            "检测到本地定制改动，已保留原文件并将新版本写入 {}",
+                            sidecar_path.display()
+                        )
+                    };
                     if dry_run {
                         ("would_preserve_local_custom", Some(msg))
                     } else {
@@ -358,5 +365,20 @@ mod tests {
             std::fs::read_to_string(&sidecar).unwrap(),
             MCP_SERVER_BOX_SKILL_MD
         );
+
+        // 5. Legacy pre-baseline custom file (no .baseline.json) is also preserved instead of overwritten
+        let legacy_dir = tempfile::tempdir().unwrap();
+        let legacy_skill_dir = legacy_dir.path().join(".claude/skills/mcp-server-box");
+        std::fs::create_dir_all(&legacy_skill_dir).unwrap();
+        let legacy_md = legacy_skill_dir.join("SKILL.md");
+        std::fs::write(&legacy_md, "# legacy custom skill\n").unwrap();
+        let legacy_res =
+            install_embedded_skill("claude-code", false, false, Some(legacy_dir.path())).unwrap();
+        assert_eq!(legacy_res.entries[0].action, "preserved_local_custom");
+        assert_eq!(
+            std::fs::read_to_string(&legacy_md).unwrap(),
+            "# legacy custom skill\n"
+        );
+        assert!(legacy_skill_dir.join("SKILL.md.upstream").is_file());
     }
 }
