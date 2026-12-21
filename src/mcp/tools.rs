@@ -734,6 +734,74 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             ann_readonly(false),
         ),
         make_tool(
+            "bot_templates",
+            "[Plugin: bot-factory] List built-in multi-role Bot templates (sre-watchdog, nightly-coder, pm-guardian, intel-curator, desktop-rpa) with default autonomy levels (L1/L2/L3), tool profiles, and cooldowns.",
+            json!({ "type": "object", "properties": {} }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "bot_create",
+            "[Plugin: bot-factory] Create or update a Bot Blueprint from a built-in template_id or custom settings (autonomy_level L1/L2/L3, tool_profile, notify_condition, cooldown_mins, max_failures circuit breaker).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "bot_id": { "type": "string", "description": "Optional existing bot ID (e.g. 'B-001') to update; omit to create new" },
+                    "template_id": { "type": "string", "description": "Optional preset template ID: sre-watchdog, nightly-coder, pm-guardian, intel-curator, desktop-rpa" },
+                    "name": { "type": "string", "description": "Display name for the Bot" },
+                    "workspace": { "type": "string", "description": "Optional bound workspace name" },
+                    "autonomy_level": { "type": "string", "description": "Autonomy tier: L1 (read-only), L2 (ask_user approval), or L3 (isolated worktree)" },
+                    "tool_profile": { "type": "string", "description": "Bound Tool Profile: coding-core, ops-readonly, patrol-only, desktop-rpa, or full" },
+                    "prompt": { "type": "string", "description": "Bot instructions/check prompt" },
+                    "notify_condition": { "type": "string", "description": "Silent-when-healthy notification condition" },
+                    "cooldown_mins": { "type": "integer", "description": "Cooldown minutes between runs to prevent repeat alerts (default: 60)" },
+                    "max_failures": { "type": "integer", "description": "Consecutive failure threshold for automatic circuit breaker trip (default: 3)" },
+                    "memory_notes": { "type": "string", "description": "Optional persistent per-Bot memory notes" },
+                    "status": { "type": "string", "description": "Status: active, paused, or tripped (setting active resets failure counter)" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "bot_list",
+            "[Plugin: bot-factory] List configured Bot Blueprints with autonomy level, cooldown, circuit breaker state, and last run summary.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "description": "Optional status filter: active, paused, tripped, or all" },
+                    "workspace": { "type": "string", "description": "Optional workspace filter" },
+                    "limit": { "type": "integer", "description": "Max bots to return (1-200, default: 50)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "bot_heartbeat",
+            "[Plugin: bot-factory] Smart plugin heartbeat for scheduled AI: returns ONLY active Bots whose cooldown has elapsed, plus tripped circuit-breaker Bots, pending reverse schedule directives, answered questions, and active workers.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional workspace filter" },
+                    "limit": { "type": "integer", "description": "Max bots to inspect (1-100, default: 50)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "bot_record_run",
+            "[Plugin: bot-factory] Record a Bot run outcome ('ok', 'skipped', or 'failed'), update its last_summary & memory_notes, and enforce automatic circuit breaker tripping with IM alert on repeated failures.",
+            json!({
+                "type": "object",
+                "required": ["bot_id", "outcome"],
+                "properties": {
+                    "bot_id": { "type": "string", "description": "Bot ID (e.g. 'B-001')" },
+                    "outcome": { "type": "string", "description": "Run outcome: ok, skipped, or failed" },
+                    "summary": { "type": "string", "description": "Concise summary of this run" },
+                    "memory_notes": { "type": "string", "description": "Optional updated per-Bot memory notes (e.g. ignored false alarms)" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
             "fs_batch_search",
             "Run up to 20 literal/regex/glob queries concurrently in a single call to minimize remote round-trips (auto-spools outputs > 10 KiB to log file).",
             json!({
@@ -1361,6 +1429,11 @@ pub async fn dispatch_tool(
         "worker_list" => tool_worker_list(state, client, args).await?,
         "fs_rollback_batch" => tool_fs_rollback_batch(state, args).await?,
         "run_timeline" => tool_run_timeline(state, client, args).await?,
+        "bot_templates" => tool_bot_templates().await?,
+        "bot_create" => tool_bot_create(state, client, args).await?,
+        "bot_list" => tool_bot_list(state, client, args).await?,
+        "bot_heartbeat" => tool_bot_heartbeat(state, client, args).await?,
+        "bot_record_run" => tool_bot_record_run(state, args).await?,
         "fs_batch_search" => tool_fs_batch_search(state, args).await?,
         "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
@@ -5709,4 +5782,179 @@ async fn tool_run_timeline(
         "workers": workers,
         "patrol_cards": patrol_cards,
     }))?)
+}
+
+async fn tool_bot_templates() -> Result<String> {
+    let templates = crate::bot_factory::builtin_bot_templates();
+    Ok(serde_json::to_string_pretty(&json!({
+        "count": templates.len(),
+        "templates": templates,
+    }))?)
+}
+
+async fn tool_bot_create(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let bot_id = arg_str(args, "bot_id").map(str::trim).filter(|s| !s.is_empty());
+    let tpl = arg_str(args, "template_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|tid| {
+            crate::bot_factory::find_template(tid)
+                .ok_or_else(|| anyhow!("TEMPLATE_NOT_FOUND: '{}'", tid))
+        })
+        .transpose()?;
+
+    let workspace = arg_str(args, "workspace").unwrap_or("").trim().to_string();
+    if !workspace.is_empty() {
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(&workspace)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| workspace.clone())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
+
+    let name = arg_str(args, "name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| tpl.as_ref().map(|t| t.name))
+        .unwrap_or("");
+    let role = tpl.as_ref().map(|t| t.role).unwrap_or("custom");
+    let prompt = arg_str(args, "prompt")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| tpl.as_ref().map(|t| t.default_prompt))
+        .unwrap_or("");
+    if bot_id.is_none() && (name.is_empty() || prompt.is_empty()) {
+        bail!("creating a Bot requires either 'template_id' or both 'name' and 'prompt'");
+    }
+    let tool_profile = arg_str(args, "tool_profile")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| tpl.as_ref().map(|t| t.tool_profile))
+        .unwrap_or("");
+    let autonomy_raw = arg_str(args, "autonomy_level")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| tpl.as_ref().map(|t| t.autonomy_level))
+        .unwrap_or("");
+    let autonomy = crate::bot_factory::validate_autonomy_level(autonomy_raw)?;
+    let notify_condition = arg_str(args, "notify_condition")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| tpl.as_ref().map(|t| t.notify_condition))
+        .unwrap_or("");
+    let cadence_hint = tpl.as_ref().map(|t| t.cadence_hint).unwrap_or("");
+    let cooldown_mins = args
+        .get("cooldown_mins")
+        .and_then(|v| v.as_i64())
+        .or_else(|| tpl.as_ref().map(|t| t.cooldown_mins));
+    let max_failures = args
+        .get("max_failures")
+        .and_then(|v| v.as_i64())
+        .or_else(|| tpl.as_ref().map(|t| t.max_failures));
+    let memory_notes = arg_str(args, "memory_notes");
+    let status = crate::bot_factory::validate_bot_status(arg_str(args, "status").unwrap_or(""))?;
+
+    let rec = state.db.upsert_bot_blueprint(
+        bot_id,
+        name,
+        role,
+        &workspace,
+        tool_profile,
+        &autonomy,
+        prompt,
+        notify_condition,
+        cadence_hint,
+        cooldown_mins,
+        memory_notes,
+        max_failures,
+        &status,
+    )?;
+    Ok(serde_json::to_string_pretty(&rec)?)
+}
+
+async fn tool_bot_list(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let status = arg_str(args, "status");
+    let workspace = arg_str(args, "workspace").map(str::trim).filter(|s| !s.is_empty());
+    if let Some(ws) = workspace {
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| ws.to_string())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(50);
+    let items = state.db.list_bot_blueprints(status, workspace, limit)?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "count": items.len(),
+        "items": items,
+    }))?)
+}
+
+async fn tool_bot_heartbeat(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let workspace = arg_str(args, "workspace").map(str::trim).filter(|s| !s.is_empty());
+    if let Some(ws) = workspace {
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| ws.to_string())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(50);
+    let payload = crate::bot_factory::build_bot_heartbeat(state, workspace, limit)?;
+    Ok(serde_json::to_string_pretty(&payload)?)
+}
+
+async fn tool_bot_record_run(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let bot_id = arg_str(args, "bot_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: bot_id"))?;
+    let outcome = arg_str(args, "outcome")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: outcome"))?;
+    let summary = arg_str(args, "summary").unwrap_or("").trim();
+    let memory_notes = arg_str(args, "memory_notes");
+    match crate::bot_factory::record_run_and_alert_if_tripped(
+        state,
+        bot_id,
+        outcome,
+        summary,
+        memory_notes,
+    )
+    .await?
+    {
+        Some((bot, tripped)) => Ok(serde_json::to_string_pretty(&json!({
+            "ok": true,
+            "tripped_circuit_breaker": tripped,
+            "bot": bot,
+        }))?),
+        None => bail!("NOT_FOUND: bot '{}' not found", bot_id),
+    }
 }

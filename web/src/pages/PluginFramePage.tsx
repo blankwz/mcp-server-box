@@ -7,6 +7,7 @@ import { useNavigation } from '../utils/navigation';
 import { ChannelsPage } from './ChannelsPage';
 import { ChatPage } from './ChatPage';
 import { OpsToolboxPage } from './OpsToolboxPage';
+import { BotFactoryPage } from './BotFactoryPage';
 import { ProtocolBridgePage } from './ProtocolBridgePage';
 import { RustXngPage } from './RustXngPage';
 import { SessionsPage } from './SessionsPage';
@@ -107,6 +108,13 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
     }
     if (plugin.id === 'ops-toolbox') {
       return renderBuiltinWrap('内置插件 · 运维工具箱', null, <OpsToolboxPage />);
+    }
+    if (plugin.id === 'bot-factory') {
+      return renderBuiltinWrap(
+        '内置插件 · Bot 工厂',
+        '暴露 MCP 工具：bot_* / patrol_* / worker_*（关闭插件即保持核心极简）',
+        <BotFactoryPage />
+      );
     }
     if (plugin.id === 'channels') {
       return renderBuiltinWrap(

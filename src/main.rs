@@ -1,6 +1,7 @@
 mod admin;
 mod approval;
 mod ask_user;
+mod bot_factory;
 mod cli_worker;
 mod client_sync;
 mod config;
@@ -1264,7 +1265,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 69);
+        assert_eq!(tools.len(), 74);
         for mut t in tools {
             assert!(
                 t.annotations.is_some(),

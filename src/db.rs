@@ -234,6 +234,30 @@ CREATE TABLE IF NOT EXISTS cli_workers (
 );
 
 CREATE INDEX IF NOT EXISTS idx_cli_workers_status ON cli_workers(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS bot_blueprints (
+    id                   TEXT PRIMARY KEY,
+    name                 TEXT NOT NULL,
+    role                 TEXT NOT NULL DEFAULT 'custom',
+    workspace            TEXT NOT NULL DEFAULT '',
+    tool_profile         TEXT NOT NULL DEFAULT 'patrol-only',
+    autonomy_level       TEXT NOT NULL DEFAULT 'L1',
+    prompt               TEXT NOT NULL,
+    notify_condition     TEXT NOT NULL DEFAULT '',
+    cadence_hint         TEXT NOT NULL DEFAULT 'every 4 hours',
+    cooldown_mins        INTEGER NOT NULL DEFAULT 60,
+    memory_notes         TEXT NOT NULL DEFAULT '',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    max_failures         INTEGER NOT NULL DEFAULT 3,
+    status               TEXT NOT NULL DEFAULT 'active',
+    last_run_at          TEXT,
+    last_outcome         TEXT,
+    last_summary         TEXT,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_blueprints_status ON bot_blueprints(status, updated_at DESC);
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,6 +322,29 @@ pub struct CliWorkerRecord {
     pub preview_url: String,
     pub created_at: String,
     pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BotBlueprintRecord {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub workspace: String,
+    pub tool_profile: String,
+    pub autonomy_level: String,
+    pub prompt: String,
+    pub notify_condition: String,
+    pub cadence_hint: String,
+    pub cooldown_mins: i64,
+    pub memory_notes: String,
+    pub consecutive_failures: i64,
+    pub max_failures: i64,
+    pub status: String,
+    pub last_run_at: Option<String>,
+    pub last_outcome: Option<String>,
+    pub last_summary: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2917,6 +2964,233 @@ impl Database {
         }
         Ok(out)
     }
+
+    // ── Bot Blueprints (builtin:bot-factory plugin) ───────────────────────────
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_bot_blueprint(
+        &self,
+        bot_id: Option<&str>,
+        name: &str,
+        role: &str,
+        workspace: &str,
+        tool_profile: &str,
+        autonomy_level: &str,
+        prompt: &str,
+        notify_condition: &str,
+        cadence_hint: &str,
+        cooldown_mins: Option<i64>,
+        memory_notes: Option<&str>,
+        max_failures: Option<i64>,
+        status: &str,
+    ) -> Result<BotBlueprintRecord> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let id = match bot_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(existing) => existing.to_ascii_uppercase(),
+            None => Self::next_seq_id(&conn, "bot_blueprints", "B")?,
+        };
+        let exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM bot_blueprints WHERE id = ?1",
+                params![id],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        if exists {
+            let reset_fail: i64 = if status == "active" { 0 } else { -1 };
+            conn.execute(
+                "UPDATE bot_blueprints
+                 SET name = CASE WHEN ?1 != '' THEN ?1 ELSE name END,
+                     role = CASE WHEN ?2 != '' THEN ?2 ELSE role END,
+                     workspace = CASE WHEN ?3 != '' THEN ?3 ELSE workspace END,
+                     tool_profile = CASE WHEN ?4 != '' THEN ?4 ELSE tool_profile END,
+                     autonomy_level = CASE WHEN ?5 != '' THEN ?5 ELSE autonomy_level END,
+                     prompt = CASE WHEN ?6 != '' THEN ?6 ELSE prompt END,
+                     notify_condition = CASE WHEN ?7 != '' THEN ?7 ELSE notify_condition END,
+                     cadence_hint = CASE WHEN ?8 != '' THEN ?8 ELSE cadence_hint END,
+                     cooldown_mins = COALESCE(?9, cooldown_mins),
+                     memory_notes = COALESCE(?10, memory_notes),
+                     max_failures = COALESCE(?11, max_failures),
+                     status = CASE WHEN ?12 != '' THEN ?12 ELSE status END,
+                     consecutive_failures = CASE WHEN ?13 = 0 THEN 0 ELSE consecutive_failures END,
+                     updated_at = ?14
+                 WHERE id = ?15",
+                params![
+                    name,
+                    role,
+                    workspace,
+                    tool_profile,
+                    autonomy_level,
+                    prompt,
+                    notify_condition,
+                    cadence_hint,
+                    cooldown_mins,
+                    memory_notes,
+                    max_failures,
+                    status,
+                    reset_fail,
+                    now,
+                    id
+                ],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO bot_blueprints (
+                    id, name, role, workspace, tool_profile, autonomy_level, prompt,
+                    notify_condition, cadence_hint, cooldown_mins, memory_notes,
+                    consecutive_failures, max_failures, status, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13, ?14, ?14)",
+                params![
+                    id,
+                    name,
+                    if role.is_empty() { "custom" } else { role },
+                    workspace,
+                    if tool_profile.is_empty() { "patrol-only" } else { tool_profile },
+                    if autonomy_level.is_empty() { "L1" } else { autonomy_level },
+                    prompt,
+                    notify_condition,
+                    if cadence_hint.is_empty() { "every 4 hours" } else { cadence_hint },
+                    cooldown_mins.unwrap_or(60).clamp(0, 10080),
+                    memory_notes.unwrap_or(""),
+                    max_failures.unwrap_or(3).clamp(1, 20),
+                    if status.is_empty() { "active" } else { status },
+                    now
+                ],
+            )?;
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, created_at, updated_at
+             FROM bot_blueprints WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![id], map_bot_blueprint_row)?)
+    }
+
+    #[allow(dead_code)]
+    pub fn get_bot_blueprint(&self, id: &str) -> Result<Option<BotBlueprintRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, created_at, updated_at
+             FROM bot_blueprints WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![id])?;
+        if let Some(r) = rows.next()? {
+            Ok(Some(map_bot_blueprint_row(r)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn list_bot_blueprints(
+        &self,
+        status: Option<&str>,
+        workspace: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<BotBlueprintRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let lim = limit.clamp(1, 200) as i64;
+        let mut sql = String::from(
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, created_at, updated_at FROM bot_blueprints WHERE 1=1",
+        );
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+            binds.push(st.to_string());
+            sql.push_str(&format!(" AND status = ?{}", binds.len()));
+        }
+        if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            binds.push(ws.to_string());
+            sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+        }
+        sql.push_str(&format!(" ORDER BY updated_at DESC LIMIT {}", lim));
+        let mut stmt = conn.prepare(&sql)?;
+        let param_refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut rows = stmt.query(param_refs.as_slice())?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(map_bot_blueprint_row(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn record_bot_blueprint_run(
+        &self,
+        id: &str,
+        outcome: &str,
+        summary: &str,
+        memory_notes: Option<&str>,
+    ) -> Result<Option<(BotBlueprintRecord, bool)>> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let current: Option<(i64, i64, String)> = conn
+            .query_row(
+                "SELECT consecutive_failures, max_failures, status FROM bot_blueprints WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        let Some((cur_fail, max_fail, cur_status)) = current else {
+            return Ok(None);
+        };
+        let (next_fail, next_status, tripped_now) = if outcome == "failed" {
+            let nf = cur_fail + 1;
+            if nf >= max_fail.max(1) {
+                (nf, "tripped".to_string(), cur_status != "tripped")
+            } else {
+                (nf, cur_status, false)
+            }
+        } else {
+            (0, cur_status, false)
+        };
+        conn.execute(
+            "UPDATE bot_blueprints
+             SET consecutive_failures = ?1,
+                 status = ?2,
+                 last_run_at = ?3,
+                 last_outcome = ?4,
+                 last_summary = ?5,
+                 memory_notes = COALESCE(?6, memory_notes),
+                 updated_at = ?3
+             WHERE id = ?7",
+            params![next_fail, next_status, now, outcome, summary, memory_notes, id],
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, created_at, updated_at
+             FROM bot_blueprints WHERE id = ?1",
+        )?;
+        let rec = stmt.query_row(params![id], map_bot_blueprint_row)?;
+        Ok(Some((rec, tripped_now)))
+    }
+
+    pub fn delete_bot_blueprint(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM bot_blueprints WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+}
+
+fn map_bot_blueprint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotBlueprintRecord> {
+    Ok(BotBlueprintRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        role: row.get(2)?,
+        workspace: row.get(3)?,
+        tool_profile: row.get(4)?,
+        autonomy_level: row.get(5)?,
+        prompt: row.get(6)?,
+        notify_condition: row.get(7)?,
+        cadence_hint: row.get(8)?,
+        cooldown_mins: row.get(9)?,
+        memory_notes: row.get(10)?,
+        consecutive_failures: row.get(11)?,
+        max_failures: row.get(12)?,
+        status: row.get(13)?,
+        last_run_at: row.get(14)?,
+        last_outcome: row.get(15)?,
+        last_summary: row.get(16)?,
+        created_at: row.get(17)?,
+        updated_at: row.get(18)?,
+    })
 }
 
 fn map_patrol_card_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PatrolCardRecord> {

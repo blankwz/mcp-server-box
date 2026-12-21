@@ -21,7 +21,6 @@ import {
   apiFetch,
 } from '../api';
 import { AsyncQuestionsCard } from '../components/AsyncQuestionsCard';
-import { PatrolAndWorkersCard } from '../components/PatrolAndWorkersCard';
 import { formatUptime, resolveLocalMcpUrl } from '../components/shell';
 import {
   Banner,
@@ -487,7 +486,6 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
       )}
 
       <AsyncQuestionsCard />
-      <PatrolAndWorkersCard />
     </div>
   );
 }

@@ -19,6 +19,7 @@ pub const BUILTIN_PROTOCOL_BRIDGE: &str = "builtin:protocol-bridge";
 pub const BUILTIN_RUSTXNG: &str = "builtin:rustxng";
 pub const BUILTIN_OPS_TOOLBOX: &str = "builtin:ops-toolbox";
 pub const BUILTIN_CHANNELS: &str = "builtin:channels";
+pub const BUILTIN_BOT_FACTORY: &str = "builtin:bot-factory";
 
 pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_AI_CHAT,
@@ -30,6 +31,7 @@ pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_RUSTXNG,
     BUILTIN_OPS_TOOLBOX,
     BUILTIN_CHANNELS,
+    BUILTIN_BOT_FACTORY,
 ];
 
 /// Built-in plugins temporarily hidden outside `dev` mode until testing completes.
@@ -2176,6 +2178,51 @@ fn build_builtin_plugin(entry: &PluginEntry) -> LoadedPlugin {
                 "channel_list".to_string(),
                 "channel_send".to_string(),
                 "channel_history".to_string(),
+            ],
+            source_type: "builtin".to_string(),
+            load_error: None,
+            root_dir: None,
+            server_entry: None,
+        },
+        BUILTIN_BOT_FACTORY => LoadedPlugin {
+            id: "bot-factory".to_string(),
+            spec: BUILTIN_BOT_FACTORY.to_string(),
+            name: "Bot 工厂".to_string(),
+            version: ver,
+            description: "Pluginized multi-role Bot Factory (5 preset templates, L1/L2/L3 autonomy levels, cooldown deduplication, circuit breaker, reverse schedule directives, and headless CLI workers) without cluttering the slim core.".to_string(),
+            summary_zh: "插件化的多角色 Bot 工厂：内置 5 套角色模板（运维哨兵 / 夜间研发 / 项目管家 / 情报策展 / 桌面值守），支持 L1/L2/L3 自治等级、冷却去重、失败熔断、反向控制 Gemini 定时器与无头 CLI Worker 托管；关闭插件即可保持核心极简。".to_string(),
+            kind: "page".to_string(),
+            builtin: true,
+            enabled,
+            icon: Some("robot".to_string()),
+            page: Some(MagpiePageManifest {
+                title: "Bot Factory".to_string(),
+                titles: BTreeMap::from([("zh".to_string(), "Bot 工厂".to_string())]),
+                file: "builtin://bot-factory".to_string(),
+                icon: Some("robot".to_string()),
+                replaces: None,
+            }),
+            panels: vec![],
+            panel_urls: vec![],
+            permissions: vec![],
+            actions: vec![],
+            options: opts,
+            default_options: json!({}),
+            page_token: None,
+            page_url: None,
+            tools: vec![
+                "bot_templates".to_string(),
+                "bot_create".to_string(),
+                "bot_list".to_string(),
+                "bot_heartbeat".to_string(),
+                "bot_record_run".to_string(),
+                "patrol_heartbeat".to_string(),
+                "patrol_card_upsert".to_string(),
+                "patrol_directive_create".to_string(),
+                "patrol_directive_ack".to_string(),
+                "worker_dispatch".to_string(),
+                "worker_status".to_string(),
+                "worker_list".to_string(),
             ],
             source_type: "builtin".to_string(),
             load_error: None,

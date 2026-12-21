@@ -1,0 +1,336 @@
+//! Multi-Role Bot Factory Plugin (`builtin:bot-factory`).
+//!
+//! Rich backend engine with zero interference to the slim core when disabled:
+//! - 5 built-in open-source-inspired Bot role templates (SRE Watchdog, Nightly Coder,
+//!   PM Guardian, Intel Curator, Desktop RPA)
+//! - 3-tier Autonomy Levels (L1 Read-Only, L2 Propose & Approve via ask_user, L3 Isolated Worktree)
+//! - Per-Bot Tool Profile binding, Cooldown deduplication, Memory notes, and Circuit Breaker
+
+use crate::config::ChannelConfig;
+use crate::db::{AsyncQuestionRecord, BotBlueprintRecord, CliWorkerRecord, ScheduleDirectiveRecord};
+use crate::state::AppState;
+use anyhow::{bail, Result};
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+use std::sync::Arc;
+
+pub const ALLOWED_AUTONOMY_LEVELS: &[&str] = &["L1", "L2", "L3"];
+pub const ALLOWED_BOT_STATUSES: &[&str] = &["active", "paused", "tripped"];
+pub const ALLOWED_RUN_OUTCOMES: &[&str] = &["ok", "skipped", "failed"];
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BotTemplate {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub role: &'static str,
+    pub summary: &'static str,
+    pub autonomy_level: &'static str,
+    pub tool_profile: &'static str,
+    pub cadence_hint: &'static str,
+    pub cooldown_mins: i64,
+    pub max_failures: i64,
+    pub notify_condition: &'static str,
+    pub default_prompt: &'static str,
+}
+
+pub fn builtin_bot_templates() -> Vec<BotTemplate> {
+    vec![
+        BotTemplate {
+            id: "sre-watchdog",
+            name: "运维哨兵 Bot",
+            role: "sre_watchdog",
+            summary: "定时巡检主机负载、磁盘、关键端口与错误日志；正常静默，异常时自动提议重启并加密巡检频率。",
+            autonomy_level: "L2",
+            tool_profile: "ops-readonly",
+            cadence_hint: "every 4 hours",
+            cooldown_mins: 60,
+            max_failures: 3,
+            notify_condition: "仅当磁盘低于 15%、关键端口离线或日志出现新增 ERROR/panic 时通知",
+            default_prompt: "检查主机 CPU/内存/磁盘与本地监听端口，结合最近日志判断是否有异常；若发现故障，通过 ask_user 推送根因与重启建议，并下发反向指令将巡检加密为每小时。",
+        },
+        BotTemplate {
+            id: "nightly-coder",
+            name: "夜间研发 Bot",
+            role: "nightly_coder",
+            summary: "自动领取高优待办任务，在隔离 Git Worktree 中拉起无头 CLI 编码与测试，成功后暴露手机预览链接。",
+            autonomy_level: "L3",
+            tool_profile: "coding-core",
+            cadence_hint: "daily",
+            cooldown_mins: 240,
+            max_failures: 3,
+            notify_condition: "仅当有高优 todo 任务被领取完成或测试失败时汇报",
+            default_prompt: "扫描指定工作区中 priority=high/urgent 且状态为 todo 的任务，调用 worker_dispatch 在独立 Worktree 分支中实现并运行测试，完成后回写任务状态并附上预览链接。",
+        },
+        BotTemplate {
+            id: "pm-guardian",
+            name: "项目管家 Bot",
+            role: "pm_guardian",
+            summary: "对照项目 VISION.md 与任务看板，揪出超时卡住或待验收任务，把阻塞问题变成单选题推给手机拍板。",
+            autonomy_level: "L1",
+            tool_profile: "patrol-only",
+            cadence_hint: "daily",
+            cooldown_mins: 360,
+            max_failures: 3,
+            notify_condition: "仅当存在超过 48 小时未更新的 in_progress 任务或待验收任务时汇报",
+            default_prompt: "检查工作区任务列表与 run_timeline，识别停滞任务和待验收项；若有需要人工决策的阻塞点，生成简洁的 ask_user 选择题推送给用户。",
+        },
+        BotTemplate {
+            id: "intel-curator",
+            name: "情报策展 Bot",
+            role: "intel_curator",
+            summary: "按关注主题定时检索最新开源动态与技术更新，去重过滤水文并提炼 3 句话高价值摘要。",
+            autonomy_level: "L1",
+            tool_profile: "full",
+            cadence_hint: "daily",
+            cooldown_mins: 360,
+            max_failures: 3,
+            notify_condition: "仅当发现 memory_notes 中未记录过的高价值新动态时推送",
+            default_prompt: "围绕既定技术主题检索最新进展，过滤与 memory_notes 重复的条目，提炼核心变化并更新 memory_notes 防止重复播报。",
+        },
+        BotTemplate {
+            id: "desktop-rpa",
+            name: "桌面值守 Bot",
+            role: "desktop_rpa",
+            summary: "后台无感检查本机桌面软件窗口状态，不抢鼠标；仅在出现异常弹窗时截图告警等待指令。",
+            autonomy_level: "L2",
+            tool_profile: "desktop-rpa",
+            cadence_hint: "hourly",
+            cooldown_mins: 60,
+            max_failures: 3,
+            notify_condition: "仅当目标窗口消失或出现报错弹窗时截图告警",
+            default_prompt: "通过 desktop_windows 和 desktop_ui_tree 静默检查目标应用状态，若出现错误弹窗则截屏并通过 ask_user 询问处理方式。",
+        },
+    ]
+}
+
+pub fn find_template(id: &str) -> Option<BotTemplate> {
+    let norm = id.trim().to_ascii_lowercase();
+    builtin_bot_templates().into_iter().find(|t| t.id == norm)
+}
+
+pub fn validate_autonomy_level(raw: &str) -> Result<String> {
+    let norm = raw.trim().to_ascii_uppercase();
+    if norm.is_empty() {
+        return Ok(String::new());
+    }
+    if !ALLOWED_AUTONOMY_LEVELS.contains(&norm.as_str()) {
+        bail!(
+            "INVALID_AUTONOMY_LEVEL: '{}' (expected one of: {})",
+            raw,
+            ALLOWED_AUTONOMY_LEVELS.join(", ")
+        );
+    }
+    Ok(norm)
+}
+
+pub fn validate_bot_status(raw: &str) -> Result<String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return Ok(String::new());
+    }
+    if !ALLOWED_BOT_STATUSES.contains(&norm.as_str()) {
+        bail!(
+            "INVALID_BOT_STATUS: '{}' (expected one of: {})",
+            raw,
+            ALLOWED_BOT_STATUSES.join(", ")
+        );
+    }
+    Ok(norm)
+}
+
+pub fn validate_run_outcome(raw: &str) -> Result<String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    if !ALLOWED_RUN_OUTCOMES.contains(&norm.as_str()) {
+        bail!(
+            "INVALID_OUTCOME: '{}' (expected one of: {})",
+            raw,
+            ALLOWED_RUN_OUTCOMES.join(", ")
+        );
+    }
+    Ok(norm)
+}
+
+/// Returns true if an active bot is due to run (not inside its cooldown window).
+pub fn is_bot_due(bot: &BotBlueprintRecord, now: DateTime<Utc>) -> bool {
+    if bot.status != "active" {
+        return false;
+    }
+    if bot.cooldown_mins <= 0 {
+        return true;
+    }
+    let Some(ref last) = bot.last_run_at else {
+        return true;
+    };
+    let Ok(last_dt) = DateTime::parse_from_rfc3339(last) else {
+        return true;
+    };
+    now >= last_dt.with_timezone(&Utc) + Duration::minutes(bot.cooldown_mins)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BotHeartbeatPayload {
+    pub server_time_utc: String,
+    pub due_bots: Vec<BotBlueprintRecord>,
+    pub cooling_down_count: usize,
+    pub tripped_bots: Vec<BotBlueprintRecord>,
+    pub pending_directives: Vec<ScheduleDirectiveRecord>,
+    pub answered_questions: Vec<AsyncQuestionRecord>,
+    pub active_workers: Vec<CliWorkerRecord>,
+    pub agent_instructions: String,
+}
+
+pub fn build_bot_heartbeat(
+    state: &Arc<AppState>,
+    workspace: Option<&str>,
+    limit: usize,
+) -> Result<BotHeartbeatPayload> {
+    let now = Utc::now();
+    let all_bots = state.db.list_bot_blueprints(None, workspace, limit.clamp(1, 100))?;
+    let mut due_bots = Vec::new();
+    let mut cooling_down_count = 0usize;
+    let mut tripped_bots = Vec::new();
+
+    for b in all_bots {
+        if b.status == "tripped" {
+            tripped_bots.push(b);
+        } else if b.status == "active" {
+            if is_bot_due(&b, now) {
+                due_bots.push(b);
+            } else {
+                cooling_down_count += 1;
+            }
+        }
+    }
+
+    let pending_directives = state.db.list_schedule_directives(Some("pending"), 50)?;
+    let answered_questions = state.db.list_async_questions(Some("answered"), workspace, 20)?;
+    let active_workers = state.db.list_cli_workers(workspace, None, 10)?;
+
+    let mut tips = Vec::new();
+    if !pending_directives.is_empty() {
+        tips.push(format!(
+            "PRIORITY: {} reverse schedule directive(s) pending. Apply via schedule tools and call patrol_directive_ack.",
+            pending_directives.len()
+        ));
+    }
+    if !due_bots.is_empty() {
+        tips.push(format!(
+            "{} due Bot(s) ready to run. Respect each Bot's autonomy_level (L1 read-only, L2 ask_user before mutating, L3 isolated worktree) and notify_condition (stay silent when healthy), then call bot_record_run.",
+            due_bots.len()
+        ));
+    }
+    if !tripped_bots.is_empty() {
+        tips.push(format!(
+            "ALERT: {} Bot(s) tripped circuit breaker after consecutive failures and need human review.",
+            tripped_bots.len()
+        ));
+    }
+    if tips.is_empty() {
+        tips.push("All bots are either cooling down or idle; no action needed.".to_string());
+    }
+
+    Ok(BotHeartbeatPayload {
+        server_time_utc: now.to_rfc3339(),
+        due_bots,
+        cooling_down_count,
+        tripped_bots,
+        pending_directives,
+        answered_questions,
+        active_workers,
+        agent_instructions: tips.join(" "),
+    })
+}
+
+pub async fn record_run_and_alert_if_tripped(
+    state: &Arc<AppState>,
+    bot_id: &str,
+    outcome: &str,
+    summary: &str,
+    memory_notes: Option<&str>,
+) -> Result<Option<(BotBlueprintRecord, bool)>> {
+    let outcome = validate_run_outcome(outcome)?;
+    let res = state
+        .db
+        .record_bot_blueprint_run(&bot_id.to_ascii_uppercase(), &outcome, summary, memory_notes)?;
+    if let Some((ref bot, true)) = res {
+        if state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+            .await
+        {
+            let channels: Vec<ChannelConfig> = {
+                let cfg = state.config.read().await;
+                cfg.channels
+                    .items
+                    .iter()
+                    .filter(|c| c.enabled && !c.default_target.trim().is_empty())
+                    .cloned()
+                    .collect()
+            };
+            let msg = format!(
+                "[Bot 熔断告警] {} ({}) 连续失败 {} 次已自动暂停(tripped)。\n最近摘要: {}",
+                bot.name, bot.id, bot.consecutive_failures, summary
+            );
+            for ch in channels {
+                let _ = crate::channels::send_channel_message(state, &ch, None, &msg).await;
+            }
+        }
+    }
+    Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use tempfile::tempdir;
+
+    #[test]
+    fn bot_templates_cooldown_and_circuit_breaker_work() {
+        let templates = builtin_bot_templates();
+        assert_eq!(templates.len(), 5);
+        let sre = find_template("sre-watchdog").unwrap();
+        assert_eq!(sre.autonomy_level, "L2");
+
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("bots.db")).unwrap();
+        let bot = db
+            .upsert_bot_blueprint(
+                None,
+                sre.name,
+                sre.role,
+                "mcp_server_box",
+                sre.tool_profile,
+                sre.autonomy_level,
+                sre.default_prompt,
+                sre.notify_condition,
+                sre.cadence_hint,
+                Some(60),
+                Some(""),
+                Some(2),
+                "active",
+            )
+            .unwrap();
+        assert_eq!(bot.id, "B-001");
+        assert!(is_bot_due(&bot, Utc::now()));
+
+        // First failure -> still active, cooling down
+        let (after1, tripped1) = db
+            .record_bot_blueprint_run(&bot.id, "failed", "timeout 1", None)
+            .unwrap()
+            .unwrap();
+        assert!(!tripped1);
+        assert_eq!(after1.status, "active");
+        assert_eq!(after1.consecutive_failures, 1);
+        assert!(!is_bot_due(&after1, Utc::now()));
+
+        // Second failure -> trips circuit breaker (max_failures=2)
+        let (after2, tripped2) = db
+            .record_bot_blueprint_run(&bot.id, "failed", "timeout 2", None)
+            .unwrap()
+            .unwrap();
+        assert!(tripped2);
+        assert_eq!(after2.status, "tripped");
+        assert_eq!(after2.consecutive_failures, 2);
+    }
+}

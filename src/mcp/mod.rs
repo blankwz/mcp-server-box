@@ -334,6 +334,11 @@ impl ServerHandler for McpBoxHandler {
             .plugins
             .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
             .await;
+        let bot_factory_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
+            .await;
         let token_profile = cfg.tool_profile_for_token(&client.token_name);
         let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
             .into_iter()
@@ -341,6 +346,13 @@ impl ServerHandler for McpBoxHandler {
                 let name = t.name.as_ref();
                 if !magpie_plugin_on
                     && matches!(name, "model_list" | "model_ask" | "session_list")
+                {
+                    return false;
+                }
+                if !bot_factory_on
+                    && (name.starts_with("bot_")
+                        || name.starts_with("patrol_")
+                        || name.starts_with("worker_"))
                 {
                     return false;
                 }

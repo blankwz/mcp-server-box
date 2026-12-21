@@ -63,6 +63,12 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             "/api/admin/workers",
             get(list_cli_workers_api).post(dispatch_cli_worker_api),
         )
+        .route("/api/admin/bots/templates", get(list_bot_templates_api))
+        .route(
+            "/api/admin/bots",
+            get(list_bots_api).post(upsert_bot_api),
+        )
+        .route("/api/admin/bots/{id}", delete(delete_bot_api))
         .route("/api/admin/mode", put(set_mode))
         .route("/api/admin/kill-switch", post(set_kill_switch))
         .route("/api/admin/processes", get(list_processes))
@@ -7775,6 +7781,161 @@ async fn dispatch_cli_worker_api(
         Ok(rec) => Json(json!({ "ok": true, "worker": rec })).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ── Bot Factory Plugin Admin APIs ─────────────────────────────────────────────
+
+async fn list_bot_templates_api() -> Response {
+    Json(json!({ "templates": crate::bot_factory::builtin_bot_templates() })).into_response()
+}
+
+async fn list_bots_api(State(state): State<Arc<AppState>>) -> Response {
+    match state.db.list_bot_blueprints(None, None, 100) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpsertBotReq {
+    bot_id: Option<String>,
+    template_id: Option<String>,
+    name: Option<String>,
+    workspace: Option<String>,
+    tool_profile: Option<String>,
+    autonomy_level: Option<String>,
+    prompt: Option<String>,
+    notify_condition: Option<String>,
+    cadence_hint: Option<String>,
+    cooldown_mins: Option<i64>,
+    memory_notes: Option<String>,
+    max_failures: Option<i64>,
+    status: Option<String>,
+}
+
+async fn upsert_bot_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertBotReq>,
+) -> Response {
+    let tpl = match req
+        .template_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(tid) => match crate::bot_factory::find_template(tid) {
+            Some(t) => Some(t),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("未找到预设模板 '{}'", tid) })),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+    let bot_id = req.bot_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| tpl.as_ref().map(|t| t.name))
+        .unwrap_or("");
+    let prompt = req
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| tpl.as_ref().map(|t| t.default_prompt))
+        .unwrap_or("");
+    if bot_id.is_none() && (name.is_empty() || prompt.is_empty()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "请指定预设模板，或填写 Bot 名称与执行说明" })),
+        )
+            .into_response();
+    }
+    let autonomy = match crate::bot_factory::validate_autonomy_level(
+        req.autonomy_level
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| tpl.as_ref().map(|t| t.autonomy_level))
+            .unwrap_or(""),
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() })))
+                .into_response()
+        }
+    };
+    let status = match crate::bot_factory::validate_bot_status(req.status.as_deref().unwrap_or("")) {
+        Ok(v) => v,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() })))
+                .into_response()
+        }
+    };
+    match state.db.upsert_bot_blueprint(
+        bot_id,
+        name,
+        tpl.as_ref().map(|t| t.role).unwrap_or("custom"),
+        req.workspace.as_deref().unwrap_or("").trim(),
+        req.tool_profile
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| tpl.as_ref().map(|t| t.tool_profile))
+            .unwrap_or(""),
+        &autonomy,
+        prompt,
+        req.notify_condition
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| tpl.as_ref().map(|t| t.notify_condition))
+            .unwrap_or(""),
+        req.cadence_hint
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| tpl.as_ref().map(|t| t.cadence_hint))
+            .unwrap_or(""),
+        req.cooldown_mins
+            .or_else(|| tpl.as_ref().map(|t| t.cooldown_mins)),
+        req.memory_notes.as_deref(),
+        req.max_failures
+            .or_else(|| tpl.as_ref().map(|t| t.max_failures)),
+        &status,
+    ) {
+        Ok(bot) => Json(json!({ "ok": true, "bot": bot })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_bot_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.db.delete_bot_blueprint(&id.to_ascii_uppercase()) {
+        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Bot '{}' 不存在", id) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),

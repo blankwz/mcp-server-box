@@ -156,10 +156,11 @@ Windows、macOS 和 Linux 都支持。桌面端可以带系统托盘运行，Lin
 - **隧道自愈看门狗**：当开启内网穿透自动启动时，后台每 60 秒自动检查隧道进程与公网 `/healthz` 存活状态，连续失败自动拉起隧道并通过 IM 通道发送离线与恢复通知。
 - **验证门禁自动回滚与统一运行时间线**：`fs_apply_edits` 支持 `auto_rollback_on_verify_fail: true`，验证命令失败时自动按 `batch_id` 回滚本批次全部文件改动；也可随时调用 `fs_rollback_batch` 一键回滚任意批次，或通过 `run_timeline` 查看对话、文件快照、Worker 与巡检卡片的统一时间线。
 
-### 内置插件一览（v0.27.0）
+### 内置插件一览（v0.28.0）
 
 | 插件标识 | 中文名称 | 核心能力 |
 | --- | --- | --- |
+| `builtin:bot-factory` | Bot 工厂 | 可插拔的多角色 Bot 工厂：5 套角色模板、L1/L2/L3 自治等级、冷却去重、失败熔断、反向控制定时器与无头 CLI Worker（关闭即不干扰核心） |
 | `builtin:sessions-usage` | 会话与用量 | 本地留档多模型会话记录、Token 消耗、缓存命中率与估算费用 |
 | `builtin:magpie-gateway` | Magpie 网关 | 原生复用 Magpie 多模型路由网关与插件生态 |
 | `builtin:quick-phrases` | 常用短语 | 桌面快捷短语与提示词悬浮窗，断开后一键重新呼叫 AI |
