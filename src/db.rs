@@ -184,6 +184,56 @@ CREATE TABLE IF NOT EXISTS async_questions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_async_questions_status ON async_questions(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS patrol_cards (
+    id              TEXT PRIMARY KEY,
+    workspace       TEXT NOT NULL DEFAULT '',
+    title           TEXT NOT NULL,
+    check_prompt    TEXT NOT NULL,
+    cadence_hint    TEXT NOT NULL DEFAULT 'hourly',
+    priority        TEXT NOT NULL DEFAULT 'normal',
+    status          TEXT NOT NULL DEFAULT 'active',
+    last_checked_at TEXT,
+    last_result     TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_patrol_cards_status ON patrol_cards(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS schedule_directives (
+    id                  TEXT PRIMARY KEY,
+    action              TEXT NOT NULL,
+    target_schedule     TEXT NOT NULL DEFAULT '',
+    cron                TEXT NOT NULL DEFAULT '',
+    trigger_description TEXT NOT NULL DEFAULT '',
+    query_override      TEXT NOT NULL DEFAULT '',
+    reason              TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'pending',
+    ack_note            TEXT,
+    created_at          TEXT NOT NULL,
+    acked_at            TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_directives_status ON schedule_directives(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS cli_workers (
+    id            TEXT PRIMARY KEY,
+    workspace     TEXT NOT NULL,
+    engine        TEXT NOT NULL,
+    prompt        TEXT NOT NULL,
+    task_id       TEXT NOT NULL DEFAULT '',
+    worktree_path TEXT NOT NULL DEFAULT '',
+    branch        TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'running',
+    exit_code     INTEGER,
+    output_tail   TEXT NOT NULL DEFAULT '',
+    preview_url   TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    finished_at   TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_cli_workers_status ON cli_workers(status, created_at DESC);
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,6 +251,53 @@ pub struct AsyncQuestionRecord {
     pub created_at: String,
     pub expires_at: String,
     pub answered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatrolCardRecord {
+    pub id: String,
+    pub workspace: String,
+    pub title: String,
+    pub check_prompt: String,
+    pub cadence_hint: String,
+    pub priority: String,
+    pub status: String,
+    pub last_checked_at: Option<String>,
+    pub last_result: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleDirectiveRecord {
+    pub id: String,
+    pub action: String,
+    pub target_schedule: String,
+    pub cron: String,
+    pub trigger_description: String,
+    pub query_override: String,
+    pub reason: String,
+    pub status: String,
+    pub ack_note: Option<String>,
+    pub created_at: String,
+    pub acked_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CliWorkerRecord {
+    pub id: String,
+    pub workspace: String,
+    pub engine: String,
+    pub prompt: String,
+    pub task_id: String,
+    pub worktree_path: String,
+    pub branch: String,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub output_tail: String,
+    pub preview_url: String,
+    pub created_at: String,
+    pub finished_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2504,6 +2601,374 @@ impl Database {
         )?;
         Ok(n > 0)
     }
+
+    // ── Patrol Cards & Reverse Schedule Directives ─────────────────────────────
+
+    fn next_seq_id(conn: &Connection, table: &str, prefix: &str) -> Result<String> {
+        let sql = format!("SELECT id FROM {} WHERE id LIKE ?1", table);
+        let mut stmt = conn.prepare(&sql)?;
+        let pattern = format!("{}-%", prefix);
+        let mut max_num: u64 = 0;
+        let rows = stmt.query_map(params![pattern], |r| r.get::<_, String>(0))?;
+        for r in rows.flatten() {
+            if let Some(rest) = r.strip_prefix(&format!("{}-", prefix)) {
+                if let Ok(n) = rest.parse::<u64>() {
+                    if n > max_num {
+                        max_num = n;
+                    }
+                }
+            }
+        }
+        Ok(format!("{}-{:03}", prefix, max_num + 1))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_patrol_card(
+        &self,
+        card_id: Option<&str>,
+        workspace: &str,
+        title: &str,
+        check_prompt: &str,
+        cadence_hint: &str,
+        priority: &str,
+        status: &str,
+        last_result: Option<&str>,
+        mark_checked: bool,
+    ) -> Result<PatrolCardRecord> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let id = match card_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(existing) => existing.to_ascii_uppercase(),
+            None => Self::next_seq_id(&conn, "patrol_cards", "P")?,
+        };
+        let exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM patrol_cards WHERE id = ?1",
+                params![id],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        if exists {
+            let checked_at = if mark_checked { Some(now.clone()) } else { None };
+            conn.execute(
+                "UPDATE patrol_cards
+                 SET workspace = CASE WHEN ?1 != '' THEN ?1 ELSE workspace END,
+                     title = CASE WHEN ?2 != '' THEN ?2 ELSE title END,
+                     check_prompt = CASE WHEN ?3 != '' THEN ?3 ELSE check_prompt END,
+                     cadence_hint = CASE WHEN ?4 != '' THEN ?4 ELSE cadence_hint END,
+                     priority = CASE WHEN ?5 != '' THEN ?5 ELSE priority END,
+                     status = CASE WHEN ?6 != '' THEN ?6 ELSE status END,
+                     last_result = COALESCE(?7, last_result),
+                     last_checked_at = COALESCE(?8, last_checked_at),
+                     updated_at = ?9
+                 WHERE id = ?10",
+                params![
+                    workspace,
+                    title,
+                    check_prompt,
+                    cadence_hint,
+                    priority,
+                    status,
+                    last_result,
+                    checked_at,
+                    now,
+                    id
+                ],
+            )?;
+        } else {
+            let checked_at = if mark_checked { Some(now.clone()) } else { None };
+            conn.execute(
+                "INSERT INTO patrol_cards (id, workspace, title, check_prompt, cadence_hint, priority, status, last_checked_at, last_result, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                params![
+                    id,
+                    workspace,
+                    title,
+                    check_prompt,
+                    if cadence_hint.is_empty() { "hourly" } else { cadence_hint },
+                    if priority.is_empty() { "normal" } else { priority },
+                    if status.is_empty() { "active" } else { status },
+                    checked_at,
+                    last_result,
+                    now
+                ],
+            )?;
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace, title, check_prompt, cadence_hint, priority, status, last_checked_at, last_result, created_at, updated_at
+             FROM patrol_cards WHERE id = ?1",
+        )?;
+        let rec = stmt.query_row(params![id], map_patrol_card_row)?;
+        Ok(rec)
+    }
+
+    pub fn list_patrol_cards(
+        &self,
+        status: Option<&str>,
+        workspace: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PatrolCardRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let lim = limit.clamp(1, 200) as i64;
+        let mut sql = String::from(
+            "SELECT id, workspace, title, check_prompt, cadence_hint, priority, status, last_checked_at, last_result, created_at, updated_at FROM patrol_cards WHERE 1=1",
+        );
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+            binds.push(st.to_string());
+            sql.push_str(&format!(" AND status = ?{}", binds.len()));
+        }
+        if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            binds.push(ws.to_string());
+            sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+        }
+        sql.push_str(&format!(" ORDER BY updated_at DESC LIMIT {}", lim));
+        let mut stmt = conn.prepare(&sql)?;
+        let param_refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut rows = stmt.query(param_refs.as_slice())?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(map_patrol_card_row(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_patrol_card(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM patrol_cards WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    pub fn create_schedule_directive(
+        &self,
+        action: &str,
+        target_schedule: &str,
+        cron: &str,
+        trigger_description: &str,
+        query_override: &str,
+        reason: &str,
+    ) -> Result<ScheduleDirectiveRecord> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let id = Self::next_seq_id(&conn, "schedule_directives", "D")?;
+        conn.execute(
+            "INSERT INTO schedule_directives (id, action, target_schedule, cron, trigger_description, query_override, reason, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+            params![
+                id,
+                action,
+                target_schedule,
+                cron,
+                trigger_description,
+                query_override,
+                reason,
+                now
+            ],
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at
+             FROM schedule_directives WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![id], map_schedule_directive_row)?)
+    }
+
+    pub fn list_schedule_directives(
+        &self,
+        status: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ScheduleDirectiveRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let lim = limit.clamp(1, 200) as i64;
+        let mut sql = String::from(
+            "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at FROM schedule_directives WHERE 1=1",
+        );
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+            binds.push(st.to_string());
+            sql.push_str(&format!(" AND status = ?{}", binds.len()));
+        }
+        sql.push_str(&format!(" ORDER BY created_at DESC LIMIT {}", lim));
+        let mut stmt = conn.prepare(&sql)?;
+        let param_refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut rows = stmt.query(param_refs.as_slice())?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(map_schedule_directive_row(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn ack_schedule_directive(
+        &self,
+        id: &str,
+        status: &str,
+        ack_note: &str,
+    ) -> Result<Option<ScheduleDirectiveRecord>> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE schedule_directives SET status = ?1, ack_note = ?2, acked_at = ?3 WHERE id = ?4",
+            params![status, ack_note, now, id],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at
+             FROM schedule_directives WHERE id = ?1",
+        )?;
+        Ok(Some(stmt.query_row(params![id], map_schedule_directive_row)?))
+    }
+
+    // ── Headless CLI Workers ──────────────────────────────────────────────────
+
+    pub fn create_cli_worker(
+        &self,
+        workspace: &str,
+        engine: &str,
+        prompt: &str,
+        task_id: &str,
+        worktree_path: &str,
+        branch: &str,
+    ) -> Result<CliWorkerRecord> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let id = Self::next_seq_id(&conn, "cli_workers", "W")?;
+        conn.execute(
+            "INSERT INTO cli_workers (id, workspace, engine, prompt, task_id, worktree_path, branch, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8)",
+            params![id, workspace, engine, prompt, task_id, worktree_path, branch, now],
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace, engine, prompt, task_id, worktree_path, branch, status, exit_code, output_tail, preview_url, created_at, finished_at
+             FROM cli_workers WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![id], map_cli_worker_row)?)
+    }
+
+    pub fn finish_cli_worker(
+        &self,
+        id: &str,
+        status: &str,
+        exit_code: Option<i32>,
+        output_tail: &str,
+        preview_url: &str,
+    ) -> Result<Option<CliWorkerRecord>> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE cli_workers SET status = ?1, exit_code = ?2, output_tail = ?3, preview_url = ?4, finished_at = ?5 WHERE id = ?6",
+            params![status, exit_code, output_tail, preview_url, now, id],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace, engine, prompt, task_id, worktree_path, branch, status, exit_code, output_tail, preview_url, created_at, finished_at
+             FROM cli_workers WHERE id = ?1",
+        )?;
+        Ok(Some(stmt.query_row(params![id], map_cli_worker_row)?))
+    }
+
+    pub fn get_cli_worker(&self, id: &str) -> Result<Option<CliWorkerRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace, engine, prompt, task_id, worktree_path, branch, status, exit_code, output_tail, preview_url, created_at, finished_at
+             FROM cli_workers WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![id])?;
+        if let Some(r) = rows.next()? {
+            Ok(Some(map_cli_worker_row(r)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn list_cli_workers(
+        &self,
+        workspace: Option<&str>,
+        status: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CliWorkerRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let lim = limit.clamp(1, 200) as i64;
+        let mut sql = String::from(
+            "SELECT id, workspace, engine, prompt, task_id, worktree_path, branch, status, exit_code, output_tail, preview_url, created_at, finished_at FROM cli_workers WHERE 1=1",
+        );
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            binds.push(ws.to_string());
+            sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+        }
+        if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+            binds.push(st.to_string());
+            sql.push_str(&format!(" AND status = ?{}", binds.len()));
+        }
+        sql.push_str(&format!(" ORDER BY created_at DESC LIMIT {}", lim));
+        let mut stmt = conn.prepare(&sql)?;
+        let param_refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut rows = stmt.query(param_refs.as_slice())?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(map_cli_worker_row(r)?);
+        }
+        Ok(out)
+    }
+}
+
+fn map_patrol_card_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PatrolCardRecord> {
+    Ok(PatrolCardRecord {
+        id: row.get(0)?,
+        workspace: row.get(1)?,
+        title: row.get(2)?,
+        check_prompt: row.get(3)?,
+        cadence_hint: row.get(4)?,
+        priority: row.get(5)?,
+        status: row.get(6)?,
+        last_checked_at: row.get(7)?,
+        last_result: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
+}
+
+fn map_schedule_directive_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ScheduleDirectiveRecord> {
+    Ok(ScheduleDirectiveRecord {
+        id: row.get(0)?,
+        action: row.get(1)?,
+        target_schedule: row.get(2)?,
+        cron: row.get(3)?,
+        trigger_description: row.get(4)?,
+        query_override: row.get(5)?,
+        reason: row.get(6)?,
+        status: row.get(7)?,
+        ack_note: row.get(8)?,
+        created_at: row.get(9)?,
+        acked_at: row.get(10)?,
+    })
+}
+
+fn map_cli_worker_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CliWorkerRecord> {
+    Ok(CliWorkerRecord {
+        id: row.get(0)?,
+        workspace: row.get(1)?,
+        engine: row.get(2)?,
+        prompt: row.get(3)?,
+        task_id: row.get(4)?,
+        worktree_path: row.get(5)?,
+        branch: row.get(6)?,
+        status: row.get(7)?,
+        exit_code: row.get(8)?,
+        output_tail: row.get(9)?,
+        preview_url: row.get(10)?,
+        created_at: row.get(11)?,
+        finished_at: row.get(12)?,
+    })
 }
 
 fn map_async_question_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AsyncQuestionRecord> {

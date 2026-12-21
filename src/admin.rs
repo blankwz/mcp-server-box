@@ -50,6 +50,19 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/questions", get(list_questions_api))
         .route("/api/admin/questions/{id}/answer", post(answer_question_api))
         .route("/api/admin/questions/{id}/cancel", post(cancel_question_api))
+        .route(
+            "/api/admin/patrol/cards",
+            get(list_patrol_cards_api).post(upsert_patrol_card_api),
+        )
+        .route("/api/admin/patrol/cards/{id}", delete(delete_patrol_card_api))
+        .route(
+            "/api/admin/patrol/directives",
+            get(list_patrol_directives_api).post(create_patrol_directive_api),
+        )
+        .route(
+            "/api/admin/workers",
+            get(list_cli_workers_api).post(dispatch_cli_worker_api),
+        )
         .route("/api/admin/mode", put(set_mode))
         .route("/api/admin/kill-switch", post(set_kill_switch))
         .route("/api/admin/processes", get(list_processes))
@@ -7553,6 +7566,214 @@ async fn cancel_question_api(
             .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ── Patrol Cards, Reverse Schedule Directives & CLI Workers Admin APIs ────────
+
+async fn list_patrol_cards_api(State(state): State<Arc<AppState>>) -> Response {
+    match state.db.list_patrol_cards(None, None, 100) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpsertPatrolCardReq {
+    card_id: Option<String>,
+    workspace: Option<String>,
+    title: Option<String>,
+    check_prompt: Option<String>,
+    cadence_hint: Option<String>,
+    priority: Option<String>,
+    status: Option<String>,
+    last_result: Option<String>,
+    mark_checked: Option<bool>,
+}
+
+async fn upsert_patrol_card_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertPatrolCardReq>,
+) -> Response {
+    let card_id = req.card_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let title = req.title.as_deref().unwrap_or("").trim();
+    let check_prompt = req.check_prompt.as_deref().unwrap_or("").trim();
+    if card_id.is_none() && (title.is_empty() || check_prompt.is_empty()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "新建检测卡片必须填写标题和巡检内容" })),
+        )
+            .into_response();
+    }
+    let priority = match crate::patrol::validate_card_priority(req.priority.as_deref().unwrap_or("")) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    };
+    let status = match crate::patrol::validate_card_status(req.status.as_deref().unwrap_or("")) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    };
+    match state.db.upsert_patrol_card(
+        card_id,
+        req.workspace.as_deref().unwrap_or("").trim(),
+        title,
+        check_prompt,
+        req.cadence_hint.as_deref().unwrap_or("").trim(),
+        &priority,
+        &status,
+        req.last_result.as_deref(),
+        req.mark_checked.unwrap_or(false),
+    ) {
+        Ok(rec) => Json(json!({ "ok": true, "card": rec })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_patrol_card_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.db.delete_patrol_card(&id.to_ascii_uppercase()) {
+        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("卡片 '{}' 不存在", id) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_patrol_directives_api(State(state): State<Arc<AppState>>) -> Response {
+    match state.db.list_schedule_directives(None, 50) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateDirectiveReq {
+    action: String,
+    target_schedule: Option<String>,
+    cron: Option<String>,
+    trigger_description: Option<String>,
+    query_override: Option<String>,
+    reason: Option<String>,
+}
+
+async fn create_patrol_directive_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateDirectiveReq>,
+) -> Response {
+    let action = match crate::patrol::validate_directive_action(&req.action) {
+        Ok(a) => a,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    };
+    match state.db.create_schedule_directive(
+        &action,
+        req.target_schedule.as_deref().unwrap_or("巡检 McpHome 检测卡片与反向指令").trim(),
+        req.cron.as_deref().unwrap_or("").trim(),
+        req.trigger_description.as_deref().unwrap_or("").trim(),
+        req.query_override.as_deref().unwrap_or("").trim(),
+        req.reason.as_deref().unwrap_or("").trim(),
+    ) {
+        Ok(rec) => Json(json!({ "ok": true, "directive": rec })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_cli_workers_api(State(state): State<Arc<AppState>>) -> Response {
+    match state.db.list_cli_workers(None, None, 50) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DispatchWorkerReq {
+    workspace: String,
+    engine: String,
+    prompt: String,
+    task_id: Option<String>,
+    use_worktree: Option<bool>,
+    preview_port: Option<u16>,
+    timeout_secs: Option<u64>,
+    notify_im: Option<bool>,
+}
+
+async fn dispatch_cli_worker_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<DispatchWorkerReq>,
+) -> Response {
+    let (canonical_ws, ws_root) = {
+        let cfg = state.config.read().await;
+        match cfg.find_workspace(req.workspace.trim()) {
+            Some(ws) if ws.permission == crate::config::WorkspacePermission::Rw => {
+                (ws.name.clone(), std::path::PathBuf::from(&ws.path))
+            }
+            Some(ws) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": format!("工作区 '{}' 为只读，无法派发 CLI Worker", ws.name) })),
+                )
+                    .into_response();
+            }
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": format!("未找到工作区 '{}'", req.workspace) })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    match crate::cli_worker::dispatch_worker(
+        &state,
+        crate::cli_worker::DispatchWorkerParams {
+            workspace: canonical_ws,
+            workspace_root: ws_root,
+            engine: req.engine,
+            prompt: req.prompt,
+            task_id: req.task_id.unwrap_or_default(),
+            use_worktree: req.use_worktree.unwrap_or(true),
+            preview_port: req.preview_port,
+            timeout_secs: req.timeout_secs.unwrap_or(crate::cli_worker::DEFAULT_WORKER_TIMEOUT_SECS),
+            notify_im: req.notify_im.unwrap_or(true),
+            requested_by: "web_admin".to_string(),
+        },
+    )
+    .await
+    {
+        Ok(rec) => Json(json!({ "ok": true, "worker": rec })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),

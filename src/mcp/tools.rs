@@ -603,6 +603,112 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             ann_readonly(false),
         ),
         make_tool(
+            "patrol_heartbeat",
+            "Unified patrol pull endpoint for scheduled AI agents (e.g. Gemini): returns active patrol cards, pending reverse schedule directives (instructing the AI to update/pause/resume its own timer), answered async questions, and active headless CLI workers.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional workspace filter" },
+                    "limit": { "type": "integer", "description": "Max active patrol cards to return (1-100, default: 20)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "patrol_card_upsert",
+            "Create a new patrol check card (omit card_id) or update an existing card (status, check_prompt, priority, last_result, mark_checked=true).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "card_id": { "type": "string", "description": "Optional existing card ID (e.g. 'P-001') to update; omit to create a new card" },
+                    "workspace": { "type": "string", "description": "Optional workspace name this card belongs to" },
+                    "title": { "type": "string", "description": "Concise title of the patrol check card (required when creating)" },
+                    "check_prompt": { "type": "string", "description": "What the scheduled AI should inspect or verify (required when creating)" },
+                    "cadence_hint": { "type": "string", "description": "Suggested cadence hint (e.g. 'hourly', 'every 4 hours', 'daily')" },
+                    "priority": { "type": "string", "description": "Priority: low, normal, high, or urgent" },
+                    "status": { "type": "string", "description": "Card status: active, paused, or done" },
+                    "last_result": { "type": "string", "description": "Optional summary of the latest check result" },
+                    "mark_checked": { "type": "boolean", "description": "Set to true to stamp last_checked_at with current UTC time" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "patrol_directive_create",
+            "Enqueue a reverse schedule directive instructing a remote scheduled AI (e.g. Gemini) to update, pause, resume, or add a one-off schedule on its next patrol_heartbeat pull.",
+            json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "description": "Directive action: update_schedule, pause_schedule, resume_schedule, or create_one_off" },
+                    "target_schedule": { "type": "string", "description": "Target schedule title or keyword (e.g. '定时巡检 McpHome 检测卡片')" },
+                    "cron": { "type": "string", "description": "New cron expression (for update_schedule; Gemini minimum cadence is hourly e.g. '0 * * * *')" },
+                    "trigger_description": { "type": "string", "description": "Human-readable cadence description (e.g. '每小时整点左右')" },
+                    "query_override": { "type": "string", "description": "Optional updated patrol prompt/instructions" },
+                    "reason": { "type": "string", "description": "Why this schedule change is being requested" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "patrol_directive_ack",
+            "Acknowledge a reverse schedule directive after executing the requested schedule update/pause/resume so it is not re-applied on future heartbeats.",
+            json!({
+                "type": "object",
+                "required": ["directive_id"],
+                "properties": {
+                    "directive_id": { "type": "string", "description": "Directive ID (e.g. 'D-001')" },
+                    "status": { "type": "string", "description": "Ack status: 'acked' (default) or 'rejected'" },
+                    "ack_note": { "type": "string", "description": "Short summary of what was applied or why rejected" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "worker_dispatch",
+            "Dispatch a heavy coding task to a locally installed headless CLI agent ('claude', 'codex', or 'gemini') in the background with optional Git Worktree isolation, local port preview exposure, and IM completion notification.",
+            json!({
+                "type": "object",
+                "required": ["workspace", "engine", "prompt"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Target RW workspace name or alias" },
+                    "engine": { "type": "string", "description": "Headless CLI engine: 'claude', 'codex', or 'gemini'" },
+                    "prompt": { "type": "string", "description": "Self-contained coding task instructions for the headless CLI worker" },
+                    "task_id": { "type": "string", "description": "Optional associated task ID (e.g. 'T-053')" },
+                    "use_worktree": { "type": "boolean", "description": "If true, create an isolated Git worktree & branch before running (default: true)" },
+                    "preview_port": { "type": "integer", "description": "Optional loopback port (1-65535) to auto-expose via preview_expose_port upon completion" },
+                    "timeout_secs": { "type": "integer", "description": "Max execution timeout in seconds (30-1800, default: 600)" },
+                    "notify_im": { "type": "boolean", "description": "Send completion/failure summary to enabled IM channels (default: true)" }
+                }
+            }),
+            ann_write(true),
+        ),
+        make_tool(
+            "worker_status",
+            "Inspect a dispatched headless CLI worker by worker_id (status, exit_code, branch, worktree_path, preview_url, output_tail).",
+            json!({
+                "type": "object",
+                "required": ["worker_id"],
+                "properties": {
+                    "worker_id": { "type": "string", "description": "Worker ID returned by worker_dispatch (e.g. 'W-001')" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "worker_list",
+            "List recent headless CLI workers stored in SQLite, optionally filtered by workspace or status ('running', 'completed', 'failed').",
+            json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional workspace filter" },
+                    "status": { "type": "string", "description": "Optional status filter: running, completed, failed, or all" },
+                    "limit": { "type": "integer", "description": "Max records to return (1-200, default: 20)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
             "fs_batch_search",
             "Run up to 20 literal/regex/glob queries concurrently in a single call to minimize remote round-trips (auto-spools outputs > 10 KiB to log file).",
             json!({
@@ -1220,6 +1326,13 @@ pub async fn dispatch_tool(
         "ask_user" => tool_ask_user(state, client, args).await?,
         "ask_user_status" => tool_ask_user_status(state, args).await?,
         "ask_user_list" => tool_ask_user_list(state, client, args).await?,
+        "patrol_heartbeat" => tool_patrol_heartbeat(state, client, args).await?,
+        "patrol_card_upsert" => tool_patrol_card_upsert(state, client, args).await?,
+        "patrol_directive_create" => tool_patrol_directive_create(state, args).await?,
+        "patrol_directive_ack" => tool_patrol_directive_ack(state, args).await?,
+        "worker_dispatch" => tool_worker_dispatch(state, client, args).await?,
+        "worker_status" => tool_worker_status(state, args).await?,
+        "worker_list" => tool_worker_list(state, client, args).await?,
         "fs_batch_search" => tool_fs_batch_search(state, args).await?,
         "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
@@ -5230,6 +5343,229 @@ async fn tool_ask_user_list(
         .unwrap_or(20)
         .clamp(1, 200);
     let items = state.db.list_async_questions(status, workspace, limit)?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "count": items.len(),
+        "items": items,
+    }))?)
+}
+
+async fn tool_patrol_heartbeat(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let workspace = arg_str(args, "workspace").map(str::trim).filter(|s| !s.is_empty());
+    if let Some(ws) = workspace {
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| ws.to_string())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(20);
+    let payload = crate::patrol::build_heartbeat(state, workspace, limit)?;
+    Ok(serde_json::to_string_pretty(&payload)?)
+}
+
+async fn tool_patrol_card_upsert(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let card_id = arg_str(args, "card_id").map(str::trim).filter(|s| !s.is_empty());
+    let workspace = arg_str(args, "workspace").unwrap_or("").trim().to_string();
+    if !workspace.is_empty() {
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(&workspace)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| workspace.clone())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
+    let title = arg_str(args, "title").unwrap_or("").trim();
+    let check_prompt = arg_str(args, "check_prompt").unwrap_or("").trim();
+    if card_id.is_none() && (title.is_empty() || check_prompt.is_empty()) {
+        bail!("creating a new patrol card requires both 'title' and 'check_prompt'");
+    }
+    let cadence_hint = arg_str(args, "cadence_hint").unwrap_or("").trim();
+    let priority = crate::patrol::validate_card_priority(arg_str(args, "priority").unwrap_or(""))?;
+    let status = crate::patrol::validate_card_status(arg_str(args, "status").unwrap_or(""))?;
+    let last_result = arg_str(args, "last_result");
+    let mark_checked = args
+        .get("mark_checked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let rec = state.db.upsert_patrol_card(
+        card_id,
+        &workspace,
+        title,
+        check_prompt,
+        cadence_hint,
+        &priority,
+        &status,
+        last_result,
+        mark_checked,
+    )?;
+    Ok(serde_json::to_string_pretty(&rec)?)
+}
+
+async fn tool_patrol_directive_create(
+    state: &Arc<AppState>,
+    args: &JsonObject,
+) -> Result<String> {
+    let action_raw = arg_str(args, "action")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: action"))?;
+    let action = crate::patrol::validate_directive_action(action_raw)?;
+    let target_schedule = arg_str(args, "target_schedule").unwrap_or("").trim();
+    let cron = arg_str(args, "cron").unwrap_or("").trim();
+    let trigger_description = arg_str(args, "trigger_description").unwrap_or("").trim();
+    let query_override = arg_str(args, "query_override").unwrap_or("").trim();
+    let reason = arg_str(args, "reason").unwrap_or("").trim();
+
+    let rec = state.db.create_schedule_directive(
+        &action,
+        target_schedule,
+        cron,
+        trigger_description,
+        query_override,
+        reason,
+    )?;
+    Ok(serde_json::to_string_pretty(&rec)?)
+}
+
+async fn tool_patrol_directive_ack(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let id = arg_str(args, "directive_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: directive_id"))?;
+    let status = arg_str(args, "status").unwrap_or("acked").trim();
+    if status != "acked" && status != "rejected" {
+        bail!("INVALID_STATUS: status must be 'acked' or 'rejected'");
+    }
+    let ack_note = arg_str(args, "ack_note").unwrap_or("").trim();
+    match state
+        .db
+        .ack_schedule_directive(&id.to_ascii_uppercase(), status, ack_note)?
+    {
+        Some(rec) => Ok(serde_json::to_string_pretty(&rec)?),
+        None => bail!("NOT_FOUND: schedule directive '{}' not found", id),
+    }
+}
+
+async fn tool_worker_dispatch(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let ws_name = arg_str(args, "workspace")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: workspace"))?;
+    let engine = arg_str(args, "engine")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: engine"))?;
+    let prompt = arg_str(args, "prompt")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: prompt"))?;
+
+    let (canonical_ws, ws_root) = {
+        let cfg = state.config.read().await;
+        let ws = cfg
+            .find_workspace(ws_name)
+            .ok_or_else(|| anyhow!("WORKSPACE_NOT_FOUND: '{}'", ws_name))?;
+        if ws.permission != crate::config::WorkspacePermission::Rw {
+            bail!(
+                "READ_ONLY_WORKSPACE: worker_dispatch requires RW permission on '{}'",
+                ws.name
+            );
+        }
+        (ws.name.clone(), std::path::PathBuf::from(&ws.path))
+    };
+    check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+
+    let task_id = arg_str(args, "task_id").unwrap_or("").to_string();
+    let use_worktree = args
+        .get("use_worktree")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let preview_port = match args.get("preview_port").and_then(|v| v.as_u64()) {
+        Some(p) if p > 0 && p <= u16::MAX as u64 => Some(p as u16),
+        Some(_) => bail!("INVALID_PORT: preview_port must be between 1 and 65535"),
+        None => None,
+    };
+    let timeout_secs = args
+        .get("timeout_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(crate::cli_worker::DEFAULT_WORKER_TIMEOUT_SECS);
+    let notify_im = args
+        .get("notify_im")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let rec = crate::cli_worker::dispatch_worker(
+        state,
+        crate::cli_worker::DispatchWorkerParams {
+            workspace: canonical_ws,
+            workspace_root: ws_root,
+            engine: engine.to_string(),
+            prompt: prompt.to_string(),
+            task_id,
+            use_worktree,
+            preview_port,
+            timeout_secs,
+            notify_im,
+            requested_by: client.token_name.clone(),
+        },
+    )
+    .await?;
+    Ok(serde_json::to_string_pretty(&rec)?)
+}
+
+async fn tool_worker_status(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let id = arg_str(args, "worker_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: worker_id"))?;
+    match state.db.get_cli_worker(&id.to_ascii_uppercase())? {
+        Some(rec) => Ok(serde_json::to_string_pretty(&rec)?),
+        None => bail!("NOT_FOUND: cli worker '{}' not found", id),
+    }
+}
+
+async fn tool_worker_list(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let workspace = arg_str(args, "workspace").map(str::trim).filter(|s| !s.is_empty());
+    if let Some(ws) = workspace {
+        let canonical_ws = {
+            let cfg = state.config.read().await;
+            cfg.find_workspace(ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| ws.to_string())
+        };
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+    }
+    let status = arg_str(args, "status");
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(20);
+    let items = state.db.list_cli_workers(workspace, status, limit)?;
     Ok(serde_json::to_string_pretty(&json!({
         "count": items.len(),
         "items": items,
