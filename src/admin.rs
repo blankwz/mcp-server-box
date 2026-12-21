@@ -1026,6 +1026,18 @@ fn default_low() -> String {
     "low".to_string()
 }
 
+fn normalize_and_validate_tool_profile(raw: &str) -> Result<String, String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    let allowed = ["", "full", "coding-core", "ops-readonly", "patrol-only", "desktop-rpa"];
+    if !allowed.contains(&norm.as_str()) {
+        return Err(format!(
+            "不支持的 tool_profile '{}'（可选: full, coding-core, ops-readonly, patrol-only, desktop-rpa）",
+            raw
+        ));
+    }
+    Ok(if norm == "full" { String::new() } else { norm })
+}
+
 async fn create_token(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateTokenReq>,
@@ -1033,6 +1045,10 @@ async fn create_token(
     if req.name.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "name is required" }))).into_response();
     }
+    let stored_profile = match normalize_and_validate_tool_profile(&req.tool_profile) {
+        Ok(p) => p,
+        Err(msg) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    };
     let plain_token = generate_secret("mcp_live_", 24);
     let prefix: String = plain_token.chars().take(14).collect();
     let now = Utc::now();
@@ -1062,7 +1078,7 @@ async fn create_token(
             created_at: now,
             expires_at,
             ip_whitelist: req.ip_whitelist,
-            tool_profile: req.tool_profile.trim().to_ascii_lowercase(),
+            tool_profile: stored_profile,
             revoked: false,
         });
     }
@@ -1122,16 +1138,10 @@ async fn update_token_profile(
     Path(id): Path<String>,
     Json(req): Json<UpdateTokenProfileReq>,
 ) -> impl IntoResponse {
-    let norm = req.tool_profile.trim().to_ascii_lowercase();
-    let allowed = ["", "full", "coding-core", "ops-readonly", "patrol-only", "desktop-rpa"];
-    if !allowed.contains(&norm.as_str()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("不支持的 tool_profile '{}'（可选: full, coding-core, ops-readonly, patrol-only, desktop-rpa）", req.tool_profile) })),
-        )
-            .into_response();
-    }
-    let stored = if norm == "full" { String::new() } else { norm };
+    let stored = match normalize_and_validate_tool_profile(&req.tool_profile) {
+        Ok(p) => p,
+        Err(msg) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+    };
     {
         let mut cfg = state.config.write().await;
         let Some(tok) = cfg.tokens.iter_mut().find(|t| t.id == id) else {

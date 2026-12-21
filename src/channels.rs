@@ -893,7 +893,7 @@ pub async fn process_inbound_message(
         return;
     }
     if let Some(bot_reply) =
-        crate::bot_factory::try_handle_bot_command(&state, &sender_name, &text).await
+        crate::bot_factory::try_handle_bot_command(&state, &ch, &sender_name, &text).await
     {
         let _ = send_channel_message(&state, &ch, Some(peer_id.as_str()), &bot_reply).await;
         return;

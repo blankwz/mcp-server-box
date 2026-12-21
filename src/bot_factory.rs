@@ -287,6 +287,7 @@ pub async fn record_run_and_alert_if_tripped(
 /// - `/bot help`
 pub async fn try_handle_bot_command(
     state: &Arc<AppState>,
+    ch: &crate::config::ChannelConfig,
     sender: &str,
     raw_text: &str,
 ) -> Option<String> {
@@ -297,6 +298,13 @@ pub async fn try_handle_bot_command(
     if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
         return None;
     }
+    if ch.access_mode != crate::config::ChannelAccessMode::Allowlist || ch.allowed_senders.is_empty()
+    {
+        return Some(
+            "[Bot 工厂] 安全拒绝：/bot 指令仅允许在白名单（Allowlist）模式下由授权发送者执行。"
+                .to_string(),
+        );
+    }
     if !state
         .plugins
         .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
@@ -306,14 +314,20 @@ pub async fn try_handle_bot_command(
     }
 
     let sub = rest.trim();
-    if sub.is_empty() || sub.eq_ignore_ascii_case("help") {
+    let (verb_raw, arg_raw) = sub
+        .split_once(char::is_whitespace)
+        .map(|(v, a)| (v, a.trim()))
+        .unwrap_or((sub, ""));
+    let verb = verb_raw.to_ascii_lowercase();
+
+    if verb.is_empty() || verb == "help" {
         return Some(
             "[Bot 工厂 IM 指令]\n/bot list - 查看全部 Bot 状态\n/bot pause <B-001> - 暂停指定 Bot\n/bot resume <B-001> - 恢复 Bot 并清零失败计数\n/bot worker <工作区> <需求> - 派发隔离分支无头 CLI Worker"
                 .to_string(),
         );
     }
 
-    if sub.eq_ignore_ascii_case("list") {
+    if verb == "list" {
         match state.db.list_bot_blueprints(None, None, 20) {
             Ok(bots) if bots.is_empty() => {
                 return Some("[Bot 工厂] 暂无已启用的 Bot，请到控制台一键启用预设模板。".to_string());
@@ -333,11 +347,11 @@ pub async fn try_handle_bot_command(
         }
     }
 
-    if let Some(arg) = sub.strip_prefix("pause").map(str::trim) {
-        if arg.is_empty() {
+    if verb == "pause" {
+        if arg_raw.is_empty() {
             return Some("用法: /bot pause <B-001>".to_string());
         }
-        let id = arg.to_ascii_uppercase();
+        let id = arg_raw.to_ascii_uppercase();
         if state.db.get_bot_blueprint(&id).ok().flatten().is_none() {
             return Some(format!("未找到 Bot '{}'", id));
         }
@@ -349,11 +363,11 @@ pub async fn try_handle_bot_command(
         };
     }
 
-    if let Some(arg) = sub.strip_prefix("resume").map(str::trim) {
-        if arg.is_empty() {
+    if verb == "resume" {
+        if arg_raw.is_empty() {
             return Some("用法: /bot resume <B-001>".to_string());
         }
-        let id = arg.to_ascii_uppercase();
+        let id = arg_raw.to_ascii_uppercase();
         if state.db.get_bot_blueprint(&id).ok().flatten().is_none() {
             return Some(format!("未找到 Bot '{}'", id));
         }
@@ -365,18 +379,21 @@ pub async fn try_handle_bot_command(
         };
     }
 
-    if let Some(arg) = sub.strip_prefix("worker").map(str::trim) {
-        let mut parts = arg.splitn(2, char::is_whitespace);
+    if verb == "worker" {
+        let mut parts = arg_raw.splitn(2, char::is_whitespace);
         let ws_name = parts.next().unwrap_or("").trim();
         let prompt = parts.next().unwrap_or("").trim();
         if ws_name.is_empty() || prompt.is_empty() {
             return Some("用法: /bot worker <工作区名称> <编码任务说明>".to_string());
         }
-        let (mode, ws_found) = {
+        let (kill_switch, mode, ws_found) = {
             let cfg = state.config.read().await;
             let ws = cfg.find_workspace(ws_name).cloned();
-            (cfg.security.mode.clone(), ws)
+            (cfg.security.kill_switch, cfg.security.mode.clone(), ws)
         };
+        if kill_switch {
+            return Some("全局 Kill Switch 已触发，拒绝通过 IM 派发 CLI Worker。".to_string());
+        }
         if mode != crate::config::SecurityMode::Readwrite {
             return Some("当前服务处于全局只读模式，无法通过 IM 派发 CLI Worker。".to_string());
         }
