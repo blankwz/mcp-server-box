@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Collapse, Input, Popconfirm, Tag, message } from 'antd';
+import { Button, Collapse, Drawer, Input, InputNumber, Popconfirm, Select, Tag, message } from 'antd';
 import {
   DeleteOutlined,
+  EditOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   PlusOutlined,
@@ -54,6 +55,37 @@ export function BotFactoryPage() {
   const [loading, setLoading] = useState(false);
   const [workspaceInput, setWorkspaceInput] = useState('');
   const [creatingTpl, setCreatingTpl] = useState<string | null>(null);
+  const [editingBot, setEditingBot] = useState<BotBlueprintItem | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const handleSaveEdit = async () => {
+    if (!editingBot) return;
+    setSavingEdit(true);
+    try {
+      await apiFetch('/api/admin/bots', {
+        method: 'POST',
+        body: JSON.stringify({
+          bot_id: editingBot.id,
+          name: editingBot.name,
+          workspace: editingBot.workspace,
+          autonomy_level: editingBot.autonomy_level,
+          tool_profile: editingBot.tool_profile,
+          cooldown_mins: editingBot.cooldown_mins,
+          max_failures: editingBot.max_failures,
+          notify_condition: editingBot.notify_condition,
+          memory_notes: editingBot.memory_notes,
+          prompt: editingBot.prompt,
+        }),
+      });
+      message.success(`已保存 ${editingBot.name} (${editingBot.id})`);
+      setEditingBot(null);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -203,6 +235,13 @@ export function BotFactoryPage() {
                   <div className="mb-row-wrap">
                     <Button
                       size="small"
+                      icon={<EditOutlined />}
+                      onClick={() => setEditingBot({ ...bot })}
+                    >
+                      编辑
+                    </Button>
+                    <Button
+                      size="small"
                       icon={bot.status === 'active' ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
                       onClick={() => void handleToggleBot(bot)}
                     >
@@ -239,6 +278,110 @@ export function BotFactoryPage() {
           },
         ]}
       />
+
+      <Drawer
+        title={editingBot ? `编辑 Bot · ${editingBot.id}` : '编辑 Bot'}
+        open={editingBot !== null}
+        onClose={() => setEditingBot(null)}
+        width={480}
+        extra={
+          <Button type="primary" size="small" loading={savingEdit} onClick={() => void handleSaveEdit()}>
+            保存
+          </Button>
+        }
+      >
+        {editingBot && (
+          <div className="mb-stack-12">
+            <div className="mb-stack-4">
+              <div className="mb-text-xs mb-muted">名称</div>
+              <Input
+                value={editingBot.name}
+                onChange={(e) => setEditingBot({ ...editingBot, name: e.target.value })}
+              />
+            </div>
+            <div className="mb-stack-4">
+              <div className="mb-text-xs mb-muted">绑定工作区（留空表示全局）</div>
+              <Input
+                value={editingBot.workspace}
+                onChange={(e) => setEditingBot({ ...editingBot, workspace: e.target.value })}
+                placeholder="如 Seeflow 或 mcp_server_box"
+              />
+            </div>
+            <div className="mb-row-wrap">
+              <div className="mb-stack-4">
+                <div className="mb-text-xs mb-muted">自治等级</div>
+                <Select
+                  value={editingBot.autonomy_level}
+                  onChange={(v) => setEditingBot({ ...editingBot, autonomy_level: v })}
+                  options={[
+                    { label: 'L1 只读观察员', value: 'L1' },
+                    { label: 'L2 提案审批', value: 'L2' },
+                    { label: 'L3 隔离分支托管', value: 'L3' },
+                  ]}
+                />
+              </div>
+              <div className="mb-stack-4">
+                <div className="mb-text-xs mb-muted">工具集裁剪</div>
+                <Select
+                  value={editingBot.tool_profile}
+                  onChange={(v) => setEditingBot({ ...editingBot, tool_profile: v })}
+                  options={[
+                    { label: 'full', value: 'full' },
+                    { label: 'coding-core', value: 'coding-core' },
+                    { label: 'ops-readonly', value: 'ops-readonly' },
+                    { label: 'patrol-only', value: 'patrol-only' },
+                    { label: 'desktop-rpa', value: 'desktop-rpa' },
+                  ]}
+                />
+              </div>
+            </div>
+            <div className="mb-row-wrap">
+              <div className="mb-stack-4">
+                <div className="mb-text-xs mb-muted">冷却时间（分钟）</div>
+                <InputNumber
+                  min={0}
+                  max={10080}
+                  value={editingBot.cooldown_mins}
+                  onChange={(v) => setEditingBot({ ...editingBot, cooldown_mins: v ?? 60 })}
+                />
+              </div>
+              <div className="mb-stack-4">
+                <div className="mb-text-xs mb-muted">熔断失败阈值</div>
+                <InputNumber
+                  min={1}
+                  max={20}
+                  value={editingBot.max_failures}
+                  onChange={(v) => setEditingBot({ ...editingBot, max_failures: v ?? 3 })}
+                />
+              </div>
+            </div>
+            <div className="mb-stack-4">
+              <div className="mb-text-xs mb-muted">静默与通知条件（无事静默）</div>
+              <Input
+                value={editingBot.notify_condition}
+                onChange={(e) => setEditingBot({ ...editingBot, notify_condition: e.target.value })}
+              />
+            </div>
+            <div className="mb-stack-4">
+              <div className="mb-text-xs mb-muted">执行指令（Prompt）</div>
+              <Input.TextArea
+                rows={4}
+                value={editingBot.prompt}
+                onChange={(e) => setEditingBot({ ...editingBot, prompt: e.target.value })}
+              />
+            </div>
+            <div className="mb-stack-4">
+              <div className="mb-text-xs mb-muted">专属记忆备忘（抑制重复误报）</div>
+              <Input.TextArea
+                rows={3}
+                value={editingBot.memory_notes}
+                onChange={(e) => setEditingBot({ ...editingBot, memory_notes: e.target.value })}
+                placeholder="例如：忽略某已知历史告警"
+              />
+            </div>
+          </div>
+        )}
+      </Drawer>
     </div>
   );
 }

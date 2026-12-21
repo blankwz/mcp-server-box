@@ -279,6 +279,143 @@ pub async fn record_run_and_alert_if_tripped(
     Ok(res)
 }
 
+/// Handle allowlisted IM slash commands for the Bot Factory plugin:
+/// - `/bot list`
+/// - `/bot pause <B-xxx>`
+/// - `/bot resume <B-xxx>`
+/// - `/bot worker <workspace> <prompt>`
+/// - `/bot help`
+pub async fn try_handle_bot_command(
+    state: &Arc<AppState>,
+    sender: &str,
+    raw_text: &str,
+) -> Option<String> {
+    let trimmed = raw_text.trim();
+    let rest = trimmed
+        .strip_prefix("/bot")
+        .or_else(|| trimmed.strip_prefix("/BOT"))?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    if !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
+        .await
+    {
+        return Some("[Bot 工厂] 插件 builtin:bot-factory 未启用，请先在控制台插件页开启。".to_string());
+    }
+
+    let sub = rest.trim();
+    if sub.is_empty() || sub.eq_ignore_ascii_case("help") {
+        return Some(
+            "[Bot 工厂 IM 指令]\n/bot list - 查看全部 Bot 状态\n/bot pause <B-001> - 暂停指定 Bot\n/bot resume <B-001> - 恢复 Bot 并清零失败计数\n/bot worker <工作区> <需求> - 派发隔离分支无头 CLI Worker"
+                .to_string(),
+        );
+    }
+
+    if sub.eq_ignore_ascii_case("list") {
+        match state.db.list_bot_blueprints(None, None, 20) {
+            Ok(bots) if bots.is_empty() => {
+                return Some("[Bot 工厂] 暂无已启用的 Bot，请到控制台一键启用预设模板。".to_string());
+            }
+            Ok(bots) => {
+                let mut lines = vec![format!("[Bot 工厂] 共 {} 个 Bot:", bots.len())];
+                for b in bots {
+                    let ws = if b.workspace.is_empty() { "全局" } else { &b.workspace };
+                    lines.push(format!(
+                        "- {} {} [{}|{}|{}] ({})",
+                        b.id, b.name, b.autonomy_level, b.tool_profile, b.status, ws
+                    ));
+                }
+                return Some(lines.join("\n"));
+            }
+            Err(e) => return Some(format!("[Bot 工厂] 查询失败: {}", e)),
+        }
+    }
+
+    if let Some(arg) = sub.strip_prefix("pause").map(str::trim) {
+        if arg.is_empty() {
+            return Some("用法: /bot pause <B-001>".to_string());
+        }
+        let id = arg.to_ascii_uppercase();
+        if state.db.get_bot_blueprint(&id).ok().flatten().is_none() {
+            return Some(format!("未找到 Bot '{}'", id));
+        }
+        return match state.db.upsert_bot_blueprint(
+            Some(&id), "", "", "", "", "", "", "", "", None, None, None, "paused",
+        ) {
+            Ok(b) => Some(format!("已暂停 {} ({})", b.name, b.id)),
+            Err(e) => Some(format!("暂停失败: {}", e)),
+        };
+    }
+
+    if let Some(arg) = sub.strip_prefix("resume").map(str::trim) {
+        if arg.is_empty() {
+            return Some("用法: /bot resume <B-001>".to_string());
+        }
+        let id = arg.to_ascii_uppercase();
+        if state.db.get_bot_blueprint(&id).ok().flatten().is_none() {
+            return Some(format!("未找到 Bot '{}'", id));
+        }
+        return match state.db.upsert_bot_blueprint(
+            Some(&id), "", "", "", "", "", "", "", "", None, None, None, "active",
+        ) {
+            Ok(b) => Some(format!("已恢复 {} ({})，连续失败计数已清零。", b.name, b.id)),
+            Err(e) => Some(format!("恢复失败: {}", e)),
+        };
+    }
+
+    if let Some(arg) = sub.strip_prefix("worker").map(str::trim) {
+        let mut parts = arg.splitn(2, char::is_whitespace);
+        let ws_name = parts.next().unwrap_or("").trim();
+        let prompt = parts.next().unwrap_or("").trim();
+        if ws_name.is_empty() || prompt.is_empty() {
+            return Some("用法: /bot worker <工作区名称> <编码任务说明>".to_string());
+        }
+        let (mode, ws_found) = {
+            let cfg = state.config.read().await;
+            let ws = cfg.find_workspace(ws_name).cloned();
+            (cfg.security.mode.clone(), ws)
+        };
+        if mode != crate::config::SecurityMode::Readwrite {
+            return Some("当前服务处于全局只读模式，无法通过 IM 派发 CLI Worker。".to_string());
+        }
+        let Some(ws) = ws_found else {
+            return Some(format!("未找到工作区 '{}'", ws_name));
+        };
+        if ws.permission != crate::config::WorkspacePermission::Rw {
+            return Some(format!("工作区 '{}' 为只读权限，无法派发 Worker。", ws.name));
+        }
+        return match crate::cli_worker::dispatch_worker(
+            state,
+            crate::cli_worker::DispatchWorkerParams {
+                workspace: ws.name.clone(),
+                workspace_root: std::path::PathBuf::from(&ws.path),
+                engine: "claude".to_string(),
+                prompt: prompt.to_string(),
+                task_id: String::new(),
+                use_worktree: true,
+                preview_port: None,
+                timeout_secs: crate::cli_worker::DEFAULT_WORKER_TIMEOUT_SECS,
+                notify_im: true,
+                requested_by: format!("im:{}", sender),
+            },
+        )
+        .await
+        {
+            Ok(w) => Some(format!(
+                "已派发无头 CLI Worker {}（项目: {}，分支: {}），完成后将自动推送摘要。",
+                w.id,
+                w.workspace,
+                if w.branch.is_empty() { "主工作区" } else { &w.branch }
+            )),
+            Err(e) => Some(format!("派发 Worker 失败: {}", e)),
+        };
+    }
+
+    Some("未知子命令。发送 /bot help 查看支持的指令。".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

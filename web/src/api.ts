@@ -249,6 +249,7 @@ export interface TokenItem {
   created_at: string;
   expires_at: string | null;
   ip_whitelist: string[];
+  tool_profile?: string;
   revoked: boolean;
 }
 

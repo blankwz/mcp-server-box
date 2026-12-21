@@ -133,6 +133,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/tokens/{id}/policy", put(update_token_policy))
         .route("/api/admin/tokens/{id}/workspaces", put(update_token_workspaces))
         .route("/api/admin/tokens/{id}/expires", put(update_token_expires))
+        .route("/api/admin/tokens/{id}/profile", put(update_token_profile))
         .route("/api/admin/tokens/{id}/revoke", post(revoke_token))
         .route("/api/admin/tokens/{id}/restore", post(restore_token))
         .route("/api/admin/tokens/{id}", delete(delete_token))
@@ -981,6 +982,7 @@ struct TokenView {
     created_at: String,
     expires_at: Option<String>,
     ip_whitelist: Vec<String>,
+    tool_profile: String,
     revoked: bool,
 }
 
@@ -999,6 +1001,7 @@ async fn list_tokens(State(state): State<Arc<AppState>>) -> impl IntoResponse {
             created_at: t.created_at.to_rfc3339(),
             expires_at: t.expires_at.map(|e| e.to_rfc3339()),
             ip_whitelist: t.ip_whitelist.clone(),
+            tool_profile: t.tool_profile.clone(),
             revoked: t.revoked,
         })
         .collect();
@@ -1015,6 +1018,8 @@ struct CreateTokenReq {
     expires_in_days: Option<i64>,
     #[serde(default)]
     ip_whitelist: Vec<String>,
+    #[serde(default)]
+    tool_profile: String,
 }
 
 fn default_low() -> String {
@@ -1057,7 +1062,7 @@ async fn create_token(
             created_at: now,
             expires_at,
             ip_whitelist: req.ip_whitelist,
-            tool_profile: String::new(),
+            tool_profile: req.tool_profile.trim().to_ascii_lowercase(),
             revoked: false,
         });
     }
@@ -1105,6 +1110,39 @@ async fn update_token_policy(
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
     }
     Json(json!({ "id": id, "policy_id": req.policy_id })).into_response()
+}
+
+#[derive(Deserialize)]
+struct UpdateTokenProfileReq {
+    tool_profile: String,
+}
+
+async fn update_token_profile(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateTokenProfileReq>,
+) -> impl IntoResponse {
+    let norm = req.tool_profile.trim().to_ascii_lowercase();
+    let allowed = ["", "full", "coding-core", "ops-readonly", "patrol-only", "desktop-rpa"];
+    if !allowed.contains(&norm.as_str()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("不支持的 tool_profile '{}'（可选: full, coding-core, ops-readonly, patrol-only, desktop-rpa）", req.tool_profile) })),
+        )
+            .into_response();
+    }
+    let stored = if norm == "full" { String::new() } else { norm };
+    {
+        let mut cfg = state.config.write().await;
+        let Some(tok) = cfg.tokens.iter_mut().find(|t| t.id == id) else {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "token not found" }))).into_response();
+        };
+        tok.tool_profile = stored.clone();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    Json(json!({ "id": id, "tool_profile": stored })).into_response()
 }
 
 #[derive(Deserialize)]

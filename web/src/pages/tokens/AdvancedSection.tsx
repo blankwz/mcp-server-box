@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Collapse, InputNumber, message } from 'antd';
+import { Button, Collapse, InputNumber, Select, message } from 'antd';
 import { CheckOutlined, CopyOutlined, EyeInvisibleOutlined, EyeOutlined } from '@ant-design/icons';
 import { TokenItem, apiFetch } from '../../api';
 import { CopyText, KeyValueList, RelativeTime, StatusChip } from '../../components/ui';
@@ -31,6 +31,24 @@ export function AdvancedSection({
   const [copiedSec, setCopiedSec] = useState(false);
   const [customDays, setCustomDays] = useState<number | null>(30);
   const [savingExpires, setSavingExpires] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const handleUpdateProfile = async (profile: string) => {
+    if (!activeRuntimeToken) return;
+    setSavingProfile(true);
+    try {
+      await apiFetch(`/api/admin/tokens/${activeRuntimeToken.id}/profile`, {
+        method: 'PUT',
+        body: JSON.stringify({ tool_profile: profile }),
+      });
+      message.success(`已更新工具集裁剪为 ${profile || 'full'}`);
+      onReload();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '更新工具集失败');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const handleCopySecret = async () => {
     try {
@@ -193,6 +211,25 @@ export function AdvancedSection({
                   </Button>
                 </div>
               </div>
+            ),
+          },
+          {
+            key: 'tool_profile',
+            label: '工具集裁剪',
+            value: (
+              <Select
+                size="small"
+                loading={savingProfile}
+                value={activeRuntimeToken.tool_profile || 'full'}
+                onChange={(v) => void handleUpdateProfile(v)}
+                options={[
+                  { label: '完整工具集 (full)', value: 'full' },
+                  { label: '核心研发 (coding-core)', value: 'coding-core' },
+                  { label: '只读运维 (ops-readonly)', value: 'ops-readonly' },
+                  { label: '巡检与 Bot (patrol-only)', value: 'patrol-only' },
+                  { label: '桌面自动化 (desktop-rpa)', value: 'desktop-rpa' },
+                ]}
+              />
             ),
           },
           {
