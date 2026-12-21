@@ -809,6 +809,35 @@ fn default_sensitive_action_keywords() -> Vec<String> {
     .collect()
 }
 
+pub fn default_blocked_window_keywords() -> Vec<String> {
+    [
+        "网银",
+        "网上银行",
+        "支付宝",
+        "微信支付",
+        "收银台",
+        "密码管理",
+        "银行卡",
+        "私钥",
+        "助记词",
+        "online banking",
+        "internet banking",
+        "password manager",
+        "vault",
+        "authenticator",
+        "checkout",
+        "payment",
+        "credit card",
+        "seed phrase",
+        "private key",
+        "incognito",
+        "inprivate",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopPolicy {
     /// Highest desktop automation mode allowed by this policy: dry_run < background < drive
@@ -820,6 +849,9 @@ pub struct DesktopPolicy {
     /// Privacy denylist (password managers, security prompts, self). Masked in screenshots & blocked in UIA.
     #[serde(default = "default_excluded_apps")]
     pub excluded_apps: Vec<String>,
+    /// Sensitive browser tab / window title keyword blocklist (online banking, payment, vaults, incognito, etc.).
+    #[serde(default = "default_blocked_window_keywords")]
+    pub blocked_window_keywords: Vec<String>,
     /// Hard privacy guard: never read or return values of password fields (UIA IsPassword=true).
     #[serde(default = "default_true")]
     pub redact_passwords: bool,
@@ -851,11 +883,30 @@ impl DesktopPolicy {
             max_mode,
             allowed_apps: vec![],
             excluded_apps: default_excluded_apps(),
+            blocked_window_keywords: default_blocked_window_keywords(),
             redact_passwords: true,
             allow_raw_coordinates: false,
             blocked_hotkeys: default_blocked_hotkeys(),
             sensitive_action_keywords: default_sensitive_action_keywords(),
         }
+    }
+
+    /// Combined privacy denylist (apps + sensitive window/browser site keywords) for screenshot masking.
+    pub fn all_privacy_block_patterns(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(
+            self.excluded_apps.len() + self.blocked_window_keywords.len(),
+        );
+        for item in self
+            .excluded_apps
+            .iter()
+            .chain(self.blocked_window_keywords.iter())
+        {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
     }
 }
 

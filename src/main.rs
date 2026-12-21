@@ -859,6 +859,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         .merge(transfer::transfer_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(port_preview::preview_router(Arc::clone(&state)))
         .merge(protocol_bridge::openapi_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
+        .merge(protocol_bridge::sse_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(oauth::oauth_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(admin::admin_router(Arc::clone(&state)).layer(local_admin_cors))
         .route(

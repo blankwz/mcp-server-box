@@ -40,6 +40,7 @@ interface GuardsResponse {
   max_requests_per_minute: number;
   allowed_hosts?: string[];
   max_output_bytes?: number;
+  desktop_blocked_window_keywords?: string[];
   pending_approvals: PendingApprovalItem[];
   session_approved: [string, string][];
 }
@@ -61,6 +62,7 @@ export function SecurityGuardsSection() {
   const [maxRpm, setMaxRpm] = useState<number>(0);
   const [allowedHosts, setAllowedHosts] = useState<string[]>([]);
   const [maxOutputBytes, setMaxOutputBytes] = useState<number>(32768);
+  const [blockedWindowKeywords, setBlockedWindowKeywords] = useState<string[]>([]);
   const [pending, setPending] = useState<PendingApprovalItem[]>([]);
   const [sessionApproved, setSessionApproved] = useState<[string, string][]>([]);
   const [saving, setSaving] = useState(false);
@@ -77,6 +79,7 @@ export function SecurityGuardsSection() {
       setMaxRpm(res.max_requests_per_minute || 0);
       setAllowedHosts(res.allowed_hosts || []);
       setMaxOutputBytes(res.max_output_bytes || 32768);
+      setBlockedWindowKeywords(res.desktop_blocked_window_keywords || []);
       setPending(res.pending_approvals || []);
       setSessionApproved(res.session_approved || []);
     } catch {
@@ -100,6 +103,7 @@ export function SecurityGuardsSection() {
           max_requests_per_minute: maxRpm,
           allowed_hosts: allowedHosts,
           max_output_bytes: maxOutputBytes,
+          desktop_blocked_window_keywords: blockedWindowKeywords,
         }),
       });
       message.success('安全防护配置已保存并立即生效');
@@ -325,6 +329,18 @@ export function SecurityGuardsSection() {
                 onChange={(v) => setMaxOutputBytes(v || 32768)}
               />
             </div>
+          </div>
+          <div className="mb-stack-4">
+            <div className={styles.fieldLabel}>
+              桌面 / 浏览器敏感站点与窗口标题黑名单（命中时自动拦截截图、UIA 读取与交互）
+            </div>
+            <Select
+              mode="tags"
+              className="mb-w-full"
+              placeholder="例如 网银、支付宝、密码管理、online banking、checkout、incognito"
+              value={blockedWindowKeywords}
+              onChange={setBlockedWindowKeywords}
+            />
           </div>
         </div>
 

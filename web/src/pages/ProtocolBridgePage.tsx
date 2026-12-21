@@ -121,6 +121,17 @@ export function ProtocolBridgePage() {
   const [openApiTestOutput, setOpenApiTestOutput] = useState<string>('');
   const [openApiTesting, setOpenApiTesting] = useState(false);
 
+  const [toolGroups, setToolGroups] = useState<{ id: string; name: string }[]>([]);
+  const [jsonlGroup, setJsonlGroup] = useState<string>('');
+  const [jsonlProfile, setJsonlProfile] = useState<string>('coding-core');
+  const [jsonlLoading, setJsonlLoading] = useState(false);
+  const [jsonlData, setJsonlData] = useState<{
+    prompt: string;
+    tool_count: number;
+    char_count: number;
+    estimated_tokens: number;
+  } | null>(null);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -143,19 +154,42 @@ export function ProtocolBridgePage() {
   const origin = window.location.origin;
   const openApiUrl = `${origin}/api/openapi/openapi.json`;
   const docsUrl = `${origin}/api/openapi/docs`;
+  const sseUrl = jsonlGroup ? `${origin}/sse/g/${jsonlGroup}` : `${origin}/sse`;
   const presets = buildPresets(origin);
 
   const activeTokens = tokens.filter((t) => !t.revoked && t.token);
   const selectedToken = activeTokens.find((t) => t.id === selectedTokenId)?.token || '';
 
+  const loadJsonlPrompt = useCallback(async (group: string, profile: string) => {
+    setJsonlLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (group) params.set('group', group);
+      if (profile) params.set('profile', profile);
+      const res = await apiFetch<{
+        prompt: string;
+        tool_count: number;
+        char_count: number;
+        estimated_tokens: number;
+      }>(`/api/admin/protocol-bridge/jsonl-prompt?${params.toString()}`);
+      setJsonlData(res);
+    } catch {
+      // ignore
+    } finally {
+      setJsonlLoading(false);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     try {
-      const [list, tokList] = await Promise.all([
+      const [list, tokList, groupsList] = await Promise.all([
         apiFetch<RestBridgeItem[]>('/api/admin/protocol-bridge/rest-tools'),
         apiFetch<TokenItem[]>('/api/admin/tokens'),
+        apiFetch<{ id: string; name: string }[]>('/api/admin/tool-groups').catch(() => []),
       ]);
       setBridges(list || []);
       setTokens(tokList || []);
+      setToolGroups(groupsList || []);
       const valid = (tokList || []).filter((t) => !t.revoked && t.token);
       if (valid.length > 0) {
         setSelectedTokenId((prev) => prev || valid[0].id);
@@ -168,6 +202,10 @@ export function ProtocolBridgePage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    void loadJsonlPrompt(jsonlGroup, jsonlProfile);
+  }, [jsonlGroup, jsonlProfile, loadJsonlPrompt]);
 
   const handleQuickOpenApiTest = async () => {
     if (!selectedToken) {
@@ -343,6 +381,89 @@ export function ProtocolBridgePage() {
 
   return (
     <div className="mb-stack-16">
+      <Card
+        size="small"
+        title={
+          <Space size={8}>
+            <ApiOutlined />
+            <span>网页 AI 兼容桥接：Legacy SSE 端点（直连 MCP-SuperAssistant）与 JSONL Prompt 导出</span>
+          </Space>
+        }
+      >
+        <div className="mb-stack-12">
+          <div className="mb-text-xs mb-muted">
+            原生提供标准 <strong>Legacy SSE</strong> 兼容端点（<code>/sse</code> 与{' '}
+            <code>/sse/g/&lt;分组&gt;</code>），支持 MCP-SuperAssistant 等浏览器扩展直接连接，无需额外运行 Node.js Proxy；同时支持一键导出紧凑的 <strong>JSONL 工具调用 Prompt</strong> 供无原生 MCP 的网页聊天降级使用。
+          </div>
+          <Space wrap size={10}>
+            <Tag color="blue">SSE 端点：{sseUrl}</Tag>
+            <Button
+              size="small"
+              icon={<CopyOutlined />}
+              onClick={() => {
+                const full = selectedToken ? `${sseUrl}?token=${selectedToken}` : sseUrl;
+                void navigator.clipboard?.writeText(full);
+                message.success('已复制 Legacy SSE 端点地址');
+              }}
+            >
+              复制 SSE 地址{selectedToken ? '（含令牌）' : ''}
+            </Button>
+            <Select
+              size="small"
+              className={styles.w180Min}
+              value={jsonlProfile}
+              onChange={setJsonlProfile}
+              options={[
+                { label: 'Profile: coding-core', value: 'coding-core' },
+                { label: 'Profile: ops-readonly', value: 'ops-readonly' },
+                { label: 'Profile: patrol-only', value: 'patrol-only' },
+                { label: 'Profile: desktop-rpa', value: 'desktop-rpa' },
+                { label: 'Profile: full (全部)', value: 'full' },
+              ]}
+            />
+            <Select
+              size="small"
+              className={styles.w180Min}
+              allowClear
+              placeholder="按虚拟分组筛选（可选）"
+              value={jsonlGroup || undefined}
+              onChange={(v) => setJsonlGroup(v || '')}
+              options={toolGroups.map((g) => ({ label: `分组: ${g.name}`, value: g.id }))}
+            />
+            <Button
+              size="small"
+              type="primary"
+              loading={jsonlLoading}
+              icon={<CopyOutlined />}
+              onClick={() => {
+                if (!jsonlData?.prompt) return;
+                void navigator.clipboard?.writeText(jsonlData.prompt);
+                message.success(
+                  `已复制 JSONL Prompt（${jsonlData.tool_count} 工具，约 ${jsonlData.estimated_tokens} tokens）`
+                );
+              }}
+            >
+              一键复制 JSONL Prompt
+            </Button>
+          </Space>
+          {jsonlData && (
+            <div className="mb-stack-4">
+              <div className="mb-text-xs mb-muted">
+                当前范围包含 <strong>{jsonlData.tool_count}</strong> 个工具，共{' '}
+                <strong>{jsonlData.char_count.toLocaleString()}</strong> 字符，约{' '}
+                <strong>{jsonlData.estimated_tokens.toLocaleString()}</strong> tokens。
+              </div>
+              <Input.TextArea
+                readOnly
+                rows={5}
+                value={jsonlData.prompt}
+                className="mb-mono mb-text-xs"
+              />
+            </div>
+          )}
+        </div>
+      </Card>
+
       <Card
         size="small"
         title={
