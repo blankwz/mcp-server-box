@@ -7,6 +7,7 @@ import {
   SystemSettings,
   apiFetch,
   getAdminToken,
+  isDemoMode,
   setAdminToken,
 } from '../../api';
 import {
@@ -92,6 +93,14 @@ export function useAppController() {
   }, []);
 
   const checkAuthStatus = useCallback(async () => {
+    if (isDemoMode()) {
+      setNeedsSetup(false);
+      setDefaultUsername('demo-admin');
+      setServerVersion('0.35.0-demo');
+      setAuthed(true);
+      setAuthChecked(true);
+      return;
+    }
     try {
       const res = await fetch('/api/admin/auth-status');
       if (res.ok) {

@@ -440,6 +440,14 @@ pub async fn chat_completion_with_tools(
     let usage = normalize_usage(parsed.get("usage"));
     let cost_usd = estimate_cost_usd(&usage, pricing);
 
+    if let Some(kind) = detect_soft_error(&content, &tool_calls) {
+        return Err(anyhow!(
+            "MAGPIE_SOFT_ERROR ({:?}): upstream returned HTTP 200 with unusable output ({})",
+            kind,
+            content.trim().chars().take(120).collect::<String>()
+        ));
+    }
+
     Ok(ChatCallResult {
         content,
         reasoning_content,
@@ -732,6 +740,14 @@ pub async fn chat_completion_stream_with_tools(
         Some(reasoning)
     };
 
+    if let Some(kind) = detect_soft_error(&content, &tool_calls) {
+        return Err(anyhow!(
+            "MAGPIE_SOFT_ERROR ({:?}): upstream stream returned HTTP 200 with unusable output ({})",
+            kind,
+            content.trim().chars().take(120).collect::<String>()
+        ));
+    }
+
     Ok(ChatCallResult {
         content,
         reasoning_content,
@@ -742,6 +758,42 @@ pub async fn chat_completion_stream_with_tools(
         cost_usd,
         duration_ms,
     })
+}
+
+/// Classification of nominal HTTP 200 upstream turns that carry unusable output
+/// (inspired by gemini-app2api's verified empty-turn & soft-error boilerplate guard).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoftErrorKind {
+    EmptyResponse,
+    GenericApologyBoilerplate,
+}
+
+const SOFT_ERROR_BOILERPLATE: &[&str] = &[
+    "something went wrong",
+    "i encountered an error",
+    "an error occurred while processing",
+    "service temporarily unavailable",
+    "please try again later",
+    "unable to process your request right now",
+];
+
+/// Detect nominal HTTP 200 turns that produced zero text and zero tool calls,
+/// or only a short whole-answer generic apology boilerplate string.
+pub fn detect_soft_error(content: &str, tool_calls: &[ToolCallItem]) -> Option<SoftErrorKind> {
+    if !tool_calls.is_empty() {
+        return None;
+    }
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Some(SoftErrorKind::EmptyResponse);
+    }
+    if trimmed.chars().count() <= 160 {
+        let lower = trimmed.to_ascii_lowercase();
+        if SOFT_ERROR_BOILERPLATE.iter().any(|pat| lower.contains(pat)) {
+            return Some(SoftErrorKind::GenericApologyBoilerplate);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -810,5 +862,23 @@ mod tests {
             build_magpie_session_header("mcp_server_box", "sess-1", "reviewer"),
             "mcpbox:mcp_server_box:sess-1:reviewer"
         );
+    }
+
+    #[test]
+    fn test_detect_soft_error_empty_and_boilerplate() {
+        assert_eq!(detect_soft_error("   \n\t ", &[]), Some(SoftErrorKind::EmptyResponse));
+        assert_eq!(
+            detect_soft_error("Sorry, something went wrong. Please try again later.", &[]),
+            Some(SoftErrorKind::GenericApologyBoilerplate)
+        );
+        assert_eq!(detect_soft_error("Here is the refactored Rust function.", &[]), None);
+
+        // Tool-call-only turns must NEVER be flagged as empty
+        let tc = vec![ToolCallItem {
+            id: "tc_1".to_string(),
+            name: "fs_read".to_string(),
+            arguments: "{}".to_string(),
+        }];
+        assert_eq!(detect_soft_error("", &tc), None);
     }
 }

@@ -134,8 +134,17 @@ export function useWizardController(existingFolders: WorkspaceItem[], mcpUrl: st
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 3000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void poll();
+    }, 3000);
+    const onVisibility = () => {
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [step, createdConn, firstCallDetected]);
 
   const handleSaveLanNetwork = async () => {

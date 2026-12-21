@@ -78,6 +78,9 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/mode", put(set_mode))
         .route("/api/admin/kill-switch", post(set_kill_switch))
         .route("/api/admin/kill-switch/revoke-all", post(revoke_all_sessions_api))
+        .route("/api/admin/diagnostics/wire", get(get_wire_diag_api))
+        .route("/api/admin/diagnostics/wire/arm", post(arm_wire_diag_api))
+        .route("/api/admin/diagnostics/wire/disarm", post(disarm_wire_diag_api))
         .route("/api/admin/processes", get(list_processes))
         .route("/api/admin/processes/{id}/stop", post(stop_process))
         .route("/api/admin/terminals", get(list_terminals_api))
@@ -350,11 +353,89 @@ async fn validate_admin_session(state: &AppState, token: &str) -> bool {
     sessions.get(token).map(|exp| *exp > now).unwrap_or(false)
 }
 
+/// Verify Origin header on mutating Admin API requests (`POST`/`PUT`/`PATCH`/`DELETE`)
+/// to defend against cross-site local port probing & CSRF.
+/// - Requests without an `Origin` header (CLI tools like curl / remote-push) are allowed
+///   because `x-admin-token` authentication is already enforced.
+/// - When `Origin` is present, its host must match `X-Forwarded-Host` / `Host`, or both
+///   origin and target host must be local loopback (`localhost`, `127.0.0.1`, `::1`).
+pub(crate) fn validate_admin_write_origin_headers(
+    method: &http::Method,
+    origin_hdr: Option<&str>,
+    host_hdr: Option<&str>,
+) -> Result<(), &'static str> {
+    if matches!(
+        *method,
+        http::Method::GET | http::Method::HEAD | http::Method::OPTIONS
+    ) {
+        return Ok(());
+    }
+    let Some(origin_raw) = origin_hdr.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let origin_url = url::Url::parse(origin_raw).map_err(|_| "invalid Origin header")?;
+    let origin_host = origin_url
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .ok_or("Origin missing host")?;
+
+    let is_loopback = |h: &str| matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    let req_host_only = host_hdr
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            let first = raw.split(',').next().unwrap_or(raw).trim();
+            if first.starts_with('[') {
+                first
+                    .split(']')
+                    .next()
+                    .map(|s| format!("{}]", s).to_ascii_lowercase())
+                    .unwrap_or_else(|| first.to_ascii_lowercase())
+            } else {
+                first
+                    .split(':')
+                    .next()
+                    .unwrap_or(first)
+                    .to_ascii_lowercase()
+            }
+        });
+
+    if let Some(target_host) = req_host_only {
+        if origin_host == target_host || (is_loopback(&origin_host) && is_loopback(&target_host)) {
+            return Ok(());
+        }
+        return Err("CSRF Origin mismatch on mutating admin endpoint");
+    }
+
+    if is_loopback(&origin_host) {
+        return Ok(());
+    }
+    Err("CSRF Origin rejected on mutating admin endpoint")
+}
+
 async fn admin_auth_middleware(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
 ) -> Response {
+    let origin_hdr = req
+        .headers()
+        .get(http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    let host_hdr = req
+        .headers()
+        .get("x-forwarded-host")
+        .or_else(|| req.headers().get(http::header::HOST))
+        .and_then(|v| v.to_str().ok());
+
+    if let Err(reason) = validate_admin_write_origin_headers(req.method(), origin_hdr, host_hdr) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": reason })),
+        )
+            .into_response();
+    }
+
     let token = req
         .headers()
         .get("x-admin-token")
@@ -8647,5 +8728,80 @@ async fn approve_device_code_api(
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
+    }
+}
+
+async fn get_wire_diag_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.wire_diag.status())
+}
+
+#[derive(Deserialize, Default)]
+struct ArmWireDiagReq {
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn arm_wire_diag_api(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<ArmWireDiagReq>>,
+) -> impl IntoResponse {
+    let note = body.and_then(|Json(b)| b.note);
+    Json(state.wire_diag.arm(note))
+}
+
+#[derive(Deserialize, Default)]
+struct DisarmWireDiagReq {
+    #[serde(default)]
+    clear_capture: bool,
+}
+
+async fn disarm_wire_diag_api(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<DisarmWireDiagReq>>,
+) -> impl IntoResponse {
+    let clear = body.map(|Json(b)| b.clear_capture).unwrap_or(false);
+    Json(state.wire_diag.disarm(clear))
+}
+
+#[cfg(test)]
+mod admin_origin_tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_admin_write_origin_headers() {
+        assert!(validate_admin_write_origin_headers(
+            &http::Method::GET,
+            Some("https://evil.example"),
+            Some("home.example.com")
+        )
+        .is_ok());
+
+        assert!(validate_admin_write_origin_headers(
+            &http::Method::POST,
+            None,
+            Some("127.0.0.1:8787")
+        )
+        .is_ok());
+
+        assert!(validate_admin_write_origin_headers(
+            &http::Method::POST,
+            Some("https://home.example.com"),
+            Some("home.example.com")
+        )
+        .is_ok());
+
+        assert!(validate_admin_write_origin_headers(
+            &http::Method::DELETE,
+            Some("http://localhost:5173"),
+            Some("127.0.0.1:8787")
+        )
+        .is_ok());
+
+        assert!(validate_admin_write_origin_headers(
+            &http::Method::POST,
+            Some("https://evil.example"),
+            Some("127.0.0.1:8787")
+        )
+        .is_err());
     }
 }

@@ -20,6 +20,7 @@ use crate::tool_pinning::ToolPinManager;
 use crate::transfer::TransferManager;
 use crate::tunnel::TunnelSidecarManager;
 use crate::upstream_mcp::UpstreamMcpPool;
+use crate::wire_diag::WireDiagnosticSentinel;
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -79,6 +80,7 @@ pub struct AppState {
     pub rate_limiter: Arc<RateLimiter>,
     pub inflight: Arc<InflightTracker>,
     pub cooldowns: Arc<CooldownTracker>,
+    pub wire_diag: Arc<WireDiagnosticSentinel>,
     pub ui_cache: Arc<UiElementCache>,
     pub read_files: RwLock<HashSet<String>>,
     pub file_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
@@ -140,6 +142,7 @@ impl AppState {
             rate_limiter: Arc::new(RateLimiter::new()),
             inflight: Arc::new(InflightTracker::new()),
             cooldowns: Arc::new(CooldownTracker::new()),
+            wire_diag: Arc::new(WireDiagnosticSentinel::new()),
             ui_cache: Arc::new(UiElementCache::new()),
             read_files: RwLock::new(HashSet::new()),
             file_locks: StdMutex::new(HashMap::new()),

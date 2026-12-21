@@ -20,6 +20,7 @@ pub struct ClientManifestBundle {
     pub vscode_json: String,
     pub gemini_extension: String,
     pub mcp_registry: String,
+    pub claude_desktop_stdio_json: String,
     pub web_connector_guide: String,
 }
 
@@ -190,6 +191,23 @@ pub fn build_client_manifests(
         ]
     }))?;
 
+    // 6.5. Claude Desktop (stdio-only client via built-in `mcp-server-box bridge`)
+    let mut bridge_env = json!({
+        "MCP_BOX_URL": endpoint_url
+    });
+    if let Some(tok) = token_clean {
+        bridge_env["MCP_BOX_TOKEN"] = json!(tok);
+    }
+    let claude_desktop_stdio_json = serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            &name: {
+                "command": "mcp-server-box",
+                "args": ["bridge"],
+                "env": bridge_env
+            }
+        }
+    }))?;
+
     // 7. Web AI Connector Guide (ChatGPT / claude.ai)
     let web_connector_guide = format!(
         "1. 打开 ChatGPT (设置 -> Apps & Connectors -> 开发者模式 -> 创建连接器) 或 claude.ai (Settings -> Connectors -> Add custom connector)。\n\
@@ -210,6 +228,7 @@ pub fn build_client_manifests(
         vscode_json,
         gemini_extension,
         mcp_registry,
+        claude_desktop_stdio_json,
         web_connector_guide,
     })
 }
@@ -221,12 +240,13 @@ pub fn build_manifest_zip_bytes(bundle: &ClientManifestBundle) -> Result<Vec<u8>
         let opts = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
 
-        let files: [(&str, &str); 6] = [
+        let files: [(&str, &str); 7] = [
             (".mcp.json", &bundle.claude_code_json),
             ("cursor-mcp.json", &bundle.cursor_json),
             ("vscode-mcp.json", &bundle.vscode_json),
             ("gemini-extension.json", &bundle.gemini_extension),
             ("server.json", &bundle.mcp_registry),
+            ("claude-desktop-stdio.json", &bundle.claude_desktop_stdio_json),
             ("CONNECT-GUIDE.txt", &bundle.web_connector_guide),
         ];
 
@@ -271,14 +291,15 @@ mod tests {
             &bundle.vscode_json,
             &bundle.gemini_extension,
             &bundle.mcp_registry,
+            &bundle.claude_desktop_stdio_json,
         ] {
             parse_json_check(raw).expect("manifest must be valid JSON");
         }
 
-        // Verify ZIP bundle contains all 6 files
+        // Verify ZIP bundle contains all 7 files
         let zip_bytes = build_manifest_zip_bytes(&bundle).expect("zip should build");
         let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("valid zip");
-        assert_eq!(archive.len(), 6);
+        assert_eq!(archive.len(), 7);
         let mut s = String::new();
         archive
             .by_name("server.json")

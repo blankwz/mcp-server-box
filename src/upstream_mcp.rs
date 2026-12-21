@@ -64,6 +64,7 @@ pub struct UpstreamMcpPool {
     cache: RwLock<HashMap<String, CachedUpstream>>,
     stdio_sessions: Mutex<HashMap<String, Arc<Mutex<StdioSession>>>>,
     next_id: AtomicU64,
+    last_lazy_reap_epoch: AtomicU64,
 }
 
 impl UpstreamMcpPool {
@@ -77,7 +78,26 @@ impl UpstreamMcpPool {
             cache: RwLock::new(HashMap::new()),
             stdio_sessions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            last_lazy_reap_epoch: AtomicU64::new(0),
         }
+    }
+
+    /// Request-triggered lazy cleanup of idle stdio sessions (throttled to at most once every 30s).
+    /// Avoids waiting for background timers while keeping fast-path overhead to a single atomic check.
+    pub async fn reap_idle_stdio_if_due(&self, max_idle_secs: u64) -> usize {
+        let now_secs = Utc::now().timestamp().max(0) as u64;
+        let prev = self.last_lazy_reap_epoch.load(Ordering::Relaxed);
+        if now_secs.saturating_sub(prev) < 30 {
+            return 0;
+        }
+        if self
+            .last_lazy_reap_epoch
+            .compare_exchange(prev, now_secs, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return 0;
+        }
+        self.reap_idle_stdio(max_idle_secs).await
     }
 
     fn alloc_id(&self) -> u64 {
@@ -253,13 +273,15 @@ impl UpstreamMcpPool {
         }
     }
 
-    /// Return all cached upstream tools permitted by `policy_id`, prefixed and Gemini-sanitized.
+    /// Return all cached upstream tools permitted by `policy_id`, with collision-free namespace prefixes
+    /// and Gemini-sanitized schemas.
     pub async fn list_tools_for_policy(&self, cfg: &AppConfig, policy_id: &str) -> Vec<Tool> {
         let Some(policy) = cfg.get_policy(policy_id) else {
             return vec![];
         };
         let mode = cfg.security.mode;
         let cache = self.cache.read().await;
+        let prefix_map = compute_collision_free_prefixes(&cfg.upstreams);
         let mut out = Vec::new();
 
         for upstream in &cfg.upstreams {
@@ -269,7 +291,10 @@ impl UpstreamMcpPool {
             let Some(entry) = cache.get(&upstream.id) else {
                 continue;
             };
-            let prefix = upstream.effective_prefix();
+            let prefix = prefix_map
+                .get(&upstream.id)
+                .cloned()
+                .unwrap_or_else(|| upstream.effective_prefix().to_string());
             for tool in &entry.tools {
                 let remote_name = tool.name.as_ref();
                 let readonly = is_tool_readonly_hint(tool);
@@ -282,7 +307,7 @@ impl UpstreamMcpPool {
                 let mut proxied = tool.clone();
                 proxied.name = format!("{}__{}", prefix, remote_name).into();
                 let base_desc = proxied.description.as_deref().unwrap_or("");
-                let mut desc = format!("[Upstream: {}] {}", upstream.name, base_desc);
+                let mut desc = format!("[Upstream: {} ({})] {}", upstream.name, upstream.id, base_desc);
                 if mode == SecurityMode::Readonly && !readonly {
                     desc.push_str(UPSTREAM_READONLY_SUFFIX);
                 }
@@ -295,6 +320,7 @@ impl UpstreamMcpPool {
     }
 
     /// Resolve a prefixed tool name `<prefix>__<remote_name>` to its upstream config, remote tool name, and readonly hint.
+    /// Supports deterministic collision-free aliases when multiple enabled upstreams share a base prefix.
     pub async fn resolve_proxied_tool(
         &self,
         cfg: &AppConfig,
@@ -304,10 +330,17 @@ impl UpstreamMcpPool {
         if prefix.is_empty() || remote_name.is_empty() {
             return None;
         }
+        let prefix_map = compute_collision_free_prefixes(&cfg.upstreams);
         let upstream = cfg
             .upstreams
             .iter()
-            .find(|u| u.enabled && u.effective_prefix() == prefix)?
+            .find(|u| {
+                u.enabled
+                    && prefix_map
+                        .get(&u.id)
+                        .map(|p| p == prefix)
+                        .unwrap_or_else(|| u.effective_prefix() == prefix)
+            })?
             .clone();
 
         let readonly = {
@@ -334,6 +367,8 @@ impl UpstreamMcpPool {
         remote_tool_name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Vec<Content>> {
+        // Request-triggered lazy cleanup of stale stdio children
+        let _ = self.reap_idle_stdio_if_due(900).await;
         match upstream.transport {
             UpstreamTransport::Http => {
                 self.call_http_tool(upstream, remote_tool_name, arguments)
@@ -873,4 +908,98 @@ fn parse_call_tool_result(result: &Value) -> Result<Vec<Content>> {
         );
     }
     Ok(out)
+}
+
+/// Compute deterministic, collision-free tool namespace prefixes for enabled upstreams.
+/// When a prefix is unique, it is returned unchanged; when 2+ enabled upstreams share the
+/// same base prefix, each receives a stable 4-hex-char suffix derived from SHA-256(id).
+pub fn compute_collision_free_prefixes(upstreams: &[UpstreamMcpConfig]) -> HashMap<String, String> {
+    use sha2::{Digest, Sha256};
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for u in upstreams.iter().filter(|u| u.enabled) {
+        *counts.entry(u.effective_prefix().to_string()).or_insert(0) += 1;
+    }
+
+    let mut out = HashMap::new();
+    for u in upstreams.iter().filter(|u| u.enabled) {
+        let base = u.effective_prefix().to_string();
+        if counts.get(&base).copied().unwrap_or(0) <= 1 {
+            out.insert(u.id.clone(), base);
+        } else {
+            let digest = Sha256::digest(u.id.as_bytes());
+            let short_hash = format!("{:02x}{:02x}", digest[0], digest[1]);
+            out.insert(u.id.clone(), format!("{}_{}", base, short_hash));
+        }
+    }
+    out
+}
+
+/// Lock-free soft affinity selector: prefers `preferred_id` when enabled and healthy,
+/// otherwise immediately falls back to the first enabled healthy candidate without blocking.
+pub fn select_soft_affinity_upstream<'a>(
+    candidates: &'a [UpstreamMcpConfig],
+    preferred_id: Option<&str>,
+    is_healthy: impl Fn(&str) -> bool,
+) -> Option<&'a UpstreamMcpConfig> {
+    if let Some(pref) = preferred_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = candidates
+            .iter()
+            .find(|u| u.enabled && u.id == pref && is_healthy(&u.id))
+        {
+            return Some(found);
+        }
+    }
+    candidates.iter().find(|u| u.enabled && is_healthy(&u.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_upstream(id: &str, prefix: &str, enabled: bool) -> UpstreamMcpConfig {
+        UpstreamMcpConfig {
+            id: id.to_string(),
+            name: id.to_string(),
+            enabled,
+            transport: UpstreamTransport::Http,
+            url: Some("http://127.0.0.1:9999/mcp".to_string()),
+            auth_token: None,
+            command: None,
+            args: vec![],
+            env: std::collections::BTreeMap::new(),
+            tool_prefix: prefix.to_string(),
+            timeout_secs: 30,
+        }
+    }
+
+    #[test]
+    fn test_collision_free_prefixes_disambiguates_duplicates() {
+        let upstreams = vec![
+            mk_upstream("gh_work", "github", true),
+            mk_upstream("gh_personal", "github", true),
+            mk_upstream("linear_main", "linear", true),
+        ];
+        let map = compute_collision_free_prefixes(&upstreams);
+        assert_eq!(map.get("linear_main").unwrap(), "linear");
+        let p1 = map.get("gh_work").unwrap();
+        let p2 = map.get("gh_personal").unwrap();
+        assert!(p1.starts_with("github_"));
+        assert!(p2.starts_with("github_"));
+        assert_ne!(p1, p2);
+    }
+
+    #[test]
+    fn test_soft_affinity_falls_back_immediately_when_preferred_unhealthy() {
+        let upstreams = vec![
+            mk_upstream("u1", "a", true),
+            mk_upstream("u2", "b", true),
+        ];
+        let picked = select_soft_affinity_upstream(&upstreams, Some("u2"), |id| id == "u2");
+        assert_eq!(picked.unwrap().id, "u2");
+
+        // Preferred u2 is unhealthy/cooling -> immediate failover to u1
+        let fallback = select_soft_affinity_upstream(&upstreams, Some("u2"), |id| id == "u1");
+        assert_eq!(fallback.unwrap().id, "u1");
+    }
 }
