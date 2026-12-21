@@ -13,6 +13,28 @@ use std::time::Duration;
 pub const GEMINI_API_RELEASES_API: &str =
     "https://api.github.com/repos/google-gemini/gemini-api-cli/releases/latest";
 
+const GEMINI_API_DOWNLOAD_PREFIX: &str =
+    "https://github.com/google-gemini/gemini-api-cli/releases/download/";
+
+const MAX_DOWNLOAD_BYTES: usize = 150 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Subcommands that accept `--model` and can inherit `cfg.default_model`.
+const MODEL_FLAG_SUBCOMMANDS: &[&str] = &[
+    "generate",
+    "image",
+    "tts",
+    "music",
+    "video",
+    "analyze",
+    "decide",
+    "transcribe",
+    "agent",
+];
+
+/// Subcommands that may write media files to cwd even without `--out`.
+pub const WRITING_SUBCOMMANDS: &[&str] = &["image", "tts", "music", "video"];
+
 /// Safe, non-interactive `gemini-api` subcommands allowed via MCP `gemini_api_run`.
 pub const ALLOWED_SUBCOMMANDS: &[&str] = &[
     "generate",
@@ -34,6 +56,7 @@ pub const ALLOWED_SUBCOMMANDS: &[&str] = &[
 pub struct GeminiApiStatus {
     pub installed: bool,
     pub bin_path: Option<String>,
+    pub configured_bin_path: String,
     pub version: Option<String>,
     pub api_key_configured: bool,
     pub api_key_source: String,
@@ -203,6 +226,7 @@ pub async fn get_status(state: &AppState) -> GeminiApiStatus {
     GeminiApiStatus {
         installed: bin.is_some(),
         bin_path: bin.map(|p| p.to_string_lossy().to_string()),
+        configured_bin_path: cfg.bin_path,
         version,
         api_key_configured: key.is_some(),
         api_key_source: source.to_string(),
@@ -284,8 +308,90 @@ fn extract_binary_from_zip(zip_bytes: &[u8], dest_bin: &Path) -> Result<()> {
     bail!("压缩包中未找到 {}", target_name)
 }
 
+fn find_binary_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(found) = find_binary_recursive(&p, target_name) {
+                return Some(found);
+            }
+        } else if p.is_file() {
+            if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                if fname.eq_ignore_ascii_case(target_name) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn extract_binary_from_tar_gz(tar_bytes: &[u8], install_dir: &Path, dest_bin: &Path) -> Result<()> {
+    let tmp_tar = install_dir.join("gemini-api.download.tar.gz");
+    let extract_dir = install_dir.join(".gemini-api-extract-tmp");
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    std::fs::create_dir_all(&extract_dir)?;
+    std::fs::write(&tmp_tar, tar_bytes)?;
+
+    let res: Result<()> = async {
+        // Inspect archive entries first to block Tar-Slip (absolute paths or `..`)
+        let list_out = tokio::process::Command::new("tar")
+            .args(["-tzf"])
+            .arg(&tmp_tar)
+            .output()
+            .await
+            .context("校验 tar.gz 条目失败")?;
+        if !list_out.status.success() {
+            bail!("无法列出 tar.gz 压缩包内容");
+        }
+        for line in String::from_utf8_lossy(&list_out.stdout).lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+                bail!("tar.gz 包含非法绝对路径条目: {}", trimmed);
+            }
+            if Path::new(trimmed)
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            {
+                bail!("tar.gz 包含非法路径穿越条目: {}", trimmed);
+            }
+        }
+
+        let status = tokio::process::Command::new("tar")
+            .args(["-xzf"])
+            .arg(&tmp_tar)
+            .arg("-C")
+            .arg(&extract_dir)
+            .status()
+            .await
+            .context("解压 tar.gz 失败")?;
+        if !status.success() {
+            bail!("解压 tar.gz 返回非零状态");
+        }
+
+        let found = find_binary_recursive(&extract_dir, binary_filename())
+            .ok_or_else(|| anyhow!("解压 tar.gz 后未找到 {}", binary_filename()))?;
+        let tmp_bin = dest_bin.with_extension("download.tmp");
+        std::fs::copy(&found, &tmp_bin)?;
+        if dest_bin.exists() {
+            let _ = std::fs::remove_file(dest_bin);
+        }
+        std::fs::rename(&tmp_bin, dest_bin)?;
+        Ok(())
+    }
+    .await;
+
+    let _ = std::fs::remove_file(&tmp_tar);
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    res
+}
+
 /// One-click download & install latest `gemini-api` binary from official GitHub Releases
-/// into `<config_dir>/bin/gemini-api(.exe)` with Zip-Slip protection and smoke verification.
+/// into `<config_dir>/bin/gemini-api(.exe)` with Zip-Slip/Tar-Slip protection and smoke verification.
 pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiApiInstallResult> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
@@ -312,15 +418,29 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiApiIns
         )
     })?;
 
-    let bytes = client
+    if !asset.browser_download_url.starts_with(GEMINI_API_DOWNLOAD_PREFIX) {
+        bail!(
+            "下载链接不在官方发布域白名单内: {}",
+            asset.browser_download_url
+        );
+    }
+
+    let resp = client
         .get(&asset.browser_download_url)
         .send()
         .await
         .context("下载 gemini-api 发布包失败")?
         .error_for_status()
-        .context("下载发布包返回错误状态")?
-        .bytes()
-        .await?;
+        .context("下载发布包返回错误状态")?;
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_DOWNLOAD_BYTES {
+            bail!("发布包体积异常过大（{} bytes > {} bytes 上限）", len, MAX_DOWNLOAD_BYTES);
+        }
+    }
+    let bytes = resp.bytes().await?;
+    if bytes.len() > MAX_DOWNLOAD_BYTES {
+        bail!("发布包体积超出上限（{} bytes）", bytes.len());
+    }
 
     let install_dir = default_install_dir(&state.config_path);
     std::fs::create_dir_all(&install_dir)?;
@@ -330,20 +450,7 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiApiIns
     if asset_lower.ends_with(".zip") {
         extract_binary_from_zip(&bytes, &dest_bin)?;
     } else if asset_lower.ends_with(".tar.gz") || asset_lower.ends_with(".tgz") {
-        let tmp_tar = install_dir.join("gemini-api.download.tar.gz");
-        std::fs::write(&tmp_tar, &bytes)?;
-        let status = tokio::process::Command::new("tar")
-            .args(["-xzf"])
-            .arg(&tmp_tar)
-            .arg("-C")
-            .arg(&install_dir)
-            .status()
-            .await
-            .context("解压 tar.gz 失败")?;
-        let _ = std::fs::remove_file(&tmp_tar);
-        if !status.success() || !dest_bin.is_file() {
-            bail!("解压 tar.gz 后未找到 {}", dest_bin.display());
-        }
+        extract_binary_from_tar_gz(&bytes, &install_dir, &dest_bin).await?;
     } else {
         let tmp = dest_bin.with_extension("download.tmp");
         std::fs::write(&tmp, &bytes)?;
@@ -377,7 +484,48 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiApiIns
     })
 }
 
-/// Validate subcommand & arguments for `gemini_api_run` (prevents arbitrary `--out` path escape).
+fn looks_like_unsafe_host_path(val: &str) -> bool {
+    let v = val.trim().trim_start_matches('@');
+    if v.is_empty() {
+        return false;
+    }
+    let lower = v.to_ascii_lowercase();
+    // Allow remote URIs (https://, http://, gs://, files/...)
+    if lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("gs://")
+        || lower.starts_with("files/")
+    {
+        return false;
+    }
+    // Block Unix root paths, Windows UNC paths, home expansion, and drive-letter paths (e.g. C:\ or C:/)
+    if v.starts_with('/') || v.starts_with('\\') || v.starts_with("~/") || v.starts_with("~\\") {
+        return true;
+    }
+    let bytes = v.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    // Block parent directory traversal segments (`..`)
+    v.split(['/', '\\']).any(|seg| seg == "..")
+}
+
+fn truncate_utf8(s: String, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}\n... [truncated, total {} bytes]",
+        &s[..end],
+        s.len()
+    )
+}
+
+/// Validate subcommand & arguments for `gemini_api_run` (prevents arbitrary `--out`/file path escape and key leakage).
 pub fn validate_run_args(subcommand: &str, args: &[String]) -> Result<String> {
     let sub = subcommand.trim().to_ascii_lowercase();
     if !ALLOWED_SUBCOMMANDS.contains(&sub.as_str()) {
@@ -387,13 +535,85 @@ pub fn validate_run_args(subcommand: &str, args: &[String]) -> Result<String> {
             ALLOWED_SUBCOMMANDS
         );
     }
+
+    const FILE_VALUE_FLAGS: &[&str] = &[
+        "--file",
+        "-f",
+        "--input",
+        "-i",
+        "--image",
+        "--audio",
+        "--video",
+        "--media",
+        "--prompt-file",
+        "--system-file",
+    ];
+
+    let mut expect_file_value = false;
     for a in args {
         let t = a.trim();
-        if t == "--out" || t == "-o" || t.starts_with("--out=") || t.starts_with("-o=") {
-            bail!("OUT_FLAG_BLOCKED: pass 'out_rel_path' + 'workspace' instead of raw '--out'/'-o' in args");
+        let tl = t.to_ascii_lowercase();
+
+        if expect_file_value {
+            expect_file_value = false;
+            if looks_like_unsafe_host_path(t) {
+                bail!(
+                    "PATH_ESCAPE_BLOCKED: file argument '{}' must be a workspace-relative path without '..' or absolute prefix",
+                    t
+                );
+            }
+            continue;
         }
-        if t.eq_ignore_ascii_case("--api-key") || t.to_ascii_lowercase().starts_with("--api-key=") {
-            bail!("API_KEY_FLAG_BLOCKED: do not pass '--api-key' in args; configure it in plugin settings or GEMINI_API_KEY");
+
+        // Block raw output / config / env-file flags (including attached short form like `-o/tmp/x`)
+        if tl == "--out"
+            || tl == "-o"
+            || tl.starts_with("--out=")
+            || tl.starts_with("-o=")
+            || (t.starts_with("-o") && t.len() > 2)
+            || tl == "--output"
+            || tl.starts_with("--output=")
+            || tl == "--config"
+            || tl.starts_with("--config=")
+            || tl == "--env-file"
+            || tl.starts_with("--env-file=")
+        {
+            bail!("OUT_FLAG_BLOCKED: pass 'out_rel_path' + 'workspace' instead of raw '--out'/'-o'/'--output'/'--config' in args");
+        }
+
+        // Block raw API key flags
+        if tl == "--api-key"
+            || tl.starts_with("--api-key=")
+            || tl == "-k"
+            || tl.starts_with("-k=")
+            || (t.starts_with("-k") && t.len() > 2)
+        {
+            bail!("API_KEY_FLAG_BLOCKED: do not pass '--api-key'/'-k' in args; configure it in plugin settings or GEMINI_API_KEY");
+        }
+
+        // Check file-taking flags (`--file val`, `--file=val`, `@path`)
+        if FILE_VALUE_FLAGS.iter().any(|fl| tl == *fl) {
+            expect_file_value = true;
+            continue;
+        }
+        if let Some((_, val)) = t.split_once('=') {
+            let flag_part = t.split_once('=').map(|(k, _)| k.to_ascii_lowercase()).unwrap_or_default();
+            if FILE_VALUE_FLAGS.iter().any(|fl| flag_part == *fl) && looks_like_unsafe_host_path(val) {
+                bail!(
+                    "PATH_ESCAPE_BLOCKED: file argument '{}' must be a workspace-relative path without '..' or absolute prefix",
+                    val
+                );
+            }
+        } else if t.starts_with('@') && looks_like_unsafe_host_path(t) {
+            bail!(
+                "PATH_ESCAPE_BLOCKED: '@file' reference '{}' must be a workspace-relative path",
+                t
+            );
+        } else if !t.starts_with('-') && looks_like_unsafe_host_path(t) {
+            bail!(
+                "PATH_ESCAPE_BLOCKED: positional path '{}' must be workspace-relative without '..' or absolute prefix",
+                t
+            );
         }
     }
     Ok(sub)
@@ -415,11 +635,25 @@ pub async fn run_gemini_api(
     let bin = discover_binary(&cfg, &state.config_path);
 
     let mut final_args: Vec<String> = vec![sub.clone()];
+    let has_explicit_model = extra_args.iter().any(|a| {
+        let tl = a.trim().to_ascii_lowercase();
+        tl == "--model" || tl == "-m" || tl.starts_with("--model=") || tl.starts_with("-m=")
+    });
+    if !has_explicit_model
+        && MODEL_FLAG_SUBCOMMANDS.contains(&sub.as_str())
+        && !cfg.default_model.trim().is_empty()
+    {
+        final_args.push("--model".to_string());
+        final_args.push(cfg.default_model.trim().to_string());
+    }
     final_args.extend(extra_args);
     if let Some(ref out_p) = out_abs {
         final_args.push("--out".to_string());
         final_args.push(out_p.to_string_lossy().to_string());
     }
+
+    // Never inherit mcp-server-box's own process directory (which may hold config.toml / *.db).
+    let effective_cwd = cwd.unwrap_or_else(std::env::temp_dir);
 
     let bin_display = bin
         .as_ref()
@@ -432,7 +666,7 @@ pub async fn run_gemini_api(
             dry_run: true,
             subcommand: sub,
             command_preview,
-            cwd: cwd.map(|p| p.to_string_lossy().to_string()),
+            cwd: Some(effective_cwd.to_string_lossy().to_string()),
             out_path: out_abs.map(|p| p.to_string_lossy().to_string()),
             api_key_source: api_key_source.to_string(),
             exit_code: None,
@@ -458,12 +692,10 @@ pub async fn run_gemini_api(
 
     let mut cmd = tokio::process::Command::new(&bin_path);
     cmd.args(&final_args)
+        .current_dir(&effective_cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(ref dir) = cwd {
-        cmd.current_dir(dir);
-    }
     if let Some(ref key) = api_key_opt {
         cmd.env("GEMINI_API_KEY", key);
     }
@@ -482,12 +714,14 @@ pub async fn run_gemini_api(
             stderr = stderr.replace(key, "***REDACTED***");
         }
     }
+    stdout = truncate_utf8(stdout, MAX_OUTPUT_BYTES);
+    stderr = truncate_utf8(stderr, MAX_OUTPUT_BYTES);
 
     Ok(GeminiApiRunResult {
         dry_run: false,
         subcommand: sub,
         command_preview,
-        cwd: cwd.map(|p| p.to_string_lossy().to_string()),
+        cwd: Some(effective_cwd.to_string_lossy().to_string()),
         out_path: out_abs.map(|p| p.to_string_lossy().to_string()),
         api_key_source: api_key_source.to_string(),
         exit_code: output.status.code(),
@@ -513,6 +747,13 @@ pub async fn install_gemini_skill(
     } else {
         agent_clean
     };
+    if agent_arg.starts_with('-')
+        || !agent_arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '-' | '_'))
+    {
+        bail!("INVALID_AGENTS: agents 参数仅允许字母、数字、逗号、连字符与下划线");
+    }
 
     let mut args = vec![
         "install-skill".to_string(),
@@ -555,11 +796,37 @@ mod tests {
     fn test_validate_run_args_blocks_disallowed_subcommands_and_raw_out_flags() {
         assert!(validate_run_args("image", &["a robot".to_string()]).is_ok());
         assert!(validate_run_args("generate", &["hello".to_string()]).is_ok());
+        assert!(validate_run_args("analyze", &["--file".to_string(), "assets/pic.png".to_string()]).is_ok());
+        assert!(validate_run_args("analyze", &["--file".to_string(), "https://example.com/a.png".to_string()]).is_ok());
+
+        // Disallowed subcommands
         assert!(validate_run_args("auth", &["login".to_string()]).is_err());
         assert!(validate_run_args("configure", &[]).is_err());
+
+        // Output & config flags (including attached short form)
         assert!(validate_run_args("image", &["--out".to_string(), "/tmp/x.png".to_string()]).is_err());
         assert!(validate_run_args("image", &["--out=/tmp/x.png".to_string()]).is_err());
+        assert!(validate_run_args("image", &["-o/tmp/x.png".to_string()]).is_err());
+        assert!(validate_run_args("image", &["--output=x.png".to_string()]).is_err());
+        assert!(validate_run_args("generate", &["--config=/etc/x".to_string()]).is_err());
+
+        // API key flags
         assert!(validate_run_args("generate", &["--api-key=secret".to_string()]).is_err());
+        assert!(validate_run_args("generate", &["-ksecret".to_string()]).is_err());
+
+        // Path escape / host file exfiltration guards
+        assert!(validate_run_args("analyze", &["--file".to_string(), "/etc/passwd".to_string()]).is_err());
+        assert!(validate_run_args("analyze", &["--file=C:\\Windows\\win.ini".to_string()]).is_err());
+        assert!(validate_run_args("analyze", &["--file".to_string(), "../secret.txt".to_string()]).is_err());
+        assert!(validate_run_args("generate", &["@../config.toml".to_string()]).is_err());
+        assert!(validate_run_args("analyze", &["C:/Users/secret.txt".to_string()]).is_err());
+    }
+
+    #[test]
+    fn test_truncate_utf8_respects_char_boundaries() {
+        let s = "你好世界12345".to_string();
+        let out = truncate_utf8(s, 7); // 6 bytes = "你好", 7 is mid-char of '世'
+        assert!(out.starts_with("你好\n... [truncated"));
     }
 
     #[tokio::test]
@@ -569,6 +836,7 @@ mod tests {
         let mut cfg = AppConfig::new_default("admin", "tok", dir.path());
         cfg.gemini_api.api_key_enc =
             encrypt_api_key_for_config(&cfg_path, "AIzaSySecretTestKey12345").unwrap();
+        cfg.gemini_api.default_model = "gemini-2.5-flash".to_string();
         let db = Arc::new(Database::open(&dir.path().join("g.db")).unwrap());
         let state = AppState::new(cfg_path, cfg, db);
 
@@ -589,5 +857,21 @@ mod tests {
         assert_eq!(res.api_key_source, "config");
         assert!(res.stdout.contains("***REDACTED***"));
         assert!(!res.stdout.contains("AIzaSySecretTestKey12345"));
+        assert!(res.command_preview.contains("--model gemini-2.5-flash"));
+
+        // Explicit --model should not duplicate default_model
+        let res2 = run_gemini_api(
+            &state,
+            "generate",
+            vec!["--model".to_string(), "gemini-2.5-pro".to_string(), "hi".to_string()],
+            None,
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(res2.command_preview.contains("--model gemini-2.5-pro"));
+        assert!(!res2.command_preview.contains("gemini-2.5-flash"));
     }
 }

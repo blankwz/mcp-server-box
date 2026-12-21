@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   Button,
@@ -26,6 +26,7 @@ import { apiFetch } from '../api';
 interface GeminiApiStatus {
   installed: boolean;
   bin_path: string | null;
+  configured_bin_path: string;
   version: string | null;
   api_key_configured: boolean;
   api_key_source: string;
@@ -34,7 +35,7 @@ interface GeminiApiStatus {
   install_dir: string;
 }
 
-export const GeminiApiPage: React.FC = () => {
+export function GeminiApiPage() {
   const [status, setStatus] = useState<GeminiApiStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
@@ -54,7 +55,7 @@ export const GeminiApiPage: React.FC = () => {
     try {
       const data = await apiFetch<GeminiApiStatus>('/api/admin/gemini-api/status');
       setStatus(data);
-      setBinPathInput(data.bin_path || '');
+      setBinPathInput(data.configured_bin_path || '');
       setDefaultModelInput(data.default_model || '');
       setTimeoutInput(data.timeout_secs || 120);
     } catch (e: unknown) {

@@ -5460,7 +5460,9 @@ async fn tool_gemini_api_run(
             .map(|w| w.name.clone())
             .unwrap_or_else(|| ws.to_string());
         check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
-        let ws_root = resolve_workspace_path(&cfg, ws, ".", false)?;
+        let sub_lower = subcommand.to_ascii_lowercase();
+        let require_write_cwd = crate::gemini_api::WRITING_SUBCOMMANDS.contains(&sub_lower.as_str());
+        let ws_root = resolve_workspace_path(&cfg, ws, ".", require_write_cwd)?;
         cwd = Some(ws_root.abs_path);
         if let Some(rel) = out_rel {
             let resolved_out = resolve_workspace_path(&cfg, ws, rel, true)?;
