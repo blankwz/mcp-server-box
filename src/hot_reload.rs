@@ -318,6 +318,9 @@ pub fn diff_config_sections(old: &AppConfig, new: &AppConfig) -> Vec<String> {
     if json_changed(&old.channels, &new.channels) {
         changed.push("channels".to_string());
     }
+    if json_changed(&old.gemini_api, &new.gemini_api) {
+        changed.push("gemini_api".to_string());
+    }
     changed
 }
 

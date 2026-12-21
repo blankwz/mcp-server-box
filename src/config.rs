@@ -52,6 +52,40 @@ pub struct AppConfig {
     /// Multi-channel IM gateway (Telegram, Feishu, DingTalk, WeCom, Discord, Slack, QQ OneBot 11)
     #[serde(default)]
     pub channels: ChannelsConfig,
+    /// Built-in Gemini API CLI plugin (`builtin:gemini-api`) configuration
+    #[serde(default)]
+    pub gemini_api: GeminiApiConfig,
+}
+
+fn default_gemini_api_timeout_secs() -> u64 {
+    120
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeminiApiConfig {
+    /// Optional explicit path to `gemini-api(.exe)` binary (auto-discovered if empty)
+    #[serde(default)]
+    pub bin_path: String,
+    /// Encrypted Gemini API key (`enc:v1:...`); falls back to `GEMINI_API_KEY` env var if empty
+    #[serde(default)]
+    pub api_key_enc: String,
+    /// Optional default model hint
+    #[serde(default)]
+    pub default_model: String,
+    /// Command execution timeout in seconds (10..=300, default 120)
+    #[serde(default = "default_gemini_api_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+impl Default for GeminiApiConfig {
+    fn default() -> Self {
+        Self {
+            bin_path: String::new(),
+            api_key_enc: String::new(),
+            default_model: String::new(),
+            timeout_secs: default_gemini_api_timeout_secs(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1331,7 +1365,7 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 38] = [
+const READONLY_TOOLS: [&str; 39] = [
     "workspace_list",
     "skill_list",
     "skill_read",
@@ -1370,9 +1404,10 @@ const READONLY_TOOLS: [&str; 38] = [
     "bot_templates",
     "bot_list",
     "bot_heartbeat",
+    "gemini_api_status",
 ];
 
-const MEDIUM_TOOLS: [&str; 25] = [
+const MEDIUM_TOOLS: [&str; 26] = [
     "model_ask",
     "ask_user",
     "preview_expose_port",
@@ -1398,6 +1433,7 @@ const MEDIUM_TOOLS: [&str; 25] = [
     "fs_rollback_batch",
     "bot_create",
     "bot_record_run",
+    "gemini_api_run",
 ];
 
 const EXEC_TOOLS: [&str; 11] = [
@@ -1567,6 +1603,7 @@ impl AppConfig {
             transfer: TransferConfig::default(),
             ops_toolbox: OpsToolboxConfig::default(),
             channels: ChannelsConfig::default(),
+            gemini_api: GeminiApiConfig::default(),
         }
     }
 

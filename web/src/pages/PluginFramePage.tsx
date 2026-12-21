@@ -8,6 +8,7 @@ import { ChannelsPage } from './ChannelsPage';
 import { ChatPage } from './ChatPage';
 import { OpsToolboxPage } from './OpsToolboxPage';
 import { BotFactoryPage } from './BotFactoryPage';
+import { GeminiApiPage } from './GeminiApiPage';
 import { ProtocolBridgePage } from './ProtocolBridgePage';
 import { RustXngPage } from './RustXngPage';
 import { SessionsPage } from './SessionsPage';
@@ -114,6 +115,13 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
         '内置插件 · Bot 工厂',
         '暴露 MCP 工具：bot_* / patrol_* / worker_*（关闭插件即保持核心极简）',
         <BotFactoryPage />
+      );
+    }
+    if (plugin.id === 'gemini-api') {
+      return renderBuiltinWrap(
+        '内置插件 · Gemini API CLI',
+        '暴露 MCP 工具：gemini_api_status / gemini_api_run（支持一键安装、dry-run 脱敏预演与多模态素材落盘）',
+        <GeminiApiPage />
       );
     }
     if (plugin.id === 'channels') {

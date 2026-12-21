@@ -50,6 +50,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/questions", get(list_questions_api))
         .route("/api/admin/questions/{id}/answer", post(answer_question_api))
         .route("/api/admin/questions/{id}/cancel", post(cancel_question_api))
+        .route("/api/admin/gemini-api/status", get(gemini_api_status_api))
+        .route("/api/admin/gemini-api/config", put(gemini_api_update_config_api))
+        .route("/api/admin/gemini-api/install", post(gemini_api_install_api))
+        .route("/api/admin/gemini-api/install-skill", post(gemini_api_install_skill_api))
         .route(
             "/api/admin/patrol/cards",
             get(list_patrol_cards_api).post(upsert_patrol_card_api),
@@ -7984,6 +7988,111 @@ async fn delete_bot_api(
             .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn gemini_api_status_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(crate::gemini_api::get_status(&state).await)
+}
+
+#[derive(Deserialize)]
+struct UpdateGeminiApiConfigReq {
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    clear_api_key: bool,
+    #[serde(default)]
+    bin_path: Option<String>,
+    #[serde(default)]
+    default_model: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+
+async fn gemini_api_update_config_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateGeminiApiConfigReq>,
+) -> Response {
+    let enc_key_update: Option<String> = if req.clear_api_key {
+        Some(String::new())
+    } else if let Some(raw_key) = req.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match crate::gemini_api::encrypt_api_key_for_config(&state.config_path, raw_key) {
+            Ok(enc) => Some(enc),
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("加密 API Key 失败: {}", e) })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
+
+    {
+        let mut cfg = state.config.write().await;
+        if let Some(enc) = enc_key_update {
+            cfg.gemini_api.api_key_enc = enc;
+        }
+        if let Some(bp) = req.bin_path {
+            cfg.gemini_api.bin_path = bp.trim().to_string();
+        }
+        if let Some(dm) = req.default_model {
+            cfg.gemini_api.default_model = dm.trim().to_string();
+        }
+        if let Some(ts) = req.timeout_secs {
+            cfg.gemini_api.timeout_secs = ts.clamp(10, 300);
+        }
+    }
+
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("保存配置失败: {}", e) })),
+        )
+            .into_response();
+    }
+    Json(crate::gemini_api::get_status(&state).await).into_response()
+}
+
+async fn gemini_api_install_api(State(state): State<Arc<AppState>>) -> Response {
+    match crate::gemini_api::install_latest_binary(&state).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct InstallGeminiSkillReq {
+    #[serde(default)]
+    agents: Option<String>,
+    #[serde(default = "default_true_flag")]
+    global: bool,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+async fn gemini_api_install_skill_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<InstallGeminiSkillReq>,
+) -> Response {
+    let agents = req.agents.as_deref().unwrap_or("all");
+    match crate::gemini_api::install_gemini_skill(&state, agents, req.global, req.dry_run).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),

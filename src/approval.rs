@@ -170,6 +170,7 @@ impl ApprovalManager {
                 | "preview_list"
                 | "ask_user_status"
                 | "ask_user_list"
+                | "gemini_api_status"
                 | "proc_logs"
                 | "desktop_windows"
                 | "desktop_ui_tree"

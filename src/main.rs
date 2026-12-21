@@ -11,7 +11,9 @@ mod desktop;
 mod desktop_uia;
 mod doctor;
 mod fast_find;
+mod gemini_api;
 mod hot_reload;
+mod install_skill;
 mod magpie;
 mod mcp;
 mod oauth;
@@ -116,6 +118,18 @@ enum Commands {
         #[arg(long, default_value = "full")]
         policy: String,
     },
+    /// Install embedded mcp-server-box SKILL.md into local AI coding agents (Claude Code, Cursor, Codex, Antigravity)
+    InstallSkill {
+        /// Comma-separated target agents: claude-code, cursor, codex, antigravity, or all
+        #[arg(long, default_value = "claude-code")]
+        agent: String,
+        /// Install into user home directory instead of current project directory
+        #[arg(long, default_value_t = false)]
+        global: bool,
+        /// Preview target paths without writing any files
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
     /// Reset admin password so the Web UI prompts first-run account/password setup again
     ResetPassword {
         #[arg(short, long, default_value = "config.toml")]
@@ -207,6 +221,15 @@ async fn main() -> Result<()> {
         }
         Some(Commands::CheckConfig { config }) => cmd_check_config(&config),
         Some(Commands::Stdio { config, policy }) => cmd_stdio(config, policy).await,
+        Some(Commands::InstallSkill {
+            agent,
+            global,
+            dry_run,
+        }) => {
+            let report = install_skill::install_embedded_skill(&agent, global, dry_run, None)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
         Some(Commands::ResetPassword { config }) => {
             let mut cfg = config::AppConfig::load(&config)?;
             cfg.admin.password_hash.clear();
@@ -1276,7 +1299,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 74);
+        assert_eq!(tools.len(), 76);
         let full_policy = crate::config::default_policies()
             .into_iter()
             .find(|p| p.id == "full")

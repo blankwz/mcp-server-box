@@ -20,6 +20,7 @@ pub const BUILTIN_RUSTXNG: &str = "builtin:rustxng";
 pub const BUILTIN_OPS_TOOLBOX: &str = "builtin:ops-toolbox";
 pub const BUILTIN_CHANNELS: &str = "builtin:channels";
 pub const BUILTIN_BOT_FACTORY: &str = "builtin:bot-factory";
+pub const BUILTIN_GEMINI_API: &str = "builtin:gemini-api";
 
 pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_AI_CHAT,
@@ -32,6 +33,7 @@ pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_OPS_TOOLBOX,
     BUILTIN_CHANNELS,
     BUILTIN_BOT_FACTORY,
+    BUILTIN_GEMINI_API,
 ];
 
 /// Built-in plugins temporarily hidden outside `dev` mode until testing completes.
@@ -2178,6 +2180,41 @@ fn build_builtin_plugin(entry: &PluginEntry) -> LoadedPlugin {
                 "channel_list".to_string(),
                 "channel_send".to_string(),
                 "channel_history".to_string(),
+            ],
+            source_type: "builtin".to_string(),
+            load_error: None,
+            root_dir: None,
+            server_entry: None,
+        },
+        BUILTIN_GEMINI_API => LoadedPlugin {
+            id: "gemini-api".to_string(),
+            spec: BUILTIN_GEMINI_API.to_string(),
+            name: "Gemini API CLI".to_string(),
+            version: ver,
+            description: "One-click installer and guarded MCP bridge for Google's official gemini-api-cli (image, TTS, music, video, multimodal file analysis, transcribe, and background managed agents) with dry-run redaction.".to_string(),
+            summary_zh: "Google 官方 gemini-api-cli 一键安装插件：支持自动下载安装官方单文件 CLI、加密托管 API Key、一键安装官方 Skill，并通过受控 MCP 工具（带 dry-run 脱敏预演与工作区输出隔离）为 AI 提供生图、配音、作曲、视频与多模态文件理解能力。".to_string(),
+            kind: "page".to_string(),
+            builtin: true,
+            enabled,
+            icon: Some("thunderbolt".to_string()),
+            page: Some(MagpiePageManifest {
+                title: "Gemini API CLI".to_string(),
+                titles: BTreeMap::from([("zh".to_string(), "Gemini API CLI".to_string())]),
+                file: "builtin://gemini-api".to_string(),
+                icon: Some("thunderbolt".to_string()),
+                replaces: None,
+            }),
+            panels: vec![],
+            panel_urls: vec![],
+            permissions: vec![],
+            actions: vec![],
+            options: opts,
+            default_options: json!({}),
+            page_token: None,
+            page_url: None,
+            tools: vec![
+                "gemini_api_status".to_string(),
+                "gemini_api_run".to_string(),
             ],
             source_type: "builtin".to_string(),
             load_error: None,

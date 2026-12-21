@@ -1,0 +1,300 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Alert,
+  Button,
+  Card,
+  Input,
+  InputNumber,
+  Popconfirm,
+  Space,
+  Switch,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
+import {
+  CheckCircleOutlined,
+  CloudDownloadOutlined,
+  DeleteOutlined,
+  EyeOutlined,
+  ReloadOutlined,
+  SaveOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
+import { apiFetch } from '../api';
+
+interface GeminiApiStatus {
+  installed: boolean;
+  bin_path: string | null;
+  version: string | null;
+  api_key_configured: boolean;
+  api_key_source: string;
+  default_model: string;
+  timeout_secs: number;
+  install_dir: string;
+}
+
+export const GeminiApiPage: React.FC = () => {
+  const [status, setStatus] = useState<GeminiApiStatus | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [skillBusy, setSkillBusy] = useState(false);
+  const [skillOutput, setSkillOutput] = useState<string>('');
+
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [binPathInput, setBinPathInput] = useState('');
+  const [defaultModelInput, setDefaultModelInput] = useState('');
+  const [timeoutInput, setTimeoutInput] = useState<number>(120);
+  const [agentsInput, setAgentsInput] = useState('all');
+  const [globalSkill, setGlobalSkill] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await apiFetch<GeminiApiStatus>('/api/admin/gemini-api/status');
+      setStatus(data);
+      setBinPathInput(data.bin_path || '');
+      setDefaultModelInput(data.default_model || '');
+      setTimeoutInput(data.timeout_secs || 120);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '加载 Gemini API CLI 状态失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const handleInstall = async () => {
+    setInstalling(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        tag_name: string;
+        asset_name: string;
+        bin_path: string;
+        version: string | null;
+      }>('/api/admin/gemini-api/install', { method: 'POST' });
+      message.success(`安装成功：${res.tag_name}（${res.asset_name}）`);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '一键安装失败');
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  const handleSaveConfig = async (clearKey = false) => {
+    setSaving(true);
+    try {
+      await apiFetch('/api/admin/gemini-api/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          api_key: clearKey ? '' : apiKeyInput.trim() || undefined,
+          clear_api_key: clearKey,
+          bin_path: binPathInput.trim(),
+          default_model: defaultModelInput.trim(),
+          timeout_secs: timeoutInput,
+        }),
+      });
+      message.success(clearKey ? '已清除保存的 API Key' : '配置已保存');
+      setApiKeyInput('');
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '保存配置失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleInstallSkill = async (dryRun: boolean) => {
+    setSkillBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        dry_run: boolean;
+        stdout: string;
+        stderr: string;
+      }>('/api/admin/gemini-api/install-skill', {
+        method: 'POST',
+        body: JSON.stringify({
+          agents: agentsInput.trim() || 'all',
+          global: globalSkill,
+          dry_run: dryRun,
+        }),
+      });
+      const combined = [res.stdout, res.stderr].filter(Boolean).join('\n');
+      setSkillOutput(combined || (res.ok ? '执行成功' : '执行失败'));
+      if (res.ok) {
+        message.success(dryRun ? 'Skill 安装预演完成（未写入文件）' : '官方 Skill 安装完成');
+      } else {
+        message.warning('install-skill 返回非零状态，请查看下方输出');
+      }
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '安装 Skill 失败');
+    } finally {
+      setSkillBusy(false);
+    }
+  };
+
+  return (
+    <Space direction="vertical" style={{ width: '100%' }} size={16}>
+      <Card
+        size="small"
+        title={
+          <Space size={8}>
+            <ThunderboltOutlined />
+            <span>Gemini API CLI 状态与一键安装</span>
+          </Space>
+        }
+        extra={
+          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={load}>
+            刷新
+          </Button>
+        }
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Space wrap size={8}>
+            {status?.installed ? (
+              <Tag color="success" icon={<CheckCircleOutlined />}>
+                已安装 {status.version ? `(${status.version})` : ''}
+              </Tag>
+            ) : (
+              <Tag color="warning">未安装</Tag>
+            )}
+            {status?.api_key_configured ? (
+              <Tag color="blue">API Key 已就绪（来源：{status.api_key_source}）</Tag>
+            ) : (
+              <Tag color="default">未配置 API Key</Tag>
+            )}
+          </Space>
+
+          {status?.bin_path && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              二进制路径：<code>{status.bin_path}</code>
+            </Typography.Text>
+          )}
+          {!status?.installed && status?.install_dir && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              点击下方按钮将自动从 GitHub Releases 下载官方单文件到 <code>{status.install_dir}</code> 并校验版本。
+            </Typography.Text>
+          )}
+
+          <Space wrap>
+            <Button
+              type="primary"
+              icon={<CloudDownloadOutlined />}
+              loading={installing}
+              onClick={handleInstall}
+            >
+              {status?.installed ? '更新至最新版本' : '一键下载并安装 gemini-api'}
+            </Button>
+          </Space>
+        </Space>
+      </Card>
+
+      <Card size="small" title="API Key 与运行配置">
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          <Input.Password
+            value={apiKeyInput}
+            onChange={(e) => setApiKeyInput(e.target.value)}
+            placeholder={
+              status?.api_key_configured
+                ? '已加密保存（留空则保持不变，输入新值可覆盖）'
+                : '输入 Google AI Studio 的 GEMINI_API_KEY（本地加密存储）'
+            }
+          />
+          <Space wrap style={{ width: '100%' }}>
+            <Input
+              value={binPathInput}
+              onChange={(e) => setBinPathInput(e.target.value)}
+              placeholder="自定义二进制路径（留空自动探测）"
+              style={{ width: 280 }}
+            />
+            <Input
+              value={defaultModelInput}
+              onChange={(e) => setDefaultModelInput(e.target.value)}
+              placeholder="默认模型（可选，留空走官方默认）"
+              style={{ width: 220 }}
+            />
+            <InputNumber
+              min={10}
+              max={300}
+              value={timeoutInput}
+              onChange={(v) => setTimeoutInput(v || 120)}
+              addonAfter="秒超时"
+              style={{ width: 150 }}
+            />
+          </Space>
+          <Space wrap>
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={saving}
+              onClick={() => handleSaveConfig(false)}
+            >
+              保存配置
+            </Button>
+            {status?.api_key_source === 'config' && (
+              <Popconfirm
+                title="确认清除本地保存的 Gemini API Key？"
+                okText="清除"
+                cancelText="取消"
+                onConfirm={() => handleSaveConfig(true)}
+              >
+                <Button danger icon={<DeleteOutlined />} loading={saving}>
+                  清除已存 Key
+                </Button>
+              </Popconfirm>
+            )}
+          </Space>
+        </Space>
+      </Card>
+
+      <Card size="small" title="一键安装官方 Skill（供 Claude Code / Codex / Cursor 调用）">
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          <Space wrap>
+            <Input
+              value={agentsInput}
+              onChange={(e) => setAgentsInput(e.target.value)}
+              placeholder="目标客户端，如 all 或 claude-code,codex"
+              style={{ width: 240 }}
+            />
+            <Space size={6}>
+              <Switch checked={globalSkill} onChange={setGlobalSkill} />
+              <Typography.Text style={{ fontSize: 13 }}>全局安装（--global）</Typography.Text>
+            </Space>
+            <Button
+              icon={<EyeOutlined />}
+              loading={skillBusy}
+              disabled={!status?.installed}
+              onClick={() => handleInstallSkill(true)}
+            >
+              预演（--dry-run）
+            </Button>
+            <Button
+              type="primary"
+              loading={skillBusy}
+              disabled={!status?.installed}
+              onClick={() => handleInstallSkill(false)}
+            >
+              一键安装 Skill
+            </Button>
+          </Space>
+          {skillOutput && (
+            <Alert
+              type="info"
+              message="install-skill 输出"
+              description={
+                <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12 }}>{skillOutput}</pre>
+              }
+            />
+          )}
+        </Space>
+      </Card>
+    </Space>
+  );
+};

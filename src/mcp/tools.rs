@@ -275,7 +275,8 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "workspace": { "type": "string", "description": "Optional workspace filter" },
                     "query": { "type": "string", "description": "Optional keyword filter on session_key, title, or model" },
                     "with_cache": { "type": "boolean", "description": "Sort token totals including cache tokens (default: true)" },
-                    "limit": { "type": "integer", "description": "Max sessions to return (default: 20, max: 100)" }
+                    "limit": { "type": "integer", "description": "Max sessions to return (default: 20, max: 100)" },
+                    "compact": { "type": "boolean", "description": "Return token-efficient compact tabular lines instead of verbose JSON (default: false)" }
                 }
             }),
             ann_readonly(false),
@@ -288,7 +289,8 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
-                    "status": { "type": "string", "enum": ["todo", "in_progress", "in_review", "blocked", "done"], "description": "Optional status filter" }
+                    "status": { "type": "string", "enum": ["todo", "in_progress", "in_review", "blocked", "done"], "description": "Optional status filter" },
+                    "compact": { "type": "boolean", "description": "Return token-efficient compact tabular lines instead of verbose JSON (default: false)" }
                 }
             }),
             ann_readonly(false),
@@ -511,10 +513,41 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "path": { "type": "string", "description": "Optional relative subdirectory (default: '.')" },
                     "query": { "type": "string", "description": "Filename or relative path keywords (space-separated tokens)" },
                     "ext": { "type": "string", "description": "Optional file extension filter without leading dot, e.g. 'rs' or 'ts,tsx'" },
-                    "limit": { "type": "integer", "description": "Max files to return (1-500, default: 100)" }
+                    "limit": { "type": "integer", "description": "Max files to return (1-500, default: 100)" },
+                    "compact": { "type": "boolean", "description": "Return token-efficient compact tabular lines instead of verbose JSON (default: false)" }
                 }
             }),
             ann_readonly(false),
+        ),
+        make_tool(
+            "gemini_api_status",
+            "Check whether Google's official gemini-api CLI is installed, its version, binary path, and whether GEMINI_API_KEY is configured (requires builtin:gemini-api plugin).",
+            json!({
+                "type": "object",
+                "properties": {}
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "gemini_api_run",
+            "Run a whitelisted Google gemini-api CLI subcommand (image, generate, tts, music, video, analyze, decide, transcribe, agent, models, files, voices, whoami) with optional dry_run redacted preview and workspace-jailed out_rel_path (requires builtin:gemini-api plugin).",
+            json!({
+                "type": "object",
+                "required": ["subcommand"],
+                "properties": {
+                    "subcommand": { "type": "string", "description": "Allowed subcommand: generate, image, tts, music, video, analyze, decide, transcribe, agent, models, files, voices, whoami" },
+                    "args": {
+                        "type": "array",
+                        "description": "Additional CLI arguments (do not pass raw --out/-o or --api-key; use out_rel_path + workspace instead)",
+                        "items": { "type": "string" }
+                    },
+                    "workspace": { "type": "string", "description": "Optional workspace name or alias used as working directory (and required when out_rel_path is set)" },
+                    "out_rel_path": { "type": "string", "description": "Optional relative output file/dir inside an RW workspace (automatically mapped to --out)" },
+                    "dry_run": { "type": "boolean", "description": "Preview validated command and redacted credentials without executing (default: false)" },
+                    "timeout_secs": { "type": "integer", "description": "Optional execution timeout in seconds (10-300)" }
+                }
+            }),
+            ann_exec(true),
         ),
         make_tool(
             "preview_expose_port",
@@ -1414,6 +1447,8 @@ pub async fn dispatch_tool(
         "fs_read_batch" => tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
         "fs_search" => tool_fs_search(state, args).await?,
         "fs_find_files" => tool_fs_find_files(state, args).await?,
+        "gemini_api_status" => tool_gemini_api_status(state).await?,
+        "gemini_api_run" => tool_gemini_api_run(state, client, args).await?,
         "preview_expose_port" => tool_preview_expose_port(state, client, args).await?,
         "preview_list" => tool_preview_list(state).await?,
         "preview_revoke" => tool_preview_revoke(state, args).await?,
@@ -1804,6 +1839,28 @@ async fn tool_session_list(state: &Arc<AppState>, args: &JsonObject) -> Result<S
         "recent",
         limit,
     )?;
+    let compact = args
+        .get("compact")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if compact {
+        let mut lines = vec![format!(
+            "sessions[{}]{{session_key|workspace|convs|mcp_calls|tokens|usd}}:",
+            sessions.len()
+        )];
+        for s in &sessions {
+            lines.push(format!(
+                "{}|{}|{}|{}|{}|{:.4}",
+                s.session_key,
+                s.workspace,
+                s.conversation_count,
+                s.mcp_tool_calls,
+                s.totals.no_cache_tokens,
+                s.totals.cost_usd
+            ));
+        }
+        return Ok(lines.join("\n"));
+    }
     Ok(serde_json::to_string_pretty(&json!({
         "count": sessions.len(),
         "sessions": sessions,
@@ -2206,6 +2263,23 @@ async fn tool_task_list(state: &Arc<AppState>, args: &JsonObject) -> Result<Stri
     let cfg = state.config.read().await;
     let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
     let tasks = crate::tasks::list_workspace_tasks(&resolved.abs_path, status)?;
+    let compact = args
+        .get("compact")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if compact {
+        let mut lines = vec![format!(
+            "tasks[{}]{{id|status|priority|type|title}}:",
+            tasks.len()
+        )];
+        for t in &tasks {
+            lines.push(format!(
+                "{}|{}|{}|{}|{}",
+                t.id, t.status, t.priority, t.task_type, t.title
+            ));
+        }
+        return Ok(lines.join("\n"));
+    }
     Ok(serde_json::to_string_pretty(&json!({
         "workspace": resolved.workspace_name,
         "dir": crate::tasks::TASKS_REL_DIR,
@@ -5312,7 +5386,99 @@ async fn tool_fs_find_files(state: &Arc<AppState>, args: &JsonObject) -> Result<
     })
     .await?;
 
+    let compact = args
+        .get("compact")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if compact {
+        let mut lines = vec![format!(
+            "files[{}](backend={},ms={},truncated={}):",
+            result.entries.len(),
+            result.backend,
+            result.elapsed_ms,
+            result.truncated
+        )];
+        for e in &result.entries {
+            if e.is_dir {
+                lines.push(format!("{}/", e.path));
+            } else {
+                lines.push(e.path.clone());
+            }
+        }
+        return Ok(lines.join("\n"));
+    }
+
     Ok(serde_json::to_string_pretty(&result)?)
+}
+
+async fn tool_gemini_api_status(state: &Arc<AppState>) -> Result<String> {
+    let status = crate::gemini_api::get_status(state).await;
+    Ok(serde_json::to_string_pretty(&status)?)
+}
+
+async fn tool_gemini_api_run(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let subcommand = arg_str(args, "subcommand")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: subcommand"))?;
+    let extra_args: Vec<String> = args
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let dry_run = args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let timeout_override = args.get("timeout_secs").and_then(|v| v.as_u64());
+    let out_rel = arg_str(args, "out_rel_path")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ws_raw = arg_str(args, "workspace")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut cwd: Option<std::path::PathBuf> = None;
+    let mut out_abs: Option<std::path::PathBuf> = None;
+
+    if out_rel.is_some() && ws_raw.is_none() {
+        bail!("INVALID_ARGUMENT: 'workspace' is required when 'out_rel_path' is provided");
+    }
+
+    if let Some(ws) = ws_raw {
+        let cfg = state.config.read().await.clone();
+        let canonical_ws = cfg
+            .find_workspace(ws)
+            .map(|w| w.name.clone())
+            .unwrap_or_else(|| ws.to_string());
+        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+        let ws_root = resolve_workspace_path(&cfg, ws, ".", false)?;
+        cwd = Some(ws_root.abs_path);
+        if let Some(rel) = out_rel {
+            let resolved_out = resolve_workspace_path(&cfg, ws, rel, true)?;
+            out_abs = Some(resolved_out.abs_path);
+        }
+    }
+
+    let res = crate::gemini_api::run_gemini_api(
+        state,
+        subcommand,
+        extra_args,
+        cwd,
+        out_abs,
+        dry_run,
+        timeout_override,
+    )
+    .await?;
+    Ok(serde_json::to_string_pretty(&res)?)
 }
 
 async fn tool_preview_expose_port(
