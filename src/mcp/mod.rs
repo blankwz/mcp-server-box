@@ -1646,10 +1646,53 @@ impl ServerHandler for McpBoxHandler {
             }
         }
 
-        // Gates 1, 3, 4 (Kill Switch, Global Mode, Token-bound Policy)
+        // Gate 0: Builtin plugin gate (bot-factory) + per-token Tool Profile gate (runtime enforcement)
+        if tool_name.starts_with("bot_")
+            || tool_name.starts_with("patrol_")
+            || tool_name.starts_with("worker_")
+        {
+            if !self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
+                .await
+            {
+                let msg = format!(
+                    "PLUGIN_DISABLED: tool '{}' requires enabling builtin plugin 'builtin:bot-factory'",
+                    tool_name
+                );
+                let dur = started.elapsed().as_millis() as i64;
+                if let Ok(rec) = self.state.db.insert_audit_with_context(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                ) {
+                    self.state.emit_audit(rec);
+                }
+                return Ok(CallToolResult::error(vec![Content::text(msg)]));
+            }
+        }
+
+        // Gates 1, 3, 4 (Kill Switch, Global Mode, Token-bound Policy & Tool Profile)
         let gate_res = {
             let cfg = self.state.config.read().await;
-            check_tool_gate(&cfg, &client.policy_id, &tool_name)
+            let profile = cfg.tool_profile_for_token(&client.token_name);
+            if !crate::config::tool_allowed_by_profile(&profile, &tool_name) {
+                Err(anyhow::anyhow!(
+                    "TOOL_PROFILE_BLOCKED: tool '{}' is not permitted under token profile '{}'",
+                    tool_name,
+                    profile
+                ))
+            } else {
+                check_tool_gate(&cfg, &client.policy_id, &tool_name)
+            }
         };
 
         if let Err(err) = gate_res {

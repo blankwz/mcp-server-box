@@ -46,6 +46,24 @@ pub fn validate_engine(raw: &str) -> Result<String> {
     Ok(norm)
 }
 
+/// Resolve CLI binary name on Windows (prefers `.cmd`/`.exe` shims in PATH for npm-installed CLIs).
+pub fn resolve_cli_program(engine: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                for ext in ["exe", "cmd", "bat"] {
+                    let candidate = dir.join(format!("{}.{}", engine, ext));
+                    if candidate.is_file() {
+                        return candidate.to_string_lossy().to_string();
+                    }
+                }
+            }
+        }
+    }
+    engine.to_string()
+}
+
 /// Build safe headless CLI argv for each supported coding agent engine.
 pub fn build_cli_args(engine: &str, prompt: &str) -> Vec<String> {
     match engine {
@@ -124,12 +142,14 @@ pub async fn dispatch_worker(
     let branch_for_msg = branch_str.clone();
 
     tokio::spawn(async move {
-        let mut cmd = Command::new(&engine);
+        let bin_name = resolve_cli_program(&engine);
+        let mut cmd = Command::new(&bin_name);
         cmd.args(&argv)
             .current_dir(&workdir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
         let exec_res = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
         let (status, exit_code, output_tail) = match exec_res {

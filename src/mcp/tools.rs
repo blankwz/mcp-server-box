@@ -1427,7 +1427,7 @@ pub async fn dispatch_tool(
         "worker_dispatch" => tool_worker_dispatch(state, client, args).await?,
         "worker_status" => tool_worker_status(state, args).await?,
         "worker_list" => tool_worker_list(state, client, args).await?,
-        "fs_rollback_batch" => tool_fs_rollback_batch(state, args).await?,
+        "fs_rollback_batch" => tool_fs_rollback_batch(state, client, args).await?,
         "run_timeline" => tool_run_timeline(state, client, args).await?,
         "bot_templates" => tool_bot_templates().await?,
         "bot_create" => tool_bot_create(state, client, args).await?,
@@ -5260,7 +5260,7 @@ async fn tool_fs_apply_edits(
             }
         };
         if verify_failed && auto_rollback {
-            match rollback_batch_snapshots(state, &batch_id).await {
+            match rollback_batch_snapshots(state, &batch_id, None).await {
                 Ok(restored) => {
                     report.push_str(&format!(
                         "\n\n=== AUTO_ROLLBACK ===\nverify_command failed; automatically rolled back {} file(s) for batch_id={}: {:?}",
@@ -5698,38 +5698,84 @@ async fn tool_worker_list(
     }))?)
 }
 
-async fn rollback_batch_snapshots(state: &Arc<AppState>, batch_id: &str) -> Result<Vec<String>> {
+async fn atomic_write_bytes(target: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    if let Some(parent) = target.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    let tmp_name = format!(
+        ".{}.rollback.{}.tmp",
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file"),
+        uuid::Uuid::new_v4().simple()
+    );
+    let staging = target.with_file_name(tmp_name);
+    let write_res: Result<()> = async {
+        let mut f = tokio::fs::File::create(&staging).await?;
+        f.write_all(bytes).await?;
+        f.flush().await?;
+        f.sync_all().await?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = write_res {
+        let _ = tokio::fs::remove_file(&staging).await;
+        return Err(e);
+    }
+    if let Err(e) = tokio::fs::rename(&staging, target).await {
+        let _ = tokio::fs::remove_file(&staging).await;
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+async fn rollback_batch_snapshots(
+    state: &Arc<AppState>,
+    batch_id: &str,
+    allowed_workspaces: Option<&[String]>,
+) -> Result<Vec<String>> {
     let ids = state.db.list_snapshot_ids_by_batch(batch_id)?;
     if ids.is_empty() {
         bail!("NOT_FOUND: no snapshots found for batch_id '{}'", batch_id);
     }
-    let mut restored = Vec::new();
+    let mut snaps = Vec::with_capacity(ids.len());
     for sid in ids {
         if let Some(snap) = state.db.get_snapshot(sid)? {
-            let target = std::path::PathBuf::from(&snap.summary.abs_path);
-            if snap.summary.existed {
-                if let Some(parent) = target.parent() {
-                    let _ = tokio::fs::create_dir_all(parent).await;
-                }
-                if let Some(blob) = snap.original_blob {
-                    tokio::fs::write(&target, blob).await?;
-                }
-            } else if target.exists() {
-                let _ = tokio::fs::remove_file(&target).await;
+            if let Some(allowed) = allowed_workspaces {
+                check_workspace_access(allowed, &snap.summary.workspace)?;
             }
-            let _ = state.db.mark_snapshot_rolled_back(sid);
-            restored.push(snap.summary.rel_path);
+            snaps.push((sid, snap));
         }
+    }
+    let mut restored = Vec::new();
+    for (sid, snap) in snaps {
+        let target = std::path::PathBuf::from(&snap.summary.abs_path);
+        if snap.summary.existed {
+            if let Some(blob) = snap.original_blob {
+                atomic_write_bytes(&target, &blob).await?;
+            }
+        } else if target.exists() {
+            let _ = tokio::fs::remove_file(&target).await;
+        }
+        let _ = state.db.mark_snapshot_rolled_back(sid);
+        restored.push(snap.summary.rel_path);
     }
     Ok(restored)
 }
 
-async fn tool_fs_rollback_batch(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+async fn tool_fs_rollback_batch(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     let batch_id = arg_str(args, "batch_id")
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("missing required argument: batch_id"))?;
-    let restored = rollback_batch_snapshots(state, batch_id).await?;
+    let restored =
+        rollback_batch_snapshots(state, batch_id, Some(&client.allowed_workspaces)).await?;
     Ok(serde_json::to_string_pretty(&json!({
         "rolled_back": true,
         "batch_id": batch_id,

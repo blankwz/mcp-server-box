@@ -1255,7 +1255,18 @@ mod tests {
         assert!(crate::config::tool_allowed_by_profile("ops-readonly", "sys_overview"));
         assert!(!crate::config::tool_allowed_by_profile("ops-readonly", "fs_write"));
         assert!(crate::config::tool_allowed_by_profile("patrol-only", "patrol_heartbeat"));
+        assert!(crate::config::tool_allowed_by_profile("patrol-only", "bot_heartbeat"));
+        assert!(crate::config::tool_allowed_by_profile("patrol-only", "bot_create"));
         assert!(!crate::config::tool_allowed_by_profile("patrol-only", "shell_exec"));
+
+        // Verify all new mutating/exec tools are blocked in global Readonly mode
+        assert!(crate::security::is_mutating_or_exec_tool("fs_rollback_batch"));
+        assert!(crate::security::is_mutating_or_exec_tool("worker_dispatch"));
+        assert!(crate::security::is_mutating_or_exec_tool("bot_create"));
+        assert!(crate::security::is_mutating_or_exec_tool("bot_record_run"));
+        assert!(crate::security::is_mutating_or_exec_tool("patrol_card_upsert"));
+        assert!(!crate::security::is_mutating_or_exec_tool("bot_heartbeat"));
+        assert!(!crate::security::is_mutating_or_exec_tool("run_timeline"));
 
         assert!(!crate::tunnel::should_trigger_watchdog_restart(1, true));
         assert!(crate::tunnel::should_trigger_watchdog_restart(2, true));

@@ -126,6 +126,7 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "fs_delete"
             | "fs_move"
             | "fs_apply_edits"
+            | "fs_rollback_batch"
             | "shell_exec"
             | "proc_start"
             | "proc_stop"
@@ -136,6 +137,12 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "desktop_close_window"
             | "desktop_ui_act"
             | "desktop_input"
+            | "patrol_card_upsert"
+            | "patrol_directive_create"
+            | "patrol_directive_ack"
+            | "worker_dispatch"
+            | "bot_create"
+            | "bot_record_run"
     )
 }
 

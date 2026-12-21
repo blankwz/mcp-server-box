@@ -1222,6 +1222,11 @@ pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
         "patrol-only" => matches!(
             tool_name,
             "workspace_list"
+                | "bot_templates"
+                | "bot_create"
+                | "bot_list"
+                | "bot_heartbeat"
+                | "bot_record_run"
                 | "patrol_heartbeat"
                 | "patrol_card_upsert"
                 | "patrol_directive_create"
