@@ -47,6 +47,8 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/config/reload-status", get(get_reload_status_api))
         .route("/api/admin/previews", get(list_previews_api).post(create_preview_api))
         .route("/api/admin/previews/{id}", delete(revoke_preview_api))
+        .route("/api/admin/shares", get(list_shares_api).delete(revoke_all_shares_api))
+        .route("/api/admin/shares/{id}", delete(revoke_share_api))
         .route("/api/admin/questions", get(list_questions_api))
         .route("/api/admin/questions/{id}/answer", post(answer_question_api))
         .route("/api/admin/questions/{id}/cancel", post(cancel_question_api))
@@ -3541,6 +3543,8 @@ struct UpdateTunnelConfigReq {
     data_dir: Option<String>,
     #[serde(default)]
     allow_origin: Option<String>,
+    #[serde(default)]
+    protocol: Option<String>,
 }
 
 async fn get_tunnel_status_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -3576,6 +3580,9 @@ async fn update_tunnel_config_api(
             } else {
                 clean.to_string()
             };
+        }
+        if let Some(v) = req.protocol {
+            cfg.tunnel.protocol = crate::tunnel::normalize_tunnel_protocol(&v).to_string();
         }
         (cfg.tunnel.clone(), cfg.server.bind.clone())
     };
@@ -7828,6 +7835,43 @@ async fn revoke_preview_api(
         )
             .into_response()
     }
+}
+
+async fn list_shares_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let entries = state.expose.list();
+    let mut items = Vec::with_capacity(entries.len());
+    for e in &entries {
+        items.push(crate::expose::build_share_view(&state, e).await);
+    }
+    Json(json!({ "items": items }))
+}
+
+async fn revoke_share_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(closed) = state.expose.close(&id) {
+        if let Some(ref pid) = closed.port_preview_id {
+            let _ = state.port_previews.revoke(pid);
+        }
+        Json(json!({ "ok": true, "id": id })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("分享链接 '{}' 不存在或已过期", id) })),
+        )
+            .into_response()
+    }
+}
+
+async fn revoke_all_shares_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let closed = state.expose.close_all();
+    for e in &closed {
+        if let Some(ref pid) = e.port_preview_id {
+            let _ = state.port_previews.revoke(pid);
+        }
+    }
+    Json(json!({ "ok": true, "closed_count": closed.len() }))
 }
 
 #[derive(Deserialize)]

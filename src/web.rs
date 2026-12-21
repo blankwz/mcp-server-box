@@ -152,7 +152,10 @@ pub async fn mcp_icon_handler(
         "/favicon.png"
         | "/apple-touch-icon.png"
         | "/apple-touch-icon-precomposed.png"
-        | "/mcp-icon.png" => {
+        | "/mcp-icon.png"
+        | "/icon-48.png"
+        | "/icon-128.png"
+        | "/icon-192.png" => {
             if let Some((ref mime, ref bytes)) = custom_decoded {
                 if mime == "image/png" || mime == "image/jpeg" || mime == "image/webp" {
                     return serve_icon_bytes(mime, bytes.clone(), &req_headers);
@@ -218,6 +221,10 @@ fn serve_icon_bytes(mime: &str, bytes: Vec<u8>, req_headers: &HeaderMap) -> Resp
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
+        headers.insert(
+            header::HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("cross-origin"),
+        );
         return res;
     }
 
@@ -245,7 +252,62 @@ fn serve_icon_bytes(mime: &str, bytes: Vec<u8>, req_headers: &HeaderMap) -> Resp
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    headers.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
     res
+}
+
+/// Serve `/.well-known/mcp.json` with compact same-origin HTTPS icon URLs for public hosts
+/// (keeping handshake payload < 1 KB) and compact `data:` fallback for localhost.
+pub async fn well_known_mcp_handler(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let bind = state.config.read().await.server.bind.clone();
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http");
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&bind);
+    let is_public_https = proto.eq_ignore_ascii_case("https")
+        && !host.starts_with("localhost")
+        && !host.starts_with("127.0.0.1");
+
+    let origin = format!("{}://{}", proto, host);
+    let icons = if is_public_https {
+        serde_json::json!([
+            { "src": format!("{}/icon-128.png", origin), "mimeType": "image/png", "sizes": ["128x128"] },
+            { "src": format!("{}/icon-192.png", origin), "mimeType": "image/png", "sizes": ["192x192"] },
+            { "src": format!("{}/favicon.svg", origin), "mimeType": "image/svg+xml" }
+        ])
+    } else {
+        serde_json::json!([
+            { "src": format!("{}/icon-48.png", origin), "mimeType": "image/png", "sizes": ["48x48"] },
+            { "src": format!("{}/favicon.svg", origin), "mimeType": "image/svg+xml" }
+        ])
+    };
+    let payload = serde_json::json!({
+        "name": "mcp-server-box",
+        "version": env!("CARGO_PKG_VERSION"),
+        "mcp_endpoint": format!("{}/mcp", origin),
+        "icons": icons
+    });
+    let mut resp = axum::Json(payload).into_response();
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
+    resp
 }
 
 pub async fn static_handler(uri: Uri) -> Response {

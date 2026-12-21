@@ -50,6 +50,10 @@ pub struct TunnelStatusSnapshot {
     pub tunnel_state: Option<String>,
     pub raw_status: Option<Value>,
     pub last_error: Option<String>,
+    pub configured_protocol: String,
+    pub effective_protocol: String,
+    pub fallback_to_http2: bool,
+    pub restart_attempts: u32,
 }
 
 struct TunnelRuntime {
@@ -58,6 +62,37 @@ struct TunnelRuntime {
     cached_public_url: Option<String>,
     cached_tunnel_state: Option<String>,
     last_error: Option<String>,
+    effective_protocol: String,
+    fallback_to_http2: bool,
+    restart_attempts: u32,
+}
+
+pub fn normalize_tunnel_protocol(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "quic" => "quic",
+        "http2" => "http2",
+        _ => "auto",
+    }
+}
+
+/// Detect common cloudflared QUIC failure signatures (e.g. TUN/Fake-IP or UDP 7844 blocking).
+pub fn is_quic_failure_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("failed to dial to edge with quic")
+        || lower.contains("no recent network activity")
+        || (lower.contains("quic") && lower.contains("context deadline exceeded"))
+        || (lower.contains("quic") && lower.contains("timeout"))
+}
+
+/// Exponential backoff sequence (3s -> 6s -> 15s -> 30s -> 60s) for tunnel self-healing.
+pub fn backoff_delay_secs(attempt: u32) -> u64 {
+    match attempt {
+        0 | 1 => 3,
+        2 => 6,
+        3 => 15,
+        4 => 30,
+        _ => 60,
+    }
 }
 
 pub struct TunnelSidecarManager {
@@ -79,6 +114,9 @@ impl TunnelSidecarManager {
                 cached_public_url: None,
                 cached_tunnel_state: None,
                 last_error: None,
+                effective_protocol: "auto".to_string(),
+                fallback_to_http2: false,
+                restart_attempts: 0,
             }),
             http,
         }
@@ -286,6 +324,19 @@ impl TunnelSidecarManager {
         };
         let parent_pid = std::process::id().to_string();
 
+        let configured_proto = normalize_tunnel_protocol(&cfg.protocol);
+        let fallback_active = {
+            let rt = self.runtime.lock().await;
+            configured_proto == "auto" && rt.fallback_to_http2
+        };
+        let effective_proto = if configured_proto == "http2" || fallback_active {
+            "http2"
+        } else if configured_proto == "quic" {
+            "quic"
+        } else {
+            "auto"
+        };
+
         let mut cmd = Command::new(&bin_path);
         cmd.args([
             "serve",
@@ -298,6 +349,7 @@ impl TunnelSidecarManager {
             "--parent-pid",
             &parent_pid,
         ])
+        .env("CLOUDFLARED_TRANSPORT_PROTOCOL", effective_proto)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -419,6 +471,7 @@ impl TunnelSidecarManager {
             rt.child = Some(child);
             rt.handshake = Some(handshake);
             rt.last_error = None;
+            rt.effective_protocol = effective_proto.to_string();
         }
 
         Ok(self.status(cfg, config_dir, local_port).await)
@@ -494,7 +547,7 @@ impl TunnelSidecarManager {
             cfg.allow_origin.trim().to_string()
         };
 
-        let (running, hs, last_error) = {
+        let (running, hs, last_error, effective_protocol, fallback_to_http2, restart_attempts) = {
             let mut rt = self.runtime.lock().await;
             let mut alive = false;
             if let Some(child) = rt.child.as_mut() {
@@ -504,6 +557,7 @@ impl TunnelSidecarManager {
                         rt.child = None;
                         rt.handshake = None;
                         if !status.success() {
+                            rt.restart_attempts = rt.restart_attempts.saturating_add(1);
                             rt.last_error = Some(format!("tunnel-gui 进程已退出 ({})", status));
                         }
                     }
@@ -513,7 +567,14 @@ impl TunnelSidecarManager {
                     }
                 }
             }
-            (alive, rt.handshake.clone(), rt.last_error.clone())
+            (
+                alive,
+                rt.handshake.clone(),
+                rt.last_error.clone(),
+                rt.effective_protocol.clone(),
+                rt.fallback_to_http2,
+                rt.restart_attempts,
+            )
         };
 
         let mut public_url: Option<String> = None;
@@ -580,6 +641,10 @@ impl TunnelSidecarManager {
             tunnel_state,
             raw_status,
             last_error,
+            configured_protocol: normalize_tunnel_protocol(&cfg.protocol).to_string(),
+            effective_protocol,
+            fallback_to_http2,
+            restart_attempts,
         }
     }
 
@@ -840,6 +905,17 @@ pub fn spawn_tunnel_watchdog(state: std::sync::Arc<crate::state::AppState>) {
                 outage_notified = true;
             }
 
+            if tunnel_cfg.protocol.eq_ignore_ascii_case("auto") && consecutive_failures >= 2 {
+                state.tunnel.trigger_http2_fallback().await;
+            }
+            let delay = backoff_delay_secs(consecutive_failures);
+            tracing::warn!(
+                delay_secs = delay,
+                consecutive_failures = consecutive_failures,
+                "Tunnel watchdog waiting exponential backoff before restart"
+            );
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+
             state.tunnel.shutdown().await;
             match state
                 .tunnel
@@ -856,6 +932,38 @@ pub fn spawn_tunnel_watchdog(state: std::sync::Arc<crate::state::AppState>) {
             }
         }
     });
+}
+
+impl TunnelSidecarManager {
+    pub async fn trigger_http2_fallback(&self) {
+        let mut rt = self.runtime.lock().await;
+        rt.fallback_to_http2 = true;
+        rt.effective_protocol = "http2".to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_tunnel_protocol_and_detects_quic_failures() {
+        assert_eq!(normalize_tunnel_protocol("AUTO"), "auto");
+        assert_eq!(normalize_tunnel_protocol("quic"), "quic");
+        assert_eq!(normalize_tunnel_protocol("HTTP2"), "http2");
+        assert_eq!(normalize_tunnel_protocol("unknown"), "auto");
+
+        assert!(is_quic_failure_line("ERR failed to dial to edge with quic: timeout"));
+        assert!(is_quic_failure_line("QUIC connection error: no recent network activity"));
+        assert!(!is_quic_failure_line("Registered tunnel connection connIndex=0"));
+
+        assert_eq!(backoff_delay_secs(1), 3);
+        assert_eq!(backoff_delay_secs(2), 6);
+        assert_eq!(backoff_delay_secs(3), 15);
+        assert_eq!(backoff_delay_secs(4), 30);
+        assert_eq!(backoff_delay_secs(5), 60);
+        assert_eq!(backoff_delay_secs(10), 60);
+    }
 }
 
 async fn notify_im_watchdog(state: &std::sync::Arc<crate::state::AppState>, text: &str) {

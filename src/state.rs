@@ -3,6 +3,8 @@ use crate::config::AppConfig;
 use crate::cooldown::CooldownTracker;
 use crate::db::{AuditLogRecord, Database};
 use crate::desktop_uia::UiElementCache;
+use crate::expose::ExposeManager;
+use crate::fs_undo::FsUndoManager;
 use crate::hot_reload::HotReloadManager;
 use crate::inflight::InflightTracker;
 use crate::node_hub::NodeHub;
@@ -71,6 +73,8 @@ pub struct AppState {
     pub tool_pins: Arc<ToolPinManager>,
     pub transfer: Arc<TransferManager>,
     pub port_previews: Arc<PortPreviewManager>,
+    pub expose: Arc<ExposeManager>,
+    pub fs_undo: Arc<FsUndoManager>,
     pub hot_reload: Arc<HotReloadManager>,
     pub rate_limiter: Arc<RateLimiter>,
     pub inflight: Arc<InflightTracker>,
@@ -111,6 +115,8 @@ impl AppState {
         let tool_pins = Arc::new(ToolPinManager::new(&config_path));
         let transfer = Arc::new(TransferManager::new(&config_path));
         let port_previews = Arc::new(PortPreviewManager::new(&config_path));
+        let expose = Arc::new(ExposeManager::new());
+        let fs_undo = Arc::new(FsUndoManager::new(&config_path));
         let hot_reload = Arc::new(HotReloadManager::new(&config_path));
         Arc::new(Self {
             config_path,
@@ -128,6 +134,8 @@ impl AppState {
             tool_pins,
             transfer,
             port_previews,
+            expose,
+            fs_undo,
             hot_reload,
             rate_limiter: Arc::new(RateLimiter::new()),
             inflight: Arc::new(InflightTracker::new()),

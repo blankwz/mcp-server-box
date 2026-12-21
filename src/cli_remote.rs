@@ -1,0 +1,245 @@
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::time::{Duration, Instant};
+
+fn normalize_mcp_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.ends_with("/mcp") || trimmed.contains("/mcp/g/") {
+        trimmed.to_string()
+    } else {
+        format!("{}/mcp", trimmed)
+    }
+}
+
+/// Extract the first JSON-RPC object from either a plain `application/json` body or an
+/// `text/event-stream` (`data: {...}`) SSE payload.
+pub fn extract_jsonrpc_payload(raw_body: &str) -> Result<Value> {
+    let trimmed = raw_body.trim();
+    if trimmed.starts_with('{') {
+        return serde_json::from_str::<Value>(trimmed)
+            .with_context(|| "failed to parse JSON-RPC response body");
+    }
+    for line in trimmed.lines() {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix("data:") {
+            let candidate = rest.trim();
+            if candidate.starts_with('{') {
+                if let Ok(v) = serde_json::from_str::<Value>(candidate) {
+                    return Ok(v);
+                }
+            }
+        }
+    }
+    bail!(
+        "unexpected non-JSON-RPC response body: {}",
+        &trimmed.chars().take(240).collect::<String>()
+    )
+}
+
+async fn send_mcp_jsonrpc(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    token: Option<&str>,
+    session_id: Option<&str>,
+    payload: &Value,
+) -> Result<(u16, Option<String>, Value)> {
+    let mut req = client
+        .post(mcp_url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json")
+        .json(payload);
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(tok);
+    }
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("mcp-session-id", sid);
+    }
+    let resp = req
+        .send()
+        .await
+        .with_context(|| format!("HTTP request to {} failed", mcp_url))?;
+    let status = resp.status().as_u16();
+    let new_sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let body = resp.text().await.unwrap_or_default();
+    if status >= 400 {
+        bail!(
+            "HTTP {} from {}: {}",
+            status,
+            mcp_url,
+            &body.chars().take(300).collect::<String>()
+        );
+    }
+    let json_val = extract_jsonrpc_payload(&body)?;
+    if let Some(err) = json_val.get("error") {
+        bail!("MCP JSON-RPC error: {}", err);
+    }
+    Ok((status, new_sid, json_val))
+}
+
+async fn initialize_session(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    token: Option<&str>,
+) -> Result<(u16, Option<String>, Value)> {
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {
+                "name": "mcp-server-box-cli",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        }
+    });
+    let (status, sid, init_val) = send_mcp_jsonrpc(client, mcp_url, token, None, &init_req).await?;
+    // Send best-effort notifications/initialized
+    let notif = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+    });
+    let mut nreq = client
+        .post(mcp_url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json")
+        .json(&notif);
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        nreq = nreq.bearer_auth(tok);
+    }
+    if let Some(s) = sid.as_deref() {
+        nreq = nreq.header("mcp-session-id", s);
+    }
+    let _ = nreq.send().await;
+    Ok((status, sid, init_val))
+}
+
+pub async fn run_remote_ping(url: &str, token: Option<&str>) -> Result<()> {
+    let mcp_url = normalize_mcp_url(url);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let started = Instant::now();
+    let (status, sid, init_val) = initialize_session(&client, &mcp_url, token).await?;
+    let init_ms = started.elapsed().as_millis();
+
+    let list_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {}
+    });
+    let (_, _, list_val) =
+        send_mcp_jsonrpc(&client, &mcp_url, token, sid.as_deref(), &list_req).await?;
+    let total_ms = started.elapsed().as_millis();
+
+    let result = init_val.get("result").unwrap_or(&Value::Null);
+    let server_name = result
+        .pointer("/serverInfo/name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let server_version = result
+        .pointer("/serverInfo/version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let protocol_version = result
+        .get("protocolVersion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let tool_count = list_val
+        .pointer("/result/tools")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+
+    let summary = json!({
+        "ok": true,
+        "url": mcp_url,
+        "http_status": status,
+        "server_name": server_name,
+        "server_version": server_version,
+        "protocol_version": protocol_version,
+        "tool_count": tool_count,
+        "init_rtt_ms": init_ms,
+        "total_rtt_ms": total_ms,
+    });
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+pub async fn run_remote_call(
+    url: &str,
+    tool: &str,
+    args_arg: Option<&str>,
+    token: Option<&str>,
+) -> Result<()> {
+    let mcp_url = normalize_mcp_url(url);
+    let raw_args = match args_arg {
+        Some("-") => {
+            let mut buf = String::new();
+            std::io::stdin()
+                .read_to_string(&mut buf)
+                .context("failed to read JSON arguments from stdin")?;
+            buf
+        }
+        Some(s) => s.to_string(),
+        None => "{}".to_string(),
+    };
+    let parsed_args: Value = serde_json::from_str(raw_args.trim())
+        .map_err(|e| anyhow!("invalid JSON arguments: {}", e))?;
+    if !parsed_args.is_object() {
+        bail!("tool arguments must be a JSON object");
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()?;
+    let (_, sid, _) = initialize_session(&client, &mcp_url, token).await?;
+
+    let call_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": tool,
+            "arguments": parsed_args
+        }
+    });
+    let (_, _, resp_val) =
+        send_mcp_jsonrpc(&client, &mcp_url, token, sid.as_deref(), &call_req).await?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(resp_val.get("result").unwrap_or(&resp_val))?
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_mcp_urls() {
+        assert_eq!(normalize_mcp_url("http://127.0.0.1:8787"), "http://127.0.0.1:8787/mcp");
+        assert_eq!(normalize_mcp_url("http://127.0.0.1:8787/mcp/"), "http://127.0.0.1:8787/mcp");
+        assert_eq!(
+            normalize_mcp_url("https://home.example.com/mcp/g/dev"),
+            "https://home.example.com/mcp/g/dev"
+        );
+    }
+
+    #[test]
+    fn extracts_json_from_plain_or_sse() {
+        let plain = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+        assert_eq!(extract_jsonrpc_payload(plain).unwrap()["result"]["ok"], true);
+
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n";
+        assert!(extract_jsonrpc_payload(sse).unwrap()["result"]["tools"].is_array());
+    }
+}

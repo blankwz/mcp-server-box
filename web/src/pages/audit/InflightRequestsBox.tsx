@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Popconfirm, Tag, message } from 'antd';
 import { CodeOutlined, StopOutlined } from '@ant-design/icons';
 import { apiFetch, CooldownStatusItem, InflightRequestItem, InflightResponse } from '../../api';
@@ -21,6 +21,7 @@ export function InflightRequestsBox() {
   const [terminals, setTerminals] = useState<TerminalSessionItem[]>([]);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [closingTermId, setClosingTermId] = useState<string | null>(null);
+  const batchTimerRef = useRef<number | null>(null);
 
   const load = async () => {
     try {
@@ -30,9 +31,16 @@ export function InflightRequestsBox() {
           sessions: [],
         })),
       ]);
-      setItems(res.items ?? []);
-      setCooldowns(res.cooldowns ?? []);
-      setTerminals(termRes.sessions ?? []);
+      // 150ms batched UI commit to prevent high-frequency live updates from causing table jank
+      if (batchTimerRef.current !== null) {
+        window.clearTimeout(batchTimerRef.current);
+      }
+      batchTimerRef.current = window.setTimeout(() => {
+        setItems(res.items ?? []);
+        setCooldowns(res.cooldowns ?? []);
+        setTerminals(termRes.sessions ?? []);
+        batchTimerRef.current = null;
+      }, 150);
     } catch {
       // Ignore transient polling errors
     }
@@ -53,6 +61,9 @@ export function InflightRequestsBox() {
     document.addEventListener('visibilitychange', onVis);
     return () => {
       window.clearInterval(timer);
+      if (batchTimerRef.current !== null) {
+        window.clearTimeout(batchTimerRef.current);
+      }
       document.removeEventListener('visibilitychange', onVis);
     };
   }, []);

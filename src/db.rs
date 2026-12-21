@@ -882,6 +882,7 @@ impl Database {
         resp_bytes: usize,
     ) -> Result<AuditLogRecord> {
         let timestamp = Utc::now().to_rfc3339();
+        let bounded_args = crate::redaction::truncate_args_summary(args_summary);
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO audit_logs (timestamp, token_name, client_ip, workspace, request_host, forward_via, tool_name, args_summary, duration_ms, status, error_message, req_bytes, resp_bytes)
@@ -894,7 +895,7 @@ impl Database {
                 request_host,
                 forward_via,
                 tool_name,
-                args_summary,
+                bounded_args,
                 duration_ms,
                 status,
                 error_message,
@@ -912,7 +913,7 @@ impl Database {
             request_host: request_host.to_string(),
             forward_via: forward_via.to_string(),
             tool_name: tool_name.to_string(),
-            args_summary: args_summary.to_string(),
+            args_summary: bounded_args,
             duration_ms,
             status: status.to_string(),
             error_message: error_message.map(String::from),

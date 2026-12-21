@@ -10,6 +10,7 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { ExposeSharesCard } from '../../components/ExposeSharesCard';
 import { PortPreviewsCard } from '../../components/PortPreviewsCard';
 import { Banner, CopyText, EmptyState, ListSkeleton, StatusChip, StatusDot } from '../../components/ui';
 import styles from './settings.module.css';
@@ -37,6 +38,10 @@ export interface TunnelStatusSnapshot {
   public_url?: string | null;
   tunnel_state?: string | null;
   last_error?: string | null;
+  configured_protocol?: string;
+  effective_protocol?: string;
+  fallback_to_http2?: boolean;
+  restart_attempts?: number;
 }
 
 export function TunnelSettingsTab() {
@@ -51,6 +56,7 @@ export function TunnelSettingsTab() {
   const [dataDir, setDataDir] = useState('');
   const [allowOrigin, setAllowOrigin] = useState('*');
   const [autoStart, setAutoStart] = useState(false);
+  const [protocol, setProtocol] = useState<'auto' | 'quic' | 'http2'>('auto');
 
   const loadStatus = useCallback(async (syncForm = false) => {
     try {
@@ -67,6 +73,8 @@ export function TunnelSettingsTab() {
         setDataDir(snap.data_dir || '');
         setAllowOrigin(snap.allow_origin || '*');
         setAutoStart(Boolean(snap.auto_start));
+        const p = (snap.configured_protocol || 'auto') as 'auto' | 'quic' | 'http2';
+        setProtocol(p);
       }
     } catch (e: unknown) {
       message.error(`获取内网穿透状态失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -118,6 +126,7 @@ export function TunnelSettingsTab() {
           data_dir: dataDir,
           allow_origin: allowOrigin || '*',
           auto_start: autoStart,
+          protocol,
         }),
       });
       setStatus(snap);
@@ -139,6 +148,7 @@ export function TunnelSettingsTab() {
           data_dir: dataDir,
           allow_origin: allowOrigin || '*',
           auto_start: autoStart,
+          protocol,
         }),
       });
       const snap = await apiFetch<TunnelStatusSnapshot>('/api/admin/tunnel/start', {
@@ -373,6 +383,29 @@ export function TunnelSettingsTab() {
                     placeholder="默认 *"
                   />
                 </div>
+                <div>
+                  <div className={styles.fieldLabel}>
+                    传输协议（QUIC 阻断/TUN 代理环境建议选自动回退或 HTTP2）
+                  </div>
+                  <div className="mb-row-wrap">
+                    <Select
+                      size="small"
+                      value={protocol}
+                      onChange={(val) => setProtocol(val)}
+                      options={[
+                        { value: 'auto', label: '自动（QUIC 失败自动回退 HTTP2）' },
+                        { value: 'http2', label: '强制 HTTP2（防 UDP 阻断）' },
+                        { value: 'quic', label: '强制 QUIC' },
+                      ]}
+                    />
+                    {status?.fallback_to_http2 && (
+                      <StatusChip tone="accent">已自动回退 HTTP2</StatusChip>
+                    )}
+                    {!status?.fallback_to_http2 && status?.effective_protocol && (
+                      <StatusChip tone="neutral">{`当前协议: ${status.effective_protocol}`}</StatusChip>
+                    )}
+                  </div>
+                </div>
                 <div className="mb-row-between">
                   <div className="mb-row">
                     <Switch checked={autoStart} onChange={setAutoStart} size="small" />
@@ -421,6 +454,7 @@ export function TunnelSettingsTab() {
       )}
 
       <PortPreviewsCard />
+      <ExposeSharesCard />
     </div>
   );
 }

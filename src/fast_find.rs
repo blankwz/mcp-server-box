@@ -38,6 +38,12 @@ pub struct FastFindResult {
     pub backend_detail: String,
     pub total_returned: usize,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncate_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scanned_entries: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scanned_dirs: Option<usize>,
     pub elapsed_ms: u64,
     pub entries: Vec<FastFindEntry>,
 }
@@ -403,7 +409,7 @@ fn run_walk_fallback(
     query: &str,
     exts: &[String],
     limit: usize,
-) -> (Vec<FastFindEntry>, bool) {
+) -> (Vec<FastFindEntry>, bool, Option<String>, usize, usize) {
     let tokens: Vec<String> = query
         .split_whitespace()
         .map(|t| t.to_ascii_lowercase())
@@ -418,14 +424,21 @@ fn run_walk_fallback(
         .git_exclude(true)
         .add_custom_ignore_filename(".mcpignore");
 
+    let mut budget = crate::fs_budget::FsWalkBudget::default_budget(None);
     let mut entries = Vec::new();
     let mut truncated = false;
+    let mut truncate_reason: Option<String> = None;
     for res in builder.build().flatten() {
         let p = res.path();
         if p == canon_dir || p == canon_ws {
             continue;
         }
         let is_dir = res.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        if !budget.record_entry(is_dir) {
+            truncated = true;
+            truncate_reason = budget.truncate_reason().map(|r| r.as_str().to_string());
+            break;
+        }
         if !exts.is_empty() && (is_dir || !matches_ext(p, exts)) {
             continue;
         }
@@ -448,6 +461,7 @@ fn run_walk_fallback(
         }
         if entries.len() >= limit {
             truncated = true;
+            truncate_reason = Some("result_limit".to_string());
             break;
         }
         let size_bytes = if is_dir {
@@ -461,7 +475,13 @@ fn run_walk_fallback(
             size_bytes,
         });
     }
-    (entries, truncated)
+    (
+        entries,
+        truncated,
+        truncate_reason,
+        budget.scanned_entries(),
+        budget.scanned_dirs(),
+    )
 }
 
 /// Execute fast filename search with 3-tier platform auto-fallback and strict workspace/.mcpignore guards.
@@ -488,6 +508,9 @@ pub async fn fast_find_files(opts: FastFindOptions) -> Result<FastFindResult> {
                     backend_detail: "everything_http".to_string(),
                     total_returned: entries.len(),
                     truncated,
+                    truncate_reason: if truncated { Some("result_limit".to_string()) } else { None },
+                    scanned_entries: None,
+                    scanned_dirs: None,
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     entries,
                 });
@@ -500,6 +523,9 @@ pub async fn fast_find_files(opts: FastFindOptions) -> Result<FastFindResult> {
                     backend_detail: "everything_cli".to_string(),
                     total_returned: entries.len(),
                     truncated,
+                    truncate_reason: if truncated { Some("result_limit".to_string()) } else { None },
+                    scanned_entries: None,
+                    scanned_dirs: None,
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     entries,
                 });
@@ -516,6 +542,9 @@ pub async fn fast_find_files(opts: FastFindOptions) -> Result<FastFindResult> {
                     backend_detail: "spotlight".to_string(),
                     total_returned: entries.len(),
                     truncated,
+                    truncate_reason: if truncated { Some("result_limit".to_string()) } else { None },
+                    scanned_entries: None,
+                    scanned_dirs: None,
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     entries,
                 });
@@ -524,16 +553,20 @@ pub async fn fast_find_files(opts: FastFindOptions) -> Result<FastFindResult> {
     }
 
     let query_owned = opts.query.clone();
-    let (entries, truncated) = tokio::task::spawn_blocking(move || {
-        run_walk_fallback(&canon_ws, &canon_dir, &query_owned, &exts, limit)
-    })
-    .await?;
+    let (entries, truncated, truncate_reason, scanned_entries, scanned_dirs) =
+        tokio::task::spawn_blocking(move || {
+            run_walk_fallback(&canon_ws, &canon_dir, &query_owned, &exts, limit)
+        })
+        .await?;
 
     Ok(FastFindResult {
         backend: "walk".to_string(),
         backend_detail: "walk".to_string(),
         total_returned: entries.len(),
         truncated,
+        truncate_reason,
+        scanned_entries: Some(scanned_entries),
+        scanned_dirs: Some(scanned_dirs),
         elapsed_ms: started.elapsed().as_millis() as u64,
         entries,
     })

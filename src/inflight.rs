@@ -73,13 +73,14 @@ impl InflightTracker {
         let short = &uuid::Uuid::new_v4().simple().to_string()[..10];
         let id = format!("req_{}", short);
         let (tx, rx) = oneshot::channel();
+        let bounded_args = crate::redaction::truncate_args_summary(args_summary);
         let entry = InflightEntry {
             id: id.clone(),
             tool_name: tool_name.to_string(),
             alias_of,
             client_name: client_name.to_string(),
             workspace: workspace.to_string(),
-            args_summary: args_summary.to_string(),
+            args_summary: bounded_args,
             started_at: Utc::now(),
             cancelling: false,
             cancel_tx: Some(tx),

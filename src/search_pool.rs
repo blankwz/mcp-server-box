@@ -42,6 +42,8 @@ pub struct SearchPageResult {
     pub done: bool,
     pub cancelled: bool,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncate_reason: Option<String>,
 }
 
 struct SearchSession {
@@ -52,6 +54,7 @@ struct SearchSession {
     cancel_flag: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     truncated: Arc<AtomicBool>,
+    truncate_reason: Arc<Mutex<Option<String>>>,
     matches: Arc<Mutex<Vec<SearchMatchItem>>>,
     returned_offset: Mutex<usize>,
 }
@@ -114,6 +117,7 @@ impl SearchSessionPool {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let truncated = Arc::new(AtomicBool::new(false));
+        let truncate_reason = Arc::new(Mutex::new(None::<String>));
         let matches = Arc::new(Mutex::new(Vec::<SearchMatchItem>::new()));
 
         let session = Arc::new(SearchSession {
@@ -124,6 +128,7 @@ impl SearchSessionPool {
             cancel_flag: Arc::clone(&cancel_flag),
             done: Arc::clone(&done),
             truncated: Arc::clone(&truncated),
+            truncate_reason: Arc::clone(&truncate_reason),
             matches: Arc::clone(&matches),
             returned_offset: Mutex::new(0),
         });
@@ -135,10 +140,16 @@ impl SearchSessionPool {
 
         let root_clone = root_dir.clone();
         tokio::task::spawn_blocking(move || {
+            let mut budget = crate::fs_budget::FsWalkBudget::default_budget(Some(Arc::clone(&cancel_flag)));
             let mut builder = WalkBuilder::new(&root_clone);
             builder.hidden(false).git_ignore(true).add_custom_ignore_filename(".mcpignore");
             for entry in builder.build().flatten() {
-                if cancel_flag.load(Ordering::Relaxed) {
+                let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                if !budget.record_entry(is_dir) {
+                    truncated.store(true, Ordering::SeqCst);
+                    if let Some(reason) = budget.truncate_reason() {
+                        *truncate_reason.lock().unwrap() = Some(reason.as_str().to_string());
+                    }
                     break;
                 }
                 if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -215,6 +226,7 @@ impl SearchSessionPool {
         let done = session.done.load(Ordering::Acquire);
         let cancelled = session.cancel_flag.load(Ordering::Acquire);
         let truncated = session.truncated.load(Ordering::Acquire);
+        let truncate_reason = session.truncate_reason.lock().unwrap().clone();
         let has_more = end < total_found || !done;
 
         Ok(SearchPageResult {
@@ -226,6 +238,7 @@ impl SearchSessionPool {
             done,
             cancelled,
             truncated,
+            truncate_reason,
         })
     }
 

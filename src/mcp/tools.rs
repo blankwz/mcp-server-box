@@ -754,6 +754,40 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             ann_write(false),
         ),
         make_tool(
+            "fs_undo_edit",
+            "Undo a recent file edit made by fs_write or fs_patch with SHA-256 external-modification conflict protection.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "edit_id": { "type": "string", "description": "Optional specific edit_id returned by a prior edit; omits to undo most recent edit" },
+                    "path": { "type": "string", "description": "Optional relative file path to undo the most recent edit for" },
+                    "force": { "type": "boolean", "description": "Force rollback even if the file was modified externally since the edit (default: false)" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "expose_manage",
+            "Create, list, or close temporary external share links in 4 modes (file | folder | site | port) with HTTP 206 Range video seeking, 64KB streaming ZIP download, and optional zero-token HTTP upload endpoint.",
+            json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "close"], "description": "Operation: create, list, or close" },
+                    "mode": { "type": "string", "enum": ["file", "folder", "site", "port"], "description": "Share mode when action='create'" },
+                    "workspace": { "type": "string", "description": "Workspace name or alias (required for file/folder/site modes)" },
+                    "path": { "type": "string", "description": "Relative file or directory path inside workspace (for file/folder/site)" },
+                    "port": { "type": "integer", "description": "Local TCP port on 127.0.0.1 (for mode='port')" },
+                    "ttl_secs": { "type": "integer", "description": "Expiration TTL in seconds (60-14400, default: 1800)" },
+                    "allow_upload": { "type": "boolean", "description": "Enable zero-token out-of-band POST /share/{token}/upload endpoint (default: false)" },
+                    "label": { "type": "string", "description": "Optional human-readable label" },
+                    "share_id": { "type": "string", "description": "Share ID or token to close when action='close'" }
+                }
+            }),
+            ann_write(true),
+        ),
+        make_tool(
             "run_timeline",
             "Query a unified Run Timeline aggregating recent remote agent conversations, file edit snapshot batches, headless CLI workers, and active patrol cards for a workspace or keyword.",
             json!({
@@ -1585,6 +1619,8 @@ pub async fn dispatch_tool(
         "worker_status" => tool_worker_status(state, args).await?,
         "worker_list" => tool_worker_list(state, client, args).await?,
         "fs_rollback_batch" => tool_fs_rollback_batch(state, client, args).await?,
+        "fs_undo_edit" => tool_fs_undo_edit(state, args).await?,
+        "expose_manage" => tool_expose_manage(state, client, args).await?,
         "run_timeline" => tool_run_timeline(state, client, args).await?,
         "bot_templates" => tool_bot_templates().await?,
         "bot_create" => tool_bot_create(state, client, args).await?,
@@ -2731,6 +2767,7 @@ async fn tool_fs_tree(state: &Arc<AppState>, args: &JsonObject) -> Result<String
             .git_ignore(true)
             .add_custom_ignore_filename(".mcpignore");
 
+        let mut budget = crate::fs_budget::FsWalkBudget::default_budget(None);
         let mut lines = Vec::new();
         for entry in builder.build().flatten() {
             let p = entry.path();
@@ -2738,6 +2775,19 @@ async fn tool_fs_tree(state: &Arc<AppState>, args: &JsonObject) -> Result<String
                 continue;
             }
             let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if !budget.record_entry(is_dir) {
+                let reason = budget
+                    .truncate_reason()
+                    .map(|r| r.as_str())
+                    .unwrap_or("budget_exceeded");
+                lines.push(format!(
+                    "... [walk budget truncated: reason={}, scanned_entries={}, scanned_dirs={}]",
+                    reason,
+                    budget.scanned_entries(),
+                    budget.scanned_dirs()
+                ));
+                break;
+            }
             if is_mcpignored(&resolved.root, p, is_dir) {
                 continue;
             }
@@ -3835,18 +3885,30 @@ async fn tool_fs_patch(
         &task_id,
     )?;
 
+    let undo_cap = state.fs_undo.capture_before(&resolved.abs_path);
     tokio::fs::write(&resolved.abs_path, &updated).await?;
+    let edit_id = state.fs_undo.commit_after(
+        undo_cap,
+        &resolved.workspace_name,
+        &resolved.rel_path,
+        &resolved.abs_path,
+        "fs_patch",
+    );
     state.mark_file_read(token_name, &resolved.abs_path).await;
 
+    let edit_suffix = edit_id
+        .as_deref()
+        .map(|id| format!(", edit_id={}", id))
+        .unwrap_or_default();
     if hunk_count > 1 {
         Ok(format!(
-            "Patched '{}' (hunks={}, replacements={}, snapshot_id={})\n\n{}",
-            resolved.rel_path, hunk_count, total_occurrences, snap_id, diff
+            "Patched '{}' (hunks={}, replacements={}, snapshot_id={}{})\n\n{}",
+            resolved.rel_path, hunk_count, total_occurrences, snap_id, edit_suffix, diff
         ))
     } else {
         Ok(format!(
-            "Patched '{}' (replacements={}, snapshot_id={})\n\n{}",
-            resolved.rel_path, total_occurrences, snap_id, diff
+            "Patched '{}' (replacements={}, snapshot_id={}{})\n\n{}",
+            resolved.rel_path, total_occurrences, snap_id, edit_suffix, diff
         ))
     }
 }
@@ -3896,18 +3958,35 @@ async fn tool_fs_write(
         &task_id,
     )?;
 
+    let undo_cap = if existed {
+        state.fs_undo.capture_before(&resolved.abs_path)
+    } else {
+        None
+    };
     if let Some(parent) = resolved.abs_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     tokio::fs::write(&resolved.abs_path, content.as_bytes()).await?;
+    let edit_id = state.fs_undo.commit_after(
+        undo_cap,
+        &resolved.workspace_name,
+        &resolved.rel_path,
+        &resolved.abs_path,
+        "fs_write",
+    );
     state.mark_file_read(token_name, &resolved.abs_path).await;
 
+    let edit_suffix = edit_id
+        .as_deref()
+        .map(|id| format!(", edit_id={}", id))
+        .unwrap_or_default();
     Ok(format!(
-        "Wrote {} bytes to '{}' (existed={}, snapshot_id={})",
+        "Wrote {} bytes to '{}' (existed={}, snapshot_id={}{})",
         content.len(),
         resolved.rel_path,
         existed,
-        snap_id
+        snap_id,
+        edit_suffix
     ))
 }
 
@@ -6506,4 +6585,117 @@ async fn tool_device_shutdown(state: &Arc<AppState>, args: &JsonObject) -> Resul
         "node_name": node_name,
         "shutdown_sent": stopped
     }))?)
+}
+
+async fn tool_fs_undo_edit(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let ws_raw = arg_str(args, "workspace").unwrap_or("default");
+    let edit_id = arg_str(args, "edit_id");
+    let path = arg_str(args, "path");
+    let force = arg_bool(args, "force").unwrap_or(false);
+
+    let canonical_ws = {
+        let cfg = state.config.read().await;
+        if let Ok(resolved) = resolve_workspace_path(&cfg, ws_raw, ".", true) {
+            resolved.workspace_name
+        } else {
+            ws_raw.to_string()
+        }
+    };
+    let outcome = state.fs_undo.undo(&canonical_ws, edit_id, path, force)?;
+    Ok(serde_json::to_string_pretty(&outcome)?)
+}
+
+async fn tool_expose_manage(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let action = arg_str(args, "action")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .ok_or_else(|| anyhow!("missing required parameter 'action' (create | list | close)"))?;
+
+    match action.as_str() {
+        "list" => {
+            let entries = state.expose.list();
+            let mut views = Vec::with_capacity(entries.len());
+            for e in &entries {
+                views.push(crate::expose::build_share_view(state, e).await);
+            }
+            Ok(serde_json::to_string_pretty(&json!({
+                "count": views.len(),
+                "shares": views
+            }))?)
+        }
+        "close" => {
+            let id = arg_str(args, "share_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("missing required parameter 'share_id'"))?;
+            let closed = state.expose.close(id);
+            if let Some(ref e) = closed {
+                if let Some(ref pid) = e.port_preview_id {
+                    let _ = state.port_previews.revoke(pid);
+                }
+            }
+            Ok(serde_json::to_string_pretty(&json!({
+                "closed": closed.is_some(),
+                "share_id": id
+            }))?)
+        }
+        "create" => {
+            let mode_str = arg_str(args, "mode")
+                .ok_or_else(|| anyhow!("missing required parameter 'mode' (file | folder | site | port)"))?;
+            let mode = crate::expose::ShareMode::parse(mode_str)?;
+            let ttl_secs = arg_u64(args, "ttl_secs").unwrap_or(crate::expose::DEFAULT_SHARE_TTL_SECS);
+            let label = arg_str(args, "label").unwrap_or("").to_string();
+            let allow_upload = arg_bool(args, "allow_upload").unwrap_or(false);
+
+            let entry = match mode {
+                crate::expose::ShareMode::Port => {
+                    let port = arg_u64(args, "port")
+                        .ok_or_else(|| anyhow!("missing required parameter 'port' for mode='port'"))?
+                        as u16;
+                    let pv = state.port_previews.expose(
+                        port,
+                        ttl_secs,
+                        label.clone(),
+                        client.token_name.clone(),
+                        &state.active_bind,
+                    )?;
+                    state.expose.register_port_share(
+                        port,
+                        pv.id,
+                        ttl_secs,
+                        label,
+                        client.token_name.clone(),
+                    )?
+                }
+                crate::expose::ShareMode::File
+                | crate::expose::ShareMode::Folder
+                | crate::expose::ShareMode::Site => {
+                    let ws = workspace_arg(args);
+                    let rel = arg_str(args, "path").unwrap_or(".");
+                    let resolved = {
+                        let cfg = state.config.read().await;
+                        resolve_workspace_path(&cfg, ws, rel, allow_upload)?
+                    };
+                    let (abs_path, norm_rel) =
+                        crate::expose::resolve_share_target(&resolved.root, &resolved.rel_path, mode)?;
+                    state.expose.create_fs_share(
+                        mode,
+                        resolved.workspace_name,
+                        norm_rel,
+                        abs_path,
+                        ttl_secs,
+                        allow_upload,
+                        label,
+                        client.token_name.clone(),
+                    )?
+                }
+            };
+            let view = crate::expose::build_share_view(state, &entry).await;
+            Ok(serde_json::to_string_pretty(&view)?)
+        }
+        other => bail!("INVALID_ACTION: unsupported action '{}' (use create | list | close)", other),
+    }
 }

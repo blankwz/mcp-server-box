@@ -620,10 +620,17 @@ pub struct TunnelConfig {
     /// Host origin allowed to embed tunnel-gui iframe (default: "*")
     #[serde(default = "default_tunnel_allow_origin")]
     pub allow_origin: String,
+    /// Cloudflared transport protocol: "auto" (QUIC with automatic http2 fallback), "quic", or "http2"
+    #[serde(default = "default_tunnel_protocol")]
+    pub protocol: String,
 }
 
 fn default_tunnel_allow_origin() -> String {
     "*".to_string()
+}
+
+fn default_tunnel_protocol() -> String {
+    "auto".to_string()
 }
 
 impl Default for TunnelConfig {
@@ -633,6 +640,7 @@ impl Default for TunnelConfig {
             bin_path: String::new(),
             data_dir: String::new(),
             allow_origin: default_tunnel_allow_origin(),
+            protocol: default_tunnel_protocol(),
         }
     }
 }
@@ -1275,6 +1283,8 @@ pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
                 | "fs_write"
                 | "fs_apply_edits"
                 | "fs_rollback_batch"
+                | "fs_undo_edit"
+                | "expose_manage"
                 | "fs_delete"
                 | "fs_move"
                 | "shell_exec"
@@ -1469,7 +1479,7 @@ const READONLY_TOOLS: [&str; 47] = [
     "device_ping",
 ];
 
-const MEDIUM_TOOLS: [&str; 26] = [
+const MEDIUM_TOOLS: [&str; 28] = [
     "model_ask",
     "ask_user",
     "preview_expose_port",
@@ -1493,6 +1503,8 @@ const MEDIUM_TOOLS: [&str; 26] = [
     "patrol_directive_create",
     "patrol_directive_ack",
     "fs_rollback_batch",
+    "fs_undo_edit",
+    "expose_manage",
     "bot_create",
     "bot_record_run",
     "gemini_api_run",

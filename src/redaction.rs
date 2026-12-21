@@ -222,6 +222,83 @@ pub fn redact_contents(contents: &mut [Content], cfg: &RedactionConfig) -> usize
     total
 }
 
+pub const DEFAULT_AUDIT_STR_MAX_CHARS: usize = 1200;
+pub const DEFAULT_AUDIT_TOTAL_MAX_BYTES: usize = 8192;
+
+/// UTF-8 safe string truncation with original char/line count annotation for audit & live event logs.
+pub fn truncate_str_for_audit(raw: &str, max_chars: usize) -> String {
+    let total_chars = raw.chars().count();
+    if total_chars <= max_chars {
+        return raw.to_string();
+    }
+    let total_lines = raw.lines().count().max(1);
+    let prefix: String = raw.chars().take(max_chars).collect();
+    format!(
+        "{}... [truncated: {} chars, {} lines]",
+        prefix, total_chars, total_lines
+    )
+}
+
+fn truncate_json_value_recursive(val: &serde_json::Value, max_str_chars: usize) -> serde_json::Value {
+    match val {
+        serde_json::Value::String(s) => {
+            serde_json::Value::String(truncate_str_for_audit(s, max_str_chars))
+        }
+        serde_json::Value::Array(arr) => serde_json::Value::Array(
+            arr.iter()
+                .map(|v| truncate_json_value_recursive(v, max_str_chars))
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k.clone(), truncate_json_value_recursive(v, max_str_chars));
+            }
+            serde_json::Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Truncate an audit args summary (JSON or plain text) so individual strings stay <= 1200 chars
+/// and the total serialized payload never exceeds 8 KB (UTF-8 safe).
+pub fn truncate_args_summary(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let candidate = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let pruned = truncate_json_value_recursive(&val, DEFAULT_AUDIT_STR_MAX_CHARS);
+            serde_json::to_string(&pruned)
+                .unwrap_or_else(|_| truncate_str_for_audit(trimmed, DEFAULT_AUDIT_STR_MAX_CHARS))
+        } else {
+            truncate_str_for_audit(trimmed, DEFAULT_AUDIT_STR_MAX_CHARS)
+        }
+    } else {
+        truncate_str_for_audit(trimmed, DEFAULT_AUDIT_STR_MAX_CHARS)
+    };
+
+    if candidate.len() <= DEFAULT_AUDIT_TOTAL_MAX_BYTES {
+        return candidate;
+    }
+    let total_chars = raw.chars().count();
+    let total_lines = raw.lines().count().max(1);
+    let suffix = format!(
+        "... [truncated: {} chars, {} lines]",
+        total_chars, total_lines
+    );
+    let budget = DEFAULT_AUDIT_TOTAL_MAX_BYTES.saturating_sub(suffix.len());
+    let mut end = 0usize;
+    for (idx, ch) in candidate.char_indices() {
+        if idx + ch.len_utf8() > budget {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    format!("{}{}", &candidate[..end], suffix)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +326,25 @@ mod tests {
         assert!(out.contains("test@example.com"));
         assert!(!out.contains("alice@corp.io"));
         assert!(out.contains("[REDACTED:EMAIL]"));
+    }
+
+    #[test]
+    fn truncates_utf8_chinese_and_large_json_payloads_safely() {
+        let long_cn = "中文测试内容\n".repeat(400);
+        let out = truncate_str_for_audit(&long_cn, 1200);
+        assert!(out.contains("[truncated:"));
+        assert!(out.contains("lines]"));
+
+        let mut big_obj = serde_json::Map::new();
+        for i in 0..20 {
+            big_obj.insert(
+                format!("field_{}", i),
+                serde_json::Value::String("甲乙丙丁".repeat(400)),
+            );
+        }
+        let raw_json = serde_json::Value::Object(big_obj).to_string();
+        let summary = truncate_args_summary(&raw_json);
+        assert!(summary.len() <= DEFAULT_AUDIT_TOTAL_MAX_BYTES);
+        assert!(summary.contains("[truncated:"));
     }
 }

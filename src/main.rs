@@ -2,6 +2,7 @@ mod admin;
 mod approval;
 mod ask_user;
 mod bot_factory;
+mod cli_remote;
 mod cli_worker;
 mod client_export;
 mod client_sync;
@@ -12,7 +13,10 @@ mod db;
 mod desktop;
 mod desktop_uia;
 mod doctor;
+mod expose;
 mod fast_find;
+mod fs_budget;
+mod fs_undo;
 mod gemini_api;
 mod hot_reload;
 mod inflight;
@@ -184,6 +188,26 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         logout: bool,
     },
+    /// Probe a remote Streamable HTTP MCP server (initialize + tools/list latency & tool count)
+    Ping {
+        /// Remote MCP server base URL or /mcp endpoint (e.g. http://127.0.0.1:8787)
+        url: String,
+        /// Optional Bearer token for Authorization header
+        #[arg(short = 'k', long)]
+        token: Option<String>,
+    },
+    /// Invoke a single tool on a remote Streamable HTTP MCP server (pass '-' for JSON args from stdin)
+    Call {
+        /// Remote MCP server base URL or /mcp endpoint
+        url: String,
+        /// Target MCP tool name
+        tool: String,
+        /// Optional JSON object arguments (default '{}'; pass '-' to read from stdin)
+        args: Option<String>,
+        /// Optional Bearer token for Authorization header
+        #[arg(short = 'k', long)]
+        token: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -302,6 +326,15 @@ async fn main() -> Result<()> {
             no_persist_session,
             logout,
         }) => node_agent::run_agent_cli(&hub, name.as_deref(), no_persist_session, logout).await,
+        Some(Commands::Ping { url, token }) => {
+            cli_remote::run_remote_ping(&url, token.as_deref()).await
+        }
+        Some(Commands::Call {
+            url,
+            tool,
+            args,
+            token,
+        }) => cli_remote::run_remote_call(&url, &tool, args.as_deref(), token.as_deref()).await,
     }
 }
 
@@ -854,6 +887,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             Arc::clone(&state),
             mcp::mcp_auth_middleware,
         ))
+        .layer(middleware::from_fn(add_corp_cross_origin_header))
         .layer(CorsLayer::permissive());
 
     // Restrict cross-origin requests to admin endpoints strictly to local loopback origins
@@ -881,11 +915,52 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             axum::routing::get(readyz_handler).with_state(Arc::clone(&state)),
         )
         .merge(mcp_router)
-        .merge(transfer::transfer_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
+        .merge(
+            transfer::transfer_router(Arc::clone(&state))
+                .layer(middleware::from_fn(add_corp_cross_origin_header))
+                .layer(CorsLayer::permissive()),
+        )
         .merge(port_preview::preview_router(Arc::clone(&state)))
-        .merge(protocol_bridge::openapi_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
-        .merge(protocol_bridge::sse_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
-        .merge(oauth::oauth_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
+        .merge(expose::expose_router(Arc::clone(&state)))
+        .merge(
+            protocol_bridge::openapi_router(Arc::clone(&state))
+                .layer(middleware::from_fn(add_corp_cross_origin_header))
+                .layer(CorsLayer::permissive()),
+        )
+        .merge(
+            protocol_bridge::sse_router(Arc::clone(&state))
+                .layer(middleware::from_fn(add_corp_cross_origin_header))
+                .layer(CorsLayer::permissive()),
+        )
+        .merge(
+            oauth::oauth_router(Arc::clone(&state))
+                .layer(middleware::from_fn(add_corp_cross_origin_header))
+                .layer(CorsLayer::permissive()),
+        )
+        .route(
+            "/.well-known/mcp.json",
+            axum::routing::get(web::well_known_mcp_handler)
+                .with_state(Arc::clone(&state))
+                .layer(CorsLayer::permissive()),
+        )
+        .route(
+            "/icon-48.png",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/icon-128.png",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
+        .route(
+            "/icon-192.png",
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        )
         .route(
             "/ws/node",
             axum::routing::get(node_hub::node_ws_handler).with_state(Arc::clone(&state)),
@@ -1188,6 +1263,20 @@ fn is_loopback_bind(bind_addr: &str) -> bool {
     lower.starts_with("127.0.0.1:")
         || lower.starts_with("localhost:")
         || lower.starts_with("[::1]:")
+}
+
+/// Append `Cross-Origin-Resource-Policy: cross-origin` so Web MCP hosts (Gemini Web / ChatGPT)
+/// can fetch icons, metadata, and MCP responses across origins under strict CORP/CSP policies.
+async fn add_corp_cross_origin_header(
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let mut resp = next.run(req).await;
+    resp.headers_mut().insert(
+        axum::http::header::HeaderName::from_static("cross-origin-resource-policy"),
+        axum::http::HeaderValue::from_static("cross-origin"),
+    );
+    resp
 }
 
 /// Standard Kubernetes/Docker liveness probe (`GET /healthz`).
@@ -1511,7 +1600,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 85);
+        assert_eq!(tools.len(), 87);
         let full_policy = crate::config::default_policies()
             .into_iter()
             .find(|p| p.id == "full")
