@@ -26,6 +26,28 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Control-plane & bulk-destructive operations strictly reserved for human interaction
+/// via Admin Web UI or local CLI — NEVER exposed as LLM-callable MCP tools (even under `full` policy).
+pub const HUMAN_ONLY_OPERATIONS: &[&str] = &[
+    "admin_clear_audit_logs",
+    "admin_reset_password",
+    "admin_set_mode",
+    "admin_kill_switch",
+    "admin_revoke_all_sessions",
+    "admin_revoke_all_shares",
+    "admin_config_reload",
+    "admin_delete_token",
+    "admin_delete_workspace",
+    "admin_delete_bot",
+    "admin_arm_wire_diagnostic",
+    "conversations_clear_all",
+];
+
+pub fn is_human_only_operation(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    HUMAN_ONLY_OPERATIONS.iter().any(|op| *op == lower)
+}
+
 #[derive(Clone)]
 pub struct McpBoxHandler {
     pub state: Arc<AppState>,
@@ -523,6 +545,14 @@ impl ServerHandler for McpBoxHandler {
         let mut args_summary = summarize_args(&args);
         let mut req_bytes = serde_json::to_string(&args).map(|s| s.len()).unwrap_or(0);
         let active_group_id = extract_tool_group(&context);
+
+        // Defense-in-depth: reject any Human-only control-plane operation name before dispatch
+        if is_human_only_operation(&tool_name) {
+            return Ok(CallToolResult::error(vec![Content::text(format!(
+                "HUMAN_ONLY_OPERATION: '{}' is strictly restricted to Admin Web UI or local CLI and cannot be invoked by LLM tools.",
+                tool_name
+            ))]));
+        }
 
         // Handle 3 lazy-loading meta-tools (`mcp_tool_list`, `mcp_tool_schema`, `mcp_tool_invoke`)
         if matches!(
@@ -2501,5 +2531,27 @@ pub async fn mcp_auth_middleware(
             }
             resp
         }
+    }
+}
+
+#[cfg(test)]
+mod human_only_tests {
+    use super::*;
+
+    #[test]
+    fn test_human_only_operations_never_exposed_as_mcp_tools() {
+        let builtin_names: Vec<String> = tools::all_tool_definitions()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        for op in HUMAN_ONLY_OPERATIONS {
+            assert!(
+                !builtin_names.iter().any(|n| n.eq_ignore_ascii_case(op)),
+                "Human-only control-plane operation '{}' must never be registered as an LLM-callable MCP tool",
+                op
+            );
+            assert!(is_human_only_operation(op));
+        }
+        assert!(!is_human_only_operation("fs_read"));
     }
 }

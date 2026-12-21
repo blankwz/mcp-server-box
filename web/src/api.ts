@@ -1,4 +1,15 @@
+import { resolveDemoApiResponse } from './demoData';
+
 const TOKEN_KEY = 'mcp_admin_session_token';
+
+/**
+ * Returns true when the Admin UI is opened with `?demo=1`.
+ * In demo mode, all API calls return synthetic local fixtures with zero real network requests.
+ */
+export function isDemoMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('demo') === '1';
+}
 
 export function getAdminToken(): string | null {
   return sessionStorage.getItem(TOKEN_KEY);
@@ -13,6 +24,9 @@ export function setAdminToken(token: string | null) {
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  if (isDemoMode()) {
+    return resolveDemoApiResponse(path, init?.method || 'GET') as T;
+  }
   const token = getAdminToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',

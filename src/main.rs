@@ -50,6 +50,7 @@ mod tray;
 mod tunnel;
 mod upstream_mcp;
 mod web;
+mod wire_diag;
 mod worktree;
 
 use anyhow::{Context, Result};
@@ -208,6 +209,15 @@ enum Commands {
         #[arg(short = 'k', long)]
         token: Option<String>,
     },
+    /// Run a zero-dependency stdio <-> Streamable HTTP MCP bridge for stdio-only clients (e.g. Claude Desktop)
+    Bridge {
+        /// Remote MCP server base URL or /mcp endpoint (falls back to MCP_BOX_URL env var)
+        #[arg(short = 'u', long)]
+        url: Option<String>,
+        /// Optional Bearer token for Authorization header (falls back to MCP_BOX_TOKEN env var)
+        #[arg(short = 'k', long)]
+        token: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -222,7 +232,10 @@ enum ServiceAction {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let is_stdio = matches!(cli.command, Some(Commands::Stdio { .. }));
+    let is_stdio = matches!(
+        cli.command,
+        Some(Commands::Stdio { .. }) | Some(Commands::Bridge { .. })
+    );
 
     // In stdio mode, redirect all tracing logs strictly to stderr so stdout carries only JSON-RPC frames
     if is_stdio {
@@ -335,6 +348,20 @@ async fn main() -> Result<()> {
             args,
             token,
         }) => cli_remote::run_remote_call(&url, &tool, args.as_deref(), token.as_deref()).await,
+        Some(Commands::Bridge { url, token }) => {
+            let resolved_url = url
+                .or_else(|| std::env::var("MCP_BOX_URL").ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("missing remote MCP URL: pass --url <URL> or set MCP_BOX_URL")
+                })?;
+            let resolved_token = token
+                .or_else(|| std::env::var("MCP_BOX_TOKEN").ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            cli_remote::run_bridge(&resolved_url, resolved_token.as_deref()).await
+        }
     }
 }
 
@@ -887,6 +914,10 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             Arc::clone(&state),
             mcp::mcp_auth_middleware,
         ))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            wire_diag_middleware,
+        ))
         .layer(middleware::from_fn(add_corp_cross_origin_header))
         .layer(CorsLayer::permissive());
 
@@ -1276,6 +1307,66 @@ async fn add_corp_cross_origin_header(
         axum::http::header::HeaderName::from_static("cross-origin-resource-policy"),
         axum::http::HeaderValue::from_static("cross-origin"),
     );
+    resp
+}
+
+/// Default-off one-shot non-content wire diagnostic middleware for `/mcp`.
+/// When disarmed, executes a single relaxed atomic load with zero allocations.
+/// When armed, atomically claims the slot, records only structural metadata (method, path,
+/// header keys without values, status, duration), and auto-disarms immediately.
+async fn wire_diag_middleware(
+    axum::extract::State(state): axum::extract::State<Arc<state::AppState>>,
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let Some(note) = state.wire_diag.try_claim_capture() else {
+        return next.run(req).await;
+    };
+
+    let started = std::time::Instant::now();
+    let method = req.method().as_str().to_string();
+    let path = req.uri().path().to_string();
+    let mut header_names: Vec<String> = req
+        .headers()
+        .keys()
+        .map(|k| k.as_str().to_ascii_lowercase())
+        .collect();
+    header_names.sort();
+    header_names.dedup();
+    let has_mcp_session_id = req.headers().contains_key("mcp-session-id");
+    let request_content_type = req
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let request_content_length = req
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+
+    let resp = next.run(req).await;
+    let status = resp.status().as_u16();
+    let response_content_type = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    state.wire_diag.record_capture(wire_diag::WireDiagCapture {
+        captured_at: chrono::Utc::now(),
+        method,
+        path,
+        status,
+        duration_ms,
+        header_names,
+        has_mcp_session_id,
+        request_content_type,
+        response_content_type,
+        request_content_length,
+        note,
+    });
     resp
 }
 

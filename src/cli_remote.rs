@@ -220,6 +220,129 @@ pub async fn run_remote_call(
     Ok(())
 }
 
+/// Build a JSON-RPC 2.0 error envelope for stdio bridge transport/HTTP failures so
+/// stdio-only clients (e.g. Claude Desktop) never hang waiting for a response.
+pub fn build_bridge_error_envelope(id: &Value, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32603,
+            "message": message
+        }
+    })
+}
+
+/// Run a lightweight stdio <-> Streamable HTTP MCP bridge.
+/// Reads newline-delimited JSON-RPC 2.0 frames from stdin, forwards them to a remote
+/// `/mcp` endpoint with optional Bearer auth and automatic `mcp-session-id` tracking,
+/// and writes JSON-RPC responses strictly to stdout (logs go to stderr).
+pub async fn run_bridge(url: &str, token: Option<&str>) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mcp_url = normalize_mcp_url(url);
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(180))
+        .build()?;
+
+    let mut session_id: Option<String> = None;
+    let stdin = BufReader::new(tokio::io::stdin());
+    let mut lines = stdin.lines();
+    let mut stdout = tokio::io::stdout();
+
+    while let Some(line) = lines.next_line().await? {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let frame: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_obj = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {}", e) }
+                });
+                let mut out = serde_json::to_string(&err_obj)?;
+                out.push('\n');
+                stdout.write_all(out.as_bytes()).await?;
+                stdout.flush().await?;
+                continue;
+            }
+        };
+
+        let req_id = frame.get("id").cloned();
+        let is_notification = req_id.is_none();
+
+        let mut req = client
+            .post(&mcp_url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&frame);
+        if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.bearer_auth(tok);
+        }
+        if let Some(sid) = session_id.as_deref() {
+            req = req.header("mcp-session-id", sid);
+        }
+
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                if let Some(new_sid) = resp
+                    .headers()
+                    .get("mcp-session-id")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    session_id = Some(new_sid);
+                }
+                let body = resp.text().await.unwrap_or_default();
+                if is_notification {
+                    continue;
+                }
+                let out_val = if status >= 400 {
+                    build_bridge_error_envelope(
+                        req_id.as_ref().unwrap_or(&Value::Null),
+                        &format!(
+                            "Remote MCP HTTP {}: {}",
+                            status,
+                            body.chars().take(240).collect::<String>()
+                        ),
+                    )
+                } else {
+                    match extract_jsonrpc_payload(&body) {
+                        Ok(v) => v,
+                        Err(e) => build_bridge_error_envelope(
+                            req_id.as_ref().unwrap_or(&Value::Null),
+                            &format!("Invalid remote MCP response: {}", e),
+                        ),
+                    }
+                };
+                let mut out = serde_json::to_string(&out_val)?;
+                out.push('\n');
+                stdout.write_all(out.as_bytes()).await?;
+                stdout.flush().await?;
+            }
+            Err(e) => {
+                if !is_notification {
+                    let out_val = build_bridge_error_envelope(
+                        req_id.as_ref().unwrap_or(&Value::Null),
+                        &format!("Bridge transport error: {}", e),
+                    );
+                    let mut out = serde_json::to_string(&out_val)?;
+                    out.push('\n');
+                    stdout.write_all(out.as_bytes()).await?;
+                    stdout.flush().await?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +364,14 @@ mod tests {
 
         let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n";
         assert!(extract_jsonrpc_payload(sse).unwrap()["result"]["tools"].is_array());
+    }
+
+    #[test]
+    fn builds_bridge_error_envelope_preserving_id() {
+        let env = build_bridge_error_envelope(&json!(42), "upstream timeout");
+        assert_eq!(env["jsonrpc"], "2.0");
+        assert_eq!(env["id"], 42);
+        assert_eq!(env["error"]["code"], -32603);
+        assert_eq!(env["error"]["message"], "upstream timeout");
     }
 }
