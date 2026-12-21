@@ -344,7 +344,9 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         ))
         .with_state(state);
 
-    public.merge(protected)
+    public
+        .merge(protected)
+        .layer(middleware::from_fn(admin_origin_guard_middleware))
 }
 
 async fn validate_admin_session(state: &AppState, token: &str) -> bool {
@@ -413,11 +415,7 @@ pub(crate) fn validate_admin_write_origin_headers(
     Err("CSRF Origin rejected on mutating admin endpoint")
 }
 
-async fn admin_auth_middleware(
-    State(state): State<Arc<AppState>>,
-    req: Request,
-    next: Next,
-) -> Response {
+async fn admin_origin_guard_middleware(req: Request, next: Next) -> Response {
     let origin_hdr = req
         .headers()
         .get(http::header::ORIGIN)
@@ -435,7 +433,14 @@ async fn admin_auth_middleware(
         )
             .into_response();
     }
+    next.run(req).await
+}
 
+async fn admin_auth_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
     let token = req
         .headers()
         .get("x-admin-token")

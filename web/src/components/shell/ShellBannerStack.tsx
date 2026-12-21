@@ -1,6 +1,6 @@
 import { Button } from 'antd';
 import { ExclamationCircleOutlined, WarningOutlined } from '@ant-design/icons';
-import { ServerStatus } from '../../api';
+import { ServerStatus, isDemoMode } from '../../api';
 import { GlobalApprovalBanner, usePendingApprovals } from '../GlobalApprovalBanner';
 import styles from './shell.module.css';
 
@@ -24,6 +24,22 @@ export function ShellBannerStack({
   onOpenNetworkSettings,
 }: ShellBannerStackProps) {
   const { pending, decidingId, decide } = usePendingApprovals();
+
+  if (isDemoMode()) {
+    return (
+      <div
+        className={`${styles.globalBanner} ${styles.globalBannerWarn}`}
+        role="status"
+      >
+        <div className={styles.bannerMain}>
+          <ExclamationCircleOutlined />
+          <span className="mb-fw-500">
+            演示模式 (?demo=1)：当前展示的均为本地合成数据，未发起真实请求且已禁止写操作。
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   if (status?.kill_switch) {
     return (

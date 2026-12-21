@@ -937,6 +937,7 @@ pub fn compute_collision_free_prefixes(upstreams: &[UpstreamMcpConfig]) -> HashM
 
 /// Lock-free soft affinity selector: prefers `preferred_id` when enabled and healthy,
 /// otherwise immediately falls back to the first enabled healthy candidate without blocking.
+#[allow(dead_code)]
 pub fn select_soft_affinity_upstream<'a>(
     candidates: &'a [UpstreamMcpConfig],
     preferred_id: Option<&str>,

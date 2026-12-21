@@ -1319,6 +1319,9 @@ async fn wire_diag_middleware(
     req: axum::extract::Request,
     next: middleware::Next,
 ) -> axum::response::Response {
+    if *req.method() == axum::http::Method::OPTIONS {
+        return next.run(req).await;
+    }
     let Some(note) = state.wire_diag.try_claim_capture() else {
         return next.run(req).await;
     };

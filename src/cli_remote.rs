@@ -12,29 +12,43 @@ fn normalize_mcp_url(raw: &str) -> String {
     }
 }
 
-/// Extract the first JSON-RPC object from either a plain `application/json` body or an
-/// `text/event-stream` (`data: {...}`) SSE payload.
-pub fn extract_jsonrpc_payload(raw_body: &str) -> Result<Value> {
+/// Extract all JSON-RPC objects from either a plain `application/json` body or a
+/// multi-event `text/event-stream` (`data: {...}`) SSE payload in wire order.
+pub fn extract_all_jsonrpc_payloads(raw_body: &str) -> Result<Vec<Value>> {
     let trimmed = raw_body.trim();
     if trimmed.starts_with('{') {
-        return serde_json::from_str::<Value>(trimmed)
-            .with_context(|| "failed to parse JSON-RPC response body");
+        let v = serde_json::from_str::<Value>(trimmed)
+            .with_context(|| "failed to parse JSON-RPC response body")?;
+        return Ok(vec![v]);
     }
+    let mut frames = Vec::new();
     for line in trimmed.lines() {
         let l = line.trim();
         if let Some(rest) = l.strip_prefix("data:") {
             let candidate = rest.trim();
             if candidate.starts_with('{') {
                 if let Ok(v) = serde_json::from_str::<Value>(candidate) {
-                    return Ok(v);
+                    frames.push(v);
                 }
             }
         }
     }
-    bail!(
-        "unexpected non-JSON-RPC response body: {}",
-        &trimmed.chars().take(240).collect::<String>()
-    )
+    if frames.is_empty() {
+        bail!(
+            "unexpected non-JSON-RPC response body: {}",
+            &trimmed.chars().take(240).collect::<String>()
+        );
+    }
+    Ok(frames)
+}
+
+/// Extract the first JSON-RPC object from either a plain `application/json` body or an
+/// `text/event-stream` (`data: {...}`) SSE payload.
+pub fn extract_jsonrpc_payload(raw_body: &str) -> Result<Value> {
+    extract_all_jsonrpc_payloads(raw_body)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("empty JSON-RPC payload"))
 }
 
 async fn send_mcp_jsonrpc(
@@ -300,30 +314,36 @@ pub async fn run_bridge(url: &str, token: Option<&str>) -> Result<()> {
                     session_id = Some(new_sid);
                 }
                 let body = resp.text().await.unwrap_or_default();
+                if status == 404 && session_id.is_some() {
+                    // Remote server restarted or expired the session; drop stale handle
+                    session_id = None;
+                }
                 if is_notification {
                     continue;
                 }
-                let out_val = if status >= 400 {
-                    build_bridge_error_envelope(
+                let out_frames: Vec<Value> = if status >= 400 {
+                    vec![build_bridge_error_envelope(
                         req_id.as_ref().unwrap_or(&Value::Null),
                         &format!(
                             "Remote MCP HTTP {}: {}",
                             status,
                             body.chars().take(240).collect::<String>()
                         ),
-                    )
+                    )]
                 } else {
-                    match extract_jsonrpc_payload(&body) {
-                        Ok(v) => v,
-                        Err(e) => build_bridge_error_envelope(
+                    match extract_all_jsonrpc_payloads(&body) {
+                        Ok(frames) => frames,
+                        Err(e) => vec![build_bridge_error_envelope(
                             req_id.as_ref().unwrap_or(&Value::Null),
                             &format!("Invalid remote MCP response: {}", e),
-                        ),
+                        )],
                     }
                 };
-                let mut out = serde_json::to_string(&out_val)?;
-                out.push('\n');
-                stdout.write_all(out.as_bytes()).await?;
+                for out_val in out_frames {
+                    let mut out = serde_json::to_string(&out_val)?;
+                    out.push('\n');
+                    stdout.write_all(out.as_bytes()).await?;
+                }
                 stdout.flush().await?;
             }
             Err(e) => {
@@ -373,5 +393,19 @@ mod tests {
         assert_eq!(env["id"], 42);
         assert_eq!(env["error"]["code"], -32603);
         assert_eq!(env["error"]["message"], "upstream timeout");
+    }
+
+    #[test]
+    fn extracts_multiple_sse_frames_in_order() {
+        let sse = concat!(
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":50}}\n\n",
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n"
+        );
+        let frames = extract_all_jsonrpc_payloads(sse).unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["method"], "notifications/progress");
+        assert_eq!(frames[1]["id"], 7);
     }
 }

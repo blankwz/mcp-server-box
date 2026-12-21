@@ -24,6 +24,7 @@ interface ClientManifestBundle {
   vscode_json: string;
   gemini_extension: string;
   mcp_registry: string;
+  claude_desktop_stdio_json?: string;
   web_connector_guide: string;
 }
 
@@ -492,6 +493,30 @@ export function LocalClientSyncCard({
                       <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
                         {manifestBundle.claude_code_json}
                       </pre>
+                      {manifestBundle.claude_desktop_stdio_json && (
+                        <>
+                          <div className="mb-row-between">
+                            <span className="mb-text-xs mb-muted">
+                              Claude Desktop（纯 stdio 客户端，通过内置 bridge 零依赖直连远程）：
+                            </span>
+                            <Button
+                              size="small"
+                              icon={<CopyOutlined />}
+                              onClick={() =>
+                                copySnippet(
+                                  manifestBundle.claude_desktop_stdio_json!,
+                                  'claude-desktop-stdio.json'
+                                )
+                              }
+                            >
+                              复制 JSON
+                            </Button>
+                          </div>
+                          <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                            {manifestBundle.claude_desktop_stdio_json}
+                          </pre>
+                        </>
+                      )}
                     </div>
                   ),
                 },

@@ -582,6 +582,12 @@ impl ServerHandler for McpBoxHandler {
                         "INVALID_PARAMS: provide a valid non-meta tool 'name' for mcp_tool_invoke",
                     )]));
                 }
+                if is_human_only_operation(&target_name) {
+                    return Ok(CallToolResult::error(vec![Content::text(format!(
+                        "HUMAN_ONLY_OPERATION: '{}' is strictly restricted to Admin Web UI or local CLI and cannot be invoked via mcp_tool_invoke.",
+                        target_name
+                    ))]));
+                }
                 let target_args = args
                     .get("arguments")
                     .and_then(|v| v.as_object())

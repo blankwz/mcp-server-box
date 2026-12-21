@@ -7,6 +7,7 @@ import {
   SnapshotItem,
   apiFetch,
   getAdminToken,
+  isDemoMode,
 } from '../../api';
 import { useNavigation } from '../../utils/navigation';
 import { TOOL_VERB_MAP } from '../../utils/terminology';
@@ -163,6 +164,7 @@ export function useAuditController() {
 
   useEffect(() => {
     void loadAll();
+    if (isDemoMode()) return;
     const token = getAdminToken();
     const host = window.location.host;
     if (!token || !host) return;
