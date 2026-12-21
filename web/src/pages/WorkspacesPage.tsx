@@ -21,6 +21,7 @@ import {
   StatusChip,
 } from '../components/ui';
 import { useResponsive } from '../utils/responsive';
+import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { ProjectDetailView } from './workspaces/ProjectDetailView';
 import { WorkspaceModals } from './workspaces/WorkspaceModals';
 import { LIST_LAYOUT_KEY, useWorkspacesController } from './workspaces/useWorkspacesController';
@@ -29,6 +30,11 @@ import styles from './workspaces/workspaces.module.css';
 export function WorkspacesPage() {
   const { isMobile } = useResponsive();
   const ctrl = useWorkspacesController();
+  const kbdNav = useListKeyboardNav({
+    items: ctrl.filteredList,
+    enabled: !ctrl.detailFolder && !ctrl.addOpen && !ctrl.browseOpen && !ctrl.ignoreModal && !ctrl.deleteTarget,
+    onOpen: (rec) => ctrl.openProjectWorkbench(rec, 'overview'),
+  });
 
   const buildRowActions = (rec: WorkspaceItem): ActionMenuItem[] => [
     {
@@ -304,7 +310,9 @@ export function WorkspacesPage() {
             pagination={false}
             dataSource={ctrl.filteredList}
             columns={columns}
-            rowClassName="clickable-row"
+            rowClassName={(_, idx) =>
+              idx === kbdNav.activeIndex ? 'clickable-row mb-kbd-active' : 'clickable-row'
+            }
             onRow={(rec) => ({
               onClick: () => ctrl.openProjectWorkbench(rec, 'overview'),
             })}
@@ -312,13 +320,17 @@ export function WorkspacesPage() {
         </div>
       ) : (
         <div className={styles.projectCardGrid}>
-          {ctrl.filteredList.map((rec) => {
+          {ctrl.filteredList.map((rec, idx) => {
             const conns = ctrl.getConnsForWs(rec.name);
             const stat = ctrl.taskCounts[rec.name] || { open: 0, inProgress: 0 };
             return (
               <div
                 key={rec.name}
-                className={styles.projectCard}
+                className={
+                  idx === kbdNav.activeIndex
+                    ? `${styles.projectCard} mb-kbd-active`
+                    : styles.projectCard
+                }
                 onClick={() => ctrl.openProjectWorkbench(rec, 'overview')}
               >
                 <div className="mb-row-between">

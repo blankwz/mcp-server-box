@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, Input, Space, Spin, Tag, Tooltip, Tree } from 'antd';
+import { Button, Input, Spin, Tag, Tooltip, Tree } from 'antd';
 import type { DataNode } from 'antd/es/tree';
 import {
   CheckCircleFilled,
@@ -9,6 +9,7 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import styles from '../devPages.module.css';
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -79,17 +80,17 @@ function buildTreeNodes(
           key: `file:${item.path}`,
           isLeaf: true,
           icon: selected ? (
-            <CheckCircleFilled style={{ color: 'var(--color-primary)' }} />
+            <CheckCircleFilled className="mb-accent" />
           ) : (
-            <FileTextOutlined style={{ color: 'var(--text-secondary)' }} />
+            <FileTextOutlined className="mb-muted" />
           ),
           title: (
             <span
-              className="font-mono text-12"
-              style={{
-                color: selected ? 'var(--color-primary)' : 'var(--text-primary)',
-                fontWeight: selected ? 600 : 400,
-              }}
+              className={
+                selected
+                  ? 'mb-mono mb-text-xs mb-accent mb-fw-600'
+                  : 'mb-mono mb-text-xs mb-text'
+              }
               title={item.path}
             >
               {item.name}
@@ -100,12 +101,8 @@ function buildTreeNodes(
       return {
         key: `dir:${item.path}`,
         isLeaf: false,
-        icon: <FolderOutlined style={{ color: 'var(--text-secondary)' }} />,
-        title: (
-          <span className="text-12 text-primary" style={{ fontWeight: 500 }}>
-            {item.name}
-          </span>
-        ),
+        icon: <FolderOutlined className="mb-muted" />,
+        title: <span className="mb-text-xs mb-text mb-fw-500">{item.name}</span>,
         children: toDataNodes(item),
       };
     });
@@ -114,11 +111,11 @@ function buildTreeNodes(
   return { nodes: toDataNodes(root), allFolderKeys: folderKeys };
 }
 
-export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
+export function WorkspaceFileTree({
   workspace,
   selectedFiles,
   onToggleFile,
-}) => {
+}: WorkspaceFileTreeProps) {
   const [query, setQuery] = useState('');
   const [files, setFiles] = useState<WorkspaceFileEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -144,7 +141,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      loadFiles(query);
+      void loadFiles(query);
     }, 180);
     return () => window.clearTimeout(timer);
   }, [workspace, query]);
@@ -156,71 +153,55 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
     [files, selectedSet]
   );
 
-  // Auto-expand top level or matching folders when searching
   useEffect(() => {
     if (query.trim()) {
       setExpandedKeys(allFolderKeys);
     } else {
-      // Expand first-level folders by default
       const topLevel = allFolderKeys.filter((k) => !k.slice(4).includes('/'));
       setExpandedKeys(topLevel.slice(0, 6));
     }
-  }, [query, workspace, allFolderKeys.length]);
+  }, [query, workspace, allFolderKeys]);
 
   return (
-    <Space direction="vertical" size={8} style={{ width: '100%' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+    <div className="mb-stack-8">
+      <div className="mb-row">
         <Input
           size="small"
           allowClear
-          prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+          prefix={<SearchOutlined className="mb-tertiary" />}
           placeholder="搜索文件树..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ flex: 1 }}
+          className={styles.flex1}
         />
         <Tooltip title="刷新文件树">
           <Button
             size="small"
             icon={<ReloadOutlined />}
             loading={loading}
-            onClick={() => loadFiles(query)}
+            onClick={() => void loadFiles(query)}
           />
         </Tooltip>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span className="text-11 text-secondary">
-          点击文件加入 @上下文
-        </span>
+      <div className="mb-row-between">
+        <span className="mb-text-xs mb-muted">点击文件加入 @上下文</span>
         {selectedFiles.length > 0 && (
-          <Tag color="geekblue" style={{ margin: 0, fontSize: 10 }}>
+          <Tag color="geekblue" className={styles.m0}>
             已选 {selectedFiles.length}
           </Tag>
         )}
       </div>
 
-      <div
-        style={{
-          maxHeight: 'calc(100vh - 360px)',
-          minHeight: 240,
-          overflowY: 'auto',
-          overflowX: 'hidden',
-          paddingRight: 2,
-        }}
-      >
+      <div className={styles.treeScroll}>
         {loading && files.length === 0 ? (
-          <div style={{ textAlign: 'center', padding: '24px 0' }}>
+          <div className={styles.centerPad}>
             <Spin size="small" />
           </div>
         ) : !workspace ? (
-          <div className="text-12 text-secondary" style={{ textAlign: 'center', padding: '24px 8px' }}>
-            请先选择一个项目空间
-          </div>
+          <div className={`mb-text-xs mb-muted ${styles.centerPad}`}>请先选择一个项目空间</div>
         ) : nodes.length === 0 ? (
-          <div className="text-12 text-secondary" style={{ textAlign: 'center', padding: '24px 8px' }}>
-            未找到匹配文件
-          </div>
+          <div className={`mb-text-xs mb-muted ${styles.centerPad}`}>未找到匹配文件</div>
         ) : (
           <Tree
             showIcon
@@ -242,6 +223,6 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
           />
         )}
       </div>
-    </Space>
+    </div>
   );
-};
+}

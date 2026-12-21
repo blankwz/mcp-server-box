@@ -1,4 +1,3 @@
-import React from 'react';
 import { Button, Card, Space, Tag, Tooltip } from 'antd';
 import {
   BarChartOutlined,
@@ -15,6 +14,7 @@ import {
   ToolOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem } from '../../api';
+import styles from '../devPages.module.css';
 
 export interface ChatToolsPanelProps {
   mode: 'ask' | 'agent';
@@ -64,7 +64,7 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
-export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
+export function ChatToolsPanel({
   mode,
   workspaceObj,
   mentionFiles,
@@ -78,33 +78,35 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
   onQuickPrompt,
   onOpenInstructions,
   onNavigate,
-}) => {
+}: ChatToolsPanelProps) {
   const hasMentions = mentionFiles.length > 0 || mentionTasks.length > 0;
 
   return (
-    <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      {/* Card 1: Current Context */}
+    <div className="mb-stack-12">
       <Card
         size="small"
         title={
           <Space size={6}>
-            <FileTextOutlined className="text-accent" />
-            <span className="text-12 fw-600">当前上下文</span>
+            <FileTextOutlined className="mb-accent" />
+            <span className="mb-text-xs mb-fw-600">当前上下文</span>
           </Space>
         }
         extra={
           hasMentions ? (
-            <Button type="link" size="small" style={{ padding: 0, fontSize: 11 }} onClick={onClearMentions}>
+            <Button type="link" size="small" className={styles.p0} onClick={onClearMentions}>
               清空
             </Button>
           ) : null
         }
       >
-        <Space direction="vertical" size={8} style={{ width: '100%' }}>
+        <div className="mb-stack-8">
           {workspaceObj && (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="text-12 text-secondary">空间：{workspaceObj.name}</span>
-              <Tag color={workspaceObj.permission === 'RW' ? 'orange' : 'green'} style={{ margin: 0, fontSize: 10 }}>
+            <div className="mb-row-between">
+              <span className="mb-text-xs mb-muted">空间：{workspaceObj.name}</span>
+              <Tag
+                color={workspaceObj.permission === 'RW' ? 'orange' : 'green'}
+                className={styles.m0}
+              >
                 {workspaceObj.permission === 'RW' ? '可修改' : '只读'}
               </Tag>
             </div>
@@ -116,7 +118,7 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
                   key={f}
                   closable
                   color="geekblue"
-                  style={{ margin: 0, fontSize: 11, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                  className={`mb-truncate ${styles.m0}`}
                   onClose={() => onRemoveFile(f)}
                 >
                   @{f}
@@ -127,7 +129,7 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
                   key={t}
                   closable
                   color="purple"
-                  style={{ margin: 0, fontSize: 11 }}
+                  className={styles.m0}
                   onClose={() => onRemoveTask(t)}
                 >
                   @{t}
@@ -135,41 +137,41 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
               ))}
             </Space>
           ) : (
-            <div className="text-11 text-secondary">
-              在左侧树形目录点击文件，或输入 <code className="font-mono">@</code> 挂载文件与任务。
+            <div className="mb-text-xs mb-muted">
+              在左侧树形目录点击文件，或输入 <code className="mb-mono">@</code> 挂载文件与任务。
             </div>
           )}
-        </Space>
+        </div>
       </Card>
 
-      {/* Card 2: MCP Tools & Safety Gate (Claude Desktop style) */}
       <Card
         size="small"
         title={
           <Space size={6}>
-            <ToolOutlined className="text-accent" />
-            <span className="text-12 fw-600">功能工具（MCP）</span>
+            <ToolOutlined className="mb-accent" />
+            <span className="mb-text-xs mb-fw-600">功能工具（MCP）</span>
           </Space>
         }
         extra={
-          <Tag color={mode === 'agent' ? 'purple' : 'blue'} style={{ margin: 0, fontSize: 10 }}>
+          <Tag color={mode === 'agent' ? 'purple' : 'blue'} className={styles.m0}>
             {mode === 'agent' ? 'Agent 已启用' : 'Ask 只读'}
           </Tag>
         }
       >
-        <Space direction="vertical" size={8} style={{ width: '100%' }}>
+        <div className="mb-stack-8">
           <div>
-            <div className="text-11 text-secondary" style={{ marginBottom: 4 }}>
-              只读探索（自动放行）：
-            </div>
+            <div className={`mb-text-xs mb-muted ${styles.mb4}`}>只读探索（自动放行）：</div>
             <Space size={4} wrap>
               {READONLY_TOOLS.map((t) => {
                 const count = toolCallCounts[t.name] || 0;
                 return (
-                  <Tooltip key={t.name} title={`${t.name}${count > 0 ? ` · 本会话已调用 ${count} 次` : ''}`}>
+                  <Tooltip
+                    key={t.name}
+                    title={`${t.name}${count > 0 ? ` · 本会话已调用 ${count} 次` : ''}`}
+                  >
                     <Tag
                       color={count > 0 ? 'cyan' : undefined}
-                      style={{ margin: 0, fontSize: 11, opacity: mode === 'agent' ? 1 : 0.6 }}
+                      className={mode === 'agent' ? styles.m0 : styles.tagMuted}
                     >
                       {t.label}
                       {count > 0 ? ` ×${count}` : ''}
@@ -180,7 +182,7 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
             </Space>
           </div>
           <div>
-            <div className="text-11 text-secondary" style={{ marginBottom: 4 }}>
+            <div className={`mb-text-xs mb-muted ${styles.mb4}`}>
               <SafetyCertificateOutlined /> 写操作与命令（审批门拦截）：
             </div>
             <Space size={4} wrap>
@@ -190,7 +192,7 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
                   <Tooltip key={t.name} title={`${t.name}（执行前弹窗审批）`}>
                     <Tag
                       color={count > 0 ? 'orange' : undefined}
-                      style={{ margin: 0, fontSize: 11, opacity: mode === 'agent' ? 1 : 0.55 }}
+                      className={mode === 'agent' ? styles.m0 : styles.tagMuted}
                     >
                       {t.label}
                       {count > 0 ? ` ×${count}` : ''}
@@ -200,25 +202,24 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
               })}
             </Space>
           </div>
-        </Space>
+        </div>
       </Card>
 
-      {/* Card 3: Quick Action Workflows */}
       <Card
         size="small"
         title={
           <Space size={6}>
-            <ThunderboltOutlined className="text-accent" />
-            <span className="text-12 fw-600">快捷工作流</span>
+            <ThunderboltOutlined className="mb-accent" />
+            <span className="mb-text-xs mb-fw-600">快捷工作流</span>
           </Space>
         }
       >
-        <Space direction="vertical" size={6} style={{ width: '100%' }}>
+        <div className="mb-stack-8">
           <Button
             size="small"
             block
             icon={<FileSearchOutlined />}
-            style={{ textAlign: 'left' }}
+            className={styles.leftAlignBtn}
             onClick={() =>
               onQuickPrompt(
                 mentionFiles.length > 0
@@ -234,7 +235,7 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
             size="small"
             block
             icon={<BugOutlined />}
-            style={{ textAlign: 'left' }}
+            className={styles.leftAlignBtn}
             onClick={() =>
               onQuickPrompt(
                 mentionFiles.length > 0
@@ -250,9 +251,12 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
             size="small"
             block
             icon={<CheckSquareOutlined />}
-            style={{ textAlign: 'left' }}
+            className={styles.leftAlignBtn}
             onClick={() =>
-              onQuickPrompt('请列出当前项目空间里待办和进行中的任务，按优先级给出下一步建议。', 'agent')
+              onQuickPrompt(
+                '请列出当前项目空间里待办和进行中的任务，按优先级给出下一步建议。',
+                'agent'
+              )
             }
           >
             查看项目待办任务
@@ -261,56 +265,57 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
             size="small"
             block
             icon={<CodeOutlined />}
-            style={{ textAlign: 'left' }}
+            className={styles.leftAlignBtn}
             onClick={() => onOpenInstructions()}
           >
             配置自定义指令
           </Button>
-        </Space>
+        </div>
       </Card>
 
-      {/* Card 4: Session Telemetry & Local CLIs */}
       <Card
         size="small"
         title={
           <Space size={6}>
-            <BarChartOutlined className="text-accent" />
-            <span className="text-12 fw-600">会话用量与环境</span>
+            <BarChartOutlined className="mb-accent" />
+            <span className="mb-text-xs mb-fw-600">会话用量与环境</span>
           </Space>
         }
         extra={
           <Button
             type="link"
             size="small"
-            style={{ padding: 0, fontSize: 11 }}
+            className={styles.p0}
             onClick={() => onNavigate('sessions')}
           >
             详情 →
           </Button>
         }
       >
-        <Space direction="vertical" size={8} style={{ width: '100%' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }} className="text-12">
-            <span className="text-secondary">累计 Token</span>
-            <span className="font-mono fw-600 text-primary">{fmtTokens(sessionStats.totalTokens)}</span>
+        <div className="mb-stack-8">
+          <div className="mb-row-between mb-text-xs">
+            <span className="mb-muted">累计 Token</span>
+            <span className="mb-mono mb-fw-600 mb-text">{fmtTokens(sessionStats.totalTokens)}</span>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }} className="text-12">
-            <span className="text-secondary">缓存命中率</span>
-            <span className="font-mono fw-600 text-primary">
-              {sessionStats.avgHitRate !== null ? `${(sessionStats.avgHitRate * 100).toFixed(1)}%` : '—'}
+          <div className="mb-row-between mb-text-xs">
+            <span className="mb-muted">缓存命中率</span>
+            <span className="mb-mono mb-fw-600 mb-text">
+              {sessionStats.avgHitRate !== null
+                ? `${(sessionStats.avgHitRate * 100).toFixed(1)}%`
+                : '—'}
             </span>
           </div>
           {sessionStats.totalCost > 0 && (
-            <div style={{ display: 'flex', justifyContent: 'space-between' }} className="text-12">
-              <span className="text-secondary">预估费用</span>
-              <span className="font-mono fw-600 text-primary">${sessionStats.totalCost.toFixed(4)}</span>
+            <div className="mb-row-between mb-text-xs">
+              <span className="mb-muted">预估费用</span>
+              <span className="mb-mono mb-fw-600 mb-text">
+                ${sessionStats.totalCost.toFixed(4)}
+              </span>
             </div>
           )}
           {cliProviders.length > 0 && (
-            <div style={{ paddingTop: 6, borderTop: '1px solid var(--border-secondary)' }}>
-              <div className="text-11 text-secondary" style={{ marginBottom: 4 }}>
-                本机 CLI 环境：
-              </div>
+            <div className={styles.cliSection}>
+              <div className={`mb-text-xs mb-muted ${styles.mb4}`}>本机 CLI 环境：</div>
               <Space size={4} wrap>
                 {cliProviders.map((cli) => (
                   <Tooltip
@@ -324,7 +329,7 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
                     <Tag
                       color={cli.installed ? 'green' : 'default'}
                       icon={<CloudServerOutlined />}
-                      style={{ margin: 0, fontSize: 10 }}
+                      className={styles.m0}
                     >
                       {cli.bin}
                     </Tag>
@@ -333,11 +338,11 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
               </Space>
             </div>
           )}
-          <div style={{ display: 'flex', gap: 6, paddingTop: 4 }}>
+          <div className={styles.cardActionsRow}>
             <Button
               size="small"
               icon={<EditOutlined />}
-              style={{ flex: 1 }}
+              className={styles.flex1}
               onClick={onOpenInstructions}
             >
               指令
@@ -345,14 +350,14 @@ export const ChatToolsPanel: React.FC<ChatToolsPanelProps> = ({
             <Button
               size="small"
               icon={<SettingOutlined />}
-              style={{ flex: 1 }}
+              className={styles.flex1}
               onClick={() => onNavigate('settings', { tab: 'magpie' })}
             >
               网关
             </Button>
           </div>
-        </Space>
+        </div>
       </Card>
-    </Space>
+    </div>
   );
-};
+}

@@ -53,6 +53,7 @@ import { ProjectTaskSummary, ProjectTasksResp } from './workspaces/ProjectTasksT
 import { ChatMarkdown } from './chat/ChatMarkdown';
 import { WorkspaceFileTree } from './chat/WorkspaceFileTree';
 import { ChatToolsPanel } from './chat/ChatToolsPanel';
+import styles from './devPages.module.css';
 
 interface MagpieModelItem {
   id: string;
@@ -180,7 +181,7 @@ const QUICK_PROMPTS: { title: string; mode: 'ask' | 'agent'; prompt: string }[] 
   },
 ];
 
-export const ChatPage: React.FC = () => {
+export function ChatPage() {
   const { navigate } = useNavigation();
   const { isMobile } = useResponsive();
 
@@ -543,7 +544,10 @@ export const ChatPage: React.FC = () => {
         Accept: 'text/event-stream',
       };
       const tok = getAdminToken();
-      if (tok) headers['Authorization'] = `Bearer ${tok}`;
+      if (tok) {
+        headers['Authorization'] = `Bearer ${tok}`;
+        headers['x-admin-token'] = tok;
+      }
 
       const resp = await fetch('/api/admin/chat/stream', {
         method: 'POST',
@@ -798,14 +802,14 @@ export const ChatPage: React.FC = () => {
   }
 
   const mentionPopover = (
-    <Space direction="vertical" size={10} style={{ width: 380 }}>
-      <Typography.Text strong style={{ fontSize: 12 }}>
+    <div className={`mb-stack-8 ${styles.w380}`}>
+      <span className="mb-text-xs mb-fw-600">
         @提及项目文件或任务（也可在输入框直接键入 @ 触发补全）
-      </Typography.Text>
+      </span>
       <Input
         size="small"
         allowClear
-        prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+        prefix={<SearchOutlined className="mb-tertiary" />}
         placeholder="搜索项目文件（支持路径/文件名模糊匹配）..."
         value={fileInput}
         onChange={(e) => setFileInput(e.target.value)}
@@ -822,26 +826,13 @@ export const ChatPage: React.FC = () => {
         }}
       />
       <div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-          <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-            项目文件树（点击勾选加入上下文）：
-          </Typography.Text>
+        <div className={`mb-row-between ${styles.mb4}`}>
+          <span className="mb-text-xs mb-muted">项目文件树（点击勾选加入上下文）：</span>
           {loadingFiles && <Spin size="small" />}
         </div>
-        <div
-          style={{
-            maxHeight: 200,
-            overflowY: 'auto',
-            border: '1px solid var(--border-secondary)',
-            borderRadius: 6,
-            padding: 4,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 2,
-          }}
-        >
+        <div className={styles.filePickList}>
           {wsFiles.length === 0 ? (
-            <div className="text-12 text-secondary" style={{ padding: '12px 8px', textAlign: 'center' }}>
+            <div className={`mb-text-xs mb-muted ${styles.centerPad}`}>
               {loadingFiles ? '搜索中...' : '未匹配到文件'}
             </div>
           ) : (
@@ -855,32 +846,20 @@ export const ChatPage: React.FC = () => {
                       prev.includes(f.path) ? prev.filter((x) => x !== f.path) : [...prev, f.path]
                     )
                   }
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    padding: '4px 8px',
-                    borderRadius: 4,
-                    cursor: 'pointer',
-                    background: selected ? 'var(--color-primary-bg)' : 'transparent',
-                  }}
+                  className={
+                    selected ? `${styles.atItem} ${styles.atItemActive}` : styles.atItem
+                  }
                 >
-                  <Space size={6} style={{ minWidth: 0, flex: 1 }}>
-                    <FileTextOutlined className={selected ? 'text-accent' : 'text-secondary'} />
-                    <span
-                      className="font-mono text-12 text-primary"
-                      style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                    >
-                      {f.path}
-                    </span>
-                  </Space>
+                  <div className={`mb-row ${styles.flex1}`}>
+                    <FileTextOutlined className={selected ? 'mb-accent' : 'mb-muted'} />
+                    <span className="mb-mono mb-text-xs mb-text mb-truncate">{f.path}</span>
+                  </div>
                   {selected ? (
-                    <Tag color="geekblue" style={{ margin: 0, fontSize: 10 }}>
+                    <Tag color="geekblue" className={styles.m0}>
                       已选
                     </Tag>
                   ) : (
-                    <span className="text-11 text-tertiary">
+                    <span className="mb-text-xs mb-tertiary">
                       {f.size > 0 ? `${(f.size / 1024).toFixed(1)}K` : ''}
                     </span>
                   )}
@@ -892,17 +871,15 @@ export const ChatPage: React.FC = () => {
       </div>
       {wsTasks.length > 0 && (
         <div>
-          <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-            挂载项目任务：
-          </Typography.Text>
-          <div style={{ marginTop: 4, maxHeight: 120, overflowY: 'auto', display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          <span className="mb-text-xs mb-muted">挂载项目任务：</span>
+          <div className={styles.taskTagWrap}>
             {wsTasks.slice(0, 16).map((t) => {
               const active = mentionTasks.includes(t.id);
               return (
                 <Tag
                   key={t.id}
                   color={active ? 'blue' : undefined}
-                  style={{ cursor: 'pointer', margin: 0 }}
+                  className={styles.pointerTag}
                   onClick={() =>
                     setMentionTasks((prev) =>
                       prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id]
@@ -916,55 +893,38 @@ export const ChatPage: React.FC = () => {
           </div>
         </div>
       )}
-    </Space>
+    </div>
   );
 
   const historyListNode = (
-    <Space direction="vertical" size={10} style={{ width: '100%' }}>
-      <Button type="primary" block icon={<PlusOutlined />} onClick={startNewChat}>
+    <div className="mb-stack-8">
+      <Button block icon={<PlusOutlined />} onClick={startNewChat}>
         新建对话
       </Button>
       <Input
         size="small"
         allowClear
-        prefix={<SearchOutlined style={{ color: 'var(--text-tertiary)' }} />}
+        prefix={<SearchOutlined className="mb-tertiary" />}
         placeholder="搜索历史对话..."
         value={historySearch}
         onChange={(e) => setHistorySearch(e.target.value)}
       />
       {filteredSessions.length === 0 ? (
-        <div className="text-12 text-secondary" style={{ textAlign: 'center', padding: '20px 8px' }}>
-          暂无历史对话
-        </div>
+        <div className={`mb-text-xs mb-muted ${styles.centerPad}`}>暂无历史对话</div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: '62vh', overflowY: 'auto' }}>
+        <div className={styles.historyScroll}>
           {filteredSessions.map((s) => {
             const active = s.id === activeChatId;
             return (
               <div
                 key={s.id}
                 onClick={() => selectSession(s)}
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  cursor: 'pointer',
-                  border: `1px solid ${active ? 'var(--color-primary)' : 'var(--border-secondary)'}`,
-                  background: active ? 'var(--color-primary-bg)' : 'var(--bg-container)',
-                  transition: 'all 150ms ease',
-                }}
+                className={
+                  active ? `${styles.historyItem} ${styles.historyItemActive}` : styles.historyItem
+                }
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
-                  <span
-                    className="text-12 fw-600 text-primary"
-                    style={{
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      flex: 1,
-                    }}
-                  >
-                    {s.title}
-                  </span>
+                <div className="mb-row-between">
+                  <span className="mb-text-xs mb-fw-600 mb-text mb-truncate">{s.title}</span>
                   <Popconfirm
                     title="删除这条本地对话记录？"
                     okText="删除"
@@ -980,27 +940,26 @@ export const ChatPage: React.FC = () => {
                       danger
                       icon={<DeleteOutlined />}
                       onClick={(e) => e.stopPropagation()}
-                      style={{ width: 22, height: 22, padding: 0 }}
                     />
                   </Popconfirm>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, gap: 4 }}>
+                <div className={`mb-row-between ${styles.mt4}`}>
                   <Space size={4}>
-                    <Tag color={s.mode === 'agent' ? 'purple' : 'blue'} style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}>
+                    <Tag color={s.mode === 'agent' ? 'purple' : 'blue'} className={styles.m0}>
                       {s.mode.toUpperCase()}
                     </Tag>
                     {s.workspace && (
-                      <span className="text-11 text-secondary">{s.workspace}</span>
+                      <span className="mb-text-xs mb-muted">{s.workspace}</span>
                     )}
                   </Space>
-                  <RelativeTime value={s.updatedAt} className="text-11 text-tertiary" />
+                  <RelativeTime value={s.updatedAt} />
                 </div>
               </div>
             );
           })}
         </div>
       )}
-    </Space>
+    </div>
   );
 
   const toolCallCounts = useMemo(() => {
@@ -1026,7 +985,7 @@ export const ChatPage: React.FC = () => {
   };
 
   return (
-    <Space direction="vertical" size={14} style={{ width: '100%' }}>
+    <div className="mb-stack-16">
       <PageHeader
         title="AI 聊天"
         description="SSE 实时流式输出 · 左侧项目文件树一键挂载 · 右侧功能工具卡片工作台"
@@ -1082,15 +1041,10 @@ export const ChatPage: React.FC = () => {
         />
       )}
 
-      <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-        {/* Left Sidebar: Project File Tree + Chat History */}
+      <div className={styles.chatLayout}>
         {!isMobile && (
-          <Card
-            size="small"
-            styles={{ body: { padding: 10 } }}
-            style={{ width: 256, flexShrink: 0 }}
-          >
-            <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <Card size="small" className={styles.w256Col}>
+            <div className="mb-stack-8">
               <Segmented
                 block
                 size="small"
@@ -1126,15 +1080,13 @@ export const ChatPage: React.FC = () => {
               ) : (
                 historyListNode
               )}
-            </Space>
+            </div>
           </Card>
         )}
 
-        {/* Main Chat Area */}
-        <Space direction="vertical" size={12} style={{ flex: 1, minWidth: 0 }}>
-          {/* Top Controls & Session Usage Summary */}
+        <div className={`mb-stack-12 ${styles.flex1}`}>
           <Card size="small">
-            <Space wrap size={10} style={{ width: '100%', justifyContent: 'space-between' }}>
+            <div className="mb-row-between">
               <Space wrap size={8}>
                 <Segmented
                   value={mode}
@@ -1146,7 +1098,7 @@ export const ChatPage: React.FC = () => {
                 />
                 <Select
                   placeholder="选择项目空间"
-                  style={{ width: 160 }}
+                  className={styles.w160}
                   value={workspace || undefined}
                   onChange={(v) => {
                     setWorkspace(v || '');
@@ -1159,7 +1111,7 @@ export const ChatPage: React.FC = () => {
                 <Select
                   showSearch
                   placeholder="选择 Magpie 模型 / 路由组"
-                  style={{ width: 240 }}
+                  className={styles.w240}
                   value={selectedModel || undefined}
                   onChange={setSelectedModel}
                   options={modelOptions}
@@ -1179,7 +1131,7 @@ export const ChatPage: React.FC = () => {
                     <Tag
                       color="geekblue"
                       icon={<ThunderboltOutlined />}
-                      style={{ margin: 0, cursor: 'pointer', fontSize: 11 }}
+                      className={styles.pointerTag}
                       onClick={() => navigate('sessions')}
                     >
                       累计 {fmtTokens(sessionStats.totalTokens)} tok
@@ -1191,365 +1143,297 @@ export const ChatPage: React.FC = () => {
                   </Tooltip>
                 )}
               </Space>
-            </Space>
+            </div>
           </Card>
 
-          {/* Message List */}
-          <Card
-            styles={{
-              body: {
-                minHeight: 420,
-                maxHeight: 'calc(100vh - 330px)',
-                overflowY: 'auto',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 12,
-              },
-            }}
-          >
-            {messages.length === 0 ? (
-              <div style={{ margin: 'auto', width: '100%', maxWidth: 640, padding: '16px 8px' }}>
-                <div style={{ textAlign: 'center', marginBottom: 18 }}>
-                  <MessageOutlined className="text-accent" style={{ fontSize: 28 }} />
-                  <div className="text-16 fw-600 text-primary" style={{ marginTop: 8 }}>
-                    开始新的 AI 协作对话
+          <Card>
+            <div className={styles.chatMessagesBody}>
+              {messages.length === 0 ? (
+                <div className={styles.chatWelcome}>
+                  <div className={styles.chatWelcomeHead}>
+                    <MessageOutlined className={styles.chatWelcomeIcon} />
+                    <div className={`mb-section-title ${styles.mt8}`}>
+                      开始新的 AI 协作对话
+                    </div>
+                    <div className={`mb-text-xs mb-muted ${styles.mt4}`}>
+                      Ask 模式纯问答；Agent 模式自动执行只读工具，并在写文件或运行命令前弹出审批门。
+                    </div>
                   </div>
-                  <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
-                    Ask 模式纯问答；Agent 模式自动执行只读工具，并在写文件或运行命令前弹出审批门。
-                  </div>
-                </div>
-                <Row gutter={[10, 10]}>
-                  {QUICK_PROMPTS.map((qp) => (
-                    <Col xs={24} sm={12} key={qp.title}>
-                      <Card
-                        size="small"
-                        className="clickable-card"
-                        onClick={() => sendMessage(qp.prompt, qp.mode)}
-                      >
-                        <Space size={6} style={{ marginBottom: 4 }}>
-                          <Tag color={qp.mode === 'agent' ? 'purple' : 'blue'} style={{ margin: 0, fontSize: 10 }}>
-                            {qp.mode.toUpperCase()}
-                          </Tag>
-                          <span className="text-13 fw-600 text-primary">{qp.title}</span>
-                        </Space>
-                        <div className="text-12 text-secondary" style={{ lineHeight: 1.45 }}>
-                          {qp.prompt}
-                        </div>
-                      </Card>
-                    </Col>
-                  ))}
-                </Row>
-              </div>
-            ) : (
-              messages.map((m) => (
-                <div
-                  key={m.id}
-                  style={{
-                    alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-                    maxWidth: '92%',
-                    width: m.role === 'assistant' ? '92%' : 'auto',
-                  }}
-                >
-                  <Card
-                    size="small"
-                    type={m.role === 'user' ? undefined : 'inner'}
-                    title={
-                      <Space size={6}>
-                        {m.role === 'user' ? <UserOutlined /> : <RobotOutlined />}
-                        <span>{m.role === 'user' ? '你' : m.model || 'AI 助手'}</span>
-                        {m.mode && (
-                          <Tag color={m.mode === 'agent' ? 'purple' : 'blue'} style={{ margin: 0 }}>
-                            {m.mode.toUpperCase()}
-                          </Tag>
-                        )}
-                      </Space>
-                    }
-                    extra={
-                      <Space size={4}>
-                        {m.usage && (
-                          <>
-                            <Tag icon={<ThunderboltOutlined />} style={{ margin: 0, fontSize: 11 }}>
-                              {fmtTokens(m.usage.all_tokens)} tok
+                  <Row gutter={[12, 12]}>
+                    {QUICK_PROMPTS.map((qp) => (
+                      <Col xs={24} sm={12} key={qp.title}>
+                        <Card
+                          size="small"
+                          className={styles.quickCard}
+                          onClick={() => void sendMessage(qp.prompt, qp.mode)}
+                        >
+                          <div className={`mb-row ${styles.mb4}`}>
+                            <Tag
+                              color={qp.mode === 'agent' ? 'purple' : 'blue'}
+                              className={styles.m0}
+                            >
+                              {qp.mode.toUpperCase()}
                             </Tag>
-                            {m.usage.hit_rate !== null && m.usage.hit_rate !== undefined && (
-                              <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-                                命中 {(m.usage.hit_rate * 100).toFixed(1)}%
-                              </Tag>
-                            )}
-                            {m.usage.duration_ms ? (
-                              <span className="text-11 text-tertiary">
-                                {(m.usage.duration_ms / 1000).toFixed(1)}s
-                              </span>
-                            ) : null}
-                          </>
-                        )}
-                        {m.role === 'assistant' && m.content && (
-                          <Tooltip title="复制回复全文">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<CopyOutlined />}
-                              onClick={() => {
-                                navigator.clipboard?.writeText(m.content);
-                                message.success('已复制回复');
-                              }}
-                            />
-                          </Tooltip>
-                        )}
-                        {m.role === 'user' && (
-                          <Tooltip title="重新发送此消息">
-                            <Button
-                              size="small"
-                              type="text"
-                              disabled={sending}
-                              icon={<RedoOutlined />}
-                              onClick={() => sendMessage(m.content, m.mode || mode, true)}
-                            />
-                          </Tooltip>
-                        )}
-                      </Space>
+                            <span className="mb-text-sm mb-fw-600 mb-text">{qp.title}</span>
+                          </div>
+                          <div className="mb-text-xs mb-muted">{qp.prompt}</div>
+                        </Card>
+                      </Col>
+                    ))}
+                  </Row>
+                </div>
+              ) : (
+                messages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={
+                      m.role === 'user' ? styles.msgWrapUser : styles.msgWrapAssistant
                     }
                   >
-                    {m.mentions && (m.mentions.files.length > 0 || m.mentions.task_ids.length > 0) && (
-                      <Space size={4} wrap style={{ marginBottom: 8 }}>
-                        {m.mentions.files.map((f) => (
-                          <Tag key={f} icon={<FileTextOutlined />} color="geekblue">
-                            @{f}
-                          </Tag>
-                        ))}
-                        {m.mentions.task_ids.map((t) => (
-                          <Tag key={t} color="purple">
-                            @{t}
-                          </Tag>
-                        ))}
-                      </Space>
-                    )}
+                    <Card
+                      size="small"
+                      type={m.role === 'user' ? undefined : 'inner'}
+                      title={
+                        <Space size={6}>
+                          {m.role === 'user' ? <UserOutlined /> : <RobotOutlined />}
+                          <span>{m.role === 'user' ? '你' : m.model || 'AI 助手'}</span>
+                          {m.mode && (
+                            <Tag
+                              color={m.mode === 'agent' ? 'purple' : 'blue'}
+                              className={styles.m0}
+                            >
+                              {m.mode.toUpperCase()}
+                            </Tag>
+                          )}
+                        </Space>
+                      }
+                      extra={
+                        <Space size={4}>
+                          {m.usage && (
+                            <>
+                              <Tag icon={<ThunderboltOutlined />} className={styles.m0}>
+                                {fmtTokens(m.usage.all_tokens)} tok
+                              </Tag>
+                              {m.usage.hit_rate !== null && m.usage.hit_rate !== undefined && (
+                                <Tag color="green" className={styles.m0}>
+                                  命中 {(m.usage.hit_rate * 100).toFixed(1)}%
+                                </Tag>
+                              )}
+                              {m.usage.duration_ms ? (
+                                <span className="mb-text-xs mb-tertiary">
+                                  {(m.usage.duration_ms / 1000).toFixed(1)}s
+                                </span>
+                              ) : null}
+                            </>
+                          )}
+                          {m.role === 'assistant' && m.content && (
+                            <Tooltip title="复制回复全文">
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<CopyOutlined />}
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(m.content);
+                                  message.success('已复制回复');
+                                }}
+                              />
+                            </Tooltip>
+                          )}
+                          {m.role === 'user' && (
+                            <Tooltip title="重新发送此消息">
+                              <Button
+                                size="small"
+                                type="text"
+                                disabled={sending}
+                                icon={<RedoOutlined />}
+                                onClick={() => void sendMessage(m.content, m.mode || mode, true)}
+                              />
+                            </Tooltip>
+                          )}
+                        </Space>
+                      }
+                    >
+                      {m.mentions &&
+                        (m.mentions.files.length > 0 || m.mentions.task_ids.length > 0) && (
+                          <Space size={4} wrap className={styles.mb8}>
+                            {m.mentions.files.map((f) => (
+                              <Tag key={f} icon={<FileTextOutlined />} color="geekblue">
+                                @{f}
+                              </Tag>
+                            ))}
+                            {m.mentions.task_ids.map((t) => (
+                              <Tag key={t} color="purple">
+                                @{t}
+                              </Tag>
+                            ))}
+                          </Space>
+                        )}
 
-                    {/* Reasoning Process (Collapsible) */}
-                    {m.reasoning && (
-                      <Collapse
-                        size="small"
-                        style={{ marginBottom: 8 }}
-                        items={[
-                          {
-                            key: 'reasoning',
+                      {m.reasoning && (
+                        <Collapse
+                          size="small"
+                          className={styles.mb8}
+                          items={[
+                            {
+                              key: 'reasoning',
+                              label: (
+                                <Space size={6} className="mb-text-xs mb-muted">
+                                  <BulbOutlined />
+                                  <span>思考过程（{m.reasoning.length} 字）</span>
+                                </Space>
+                              ),
+                              children: (
+                                <div className={`mb-text-xs mb-muted ${styles.preWrapNoMargin}`}>
+                                  {m.reasoning}
+                                </div>
+                              ),
+                            },
+                          ]}
+                        />
+                      )}
+
+                      {m.executed_tools && m.executed_tools.length > 0 && (
+                        <Collapse
+                          size="small"
+                          className={styles.mb8}
+                          items={m.executed_tools.map((et, idx) => ({
+                            key: `tool-${idx}`,
                             label: (
-                              <Space size={6} className="text-12 text-secondary">
-                                <BulbOutlined />
-                                <span>思考过程（{m.reasoning.length} 字）</span>
+                              <Space size={6}>
+                                <ToolOutlined className="mb-accent" />
+                                <span className="mb-mono mb-text-xs">{et.tool_name}</span>
+                                {et.auto_approved && (
+                                  <Tag color="cyan" className={styles.m0}>
+                                    只读自动放行
+                                  </Tag>
+                                )}
                               </Space>
                             ),
                             children: (
-                              <div
-                                className="text-12 text-secondary"
-                                style={{ whiteSpace: 'pre-wrap', lineHeight: 1.55 }}
-                              >
-                                {m.reasoning}
+                              <div className="mb-stack-8">
+                                {et.arguments && (
+                                  <div>
+                                    <div className="mb-text-xs mb-muted">参数：</div>
+                                    <pre className={styles.monoPreCompact}>{et.arguments}</pre>
+                                  </div>
+                                )}
+                                {et.preview && (
+                                  <div>
+                                    <div className="mb-text-xs mb-muted">返回预览：</div>
+                                    <pre className={styles.monoPreCompact}>{et.preview}</pre>
+                                  </div>
+                                )}
                               </div>
                             ),
-                          },
-                        ]}
-                      />
-                    )}
+                          }))}
+                        />
+                      )}
 
-                    {/* Executed Tools with Expandable Args & Preview */}
-                    {m.executed_tools && m.executed_tools.length > 0 && (
-                      <Collapse
-                        size="small"
-                        style={{ marginBottom: 8 }}
-                        items={m.executed_tools.map((et, idx) => ({
-                          key: `tool-${idx}`,
-                          label: (
-                            <Space size={6}>
-                              <ToolOutlined className="text-accent" />
-                              <span className="font-mono text-12">{et.tool_name}</span>
-                              {et.auto_approved && (
-                                <Tag color="cyan" style={{ margin: 0, fontSize: 10 }}>
-                                  只读自动放行
-                                </Tag>
-                              )}
-                            </Space>
-                          ),
-                          children: (
-                            <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                              {et.arguments && (
-                                <div>
-                                  <div className="text-11 text-secondary">参数：</div>
-                                  <pre
-                                    className="font-mono"
-                                    style={{
-                                      margin: '2px 0 0',
-                                      padding: 6,
-                                      borderRadius: 4,
-                                      fontSize: 11,
-                                      maxHeight: 120,
-                                      overflow: 'auto',
-                                      background: 'var(--bg-subtle)',
-                                    }}
-                                  >
-                                    {et.arguments}
-                                  </pre>
-                                </div>
-                              )}
-                              {et.preview && (
-                                <div>
-                                  <div className="text-11 text-secondary">返回预览：</div>
-                                  <pre
-                                    className="font-mono"
-                                    style={{
-                                      margin: '2px 0 0',
-                                      padding: 6,
-                                      borderRadius: 4,
-                                      fontSize: 11,
-                                      maxHeight: 160,
-                                      overflow: 'auto',
-                                      background: 'var(--bg-subtle)',
-                                    }}
-                                  >
-                                    {et.preview}
-                                  </pre>
-                                </div>
-                              )}
-                            </Space>
-                          ),
-                        }))}
-                      />
-                    )}
+                      {m.content &&
+                        (m.role === 'assistant' ? (
+                          <ChatMarkdown content={m.content} />
+                        ) : (
+                          <Typography.Paragraph className={styles.preWrapNoMargin}>
+                            {m.content}
+                          </Typography.Paragraph>
+                        ))}
 
-                    {/* Main Message Content */}
-                    {m.content &&
-                      (m.role === 'assistant' ? (
-                        <ChatMarkdown content={m.content} />
-                      ) : (
-                        <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-                          {m.content}
-                        </Typography.Paragraph>
-                      ))}
-
-                    {m.pending_mode_upgrade && (
-                      <Alert
-                        style={{ marginTop: 10 }}
-                        type="info"
-                        showIcon
-                        message="助手请求切换到 Agent 模式"
-                        description={m.pending_mode_upgrade.reason}
-                        action={
-                          <Button
-                            size="small"
-                            type="primary"
-                            onClick={() => {
-                              setMode('agent');
-                              sendMessage(m.pending_mode_upgrade!.original_prompt, 'agent', true);
-                            }}
-                          >
-                            批准并切换重试
-                          </Button>
-                        }
-                      />
-                    )}
-
-                    {m.pending_approval && (
-                      <Alert
-                        style={{ marginTop: 10 }}
-                        type="warning"
-                        showIcon
-                        icon={<SafetyCertificateOutlined />}
-                        message={`审批门：助手请求执行 ${m.pending_approval.tool_name}`}
-                        description={
-                          <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                            <div>{m.pending_approval.risk_note}</div>
-                            <pre
-                              className="font-mono"
-                              style={{
-                                margin: 0,
-                                padding: 8,
-                                borderRadius: 6,
-                                fontSize: 11,
-                                maxHeight: 160,
-                                overflow: 'auto',
-                                background: 'rgba(0,0,0,0.06)',
+                      {m.pending_mode_upgrade && (
+                        <Alert
+                          className={styles.mt8}
+                          type="info"
+                          showIcon
+                          message="助手请求切换到 Agent 模式"
+                          description={m.pending_mode_upgrade.reason}
+                          action={
+                            <Button
+                              size="small"
+                              onClick={() => {
+                                setMode('agent');
+                                void sendMessage(
+                                  m.pending_mode_upgrade!.original_prompt,
+                                  'agent',
+                                  true
+                                );
                               }}
                             >
-                              {m.pending_approval.arguments}
-                            </pre>
-                            <Space>
-                              <Button
-                                size="small"
-                                type="primary"
-                                icon={<CheckCircleOutlined />}
-                                onClick={() => handleApproveTool(m.id, m.pending_approval!, true)}
-                              >
-                                批准执行
-                              </Button>
-                              <Button
-                                size="small"
-                                danger
-                                icon={<CloseCircleOutlined />}
-                                onClick={() => handleApproveTool(m.id, m.pending_approval!, false)}
-                              >
-                                拒绝
-                              </Button>
-                            </Space>
-                          </Space>
-                        }
-                      />
-                    )}
-                  </Card>
-                </div>
-              ))
-            )}
-            {sending && (
-              <Space>
-                <Spin size="small" />
-                <Typography.Text type="secondary">
-                  {streamingToolName
-                    ? `正在执行只读工具 ${streamingToolName}...`
-                    : '流式生成中...'}
-                </Typography.Text>
-              </Space>
-            )}
-            <div ref={bottomRef} />
+                              批准并切换重试
+                            </Button>
+                          }
+                        />
+                      )}
+
+                      {m.pending_approval && (
+                        <Alert
+                          className={styles.mt8}
+                          type="warning"
+                          showIcon
+                          icon={<SafetyCertificateOutlined />}
+                          message={`审批门：助手请求执行 ${m.pending_approval.tool_name}`}
+                          description={
+                            <div className="mb-stack-8">
+                              <div>{m.pending_approval.risk_note}</div>
+                              <pre className={styles.monoPreCompact}>
+                                {m.pending_approval.arguments}
+                              </pre>
+                              <Space>
+                                <Button
+                                  size="small"
+                                  type="primary"
+                                  icon={<CheckCircleOutlined />}
+                                  onClick={() =>
+                                    void handleApproveTool(m.id, m.pending_approval!, true)
+                                  }
+                                >
+                                  批准执行
+                                </Button>
+                                <Button
+                                  size="small"
+                                  danger
+                                  icon={<CloseCircleOutlined />}
+                                  onClick={() =>
+                                    void handleApproveTool(m.id, m.pending_approval!, false)
+                                  }
+                                >
+                                  拒绝
+                                </Button>
+                              </Space>
+                            </div>
+                          }
+                        />
+                      )}
+                    </Card>
+                  </div>
+                ))
+              )}
+              {sending && (
+                <Space>
+                  <Spin size="small" />
+                  <Typography.Text type="secondary">
+                    {streamingToolName
+                      ? `正在执行只读工具 ${streamingToolName}...`
+                      : '流式生成中...'}
+                  </Typography.Text>
+                </Space>
+              )}
+              <div ref={bottomRef} />
+            </div>
           </Card>
 
-          {/* Input Composer */}
-          <Card size="small" style={{ position: 'relative' }}>
-            {/* Inline @ Autocomplete Dropdown */}
+          <Card size="small" className={styles.composerCard}>
             {inlineAtRange && (
-              <div
-                style={{
-                  position: 'absolute',
-                  left: 12,
-                  right: 12,
-                  bottom: '100%',
-                  marginBottom: 6,
-                  zIndex: 30,
-                  background: 'var(--bg-container)',
-                  border: '1px solid var(--border-primary)',
-                  borderRadius: 8,
-                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.16)',
-                  maxHeight: 260,
-                  overflowY: 'auto',
-                  padding: 6,
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '2px 8px 6px',
-                    borderBottom: '1px solid var(--border-secondary)',
-                    marginBottom: 4,
-                  }}
-                >
-                  <span className="text-11 text-secondary">
+              <div className={styles.atDropdown}>
+                <div className={styles.atDropdownHead}>
+                  <span className="mb-text-xs mb-muted">
                     @提及补全（↑↓ 切换，Enter / Tab 选中，Esc 关闭）
                   </span>
                   {loadingFiles && <Spin size="small" />}
                 </div>
                 {inlineCandidates.length === 0 ? (
-                  <div className="text-12 text-secondary" style={{ padding: '10px 8px' }}>
-                    {loadingFiles ? '正在检索项目文件...' : `未找到匹配「${inlineAtRange.query}」的文件或任务`}
+                  <div className="mb-text-xs mb-muted">
+                    {loadingFiles
+                      ? '正在检索项目文件...'
+                      : `未找到匹配「${inlineAtRange.query}」的文件或任务`}
                   </div>
                 ) : (
                   inlineCandidates.map((item, idx) => {
@@ -1562,36 +1446,23 @@ export const ChatPage: React.FC = () => {
                           e.preventDefault();
                           applyInlineCandidate(item);
                         }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          padding: '6px 8px',
-                          borderRadius: 6,
-                          cursor: 'pointer',
-                          background: active ? 'var(--color-primary-bg)' : 'transparent',
-                        }}
+                        className={
+                          active ? `${styles.atItem} ${styles.atItemActive}` : styles.atItem
+                        }
                       >
-                        <Space size={6} style={{ minWidth: 0, flex: 1 }}>
+                        <div className={`mb-row ${styles.flex1}`}>
                           <Tag
                             color={item.kind === 'file' ? 'geekblue' : 'purple'}
-                            style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}
+                            className={styles.m0}
                           >
                             {item.kind === 'file' ? '文件' : '任务'}
                           </Tag>
-                          <span
-                            className="font-mono text-12 text-primary"
-                            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                          >
+                          <span className="mb-mono mb-text-xs mb-text mb-truncate">
                             {item.label}
                           </span>
-                        </Space>
+                        </div>
                         {item.sub && (
-                          <span
-                            className="text-11 text-tertiary"
-                            style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                          >
+                          <span className={`mb-text-xs mb-tertiary mb-truncate ${styles.maxW180}`}>
                             {item.sub}
                           </span>
                         )}
@@ -1602,7 +1473,7 @@ export const ChatPage: React.FC = () => {
               </div>
             )}
 
-            <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            <div className="mb-stack-8">
               {(mentionFiles.length > 0 || mentionTasks.length > 0) && (
                 <Space size={4} wrap>
                   {mentionFiles.map((f) => (
@@ -1627,7 +1498,7 @@ export const ChatPage: React.FC = () => {
                   ))}
                 </Space>
               )}
-              <Space.Compact style={{ width: '100%' }}>
+              <Space.Compact className={styles.fullWidth}>
                 <Popover content={mentionPopover} trigger="click" placement="topLeft">
                   <Button icon={<FileTextOutlined />}>@提及</Button>
                 </Popover>
@@ -1654,7 +1525,9 @@ export const ChatPage: React.FC = () => {
                       }
                       if (e.key === 'ArrowUp') {
                         e.preventDefault();
-                        setInlineAtIndex((i) => (i - 1 + inlineCandidates.length) % inlineCandidates.length);
+                        setInlineAtIndex(
+                          (i) => (i - 1 + inlineCandidates.length) % inlineCandidates.length
+                        );
                         return;
                       }
                       if (
@@ -1663,7 +1536,9 @@ export const ChatPage: React.FC = () => {
                         e.keyCode !== 229
                       ) {
                         e.preventDefault();
-                        applyInlineCandidate(inlineCandidates[inlineAtIndex] || inlineCandidates[0]);
+                        applyInlineCandidate(
+                          inlineCandidates[inlineAtIndex] || inlineCandidates[0]
+                        );
                         return;
                       }
                       if (e.key === 'Escape') {
@@ -1680,7 +1555,7 @@ export const ChatPage: React.FC = () => {
                     ) {
                       e.preventDefault();
                       setInlineAtRange(null);
-                      sendMessage();
+                      void sendMessage();
                     }
                   }}
                 />
@@ -1692,19 +1567,18 @@ export const ChatPage: React.FC = () => {
                   <Button
                     type="primary"
                     icon={<SendOutlined />}
-                    onClick={() => sendMessage()}
+                    onClick={() => void sendMessage()}
                   >
                     发送
                   </Button>
                 )}
               </Space.Compact>
-            </Space>
+            </div>
           </Card>
-        </Space>
+        </div>
 
-        {/* Right Column: Claude Desktop-style Tool & Context Workbench */}
         {!isMobile && showRightPanel && (
-          <div style={{ width: 268, flexShrink: 0 }}>
+          <div className={styles.w268Col}>
             <ChatToolsPanel
               mode={mode}
               workspaceObj={currentWorkspaceObj}
@@ -1719,7 +1593,7 @@ export const ChatPage: React.FC = () => {
               toolCallCounts={toolCallCounts}
               sessionStats={sessionStats}
               cliProviders={cliProviders}
-              onQuickPrompt={(p, targetMode) => sendMessage(p, targetMode)}
+              onQuickPrompt={(p, targetMode) => void sendMessage(p, targetMode)}
               onOpenInstructions={() => {
                 setInstDraft(customInstructions);
                 setInstModalOpen(true);
@@ -1730,7 +1604,6 @@ export const ChatPage: React.FC = () => {
         )}
       </div>
 
-      {/* Mobile Left Drawer: File Tree & History */}
       <Drawer
         title="项目文件与历史对话"
         open={historyDrawerOpen}
@@ -1738,7 +1611,7 @@ export const ChatPage: React.FC = () => {
         placement="left"
         width={300}
       >
-        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+        <div className="mb-stack-8">
           <Segmented
             block
             size="small"
@@ -1758,10 +1631,9 @@ export const ChatPage: React.FC = () => {
           ) : (
             historyListNode
           )}
-        </Space>
+        </div>
       </Drawer>
 
-      {/* Mobile Right Drawer: Tool Cards */}
       <Drawer
         title="功能工具与上下文"
         open={rightDrawerOpen}
@@ -1785,7 +1657,7 @@ export const ChatPage: React.FC = () => {
           cliProviders={cliProviders}
           onQuickPrompt={(p, targetMode) => {
             setRightDrawerOpen(false);
-            sendMessage(p, targetMode);
+            void sendMessage(p, targetMode);
           }}
           onOpenInstructions={() => {
             setRightDrawerOpen(false);
@@ -1808,7 +1680,7 @@ export const ChatPage: React.FC = () => {
         okText="保存"
         cancelText="取消"
       >
-        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+        <div className="mb-stack-8">
           <Alert
             type="info"
             showIcon
@@ -1822,8 +1694,8 @@ export const ChatPage: React.FC = () => {
             value={instDraft}
             onChange={(e) => setInstDraft(e.target.value)}
           />
-        </Space>
+        </div>
       </Modal>
-    </Space>
+    </div>
   );
-};
+}

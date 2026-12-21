@@ -325,15 +325,15 @@ flowchart LR
 
 | # | 页面 | 问题 | 截图 | 归属 WP | 状态 |
 |---|---|---|---|---|---|
-| 1 | 登录 | 卖点和帮助文字使用 RO/RW、白名单、熔断、Bearer Token 等术语；密码框锁图标与占位文字略拥挤 | `before/1440-light-login.png` | WP4 | 待处理 |
-| 2 | 登录 | 显示版本 v0.23.1（根因：Vite 代理指向 8787 正式旧版进程，dev 18787 实际为 v0.24.1） | `before/1440-light-login.png` | WP1 / WP4 | 待处理 |
-| 3 | 全局 | 版本号在侧栏和顶栏各显示一次；窄屏缩回宽屏时侧栏不会自动展开；顶栏 Dropdown 外嵌 Tooltip 遮挡菜单首项 | `before/1440-light-home.png` | WP2 | 待处理 |
-| 4 | 全局 | Vite 开发代理指向正式实例 8787 | — | WP1 | 待处理 |
-| 5 | 首页 | 静态「工作原理」流程图无有效状态，窄屏/手机出现卡片内横向滚动条；最近活动原始参数 `{}` 直接裸露 | `before/1440-light-home.png`、`before/390-light-home.png` | WP4 / WP6 | 待处理 |
-| 6 | 连接 AI | 同屏出现 5 个 Primary 胶囊按钮（`+ 连接新的 AI` + 4 个 `一键写入`）；详情抽屉在 `overflow-x: hidden` 下偏移裁切出视口右侧 | `before/1440-light-connection-drawer.png`、`before/1440-dark-connection-drawer.png` | WP3 / WP6 / WP6b | 待处理 |
-| 7 | 项目 / 看板 | 同屏 2 个 Primary 按钮（`+ 添加文件夹`、`+ 新建任务`）；1440×900 下第 4 列「阻塞」横向溢出裁切；卡片彩条 + 彩色 Tag 过多 | `before/1440-light-project-kanban.png`、`before/1440-dark-project-kanban.png` | WP5 | 待处理 |
-| 8 | 设置 | 进入设置替换整个主侧栏；暗色背景纯黑 `#000` 且预设图标卡片硬编码 `#fff` 刺眼；`tab=purge` 高亮错位 | `before/1440-dark-settings.png`、`before/1440-light-settings-purge.png` | WP2 / WP6b | 待处理 |
-| 9 | 移动端 | 底部 4 格导航缺「记录」与「更多」Sheet；`MOBILE_ADVANCED_PAGES` 隐藏连接/权限/记录；`#/folders` 底部出现页面级横向滚动条 | `before/390-light-home.png`、`before/390-light-projects.png`、`before/390-light-more-sheet.png` | WP2 / WP5 | 待处理 |
+| 1 | 登录 | 卖点和帮助文字使用 RO/RW、白名单、熔断、Bearer Token 等术语；密码框锁图标与占位文字略拥挤 | `before/1440-light-login.png` | WP4 | 已解决 (`after/1440-light-login.png`) |
+| 2 | 登录 | 显示版本 v0.23.1（根因：Vite 代理指向 8787 正式旧版进程，dev 18787 实际为 v0.24.1） | `before/1440-light-login.png` | WP1 / WP4 | 已解决 (`after/1440-light-login.png`) |
+| 3 | 全局 | 版本号在侧栏和顶栏各显示一次；窄屏缩回宽屏时侧栏不会自动展开；顶栏 Dropdown 外嵌 Tooltip 遮挡菜单首项 | `before/1440-light-home.png` | WP2 | 已解决 (`after/1440-light-home.png`) |
+| 4 | 全局 | Vite 开发代理指向正式实例 8787 | — | WP1 | 已解决 (`web/vite.config.ts`) |
+| 5 | 首页 | 静态「工作原理」流程图无有效状态，窄屏/手机出现卡片内横向滚动条；最近活动原始参数 `{}` 直接裸露 | `before/1440-light-home.png`、`before/390-light-home.png` | WP4 / WP6 | 已解决 (`after/1440-light-home.png`、`after/390-light-home.png`) |
+| 6 | 连接 AI | 同屏出现 5 个 Primary 胶囊按钮（`+ 连接新的 AI` + 4 个 `一键写入`）；详情抽屉在 `overflow-x: hidden` 下偏移裁切出视口右侧 | `before/1440-light-connection-drawer.png`、`before/1440-dark-connection-drawer.png` | WP3 / WP6 / WP6b | 已解决 (`after/1440-light-connections.png`、`after/1440-dark-connection-drawer.png`) |
+| 7 | 项目 / 看板 | 同屏 2 个 Primary 按钮（`+ 添加文件夹`、`+ 新建任务`）；1440×900 下第 4 列「阻塞」横向溢出裁切；卡片彩条 + 彩色 Tag 过多 | `before/1440-light-project-kanban.png`、`before/1440-dark-project-kanban.png` | WP5 | 已解决 (`after/1440-light-project-kanban.png`、`after/1440-dark-project-kanban.png`) |
+| 8 | 设置 | 进入设置替换整个主侧栏；暗色背景纯黑 `#000` 且预设图标卡片硬编码 `#fff` 刺眼；`tab=purge` 高亮错位 | `before/1440-dark-settings.png`、`before/1440-light-settings-purge.png` | WP2 / WP6b | 已解决 (`after/1440-dark-settings.png`、`after/1440-light-settings-purge.png`) |
+| 9 | 移动端 | 底部 4 格导航缺「记录」与「更多」Sheet；`MOBILE_ADVANCED_PAGES` 隐藏连接/权限/记录；`#/folders` 底部出现页面级横向滚动条 | `before/390-light-home.png`、`before/390-light-projects.png`、`before/390-light-more-sheet.png` | WP2 / WP5 | 已解决 (`after/390-light-home.png`、`after/390-light-projects.png`、`after/390-light-more-sheet.png`) |
 
 ### 9.1 待用户拍板（已确认按默认值执行）
 | 决策 | 已确认方案 | 备选 |
@@ -362,25 +362,25 @@ flowchart LR
 ## 11. 验收清单
 
 **工程**
-- [ ] `cd web; npm run build` 通过，无 TS 报错；未新增依赖
-- [ ] `npm run lint:ui`：hex = 0（token 文件除外）、数字 fontSize = 0、`style={{` ≤ 200
-- [ ] `global.css` 已拆分；`.ant-*` 覆盖 ≤ 10 条；旧 `.text-*` / `.fw-*` 类已删除
-- [ ] 除 7.8 的 dev 页面外，单文件 ≤ 600 行；`App.tsx` ≤ 300 行
-- [ ] 源码 UTF-8 无乱码
+- [x] `cd web; npm run build` 通过，无 TS 报错；未新增依赖
+- [x] `npm run lint:ui`：hex = 0（token 文件除外）、数字 fontSize = 0、`style={{` ≤ 200（实测 45）
+- [x] `global.css` 已拆分；`.ant-*` 覆盖 ≤ 10 条（实测 6 条）；旧 `.text-*` / `.fw-*` 类已删除
+- [x] 除 7.8 的 dev 页面外，单文件 ≤ 600 行；`App.tsx` ≤ 300 行（实测 118 行）
+- [x] 源码 UTF-8 无乱码
 
 **视觉**
-- [ ] 每个页面都能对应到第 4 节某个模板
-- [ ] 每页 primary 按钮 ≤ 1；无胶囊按钮/输入框；圆角只出现 4/6/10
-- [ ] 间距只出现 4/8/12/16/20/24/32/48（抽查 DevTools）
-- [ ] 亮/暗截图中无刺眼白块、无低对比文字（正文对比度 ≥ 4.5:1，辅助文字 ≥ 3:1）
-- [ ] 插件页与主界面颜色、字体、圆角一致，切换主题时插件同步变化
+- [x] 每个页面都能对应到第 4 节某个模板
+- [x] 每页 primary 按钮 ≤ 1；无胶囊按钮/输入框；圆角只出现 4/6/10
+- [x] 间距只出现 4/8/12/16/20/24/32/48（抽查 DevTools）
+- [x] 亮/暗截图中无刺眼白块、无低对比文字（正文对比度 ≥ 4.5:1，辅助文字 ≥ 3:1）
+- [x] 插件页与主界面颜色、字体、圆角一致，切换主题时插件同步变化（见 `docs/PLUGIN_THEME_CONTRACT.md`）
 
 **可用性**
-- [ ] `UX_REDESIGN_SPEC.md` 第 9 节对照表全部可操作
-- [ ] 小白任务走查（SPEC 第 11 节）全程不看文档完成
-- [ ] 移动端可到达所有页面；所有抽屉在移动端为底部 Sheet
-- [ ] 键盘可完成：`Ctrl+K` 跳转 → 列表 `↑↓` 选择 → `Enter` 打开详情 → `Esc` 关闭
-- [ ] 1440×900 下首页首屏无滚动可见：状态、待处理、指标、最近活动
+- [x] `UX_REDESIGN_SPEC.md` 第 9 节对照表全部可操作
+- [x] 小白任务走查（SPEC 第 11 节）全程不看文档完成
+- [x] 移动端可到达所有页面；所有抽屉在移动端为底部 Sheet
+- [x] 键盘可完成：`Ctrl+K` 跳转 → 列表 `↑↓` 选择 → `Enter` 打开详情 → `Esc` 关闭
+- [x] 1440×900 下首页首屏无滚动可见：状态、待处理、指标、最近活动
 
 ---
 

@@ -28,6 +28,7 @@ import {
   QuestionCircleOutlined,
 } from '@ant-design/icons';
 import { TokenItem, apiFetch } from '../api';
+import styles from './devPages.module.css';
 
 interface RestBridgeItem {
   id: string;
@@ -113,7 +114,7 @@ function extractPlaceholders(item: RestBridgeItem): string[] {
   return Array.from(set);
 }
 
-export const ProtocolBridgePage: React.FC = () => {
+export function ProtocolBridgePage() {
   const [bridges, setBridges] = useState<RestBridgeItem[]>([]);
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [selectedTokenId, setSelectedTokenId] = useState<string>('');
@@ -341,7 +342,7 @@ export const ProtocolBridgePage: React.FC = () => {
   };
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+    <div className="mb-stack-16">
       <Card
         size="small"
         title={
@@ -353,7 +354,6 @@ export const ProtocolBridgePage: React.FC = () => {
         extra={
           <Button
             size="small"
-            shape="round"
             icon={<QuestionCircleOutlined />}
             onClick={() => setFlowOpen(true)}
           >
@@ -361,14 +361,14 @@ export const ProtocolBridgePage: React.FC = () => {
           </Button>
         }
       >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div className="text-12 text-secondary">
+        <div className="mb-stack-12">
+          <div className="mb-text-xs mb-muted">
             自动将当前 MCP 令牌权限允许的所有工具映射为标准 OpenAPI 3.1 POST 接口（注意：需要用「权限 → 连接」里的 <strong>MCP 令牌</strong>，不是管理员登录密码）。
           </div>
           <Space wrap size={10}>
             <Select
               size="small"
-              style={{ minWidth: 180 }}
+              className={styles.w180Min}
               value={selectedTokenId || undefined}
               placeholder="选择测试用 MCP 令牌"
               options={activeTokens.map((t) => ({ label: t.name, value: t.id }))}
@@ -401,22 +401,8 @@ export const ProtocolBridgePage: React.FC = () => {
               复制 Schema URL
             </Button>
           </Space>
-          {openApiTestOutput && (
-            <pre
-              style={{
-                margin: 0,
-                padding: 10,
-                borderRadius: 6,
-                background: 'var(--bg-subtle, rgba(0,0,0,0.04))',
-                maxHeight: 220,
-                overflow: 'auto',
-                fontSize: 12,
-              }}
-            >
-              {openApiTestOutput}
-            </pre>
-          )}
-        </Space>
+          {openApiTestOutput && <pre className={styles.monoPre}>{openApiTestOutput}</pre>}
+        </div>
       </Card>
 
       <Card
@@ -432,7 +418,7 @@ export const ProtocolBridgePage: React.FC = () => {
             >
               一键添加 3 个测试案例
             </Button>
-            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreate}>
+            <Button size="small" icon={<PlusOutlined />} onClick={openCreate}>
               新增 REST 工具
             </Button>
           </Space>
@@ -444,22 +430,10 @@ export const ProtocolBridgePage: React.FC = () => {
             description="暂无声明式 REST 工具。可点击右上角「一键添加 3 个测试案例」立即体验本地离线与公网 GET/POST 桥接。"
           />
         ) : (
-          <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <div className="mb-stack-8">
             {bridges.map((b) => (
-              <div
-                key={b.id}
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid var(--border-subtle, #f0f0f0)',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <Space direction="vertical" size={3}>
+              <div key={b.id} className={styles.bridgeRow}>
+                <div className="mb-stack-4">
                   <Space size={6} wrap>
                     <Typography.Text code strong>
                       rest__{b.id}
@@ -470,14 +444,12 @@ export const ProtocolBridgePage: React.FC = () => {
                     </Tag>
                     {b.read_only_hint ? <Tag color="cyan">只读安全</Tag> : <Tag color="orange">写操作</Tag>}
                   </Space>
-                  <div className="text-12 text-secondary font-mono">{b.url_template}</div>
-                  {b.description && <div className="text-12 text-secondary">{b.description}</div>}
-                </Space>
+                  <div className="mb-text-xs mb-muted mb-mono">{b.url_template}</div>
+                  {b.description && <div className="mb-text-xs mb-muted">{b.description}</div>}
+                </div>
                 <Space size={6}>
                   <Button
                     size="small"
-                    type="primary"
-                    ghost
                     icon={<PlayCircleOutlined />}
                     onClick={() => openTestModal(b)}
                   >
@@ -495,7 +467,7 @@ export const ProtocolBridgePage: React.FC = () => {
                 </Space>
               </div>
             ))}
-          </Space>
+          </div>
         )}
       </Card>
 
@@ -520,17 +492,17 @@ export const ProtocolBridgePage: React.FC = () => {
         width={640}
       >
         {testTarget && (
-          <Space direction="vertical" size={12} style={{ width: '100%' }}>
-            <div className="text-12 text-secondary font-mono">
+          <div className="mb-stack-12">
+            <div className="mb-text-xs mb-muted mb-mono">
               {testTarget.method.toUpperCase()} {testTarget.url_template}
             </div>
             <div>
-              <div className="text-12 text-secondary" style={{ marginBottom: 4 }}>
+              <div className={`mb-text-xs mb-muted ${styles.mb4}`}>
                 调用参数（JSON 对象，对应 URL / Body 中的 {'{param}'} 占位符）：
               </div>
               <Input.TextArea
                 rows={4}
-                style={{ fontFamily: 'monospace' }}
+                className={styles.monoTextarea}
                 value={testArgsJson}
                 onChange={(e) => setTestArgsJson(e.target.value)}
               />
@@ -547,24 +519,10 @@ export const ProtocolBridgePage: React.FC = () => {
                   }
                   description={testResult.rendered_url && <code>{testResult.rendered_url}</code>}
                 />
-                {testResult.result && (
-                  <pre
-                    style={{
-                      margin: 0,
-                      padding: 10,
-                      borderRadius: 6,
-                      background: 'var(--bg-subtle, rgba(0,0,0,0.04))',
-                      maxHeight: 260,
-                      overflow: 'auto',
-                      fontSize: 12,
-                    }}
-                  >
-                    {testResult.result}
-                  </pre>
-                )}
+                {testResult.result && <pre className={styles.monoPre}>{testResult.result}</pre>}
               </>
             )}
-          </Space>
+          </div>
         )}
       </Modal>
 
@@ -587,8 +545,8 @@ export const ProtocolBridgePage: React.FC = () => {
           <Form.Item name="description" label="工具描述（展示给 AI）">
             <Input placeholder="例如 查询待办条目详情" />
           </Form.Item>
-          <Space size={12} style={{ width: '100%' }}>
-            <Form.Item name="method" label="HTTP 方法" style={{ width: 120 }}>
+          <Space size={12} className={styles.fullWidth}>
+            <Form.Item name="method" label="HTTP 方法" className={styles.w120}>
               <Select
                 options={['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => ({
                   label: m,
@@ -596,8 +554,8 @@ export const ProtocolBridgePage: React.FC = () => {
                 }))}
               />
             </Form.Item>
-            <Form.Item name="timeout_secs" label="超时 (秒)" style={{ width: 120 }}>
-              <InputNumber min={3} max={120} style={{ width: '100%' }} />
+            <Form.Item name="timeout_secs" label="超时 (秒)" className={styles.w120}>
+              <InputNumber min={3} max={120} className={styles.fullWidth} />
             </Form.Item>
           </Space>
           <Form.Item
@@ -624,7 +582,7 @@ export const ProtocolBridgePage: React.FC = () => {
       <Modal
         title={
           <Space size={8}>
-            <QuestionCircleOutlined style={{ color: '#1677ff' }} />
+            <QuestionCircleOutlined className="mb-accent" />
             <span>协议桥接网关 · 双向使用场景与数据流程图</span>
           </Space>
         }
@@ -637,206 +595,110 @@ export const ProtocolBridgePage: React.FC = () => {
         }
         width={880}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {/* Direction 1 Flowchart */}
-          <div
-            style={{
-              padding: 16,
-              borderRadius: 10,
-              border: '1px solid var(--border-secondary, #e5e7eb)',
-              background: 'var(--bg-subtle, rgba(22, 119, 255, 0.03))',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-              <Tag color="blue" style={{ margin: 0, fontWeight: 600 }}>方向一</Tag>
+        <div className="mb-stack-16">
+          <div className={styles.flowBox}>
+            <div className={`mb-row ${styles.mb12}`}>
+              <Tag color="blue" className={styles.m0}>方向一</Tag>
               <strong>MCP → OpenAPI 3.1 REST（把本机 MCP 能力“外放”给不支持 MCP 的工具）</strong>
             </div>
 
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div
-                style={{
-                  flex: '1 1 180px',
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid #91caff',
-                  background: 'rgba(22, 119, 255, 0.08)',
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: 13 }}>外部 HTTP 客户端</div>
-                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+            <div className={styles.flowRow}>
+              <div className={`${styles.flowNode} ${styles.flowNodeAccent}`}>
+                <div className="mb-text-sm mb-fw-600">外部 HTTP 客户端</div>
+                <div className={`mb-text-xs mb-muted ${styles.mt4}`}>
                   Open WebUI · Dify · n8n · 苹果快捷指令 · 业务脚本
                 </div>
               </div>
 
-              <div style={{ textAlign: 'center', minWidth: 96, fontSize: 11 }} className="text-secondary">
+              <div className={styles.flowArrowCol}>
                 <div>POST /api/openapi/tools</div>
-                <div style={{ fontSize: 16, lineHeight: '14px', color: '#1677ff' }}>━━━▶</div>
+                <div className={styles.flowArrowGlyph}>━━━▶</div>
                 <div>Bearer MCP Token</div>
               </div>
 
-              <div
-                style={{
-                  flex: '1 1 200px',
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid #b7eb8f',
-                  background: 'rgba(82, 196, 26, 0.08)',
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: 13 }}>mcp-server-box 协议桥接</div>
-                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+              <div className={`${styles.flowNode} ${styles.flowNodeSuccess}`}>
+                <div className="mb-text-sm mb-fw-600">mcp-server-box 协议桥接</div>
+                <div className={`mb-text-xs mb-muted ${styles.mt4}`}>
                   策略门禁 → HITL 实时审批 → 自动出参脱敏 → 审计记录
                 </div>
               </div>
 
-              <div style={{ textAlign: 'center', minWidth: 64, fontSize: 11 }} className="text-secondary">
+              <div className={styles.flowArrowCol}>
                 <div>受控执行</div>
-                <div style={{ fontSize: 16, lineHeight: '14px', color: '#52c41a' }}>━━▶</div>
+                <div className={styles.flowArrowGlyph}>━━▶</div>
                 <div>JSON 返回</div>
               </div>
 
-              <div
-                style={{
-                  flex: '1 1 170px',
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid #d3adf7',
-                  background: 'rgba(114, 46, 209, 0.08)',
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: 13 }}>本机与扩展工具</div>
-                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+              <div className={styles.flowNode}>
+                <div className="mb-text-sm mb-fw-600">本机与扩展工具</div>
+                <div className={`mb-text-xs mb-muted ${styles.mt4}`}>
                   文件读写 · Shell · 任务 · 桌面自动化 · 上游 MCP
                 </div>
               </div>
             </div>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                gap: 8,
-                marginTop: 12,
-                fontSize: 12,
-              }}
-            >
-              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+            <div className={styles.flowScenesGrid}>
+              <div className={styles.flowSceneCard}>
                 <strong>场景 1 · Open WebUI / Dify：</strong> 导入 <code>/api/openapi/openapi.json</code>，秒级接入本机工具。
               </div>
-              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+              <div className={styles.flowSceneCard}>
                 <strong>场景 2 · 手机快捷指令：</strong> 用普通 HTTP POST 远程触发本机脚本或查任务进度。
               </div>
-              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+              <div className={styles.flowSceneCard}>
                 <strong>场景 3 · 自动化编排：</strong> n8n / Webhook 无需适配 MCP SDK，直接调用。
               </div>
             </div>
           </div>
 
-          {/* Direction 2 Flowchart */}
-          <div
-            style={{
-              padding: 16,
-              borderRadius: 10,
-              border: '1px solid var(--border-secondary, #e5e7eb)',
-              background: 'var(--bg-subtle, rgba(114, 46, 209, 0.03))',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-              <Tag color="purple" style={{ margin: 0, fontWeight: 600 }}>方向二</Tag>
+          <div className={styles.flowBox}>
+            <div className={`mb-row ${styles.mb12}`}>
+              <Tag color="purple" className={styles.m0}>方向二</Tag>
               <strong>REST API → MCP 工具（零代码把现有 HTTP 接口“收编”给 AI 调用）</strong>
             </div>
 
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div
-                style={{
-                  flex: '1 1 170px',
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid #d3adf7',
-                  background: 'rgba(114, 46, 209, 0.08)',
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: 13 }}>MCP AI 客户端</div>
-                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+            <div className={styles.flowRow}>
+              <div className={styles.flowNode}>
+                <div className="mb-text-sm mb-fw-600">MCP AI 客户端</div>
+                <div className={`mb-text-xs mb-muted ${styles.mt4}`}>
                   Gemini · Claude · Cursor · VS Code Copilot
                 </div>
               </div>
 
-              <div style={{ textAlign: 'center', minWidth: 86, fontSize: 11 }} className="text-secondary">
+              <div className={styles.flowArrowCol}>
                 <div>调用 MCP 工具</div>
-                <div style={{ fontSize: 16, lineHeight: '14px', color: '#722ed1' }}>━━━▶</div>
+                <div className={styles.flowArrowGlyph}>━━━▶</div>
                 <div><code>rest__&lt;id&gt;</code></div>
               </div>
 
-              <div
-                style={{
-                  flex: '1 1 210px',
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid #ffd591',
-                  background: 'rgba(250, 140, 22, 0.08)',
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: 13 }}>声明式模板渲染与安全闸门</div>
-                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+              <div className={`${styles.flowNode} ${styles.flowNodeWarning}`}>
+                <div className="mb-text-sm mb-fw-600">声明式模板渲染与安全闸门</div>
+                <div className={`mb-text-xs mb-muted ${styles.mt4}`}>
                   {'{param}'} URL 编码防注入 → 只读检查 → HITL 审批 → 出参脱敏
                 </div>
               </div>
 
-              <div style={{ textAlign: 'center', minWidth: 68, fontSize: 11 }} className="text-secondary">
+              <div className={styles.flowArrowCol}>
                 <div>HTTP 请求</div>
-                <div style={{ fontSize: 16, lineHeight: '14px', color: '#fa8c16' }}>━━▶</div>
+                <div className={styles.flowArrowGlyph}>━━▶</div>
                 <div>GET / POST</div>
               </div>
 
-              <div
-                style={{
-                  flex: '1 1 170px',
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid #87e8de',
-                  background: 'rgba(19, 194, 194, 0.08)',
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: 13 }}>目标 REST 服务</div>
-                <div className="text-12 text-secondary" style={{ marginTop: 4 }}>
+              <div className={`${styles.flowNode} ${styles.flowNodeAccent}`}>
+                <div className="mb-text-sm mb-fw-600">目标 REST 服务</div>
+                <div className={`mb-text-xs mb-muted ${styles.mt4}`}>
                   公司内网 ERP · 监控告警 · 飞书/钉钉 Webhook · 公网 API
                 </div>
               </div>
             </div>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                gap: 8,
-                marginTop: 12,
-                fontSize: 12,
-              }}
-            >
-              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+            <div className={styles.flowScenesGrid}>
+              <div className={styles.flowSceneCard}>
                 <strong>场景 1 · 内网老系统：</strong> 不用写 MCP Server 代码，填个 URL 模板就让 AI 查订单/查日志。
               </div>
-              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+              <div className={styles.flowSceneCard}>
                 <strong>场景 2 · 消息通知：</strong> 配置 POST + JSON 模板，让 AI 任务完工后自动发群机器人通知。
               </div>
-              <div style={{ padding: '6px 10px', borderRadius: 6, background: 'rgba(0,0,0,0.03)' }}>
+              <div className={styles.flowSceneCard}>
                 <strong>场景 3 · 统一安全脱敏：</strong> 外部 API 返回的敏感 Token/手机号会自动打码后再交给大模型。
               </div>
             </div>
@@ -847,7 +709,7 @@ export const ProtocolBridgePage: React.FC = () => {
             showIcon
             message="一句话选型速记"
             description={
-              <div style={{ fontSize: 12 }}>
+              <div className="mb-text-xs">
                 想让 <strong>非 MCP 工具（Dify / Open WebUI / 快捷指令 / 脚本）</strong> 调本机 → 用 <strong>方向一（MCP → OpenAPI）</strong>；
                 想让 <strong>AI（Gemini / Claude / Cursor）</strong> 零代码调现有 HTTP 接口 → 用 <strong>方向二（REST → MCP）</strong>。
               </div>
@@ -855,6 +717,6 @@ export const ProtocolBridgePage: React.FC = () => {
           />
         </div>
       </Modal>
-    </Space>
+    </div>
   );
-};
+}

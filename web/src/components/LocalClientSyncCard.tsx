@@ -93,28 +93,31 @@ export function LocalClientSyncCard({
       }
     >
       <div className="mb-surface">
-        <div className="mb-subtle-box mb-row-wrap">
+        <div className="mb-subtle-box mb-row-wrap mb-gap-16">
           <div className="mb-row">
-            <span className="mb-text-xs mb-muted">服务名：</span>
+            <span className="mb-text-xs mb-muted mb-nowrap">服务名：</span>
             <Input
               size="small"
+              className="mb-input-sm"
               value={serverName}
               onChange={(e) => setServerName(e.target.value)}
             />
           </div>
           <div className="mb-row">
-            <span className="mb-text-xs mb-muted">端点：</span>
+            <span className="mb-text-xs mb-muted mb-nowrap">端点：</span>
             <Input
               size="small"
+              className="mb-input-md"
               value={endpointUrl}
               onChange={(e) => setEndpointUrl(e.target.value)}
               placeholder="可填 /mcp 或 /mcp/g/dev"
             />
           </div>
           <div className="mb-row">
-            <span className="mb-text-xs mb-muted">令牌：</span>
+            <span className="mb-text-xs mb-muted mb-nowrap">令牌：</span>
             <Select
               size="small"
+              className="mb-input-sm"
               value={selectedTokenId || undefined}
               placeholder="选择有效令牌"
               options={activeTokens.map((t) => ({ label: t.name, value: t.id }))}
@@ -123,7 +126,7 @@ export function LocalClientSyncCard({
           </div>
         </div>
 
-        <div className="mb-stack-8" style={{ padding: 16 }}>
+        <div className="mb-stack-8 mb-pad-16">
           {clients.map((c) => (
             <div key={c.id} className="mb-subtle-box mb-row-between">
               <div className="mb-stack-4">

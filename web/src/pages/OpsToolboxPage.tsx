@@ -45,6 +45,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { apiFetch } from '../api';
+import styles from './devPages.module.css';
 
 const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
@@ -232,7 +233,7 @@ function scheduleLabel(task: OpsTaskConfig): string {
   return '仅手动 / MCP';
 }
 
-export const OpsToolboxPage: React.FC = () => {
+export function OpsToolboxPage() {
   const [loading, setLoading] = useState(false);
   const [overview, setOverview] = useState<OpsOverviewResp | null>(null);
   const [activeTab, setActiveTab] = useState<string>('tasks');
@@ -493,9 +494,7 @@ export const OpsToolboxPage: React.FC = () => {
             {!t.enabled && <Tag>已禁用</Tag>}
           </Space>
           {t.description && (
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-              {t.description}
-            </div>
+            <div className="mb-text-xs mb-muted">{t.description}</div>
           )}
         </div>
       ),
@@ -542,8 +541,8 @@ export const OpsToolboxPage: React.FC = () => {
       width: 130,
       render: (_, t) => (
         <Space size={4}>
-          <ClockCircleOutlined style={{ color: 'var(--text-tertiary)' }} />
-          <Text style={{ fontSize: 12 }}>{scheduleLabel(t)}</Text>
+          <ClockCircleOutlined className="mb-tertiary" />
+          <span className="mb-text-xs">{scheduleLabel(t)}</span>
         </Space>
       ),
     },
@@ -555,7 +554,7 @@ export const OpsToolboxPage: React.FC = () => {
         <div>
           {statusBadge(t.last_status)}
           {t.last_run_at && (
-            <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+            <div className="mb-text-xs mb-tertiary">
               {t.last_run_at.replace('T', ' ').slice(0, 19)}
             </div>
           )}
@@ -577,7 +576,6 @@ export const OpsToolboxPage: React.FC = () => {
           >
             <Button
               size="small"
-              type="primary"
               icon={<PlayCircleOutlined />}
               loading={runningId === t.id}
               disabled={t.kind === 'approved_script' && !t.script_approved}
@@ -616,7 +614,7 @@ export const OpsToolboxPage: React.FC = () => {
       dataIndex: 'created_at',
       key: 'created_at',
       width: 165,
-      render: (v: string) => <Text style={{ fontSize: 12 }}>{(v || '').replace('T', ' ').slice(0, 19)}</Text>,
+      render: (v: string) => <span className="mb-text-xs mb-tabular">{(v || '').replace('T', ' ').slice(0, 19)}</span>,
     },
     {
       title: '任务',
@@ -625,7 +623,7 @@ export const OpsToolboxPage: React.FC = () => {
       render: (_, r) => (
         <div>
           <Text strong>{r.task_name}</Text>
-          <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+          <div className="mb-text-xs mb-tertiary">
             {r.scope || '全局'} · {r.trigger_source}
           </div>
         </div>
@@ -657,12 +655,12 @@ export const OpsToolboxPage: React.FC = () => {
           <Tag>{r.rows?.length || 0} 条</Tag>
           {r.notified_email && (
             <Tooltip title="已发邮件">
-              <MailOutlined style={{ color: '#52c41a' }} />
+              <MailOutlined className="mb-success" />
             </Tooltip>
           )}
           {r.notified_webhook && (
             <Tooltip title="已推 Webhook">
-              <BellOutlined style={{ color: '#1677ff' }} />
+              <BellOutlined className="mb-accent" />
             </Tooltip>
           )}
         </Space>
@@ -707,7 +705,7 @@ export const OpsToolboxPage: React.FC = () => {
   ];
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+    <div className="mb-stack-16">
       {overview && !overview.plugin_enabled && (
         <Alert
           type="warning"
@@ -751,22 +749,9 @@ export const OpsToolboxPage: React.FC = () => {
                 </span>
               ),
               children: (
-                <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      flexWrap: 'wrap',
-                      gap: 8,
-                      padding: '8px 12px',
-                      borderRadius: 8,
-                      background: 'var(--bg-subtle)',
-                      border: '1px solid var(--border-secondary)',
-                    }}
-                  >
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      快速套用预设模板：
-                    </Text>
+                <div className="mb-stack-12">
+                  <div className={styles.subtleToolbar}>
+                    <span className="mb-text-xs mb-muted">快速套用预设模板：</span>
                     {PRESET_TEMPLATES.map((tpl) => (
                       <Button
                         key={tpl.key}
@@ -791,7 +776,7 @@ export const OpsToolboxPage: React.FC = () => {
                       ),
                     }}
                   />
-                </Space>
+                </div>
               ),
             },
             {
@@ -802,11 +787,11 @@ export const OpsToolboxPage: React.FC = () => {
                 </span>
               ),
               children: (
-                <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                <div className="mb-stack-12">
                   <Space>
                     <Text type="secondary">按任务筛选：</Text>
                     <Select
-                      style={{ width: 240 }}
+                      className={styles.w240}
                       value={reportTaskFilter}
                       onChange={setReportTaskFilter}
                       options={[
@@ -824,7 +809,7 @@ export const OpsToolboxPage: React.FC = () => {
                     pagination={{ pageSize: 15 }}
                     locale={{ emptyText: <Empty description="暂无执行报告" /> }}
                   />
-                </Space>
+                </div>
               ),
             },
             {
@@ -854,12 +839,10 @@ export const OpsToolboxPage: React.FC = () => {
                         />
                       }
                     >
-                      <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                      <div className="mb-stack-12">
                         <Row gutter={12}>
                           <Col span={14}>
-                            <Text type="secondary" style={{ fontSize: 12 }}>
-                              SMTP 服务器地址
-                            </Text>
+                            <span className="mb-text-xs mb-muted">SMTP 服务器地址</span>
                             <Input
                               placeholder="如 smtp.qq.com / smtp.gmail.com"
                               value={smtpForm.host}
@@ -867,11 +850,9 @@ export const OpsToolboxPage: React.FC = () => {
                             />
                           </Col>
                           <Col span={5}>
-                            <Text type="secondary" style={{ fontSize: 12 }}>
-                              端口
-                            </Text>
+                            <span className="mb-text-xs mb-muted">端口</span>
                             <InputNumber
-                              style={{ width: '100%' }}
+                              className={styles.fullWidth}
                               min={1}
                               max={65535}
                               value={smtpForm.port}
@@ -879,10 +860,8 @@ export const OpsToolboxPage: React.FC = () => {
                             />
                           </Col>
                           <Col span={5}>
-                            <Text type="secondary" style={{ fontSize: 12 }}>
-                              STARTTLS
-                            </Text>
-                            <div style={{ marginTop: 4 }}>
+                            <span className="mb-text-xs mb-muted">STARTTLS</span>
+                            <div className={styles.mt4}>
                               <Switch
                                 checked={smtpForm.use_starttls}
                                 onChange={(checked) =>
@@ -895,9 +874,7 @@ export const OpsToolboxPage: React.FC = () => {
 
                         <Row gutter={12}>
                           <Col span={12}>
-                            <Text type="secondary" style={{ fontSize: 12 }}>
-                              SMTP 用户名
-                            </Text>
+                            <span className="mb-text-xs mb-muted">SMTP 用户名</span>
                             <Input
                               placeholder="登录账号 / 邮箱"
                               value={smtpForm.username}
@@ -907,9 +884,9 @@ export const OpsToolboxPage: React.FC = () => {
                             />
                           </Col>
                           <Col span={12}>
-                            <Text type="secondary" style={{ fontSize: 12 }}>
+                            <span className="mb-text-xs mb-muted">
                               密码 / 授权码 {smtpForm.has_password ? '（已加密保存）' : ''}
-                            </Text>
+                            </span>
                             <Input.Password
                               placeholder={
                                 smtpForm.has_password ? '留空保持原密码不变' : '请输入授权码或密码'
@@ -924,9 +901,7 @@ export const OpsToolboxPage: React.FC = () => {
 
                         <Row gutter={12}>
                           <Col span={12}>
-                            <Text type="secondary" style={{ fontSize: 12 }}>
-                              发件人邮箱 (From)
-                            </Text>
+                            <span className="mb-text-xs mb-muted">发件人邮箱 (From)</span>
                             <Input
                               placeholder="留空默认使用用户名"
                               value={smtpForm.from_email}
@@ -936,9 +911,7 @@ export const OpsToolboxPage: React.FC = () => {
                             />
                           </Col>
                           <Col span={12}>
-                            <Text type="secondary" style={{ fontSize: 12 }}>
-                              默认收件人邮箱 (To)
-                            </Text>
+                            <span className="mb-text-xs mb-muted">默认收件人邮箱 (To)</span>
                             <Input
                               placeholder="ops@example.com（多个用逗号分隔）"
                               value={smtpForm.default_to}
@@ -949,7 +922,7 @@ export const OpsToolboxPage: React.FC = () => {
                           </Col>
                         </Row>
 
-                        <Space style={{ marginTop: 6 }}>
+                        <Space>
                           <Button
                             type="primary"
                             icon={<SaveOutlined />}
@@ -966,7 +939,7 @@ export const OpsToolboxPage: React.FC = () => {
                             发送测试邮件
                           </Button>
                         </Space>
-                      </Space>
+                      </div>
                     </Card>
                   </Col>
 
@@ -980,10 +953,10 @@ export const OpsToolboxPage: React.FC = () => {
                         </Space>
                       }
                     >
-                      <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                        <Text type="secondary" style={{ fontSize: 12 }}>
+                      <div className="mb-stack-12">
+                        <span className="mb-text-xs mb-muted">
                           运维工具箱专用 Webhook URL（留空则自动回退到全局审批 Webhook）
-                        </Text>
+                        </span>
                         <Input
                           placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
                           value={webhookUrl}
@@ -991,7 +964,6 @@ export const OpsToolboxPage: React.FC = () => {
                         />
                         <Space>
                           <Button
-                            type="primary"
                             icon={<SaveOutlined />}
                             loading={savingNotify}
                             onClick={handleSaveNotify}
@@ -1006,7 +978,7 @@ export const OpsToolboxPage: React.FC = () => {
                             测试 Webhook
                           </Button>
                         </Space>
-                      </Space>
+                      </div>
                     </Card>
                   </Col>
                 </Row>
@@ -1027,12 +999,10 @@ export const OpsToolboxPage: React.FC = () => {
         cancelText="取消"
         width={680}
       >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+        <div className="mb-stack-12">
           <Row gutter={12}>
             <Col span={16}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                任务名称 *
-              </Text>
+              <span className="mb-text-xs mb-muted">任务名称 *</span>
               <Input
                 placeholder="例如：每日日志异常流量探测"
                 value={taskForm.name}
@@ -1040,10 +1010,8 @@ export const OpsToolboxPage: React.FC = () => {
               />
             </Col>
             <Col span={8}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                启用状态
-              </Text>
-              <div style={{ marginTop: 4 }}>
+              <span className="mb-text-xs mb-muted">启用状态</span>
+              <div className={styles.mt4}>
                 <Switch
                   checked={taskForm.enabled}
                   onChange={(checked) => setTaskForm((f) => ({ ...f, enabled: checked }))}
@@ -1055,9 +1023,7 @@ export const OpsToolboxPage: React.FC = () => {
           </Row>
 
           <div>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              任务描述
-            </Text>
+            <span className="mb-text-xs mb-muted">任务描述</span>
             <Input
               placeholder="简短说明该运维任务的用途"
               value={taskForm.description}
@@ -1067,11 +1033,9 @@ export const OpsToolboxPage: React.FC = () => {
 
           <Row gutter={12}>
             <Col span={12}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                执行模式
-              </Text>
+              <span className="mb-text-xs mb-muted">执行模式</span>
               <Select
-                style={{ width: '100%' }}
+                className={styles.fullWidth}
                 value={taskForm.kind}
                 onChange={(v: OpsTaskKind) => setTaskForm((f) => ({ ...f, kind: v }))}
                 options={[
@@ -1081,9 +1045,9 @@ export const OpsToolboxPage: React.FC = () => {
               />
             </Col>
             <Col span={12}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
+              <span className="mb-text-xs mb-muted">
                 作用范围（留空=全局主机，或工作区名 / 工作区:相对路径）
-              </Text>
+              </span>
               <Input
                 placeholder="如 default 或 myproj:logs"
                 value={taskForm.scope}
@@ -1094,11 +1058,9 @@ export const OpsToolboxPage: React.FC = () => {
 
           <Row gutter={12}>
             <Col span={8}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                定时调度
-              </Text>
+              <span className="mb-text-xs mb-muted">定时调度</span>
               <Select
-                style={{ width: '100%' }}
+                className={styles.fullWidth}
                 value={taskForm.schedule_kind}
                 onChange={(v: OpsScheduleKind) => setTaskForm((f) => ({ ...f, schedule_kind: v }))}
                 options={[
@@ -1110,9 +1072,7 @@ export const OpsToolboxPage: React.FC = () => {
             </Col>
             {taskForm.schedule_kind === 'daily' && (
               <Col span={8}>
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  每日执行时间 (HH:MM)
-                </Text>
+                <span className="mb-text-xs mb-muted">每日执行时间 (HH:MM)</span>
                 <Input
                   placeholder="03:00"
                   value={taskForm.schedule_time}
@@ -1122,11 +1082,9 @@ export const OpsToolboxPage: React.FC = () => {
             )}
             {taskForm.schedule_kind === 'interval_minutes' && (
               <Col span={8}>
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  间隔分钟数 (5 ~ 10080)
-                </Text>
+                <span className="mb-text-xs mb-muted">间隔分钟数 (5 ~ 10080)</span>
                 <InputNumber
-                  style={{ width: '100%' }}
+                  className={styles.fullWidth}
                   min={5}
                   max={10080}
                   value={taskForm.interval_minutes}
@@ -1137,9 +1095,7 @@ export const OpsToolboxPage: React.FC = () => {
               </Col>
             )}
             <Col span={8}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                指定模型（留空用 Magpie 默认）
-              </Text>
+              <span className="mb-text-xs mb-muted">指定模型（留空用 Magpie 默认）</span>
               <Input
                 placeholder={overview?.magpie_default_model || '默认模型'}
                 value={taskForm.model}
@@ -1149,9 +1105,7 @@ export const OpsToolboxPage: React.FC = () => {
           </Row>
 
           <div>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              运维提示词 / 需求描述
-            </Text>
+            <span className="mb-text-xs mb-muted">运维提示词 / 需求描述</span>
             <TextArea
               rows={4}
               placeholder="描述你需要分析的异常指标、或希望 AI 生成的确定性运维脚本需求..."
@@ -1164,11 +1118,9 @@ export const OpsToolboxPage: React.FC = () => {
             <>
               <Row gutter={12}>
                 <Col span={10}>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    脚本语言
-                  </Text>
+                  <span className="mb-text-xs mb-muted">脚本语言</span>
                   <Select
-                    style={{ width: '100%' }}
+                    className={styles.fullWidth}
                     value={taskForm.script_lang}
                     onChange={(v) => setTaskForm((f) => ({ ...f, script_lang: v }))}
                     options={[
@@ -1180,12 +1132,12 @@ export const OpsToolboxPage: React.FC = () => {
                 </Col>
               </Row>
               <div>
-                <Text type="secondary" style={{ fontSize: 12 }}>
+                <span className="mb-text-xs mb-muted">
                   脚本内容（可先留空保存后点击「脚本/审批」由 AI 生成；任何修改都将重置人工审批状态）
-                </Text>
+                </span>
                 <TextArea
                   rows={5}
-                  style={{ fontFamily: 'monospace', fontSize: 12 }}
+                  className={styles.monoTextarea}
                   placeholder="待 AI 生成或手动粘贴脚本..."
                   value={taskForm.generated_script}
                   onChange={(e) =>
@@ -1198,9 +1150,9 @@ export const OpsToolboxPage: React.FC = () => {
 
           <Row gutter={12}>
             <Col span={16}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
+              <span className="mb-text-xs mb-muted">
                 报告接收邮箱（留空则使用 SMTP 默认收件人）
-              </Text>
+              </span>
               <Input
                 placeholder="ops@example.com"
                 value={taskForm.notify_email}
@@ -1208,10 +1160,8 @@ export const OpsToolboxPage: React.FC = () => {
               />
             </Col>
             <Col span={8}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                同步推送 Webhook
-              </Text>
-              <div style={{ marginTop: 4 }}>
+              <span className="mb-text-xs mb-muted">同步推送 Webhook</span>
+              <div className={styles.mt4}>
                 <Switch
                   checked={taskForm.notify_webhook}
                   onChange={(checked) => setTaskForm((f) => ({ ...f, notify_webhook: checked }))}
@@ -1219,7 +1169,7 @@ export const OpsToolboxPage: React.FC = () => {
               </div>
             </Col>
           </Row>
-        </Space>
+        </div>
       </Modal>
 
       {/* Script Review & Human Approval Modal */}
@@ -1235,7 +1185,7 @@ export const OpsToolboxPage: React.FC = () => {
         width={760}
         footer={
           reviewTask ? (
-            <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+            <div className="mb-row-between">
               <Button
                 icon={<RobotOutlined />}
                 loading={generatingId === reviewTask.id}
@@ -1266,12 +1216,12 @@ export const OpsToolboxPage: React.FC = () => {
                   </Button>
                 )}
               </Space>
-            </Space>
+            </div>
           ) : null
         }
       >
         {reviewTask && (
-          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <div className="mb-stack-12">
             <Alert
               type={reviewTask.script_approved ? 'success' : 'warning'}
               showIcon
@@ -1283,26 +1233,14 @@ export const OpsToolboxPage: React.FC = () => {
               description="请仔细逐行检查脚本中是否存在非预期的删除、网络外联或提权操作，确认安全后再点击「人工批准启用」。"
             />
             <div>
-              <Text type="secondary" style={{ fontSize: 12 }}>
+              <span className="mb-text-xs mb-muted">
                 脚本语言：{reviewTask.script_lang} ｜ 作用范围：{reviewTask.scope || '全局主机'}
-              </Text>
-              <pre
-                style={{
-                  marginTop: 6,
-                  padding: 12,
-                  borderRadius: 6,
-                  background: 'var(--bg-subtle)',
-                  border: '1px solid var(--border-secondary)',
-                  maxHeight: 380,
-                  overflow: 'auto',
-                  fontSize: 12,
-                  lineHeight: 1.5,
-                }}
-              >
+              </span>
+              <pre className={styles.monoPreTall}>
                 {reviewTask.generated_script || '（尚未生成脚本，请点击左下角「AI 生成脚本」）'}
               </pre>
             </div>
-          </Space>
+          </div>
         )}
       </Modal>
 
@@ -1314,7 +1252,7 @@ export const OpsToolboxPage: React.FC = () => {
         width={820}
       >
         {detailReport && (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <div className="mb-stack-16">
             <Descriptions size="small" bordered column={2}>
               <Descriptions.Item label="执行时间">
                 {detailReport.created_at.replace('T', ' ').slice(0, 19)}
@@ -1335,7 +1273,7 @@ export const OpsToolboxPage: React.FC = () => {
             </Descriptions>
 
             <Card size="small" title="巡检摘要">
-              <Paragraph style={{ marginBottom: 0 }}>{detailReport.summary}</Paragraph>
+              <Paragraph className={styles.m0}>{detailReport.summary}</Paragraph>
             </Card>
 
             <Card size="small" title={`结构化巡检明细 (${detailReport.rows?.length || 0} 条)`}>
@@ -1351,23 +1289,12 @@ export const OpsToolboxPage: React.FC = () => {
 
             {detailReport.raw_output && (
               <Card size="small" title="原始输出">
-                <pre
-                  style={{
-                    margin: 0,
-                    maxHeight: 300,
-                    overflow: 'auto',
-                    fontSize: 12,
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-word',
-                  }}
-                >
-                  {detailReport.raw_output}
-                </pre>
+                <pre className={styles.monoPreRaw}>{detailReport.raw_output}</pre>
               </Card>
             )}
-          </Space>
+          </div>
         )}
       </Drawer>
-    </Space>
+    </div>
   );
-};
+}

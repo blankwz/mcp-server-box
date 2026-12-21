@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { Button, message } from 'antd';
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
+import styles from '../devPages.module.css';
 
 interface CodeFenceProps {
   lang: string;
   code: string;
 }
 
-const CodeFence: React.FC<CodeFenceProps> = ({ lang, code }) => {
+function CodeFence({ lang, code }: CodeFenceProps) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -21,72 +22,32 @@ const CodeFence: React.FC<CodeFenceProps> = ({ lang, code }) => {
   };
 
   return (
-    <div
-      style={{
-        margin: '8px 0',
-        borderRadius: 8,
-        border: '1px solid var(--border-secondary)',
-        overflow: 'hidden',
-        background: 'var(--bg-subtle)',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '4px 10px',
-          borderBottom: '1px solid var(--border-secondary)',
-          fontSize: 11,
-          color: 'var(--text-secondary)',
-        }}
-      >
-        <span className="font-mono">{lang || 'code'}</span>
+    <div className={styles.codeFence}>
+      <div className={styles.codeFenceHead}>
+        <span className="mb-mono">{lang || 'code'}</span>
         <Button
           type="text"
           size="small"
-          icon={copied ? <CheckOutlined className="text-success" /> : <CopyOutlined />}
+          icon={copied ? <CheckOutlined className="mb-success" /> : <CopyOutlined />}
           onClick={handleCopy}
-          style={{ fontSize: 11, height: 22 }}
         >
           {copied ? '已复制' : '复制'}
         </Button>
       </div>
-      <pre
-        className="font-mono"
-        style={{
-          margin: 0,
-          padding: '10px 12px',
-          fontSize: 12,
-          lineHeight: 1.55,
-          overflowX: 'auto',
-          whiteSpace: 'pre',
-        }}
-      >
+      <pre className={styles.codeFencePre}>
         <code>{code}</code>
       </pre>
     </div>
   );
-};
+}
 
 function renderInline(text: string): React.ReactNode[] {
-  // Split inline code `...` first, then bold **...**
   const parts = text.split(/(`[^`\n]+`)/g);
   const out: React.ReactNode[] = [];
   parts.forEach((part, i) => {
     if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
       out.push(
-        <code
-          key={`c-${i}`}
-          className="font-mono"
-          style={{
-            padding: '1px 5px',
-            borderRadius: 4,
-            fontSize: '0.9em',
-            background: 'var(--bg-subtle)',
-            border: '1px solid var(--border-secondary)',
-          }}
-        >
+        <code key={`c-${i}`} className={styles.inlineCode}>
           {part.slice(1, -1)}
         </code>
       );
@@ -113,36 +74,24 @@ function renderTextBlock(block: string, blockKey: string): React.ReactNode {
     if (!listItems) return;
     const Tag = listItems.ordered ? 'ol' : 'ul';
     elements.push(
-      <Tag
-        key={`${blockKey}-list-${idx}`}
-        style={{ margin: '6px 0', paddingLeft: 20, lineHeight: 1.65 }}
-      >
+      <Tag key={`${blockKey}-list-${idx}`} className={styles.mdList}>
         {listItems.items.map((it, k) => (
-          <li key={k} style={{ marginBottom: 2 }}>
-            {renderInline(it)}
-          </li>
+          <li key={k}>{renderInline(it)}</li>
         ))}
       </Tag>
     );
     listItems = null;
   };
 
-  lines.forEach((rawLine, idx) => {
-    const line = rawLine;
+  lines.forEach((line, idx) => {
     const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
     if (headingMatch) {
       flushList(idx);
       const level = headingMatch[1].length;
-      const fontSize = level === 1 ? 17 : level === 2 ? 15 : 14;
       elements.push(
         <div
           key={`${blockKey}-h-${idx}`}
-          style={{
-            fontSize,
-            fontWeight: 600,
-            margin: '10px 0 4px',
-            color: 'var(--text-primary)',
-          }}
+          className={level <= 2 ? styles.mdHeading1 : styles.mdHeading2}
         >
           {renderInline(headingMatch[2])}
         </div>
@@ -173,23 +122,13 @@ function renderTextBlock(block: string, blockKey: string): React.ReactNode {
     flushList(idx);
 
     if (!line.trim()) {
-      elements.push(<div key={`${blockKey}-sp-${idx}`} style={{ height: 6 }} />);
+      elements.push(<div key={`${blockKey}-sp-${idx}`} className={styles.mdSpacer} />);
       return;
     }
 
     if (line.startsWith('> ')) {
       elements.push(
-        <blockquote
-          key={`${blockKey}-bq-${idx}`}
-          style={{
-            margin: '6px 0',
-            padding: '4px 10px',
-            borderLeft: '3px solid var(--color-primary)',
-            color: 'var(--text-secondary)',
-            background: 'var(--bg-subtle)',
-            borderRadius: '0 4px 4px 0',
-          }}
-        >
+        <blockquote key={`${blockKey}-bq-${idx}`} className={styles.mdBlockquote}>
           {renderInline(line.slice(2))}
         </blockquote>
       );
@@ -197,7 +136,7 @@ function renderTextBlock(block: string, blockKey: string): React.ReactNode {
     }
 
     elements.push(
-      <div key={`${blockKey}-p-${idx}`} style={{ lineHeight: 1.65, marginBottom: 2 }}>
+      <div key={`${blockKey}-p-${idx}`} className={styles.mdPara}>
         {renderInline(line)}
       </div>
     );
@@ -207,10 +146,9 @@ function renderTextBlock(block: string, blockKey: string): React.ReactNode {
   return <React.Fragment key={blockKey}>{elements}</React.Fragment>;
 }
 
-export const ChatMarkdown: React.FC<{ content: string }> = ({ content }) => {
+export function ChatMarkdown({ content }: { content: string }) {
   if (!content) return null;
 
-  // Split by fenced code blocks ```lang\n...\n```
   const segments: { kind: 'text' | 'code'; lang?: string; body: string }[] = [];
   const regex = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
   let lastIndex = 0;
@@ -231,7 +169,7 @@ export const ChatMarkdown: React.FC<{ content: string }> = ({ content }) => {
   }
 
   return (
-    <div className="text-13 text-primary" style={{ wordBreak: 'break-word' }}>
+    <div className={`mb-text-sm mb-text ${styles.mdRoot}`}>
       {segments.map((seg, idx) =>
         seg.kind === 'code' ? (
           <CodeFence key={`cf-${idx}`} lang={seg.lang || ''} code={seg.body} />
@@ -241,4 +179,4 @@ export const ChatMarkdown: React.FC<{ content: string }> = ({ content }) => {
       )}
     </div>
   );
-};
+}

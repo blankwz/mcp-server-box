@@ -48,6 +48,14 @@
   flex: 1;
 }
 
+.cardTitleBox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
 .iconBox {
   width: 36px;
   height: 36px;

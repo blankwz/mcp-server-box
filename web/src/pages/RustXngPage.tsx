@@ -28,6 +28,7 @@ import {
   StopOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../api';
+import styles from './devPages.module.css';
 
 const { Text, Paragraph } = Typography;
 
@@ -81,7 +82,7 @@ interface SearchResultItem {
   publishedDate?: string;
 }
 
-export const RustXngPage: React.FC = () => {
+export function RustXngPage() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [acting, setActing] = useState(false);
@@ -187,7 +188,7 @@ export const RustXngPage: React.FC = () => {
   };
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+    <div className="mb-stack-16">
       <Card
         title={
           <Space>
@@ -226,7 +227,6 @@ export const RustXngPage: React.FC = () => {
               ) : (
                 <Button
                   size="small"
-                  type="primary"
                   icon={<PlayCircleOutlined />}
                   loading={acting}
                   onClick={handleStart}
@@ -241,7 +241,7 @@ export const RustXngPage: React.FC = () => {
           <Alert
             type="warning"
             showIcon
-            style={{ marginBottom: 16 }}
+            className={styles.mb16}
             message="插件「RustXNG 元搜索」当前未启用"
             description="请先在插件中心启用此插件，AI 客户端才能在 MCP tools/list 中发现并调用 rustxng_search / rustxng_read_page / rustxng_scrape_page。"
           />
@@ -251,7 +251,7 @@ export const RustXngPage: React.FC = () => {
           type="info"
           showIcon
           icon={<SafetyOutlined />}
-          style={{ marginBottom: 16 }}
+          className={styles.mb16}
           message="向 AI 暴露 3 个只读 MCP 工具：rustxng_search、rustxng_read_page、rustxng_scrape_page"
           description="借鉴 RustXNG 安全设计：出站强校验 SSRF（拦截内网/回环/IPv6-mapped/NAT64），默认开启「会话 URL 白名单」仅允许抓取本次会话搜索返回过的链接，返回文本附带不可信外部数据提示并受全局字符与字节预算控制。"
         />
@@ -260,7 +260,7 @@ export const RustXngPage: React.FC = () => {
           <Alert
             type="error"
             showIcon
-            style={{ marginBottom: 16 }}
+            className={styles.mb16}
             message="最近一次边车异常"
             description={status.last_error}
           />
@@ -268,11 +268,11 @@ export const RustXngPage: React.FC = () => {
 
         <Row gutter={[16, 12]}>
           <Col xs={24} md={12}>
-            <Text strong style={{ display: 'block', marginBottom: 4 }}>
+            <Text strong className={styles.blockLabel}>
               搜索 Profile（数据源合规档位）
             </Text>
             <Select
-              style={{ width: '100%' }}
+              className={styles.fullWidth}
               value={cfg.profile}
               onChange={(v) => setCfg({ ...cfg, profile: v })}
               options={[
@@ -284,11 +284,11 @@ export const RustXngPage: React.FC = () => {
           </Col>
 
           <Col xs={24} md={6}>
-            <Text strong style={{ display: 'block', marginBottom: 4 }}>
+            <Text strong className={styles.blockLabel}>
               本地边车端口 (127.0.0.1)
             </Text>
             <InputNumber
-              style={{ width: '100%' }}
+              className={styles.fullWidth}
               min={1024}
               max={65535}
               value={cfg.port}
@@ -298,11 +298,11 @@ export const RustXngPage: React.FC = () => {
           </Col>
 
           <Col xs={24} md={6}>
-            <Text strong style={{ display: 'block', marginBottom: 4 }}>
+            <Text strong className={styles.blockLabel}>
               默认返回条数 (1-10)
             </Text>
             <InputNumber
-              style={{ width: '100%' }}
+              className={styles.fullWidth}
               min={1}
               max={10}
               value={cfg.max_results}
@@ -311,7 +311,7 @@ export const RustXngPage: React.FC = () => {
           </Col>
 
           <Col xs={24} md={12}>
-            <Text strong style={{ display: 'block', marginBottom: 4 }}>
+            <Text strong className={styles.blockLabel}>
               rustxng 可执行文件路径（留空自动探测）
             </Text>
             <Input
@@ -320,8 +320,8 @@ export const RustXngPage: React.FC = () => {
               onChange={(e) => setCfg({ ...cfg, bin_path: e.target.value })}
             />
             {status?.candidates && status.candidates.length > 0 && (
-              <div style={{ marginTop: 4 }}>
-                <Text type="secondary" style={{ fontSize: 12 }}>
+              <div className={styles.mt4}>
+                <Text type="secondary" className="mb-text-xs">
                   已探测到：{status.candidates[0].path}{' '}
                   {status.candidates[0].version ? `(${status.candidates[0].version})` : ''}
                 </Text>
@@ -330,7 +330,7 @@ export const RustXngPage: React.FC = () => {
           </Col>
 
           <Col xs={24} md={12}>
-            <Text strong style={{ display: 'block', marginBottom: 4 }}>
+            <Text strong className={styles.blockLabel}>
               外部 RustXNG URL（可选，如 Docker 实例）
             </Text>
             <Input
@@ -341,7 +341,7 @@ export const RustXngPage: React.FC = () => {
           </Col>
 
           <Col xs={24} md={12}>
-            <Text strong style={{ display: 'block', marginBottom: 4 }}>
+            <Text strong className={styles.blockLabel}>
               自定义 settings.toml 路径（可选）
             </Text>
             <Input
@@ -352,11 +352,11 @@ export const RustXngPage: React.FC = () => {
           </Col>
 
           <Col xs={24} md={12}>
-            <Text strong style={{ display: 'block', marginBottom: 4 }}>
+            <Text strong className={styles.blockLabel}>
               单次读页默认字符预算 (500-20000)
             </Text>
             <InputNumber
-              style={{ width: '100%' }}
+              className={styles.fullWidth}
               min={500}
               max={20000}
               step={500}
@@ -387,19 +387,19 @@ export const RustXngPage: React.FC = () => {
           </Col>
         </Row>
 
-        <Divider style={{ margin: '16px 0 12px' }} />
+        <Divider className={styles.dividerCompact} />
         <Space>
           <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>
             保存配置
           </Button>
-          <Text type="secondary" style={{ fontSize: 12 }}>
+          <Text type="secondary" className="mb-text-xs">
             当前接入点：{status?.base_url || `http://127.0.0.1:${cfg.port}`}
           </Text>
         </Space>
       </Card>
 
       <Card title="在线搜索联调测试">
-        <Space.Compact style={{ width: '100%', marginBottom: 12 }}>
+        <Space.Compact className={`${styles.fullWidth} ${styles.mb12}`}>
           <Input
             placeholder="输入测试关键词，例如 tokio runtime documentation"
             value={testQuery}
@@ -407,7 +407,6 @@ export const RustXngPage: React.FC = () => {
             onPressEnter={handleTestSearch}
           />
           <Button
-            type="primary"
             icon={<SearchOutlined />}
             loading={testing}
             onClick={handleTestSearch}
@@ -416,7 +415,7 @@ export const RustXngPage: React.FC = () => {
           </Button>
         </Space.Compact>
 
-        {testError && <Alert type="error" showIcon message={testError} style={{ marginBottom: 12 }} />}
+        {testError && <Alert type="error" showIcon message={testError} className={styles.mb12} />}
 
         {testResults.length > 0 && (
           <List
@@ -425,7 +424,7 @@ export const RustXngPage: React.FC = () => {
             dataSource={testResults}
             renderItem={(item) => (
               <List.Item>
-                <div style={{ width: '100%' }}>
+                <div className={styles.fullWidth}>
                   <Space wrap size={6}>
                     <a href={item.url} target="_blank" rel="noreferrer">
                       <Text strong>{item.title || item.url}</Text>
@@ -434,7 +433,7 @@ export const RustXngPage: React.FC = () => {
                   </Space>
                   <Paragraph
                     type="secondary"
-                    style={{ margin: '4px 0 0', fontSize: 12 }}
+                    className={`mb-text-xs ${styles.mt4} ${styles.m0}`}
                     ellipsis={{ rows: 2 }}
                   >
                     {item.snippet}
@@ -445,6 +444,6 @@ export const RustXngPage: React.FC = () => {
           />
         )}
       </Card>
-    </Space>
+    </div>
   );
-};
+}

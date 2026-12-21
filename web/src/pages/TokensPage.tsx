@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Collapse, Popconfirm, Select, Space, message } from 'antd';
+import { Button, Collapse, Popconfirm, Select, message } from 'antd';
 import {
   CopyOutlined,
   DeleteOutlined,
@@ -9,15 +8,6 @@ import {
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import {
-  AuditRecord,
-  OAuthClientItem,
-  PoliciesOverview,
-  PolicyProfile,
-  TokenItem,
-  WorkspaceItem,
-  apiFetch,
-} from '../api';
 import { LocalClientSyncCard } from '../components/LocalClientSyncCard';
 import {
   ActionMenu,
@@ -31,290 +21,35 @@ import {
   StatusChip,
   StatusDot,
 } from '../components/ui';
-import { useNavigation } from '../utils/navigation';
 import { getPolicyDisplayName } from '../utils/terminology';
+import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { ConnectAIModal } from './tokens/ConnectAIModal';
 import { ConnectionDetailDrawer, UnifiedConnection } from './tokens/ConnectionDetailDrawer';
 import { buildMcpConfigJson } from './tokens/exportHelpers';
+import {
+  getPrimaryOAuthToken,
+  isConnectionExpired,
+  isConnectionRevoked,
+  useTokensController,
+} from './tokens/useTokensController';
 import styles from './tokens/tokens.module.css';
 
 export function TokensPage() {
-  const { params, navigate } = useNavigation();
+  const ctrl = useTokensController();
+  const kbdNav = useListKeyboardNav({
+    items: ctrl.activeConns,
+    enabled: !ctrl.selectedConn && !ctrl.connectModalOpen && !ctrl.deleteTarget,
+    onOpen: (conn) => ctrl.setSelectedConn(conn),
+  });
 
-  const [tokens, setTokens] = useState<TokenItem[]>([]);
-  const [oauthClients, setOAuthClients] = useState<OAuthClientItem[]>([]);
-  const [policies, setPolicies] = useState<PolicyProfile[]>([]);
-  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
-  const [audits, setAudits] = useState<AuditRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  const [selectedConn, setSelectedConn] = useState<UnifiedConnection | null>(null);
-  const [connectModalOpen, setConnectModalOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<UnifiedConnection | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [searchKw, setSearchKw] = useState('');
-  const [kindFilter, setKindFilter] = useState<'all' | 'token' | 'oauth'>('all');
-  const [policyFilter, setPolicyFilter] = useState<string>(params.policy || '');
-
-  useEffect(() => {
-    if (params.policy !== undefined) {
-      setPolicyFilter(params.policy || '');
-    }
-  }, [params.policy]);
-
-  const origin =
-    window.location.origin && window.location.origin !== 'null'
-      ? window.location.origin
-      : 'http://127.0.0.1:8787';
-  const mcpUrl = `${origin}/mcp`;
-
-  const load = useCallback(async (isInitial = false) => {
-    if (isInitial) setLoading(true);
-    setLoadError(null);
-    try {
-      const [toks, polOverview, wsList, oClients, auditList] = await Promise.all([
-        apiFetch<TokenItem[]>('/api/admin/tokens'),
-        apiFetch<PoliciesOverview>('/api/admin/policies'),
-        apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
-        apiFetch<OAuthClientItem[]>('/api/admin/oauth-clients'),
-        apiFetch<AuditRecord[]>('/api/admin/audits?limit=200').catch(() => [] as AuditRecord[]),
-      ]);
-      setTokens(toks);
-      setPolicies(polOverview.policies);
-      setWorkspaces(wsList);
-      setOAuthClients(oClients);
-      setAudits(auditList);
-    } catch (e: unknown) {
-      setLoadError(e instanceof Error ? e.message : '加载连接列表失败');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load(true);
-  }, [load]);
-
-  useEffect(() => {
-    if (params.action === 'new') {
-      setConnectModalOpen(true);
-    }
-  }, [params.action]);
-
-  const rawConnections = useMemo<UnifiedConnection[]>(() => {
-    const oauthLinkedNames = new Set(oauthClients.map((c) => `oauth:${c.name}`));
-    const standaloneTokens = tokens
-      .filter((t) => !oauthLinkedNames.has(t.name))
-      .map((item) => ({ kind: 'token' as const, item }));
-    const mergedOAuth = oauthClients.map((item) => ({
-      kind: 'oauth' as const,
-      item,
-      linkedTokens: tokens.filter((t) => t.name === `oauth:${item.name}`),
-    }));
-    return [...mergedOAuth, ...standaloneTokens];
-  }, [tokens, oauthClients]);
-
-  const allConnections = useMemo<UnifiedConnection[]>(() => {
-    const kw = searchKw.trim().toLowerCase();
-    return rawConnections.filter((c) => {
-      if (kindFilter !== 'all' && c.kind !== kindFilter) return false;
-      const pid = c.kind === 'token' ? c.item.policy_id : c.item.default_policy_id;
-      if (policyFilter && pid !== policyFilter) return false;
-      if (!kw) return true;
-      const wsText = (c.item.allowed_workspaces || []).join(' ').toLowerCase();
-      return (
-        c.item.name.toLowerCase().includes(kw) ||
-        wsText.includes(kw) ||
-        getPolicyDisplayName(pid).toLowerCase().includes(kw)
-      );
-    });
-  }, [rawConnections, kindFilter, policyFilter, searchKw]);
-
-  const hasActiveFilters =
-    Boolean(searchKw.trim()) || kindFilter !== 'all' || Boolean(policyFilter);
-
-  const handleResetFilters = () => {
-    setSearchKw('');
-    setKindFilter('all');
-    setPolicyFilter('');
-    if (params.policy) navigate('connections');
-  };
-
-  useEffect(() => {
-    if (!params.conn || rawConnections.length === 0) return;
-    const match = rawConnections.find(
-      (c) =>
-        c.item.name === params.conn ||
-        (c.kind === 'oauth' && `oauth:${c.item.name}` === params.conn)
-    );
-    if (match) setSelectedConn(match);
-  }, [params.conn, rawConnections]);
-
-  useEffect(() => {
-    if (!selectedConn) return;
-    const updated = rawConnections.find((c) =>
-      c.kind === 'token' && selectedConn.kind === 'token'
-        ? c.item.id === selectedConn.item.id
-        : c.kind === 'oauth' && selectedConn.kind === 'oauth'
-          ? c.item.client_id === selectedConn.item.client_id
-          : false
-    );
-    if (updated) setSelectedConn(updated);
-  }, [rawConnections, selectedConn]);
-
-  const usageByConn = useMemo(() => {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-    const todayMs = startOfToday.getTime();
-    const map: Record<string, { todayCount: number; lastUsed?: string }> = {};
-    for (const a of audits) {
-      const name = a.token_name;
-      if (!name) continue;
-      if (!map[name]) map[name] = { todayCount: 0, lastUsed: a.timestamp };
-      const ts = new Date(a.timestamp).getTime();
-      if (!Number.isNaN(ts) && ts >= todayMs) {
-        map[name].todayCount += 1;
-      }
-    }
-    return map;
-  }, [audits]);
-
-  const isTokenExpired = (t: TokenItem) =>
-    Boolean(t.expires_at && new Date(t.expires_at).getTime() < Date.now());
-
-  const getPrimaryOAuthToken = (c: UnifiedConnection): TokenItem | null => {
-    if (c.kind !== 'oauth' || !c.linkedTokens?.length) return null;
-    return c.linkedTokens.find((t) => !t.revoked && !isTokenExpired(t)) || c.linkedTokens[0];
-  };
-
-  const isExpired = (c: UnifiedConnection) => {
-    if (c.kind === 'token') return isTokenExpired(c.item);
-    const linked = getPrimaryOAuthToken(c);
-    return Boolean(linked && !linked.revoked && isTokenExpired(linked));
-  };
-
-  const isRevoked = (c: UnifiedConnection) => {
-    if (c.kind === 'token') return c.item.revoked;
-    const linked = getPrimaryOAuthToken(c);
-    return Boolean(linked && linked.revoked);
-  };
-
-  const activeConns = allConnections.filter((c) => !isRevoked(c) && !isExpired(c));
-  const inactiveConns = allConnections.filter((c) => isRevoked(c) || isExpired(c));
-
-  const handleChangePolicy = async (tokenId: string, policyId: string) => {
-    try {
-      await apiFetch(`/api/admin/tokens/${tokenId}/policy`, {
-        method: 'PUT',
-        body: JSON.stringify({ policy_id: policyId }),
-      });
-      message.success('已更新权限方案');
-      await load(false);
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '更新失败');
-    }
-  };
-
-  const handleChangeWorkspaces = async (tokenId: string, allowedWorkspaces: string[]) => {
-    try {
-      await apiFetch(`/api/admin/tokens/${tokenId}/workspaces`, {
-        method: 'PUT',
-        body: JSON.stringify({ allowed_workspaces: allowedWorkspaces }),
-      });
-      message.success('已更新可访问的项目文件夹');
-      await load(false);
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '更新失败');
-    }
-  };
-
-  const handleChangeOAuthConfig = async (
-    clientId: string,
-    patch: { default_policy_id?: string; allowed_workspaces?: string[] }
-  ) => {
-    try {
-      await apiFetch(`/api/admin/oauth-clients/${encodeURIComponent(clientId)}`, {
-        method: 'PUT',
-        body: JSON.stringify(patch),
-      });
-      message.success('已同步更新网页版连接权限配置');
-      await load(false);
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '更新失败');
-    }
-  };
-
-  const handleRestore = async (id: string) => {
-    try {
-      await apiFetch(`/api/admin/tokens/${id}/restore`, { method: 'POST' });
-      message.success('已重新启用该连接');
-      await load(false);
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '启用失败');
-    }
-  };
-
-  const handleRevoke = async (id: string) => {
-    try {
-      await apiFetch(`/api/admin/tokens/${id}/revoke`, { method: 'POST' });
-      await load(false);
-      const key = `revoke_${id}`;
-      message.success({
-        key,
-        duration: 5,
-        content: (
-          <Space size={8}>
-            <span>已停用该连接</span>
-            <Button
-              type="link"
-              size="small"
-              onClick={() => {
-                message.destroy(key);
-                void handleRestore(id);
-              }}
-            >
-              撤销
-            </Button>
-          </Space>
-        ),
-      });
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '停用失败');
-    }
-  };
-
-  const handleDelete = async (conn: UnifiedConnection) => {
-    setDeleting(true);
-    try {
-      if (conn.kind === 'token') {
-        await apiFetch(`/api/admin/tokens/${conn.item.id}`, { method: 'DELETE' });
-      } else {
-        await apiFetch(`/api/admin/oauth-clients/${encodeURIComponent(conn.item.client_id)}`, {
-          method: 'DELETE',
-        });
-      }
-      message.success(`已删除连接「${conn.item.name}」`);
-      if (selectedConn?.item.name === conn.item.name) {
-        setSelectedConn(null);
-      }
-      setDeleteTarget(null);
-      await load(false);
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '删除失败');
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  const renderCard = (conn: UnifiedConnection, inactive = false) => {
+  const renderCard = (conn: UnifiedConnection, inactive = false, activeHighlight = false) => {
     const isOAuth = conn.kind === 'oauth';
     const name = conn.item.name;
     const pid = isOAuth ? conn.item.default_policy_id : conn.item.policy_id;
     const wsList = conn.item.allowed_workspaces || [];
     const linkedToken = getPrimaryOAuthToken(conn);
-    const directUsage = usageByConn[name];
-    const oauthUsage = isOAuth ? usageByConn[`oauth:${name}`] : undefined;
+    const directUsage = ctrl.usageByConn[name];
+    const oauthUsage = isOAuth ? ctrl.usageByConn[`oauth:${name}`] : undefined;
     const usage = {
       todayCount: (directUsage?.todayCount || 0) + (oauthUsage?.todayCount || 0),
       lastUsed:
@@ -334,11 +69,11 @@ export function TokensPage() {
         label: '复制配置',
         onClick: () => {
           if (conn.kind === 'oauth') {
-            const text = `MCP 地址：${mcpUrl}\nClient ID：${conn.item.client_id}\nClient Secret：${conn.item.client_secret || ''}`;
+            const text = `MCP 地址：${ctrl.mcpUrl}\nClient ID：${conn.item.client_id}\nClient Secret：${conn.item.client_secret || ''}`;
             void navigator.clipboard?.writeText(text);
           } else {
             const secret = conn.item.token || '<YOUR_KEY>';
-            void navigator.clipboard?.writeText(buildMcpConfigJson('cursor', mcpUrl, secret));
+            void navigator.clipboard?.writeText(buildMcpConfigJson('cursor', ctrl.mcpUrl, secret));
           }
           message.success('已复制接入配置');
         },
@@ -349,7 +84,7 @@ export function TokensPage() {
               key: 'revoke',
               icon: <StopOutlined />,
               label: isOAuth ? '停用授权' : '停用连接',
-              onClick: () => void handleRevoke(runtimeToken.id),
+              onClick: () => void ctrl.handleRevoke(runtimeToken.id),
             },
           ]
         : []),
@@ -360,20 +95,24 @@ export function TokensPage() {
         danger: true,
         onClick: () => {
           if (inactive) {
-            void handleDelete(conn);
+            void ctrl.handleDelete(conn);
           } else {
-            setDeleteTarget(conn);
+            ctrl.setDeleteTarget(conn);
           }
         },
       },
     ];
 
+    const cls = [
+      styles.connCard,
+      inactive ? styles.connCardInactive : '',
+      activeHighlight ? 'mb-kbd-active' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
     return (
-      <div
-        key={cardKey}
-        className={inactive ? `${styles.connCard} ${styles.connCardInactive}` : styles.connCard}
-        onClick={() => setSelectedConn(conn)}
-      >
+      <div key={cardKey} className={cls} onClick={() => ctrl.setSelectedConn(conn)}>
         <div className={styles.connHead}>
           <div className={styles.connTitleRow}>
             {isOAuth ? (
@@ -407,11 +146,11 @@ export function TokensPage() {
           <StatusDot
             status={inactive ? 'idle' : isOAuth && !linkedToken ? 'idle' : 'ok'}
             label={
-              isRevoked(conn)
+              isConnectionRevoked(conn)
                 ? isOAuth
                   ? '已停用授权'
                   : '已停用'
-                : isExpired(conn)
+                : isConnectionExpired(conn)
                   ? '已过期'
                   : isOAuth
                     ? linkedToken
@@ -429,7 +168,7 @@ export function TokensPage() {
                   size="small"
                   type="link"
                   icon={<RedoOutlined />}
-                  onClick={() => void handleRestore(runtimeToken.id)}
+                  onClick={() => void ctrl.handleRestore(runtimeToken.id)}
                 >
                   启用
                 </Button>
@@ -439,7 +178,7 @@ export function TokensPage() {
                 okText="删除"
                 cancelText="取消"
                 okButtonProps={{ danger: true }}
-                onConfirm={() => void handleDelete(conn)}
+                onConfirm={() => void ctrl.handleDelete(conn)}
               >
                 <Button
                   size="small"
@@ -458,107 +197,109 @@ export function TokensPage() {
     );
   };
 
-  const tokenCount = rawConnections.filter((c) => c.kind === 'token').length;
-  const oauthCount = rawConnections.length - tokenCount;
+  const tokenCount = ctrl.rawConnections.filter((c) => c.kind === 'token').length;
+  const oauthCount = ctrl.rawConnections.length - tokenCount;
 
   return (
     <div className="mb-stack-16">
       <PageHeader
         title="连接 AI"
         description={
-          params.policy
-            ? `当前筛选权限方案：${getPolicyDisplayName(params.policy)}`
+          ctrl.params.policy
+            ? `当前筛选权限方案：${getPolicyDisplayName(ctrl.params.policy)}`
             : '每个 AI 应用对应一个连接，点击卡片查看权限矩阵与接入配置。'
         }
         actions={
           <Button
             type="primary"
             icon={<PlusOutlined />}
-            onClick={() => setConnectModalOpen(true)}
+            onClick={() => ctrl.setConnectModalOpen(true)}
           >
             连接新的 AI
           </Button>
         }
       />
 
-      {rawConnections.length > 0 && (
+      {ctrl.rawConnections.length > 0 && (
         <FilterBar
-          searchValue={searchKw}
+          searchValue={ctrl.searchKw}
           searchPlaceholder="搜索连接名称、文件夹或权限…"
-          onSearchChange={setSearchKw}
+          onSearchChange={ctrl.setSearchKw}
           chips={[
-            { key: 'all', label: '全部', count: rawConnections.length },
+            { key: 'all', label: '全部', count: ctrl.rawConnections.length },
             { key: 'token', label: '本地连接', count: tokenCount },
             { key: 'oauth', label: '网页版 OAuth', count: oauthCount },
           ]}
-          activeChip={kindFilter}
-          onChipChange={(k) => setKindFilter(k as 'all' | 'token' | 'oauth')}
+          activeChip={ctrl.kindFilter}
+          onChipChange={(k) => ctrl.setKindFilter(k as 'all' | 'token' | 'oauth')}
           filters={
             <Select
               allowClear
               className={styles.filterSelect}
               placeholder="全部权限方案"
-              value={policyFilter || undefined}
+              value={ctrl.policyFilter || undefined}
               onChange={(v) => {
                 const next = v || '';
-                setPolicyFilter(next);
-                navigate('connections', next ? { policy: next } : undefined);
+                ctrl.setPolicyFilter(next);
+                ctrl.navigate('connections', next ? { policy: next } : undefined);
               }}
-              options={policies.map((p) => ({
+              options={ctrl.policies.map((p) => ({
                 value: p.id,
                 label: getPolicyDisplayName(p.id, p.name),
               }))}
             />
           }
-          hasActiveFilter={hasActiveFilters}
-          onClear={handleResetFilters}
-          resultCount={allConnections.length}
+          hasActiveFilter={ctrl.hasActiveFilters}
+          onClear={ctrl.handleResetFilters}
+          resultCount={ctrl.allConnections.length}
           resultUnit="个连接"
         />
       )}
 
-      {loadError ? (
+      {ctrl.loadError ? (
         <div className="mb-surface">
           <EmptyState
             error
             title="加载连接列表失败"
-            description={loadError}
-            onRetry={() => void load(true)}
+            description={ctrl.loadError}
+            onRetry={() => void ctrl.load(true)}
           />
         </div>
-      ) : loading && rawConnections.length === 0 ? (
+      ) : ctrl.loading && ctrl.rawConnections.length === 0 ? (
         <ListSkeleton rows={3} />
-      ) : rawConnections.length === 0 ? (
+      ) : ctrl.rawConnections.length === 0 ? (
         <div className="mb-surface">
           <EmptyState
             icon={<ThunderboltOutlined />}
             title="还没有 AI 连接进来"
             description="连接后，Claude Code、Cursor、Gemini 网页版等就能安全读取或修改你的项目。"
-            action={<Button onClick={() => setConnectModalOpen(true)}>连接新的 AI</Button>}
+            action={<Button onClick={() => ctrl.setConnectModalOpen(true)}>连接新的 AI</Button>}
           />
         </div>
-      ) : activeConns.length === 0 && inactiveConns.length === 0 ? (
+      ) : ctrl.activeConns.length === 0 && ctrl.inactiveConns.length === 0 ? (
         <div className="mb-surface">
           <EmptyState
             title="当前筛选条件下没有匹配的连接"
             description="尝试清空搜索词或切换连接方式与权限方案。"
-            action={<Button onClick={handleResetFilters}>清空筛选</Button>}
+            action={<Button onClick={ctrl.handleResetFilters}>清空筛选</Button>}
           />
         </div>
       ) : (
         <>
-          <div className={styles.connGrid}>{activeConns.map((c) => renderCard(c, false))}</div>
+          <div className={styles.connGrid}>
+            {ctrl.activeConns.map((c, idx) => renderCard(c, false, idx === kbdNav.activeIndex))}
+          </div>
 
-          {inactiveConns.length > 0 && (
+          {ctrl.inactiveConns.length > 0 && (
             <Collapse
               size="small"
               items={[
                 {
                   key: 'inactive',
-                  label: `已停用 / 已过期 (${inactiveConns.length})`,
+                  label: `已停用 / 已过期 (${ctrl.inactiveConns.length})`,
                   children: (
                     <div className={styles.connGrid}>
-                      {inactiveConns.map((c) => renderCard(c, true))}
+                      {ctrl.inactiveConns.map((c) => renderCard(c, true, false))}
                     </div>
                   ),
                 },
@@ -568,49 +309,49 @@ export function TokensPage() {
         </>
       )}
 
-      <LocalClientSyncCard tokens={tokens} defaultEndpointUrl={mcpUrl} />
+      <LocalClientSyncCard tokens={ctrl.tokens} defaultEndpointUrl={ctrl.mcpUrl} />
 
       <ConnectionDetailDrawer
-        connection={selectedConn}
-        policies={policies}
-        workspaces={workspaces}
-        audits={audits}
-        mcpUrl={mcpUrl}
+        connection={ctrl.selectedConn}
+        policies={ctrl.policies}
+        workspaces={ctrl.workspaces}
+        audits={ctrl.audits}
+        mcpUrl={ctrl.mcpUrl}
         onClose={() => {
-          setSelectedConn(null);
-          if (params.conn) navigate('connections');
+          ctrl.setSelectedConn(null);
+          if (ctrl.params.conn) ctrl.navigate('connections');
         }}
-        onChangePolicy={handleChangePolicy}
-        onChangeWorkspaces={handleChangeWorkspaces}
-        onChangeOAuthConfig={handleChangeOAuthConfig}
-        onRevokeToken={handleRevoke}
-        onRestoreToken={handleRestore}
-        onReload={() => void load(false)}
+        onChangePolicy={ctrl.handleChangePolicy}
+        onChangeWorkspaces={ctrl.handleChangeWorkspaces}
+        onChangeOAuthConfig={ctrl.handleChangeOAuthConfig}
+        onRevokeToken={ctrl.handleRevoke}
+        onRestoreToken={ctrl.handleRestore}
+        onReload={() => void ctrl.load(false)}
       />
 
       <ConnectAIModal
-        open={connectModalOpen}
-        policies={policies}
-        workspaces={workspaces}
+        open={ctrl.connectModalOpen}
+        policies={ctrl.policies}
+        workspaces={ctrl.workspaces}
         onCancel={() => {
-          setConnectModalOpen(false);
-          if (params.action) navigate('connections');
+          ctrl.setConnectModalOpen(false);
+          if (ctrl.params.action) ctrl.navigate('connections');
         }}
         onCreated={async (createdName) => {
-          await load(false);
-          navigate('connections', { conn: createdName, focus: 'connection-setup-section' });
+          await ctrl.load(false);
+          ctrl.navigate('connections', { conn: createdName, focus: 'connection-setup-section' });
         }}
       />
 
       <ConfirmDanger
-        open={!!deleteTarget}
-        title={`删除连接「${deleteTarget?.item.name || ''}」`}
+        open={!!ctrl.deleteTarget}
+        title={`删除连接「${ctrl.deleteTarget?.item.name || ''}」`}
         description="删除后，使用该连接的 AI 将立即无法访问你的项目文件夹。"
-        confirmWord={deleteTarget?.item.name || ''}
+        confirmWord={ctrl.deleteTarget?.item.name || ''}
         okText="确认删除"
-        loading={deleting}
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={() => deleteTarget && void handleDelete(deleteTarget)}
+        loading={ctrl.deleting}
+        onCancel={() => ctrl.setDeleteTarget(null)}
+        onConfirm={() => ctrl.deleteTarget && void ctrl.handleDelete(ctrl.deleteTarget)}
       />
     </div>
   );

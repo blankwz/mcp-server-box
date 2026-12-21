@@ -16,6 +16,7 @@ import {
   RelativeTime,
   StatusDot,
 } from '../components/ui';
+import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { ActivityTimeline } from './audit/ActivityTimeline';
 import { AgentLogsTimeline } from './audit/AgentLogsTimeline';
 import { AuditDetailDrawer } from './audit/AuditDetailDrawer';
@@ -31,6 +32,19 @@ import styles from './audit/audit.module.css';
 
 export function AuditPage() {
   const ctrl = useAuditController();
+  const kbdNav = useListKeyboardNav({
+    items: ctrl.pagedEntries,
+    enabled: ctrl.viewTab === 'activity' && !ctrl.detailAudit && !ctrl.diffOpen,
+    onOpen: (entry) => {
+      if (entry.kind === 'audit') {
+        ctrl.setDetailAudit(entry.record);
+      } else if (entry.items[0]) {
+        void ctrl.handleOpenDiff(entry.items[0].id);
+      }
+    },
+  });
+  const selectedEntryKey =
+    kbdNav.activeIndex >= 0 ? ctrl.pagedEntries[kbdNav.activeIndex]?.key ?? null : null;
 
   return (
     <div className="mb-stack-16">
@@ -257,6 +271,7 @@ export function AuditPage() {
                   entries={ctrl.pagedEntries}
                   loading={ctrl.loading}
                   hasActiveFilters={ctrl.hasActiveFilters}
+                  selectedKey={selectedEntryKey}
                   onResetFilters={ctrl.handleResetFilters}
                   onSelectAudit={ctrl.setDetailAudit}
                   onOpenDiff={(id) => void ctrl.handleOpenDiff(id)}

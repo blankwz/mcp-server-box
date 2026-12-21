@@ -17,6 +17,10 @@ export default defineConfig({
         changeOrigin: true,
         ws: true,
       },
+      '/_magpie': {
+        target: apiTarget,
+        changeOrigin: true,
+      },
     },
   },
   build: {

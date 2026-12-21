@@ -41,6 +41,7 @@ import {
 import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
 import { PageHeader, RelativeTime } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
+import styles from './devPages.module.css';
 
 interface TokenTotals {
   calls: number;
@@ -198,7 +199,7 @@ function renderTokenBreakdownTooltip(t: {
   reasoning_tokens?: number;
 }) {
   return (
-    <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+    <div className="mb-text-xs mb-stack-4">
       <div>未命中输入 (Input)：{t.input_tokens.toLocaleString()}</div>
       <div>输出 (Output)：{t.output_tokens.toLocaleString()}</div>
       <div>缓存读取 (Cache Read)：{t.cache_read.toLocaleString()}</div>
@@ -220,7 +221,7 @@ function hitRateColor(rate: number | null): string | undefined {
   return 'orange';
 }
 
-export const SessionsPage: React.FC = () => {
+export function SessionsPage() {
   const { navigate } = useNavigation();
   const [activeTab, setActiveTab] = useState<'sessions' | 'usage' | 'requests'>('sessions');
   const [range, setRange] = useState<string>('all');
@@ -358,7 +359,7 @@ export const SessionsPage: React.FC = () => {
       qs.set('format', 'csv');
       const token = getAdminToken();
       const resp = await fetch(`/api/admin/usage/requests?${qs.toString()}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: token ? { Authorization: `Bearer ${token}`, 'x-admin-token': token } : {},
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const blob = await resp.blob();
@@ -387,22 +388,22 @@ export const SessionsPage: React.FC = () => {
       key: 'title',
       ellipsis: true,
       render: (_, row) => (
-        <Space direction="vertical" size={2} style={{ maxWidth: 360 }}>
+        <div className={`mb-stack-4 ${styles.maxW360}`}>
           <Typography.Link strong ellipsis onClick={() => openSessionDetail(row.session_key)}>
             {row.title}
           </Typography.Link>
           <Space size={6} wrap>
-            <Typography.Text type="secondary" style={{ fontSize: 11 }} code>
+            <Typography.Text type="secondary" className="mb-text-xs" code>
               {row.session_key}
             </Typography.Text>
-            {row.workspace && <Tag style={{ margin: 0 }}>{row.workspace}</Tag>}
+            {row.workspace && <Tag className={styles.m0}>{row.workspace}</Tag>}
             {row.task_id && (
-              <Tag color="geekblue" style={{ margin: 0 }}>
+              <Tag color="geekblue" className={styles.m0}>
                 {row.task_id}
               </Tag>
             )}
           </Space>
-        </Space>
+        </div>
       ),
     },
     {
@@ -411,15 +412,15 @@ export const SessionsPage: React.FC = () => {
       width: 220,
       render: (_, row) => (
         <Space size={4} wrap>
-          <Tag icon={<RobotOutlined />} color="purple" style={{ margin: 0 }}>
+          <Tag icon={<RobotOutlined />} color="purple" className={styles.m0}>
             {row.source_agent}
           </Tag>
           {row.models.slice(0, 2).map((m) => (
-            <Tag key={m} style={{ margin: 0 }}>
+            <Tag key={m} className={styles.m0}>
               {m}
             </Tag>
           ))}
-          {row.models.length > 2 && <Tag style={{ margin: 0 }}>+{row.models.length - 2}</Tag>}
+          {row.models.length > 2 && <Tag className={styles.m0}>+{row.models.length - 2}</Tag>}
         </Space>
       ),
     },
@@ -442,9 +443,9 @@ export const SessionsPage: React.FC = () => {
           >
             <Space size={4} wrap>
               <span>工具 {row.mcp_tool_calls} 次</span>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              <span className="mb-text-xs mb-muted">
                 · {fmtDurationMs(row.mcp_tool_duration_ms)}
-              </Typography.Text>
+              </span>
             </Space>
           </Tooltip>
         ),
@@ -470,7 +471,7 @@ export const SessionsPage: React.FC = () => {
             >
               <Space size={4}>
                 <Typography.Text>~{fmtTokens(row.est_mcp_tokens)}</Typography.Text>
-                <Tag style={{ margin: 0, fontSize: 11 }}>估算</Tag>
+                <Tag className={styles.m0}>估算</Tag>
               </Space>
             </Tooltip>
           );
@@ -494,7 +495,7 @@ export const SessionsPage: React.FC = () => {
             }
           >
             {hit_rate !== null ? (
-              <Tag color={hitRateColor(hit_rate)} style={{ margin: 0 }}>
+              <Tag color={hitRateColor(hit_rate)} className={styles.m0}>
                 {fmtHitRate(hit_rate)}
               </Tag>
             ) : (
@@ -569,15 +570,15 @@ export const SessionsPage: React.FC = () => {
       width: 210,
       ellipsis: true,
       render: (_, r) => (
-        <Space direction="vertical" size={2}>
-          <Typography.Link onClick={() => openSessionDetail(r.session_key)} style={{ fontSize: 12 }}>
+        <div className="mb-stack-4">
+          <Typography.Link onClick={() => openSessionDetail(r.session_key)} className="mb-text-xs">
             {r.session_key}
           </Typography.Link>
           <Space size={4}>
-            <Tag style={{ margin: 0 }}>{r.role}</Tag>
-            {r.workspace && <Tag style={{ margin: 0 }}>{r.workspace}</Tag>}
+            <Tag className={styles.m0}>{r.role}</Tag>
+            {r.workspace && <Tag className={styles.m0}>{r.workspace}</Tag>}
           </Space>
-        </Space>
+        </div>
       ),
     },
     {
@@ -588,7 +589,7 @@ export const SessionsPage: React.FC = () => {
       ellipsis: true,
       render: (m, r) => (
         <Tooltip title={`X-Magpie-Session: ${r.magpie_session}`}>
-          <Typography.Text code style={{ fontSize: 12 }}>
+          <Typography.Text code className="mb-text-xs">
             {m}
           </Typography.Text>
         </Tooltip>
@@ -637,7 +638,7 @@ export const SessionsPage: React.FC = () => {
             <Typography.Text type="secondary">—</Typography.Text>
           </Tooltip>
         ) : (
-          <Tag color={hitRateColor(r.hit_rate)} style={{ margin: 0 }}>
+          <Tag color={hitRateColor(r.hit_rate)} className={styles.m0}>
             {fmtHitRate(r.hit_rate)}
           </Tag>
         ),
@@ -674,7 +675,7 @@ export const SessionsPage: React.FC = () => {
       render: (m, r) => (
         <Space size={6}>
           <Typography.Text strong>{m}</Typography.Text>
-          {r.provider && <Tag style={{ margin: 0 }}>{r.provider}</Tag>}
+          {r.provider && <Tag className={styles.m0}>{r.provider}</Tag>}
         </Space>
       ),
     },
@@ -705,7 +706,7 @@ export const SessionsPage: React.FC = () => {
       align: 'right',
       render: (_, r) =>
         r.totals.hit_rate !== null ? (
-          <Tag color={hitRateColor(r.totals.hit_rate)} style={{ margin: 0 }}>
+          <Tag color={hitRateColor(r.totals.hit_rate)} className={styles.m0}>
             {fmtHitRate(r.totals.hit_rate)}
           </Tag>
         ) : (
@@ -739,7 +740,7 @@ export const SessionsPage: React.FC = () => {
       <Select
         allowClear
         placeholder="全部项目空间"
-        style={{ width: 170 }}
+        className={styles.w170}
         value={wsFilter || undefined}
         onChange={(v) => {
           setWsFilter(v || '');
@@ -749,9 +750,7 @@ export const SessionsPage: React.FC = () => {
       />
       <Tooltip title="对齐 Magpie 口径：切换排行与总量显示是否包含 Cache Read / Cache Write">
         <Space size={6}>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            含缓存
-          </Typography.Text>
+          <span className="mb-text-xs mb-muted">含缓存</span>
           <Switch size="small" checked={withCache} onChange={setWithCache} />
         </Space>
       </Tooltip>
@@ -775,14 +774,14 @@ export const SessionsPage: React.FC = () => {
   );
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+    <div className="mb-stack-16">
       <PageHeader
         title="会话与用量"
         description="仅统计通过本 MCP 连接与经 Magpie 调度的多模型会话；Token 与缓存命中率严格对齐 Magpie 互斥分桶口径"
         extra={globalToolbar}
       />
 
-      <Card styles={{ body: { paddingTop: 8 } }}>
+      <Card>
         <Tabs
           activeKey={activeTab}
           onChange={(k) => setActiveTab(k as 'sessions' | 'usage' | 'requests')}
@@ -796,24 +795,22 @@ export const SessionsPage: React.FC = () => {
                 </Space>
               ),
               children: (
-                <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                  <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+                <div className="mb-stack-12">
+                  <div className="mb-row-between">
                     <Input
                       allowClear
                       prefix={<SearchOutlined />}
                       placeholder="搜索会话标题、session_key、模型..."
-                      style={{ width: 280 }}
+                      className={styles.w280}
                       value={keyword}
                       onChange={(e) => setKeyword(e.target.value)}
                     />
                     <Space size={8}>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        排序：
-                      </Typography.Text>
+                      <span className="mb-text-xs mb-muted">排序：</span>
                       <Select
                         value={sortBy}
                         onChange={setSortBy}
-                        style={{ width: 150 }}
+                        className={styles.w150}
                         options={[
                           { label: '最近活跃', value: 'recent' },
                           { label: '按 Token 降序', value: 'tokens' },
@@ -822,14 +819,15 @@ export const SessionsPage: React.FC = () => {
                         ]}
                       />
                     </Space>
-                  </Space>
+                  </div>
 
                   <Table
                     rowKey="session_key"
                     loading={sessionsLoading}
                     dataSource={sessions}
                     columns={sessionColumns}
-                    size="middle"
+                    size="small"
+                    scroll={{ x: 960 }}
                     pagination={{ pageSize: 15, showSizeChanger: true }}
                     locale={{
                       emptyText: (
@@ -837,7 +835,7 @@ export const SessionsPage: React.FC = () => {
                       ),
                     }}
                   />
-                </Space>
+                </div>
               ),
             },
             {
@@ -849,7 +847,7 @@ export const SessionsPage: React.FC = () => {
                 </Space>
               ),
               children: (
-                <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                <div className="mb-stack-16">
                   <Row gutter={[16, 16]}>
                     <Col xs={24} sm={12} lg={6}>
                       <Card size="small" loading={usageLoading}>
@@ -881,9 +879,9 @@ export const SessionsPage: React.FC = () => {
                           value={fmtHitRate(overview?.totals.hit_rate ?? null)}
                           suffix={
                             overview && overview.totals.calls > 0 ? (
-                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              <span className="mb-text-xs mb-muted">
                                 覆盖 {overview.totals.cache_covered_calls}/{overview.totals.calls}
-                              </Typography.Text>
+                              </span>
                             ) : undefined
                           }
                         />
@@ -895,9 +893,9 @@ export const SessionsPage: React.FC = () => {
                           title="Worker 调用 / 会话"
                           value={overview?.totals.calls ?? 0}
                           suffix={
-                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            <span className="mb-text-xs mb-muted">
                               次 · {overview?.session_count ?? 0} 会话
-                            </Typography.Text>
+                            </span>
                           }
                         />
                       </Card>
@@ -945,7 +943,7 @@ export const SessionsPage: React.FC = () => {
                       </Card>
                     </Col>
                   </Row>
-                </Space>
+                </div>
               ),
             },
             {
@@ -957,12 +955,12 @@ export const SessionsPage: React.FC = () => {
                 </Space>
               ),
               children: (
-                <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                  <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+                <div className="mb-stack-12">
+                  <div className="mb-row-between">
                     <Select
                       allowClear
                       placeholder="按模型筛选"
-                      style={{ width: 240 }}
+                      className={styles.w240}
                       value={modelFilter || undefined}
                       onChange={(v) => {
                         setModelFilter(v || '');
@@ -973,7 +971,7 @@ export const SessionsPage: React.FC = () => {
                     <Button icon={<DownloadOutlined />} onClick={handleExportCsv}>
                       导出 CSV
                     </Button>
-                  </Space>
+                  </div>
 
                   <Table
                     rowKey="id"
@@ -994,7 +992,7 @@ export const SessionsPage: React.FC = () => {
                     }}
                     locale={{ emptyText: <Empty description="暂无经 Magpie 调度的调用明细" /> }}
                   />
-                </Space>
+                </div>
               ),
             },
           ]}
@@ -1009,7 +1007,7 @@ export const SessionsPage: React.FC = () => {
         loading={detailLoading}
       >
         {detail && (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <div className="mb-stack-16">
             <Descriptions bordered size="small" column={2}>
               <Descriptions.Item label="Session Key">
                 <Typography.Text code>{detail.summary.session_key}</Typography.Text>
@@ -1027,7 +1025,7 @@ export const SessionsPage: React.FC = () => {
                 ) : detail.summary.est_mcp_tokens > 0 ? (
                   <Space size={4}>
                     <Typography.Text>~{fmtTokens(detail.summary.est_mcp_tokens)}</Typography.Text>
-                    <Tag style={{ margin: 0 }}>MCP 粗估</Tag>
+                    <Tag className={styles.m0}>MCP 粗估</Tag>
                   </Space>
                 ) : (
                   '—'
@@ -1069,16 +1067,16 @@ export const SessionsPage: React.FC = () => {
                         <Space wrap size={6}>
                           <Tag color="blue">{th.role}</Tag>
                           <Typography.Text strong>{th.model}</Typography.Text>
-                          <Typography.Text code style={{ fontSize: 11 }}>
+                          <Typography.Text code className="mb-text-xs">
                             {th.id}
                           </Typography.Text>
-                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          <span className="mb-text-xs mb-muted">
                             {th.turn_count} 轮 · {th.magpie_session}
-                          </Typography.Text>
+                          </span>
                         </Space>
                       ),
                       children: (
-                        <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                        <div className="mb-stack-8">
                           {msgs.map((m, idx) => (
                             <Card
                               key={idx}
@@ -1090,14 +1088,12 @@ export const SessionsPage: React.FC = () => {
                                 </Tag>
                               }
                             >
-                              <Typography.Paragraph
-                                style={{ whiteSpace: 'pre-wrap', marginBottom: 0, fontSize: 12 }}
-                              >
+                              <Typography.Paragraph className={`mb-text-xs ${styles.preWrapNoMargin}`}>
                                 {m.content}
                               </Typography.Paragraph>
                             </Card>
                           ))}
-                        </Space>
+                        </div>
                       ),
                     };
                   })}
@@ -1121,7 +1117,7 @@ export const SessionsPage: React.FC = () => {
 
             {detail.conversations.length > 0 && (
               <Card size="small" title={`主 AI 指挥归档 (${detail.conversations.length})`}>
-                <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                <div className="mb-stack-8">
                   {detail.conversations.map((c) => (
                     <Card
                       key={c.id}
@@ -1139,18 +1135,18 @@ export const SessionsPage: React.FC = () => {
                     >
                       <Typography.Paragraph
                         ellipsis={{ rows: 4, expandable: true, symbol: '展开' }}
-                        style={{ whiteSpace: 'pre-wrap', marginBottom: 0, fontSize: 12 }}
+                        className={`mb-text-xs ${styles.preWrapNoMargin}`}
                       >
                         {c.content}
                       </Typography.Paragraph>
                     </Card>
                   ))}
-                </Space>
+                </div>
               </Card>
             )}
-          </Space>
+          </div>
         )}
       </Drawer>
-    </Space>
+    </div>
   );
-};
+}
