@@ -9,16 +9,18 @@ use crate::config::ChannelConfig;
 use crate::db::CliWorkerRecord;
 use crate::state::AppState;
 use anyhow::{anyhow, bail, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 pub const ALLOWED_CLI_ENGINES: &[&str] = &["claude", "codex", "gemini"];
 pub const DEFAULT_WORKER_TIMEOUT_SECS: u64 = 600;
 pub const MAX_WORKER_TIMEOUT_SECS: u64 = 1800;
 const MAX_OUTPUT_TAIL_CHARS: usize = 16_000;
+const MAX_INJECTED_TASK_MD_BYTES: usize = 32_768;
 
 #[derive(Debug, Clone)]
 pub struct DispatchWorkerParams {
@@ -65,18 +67,80 @@ pub fn resolve_cli_program(engine: &str) -> String {
 }
 
 /// Build safe headless CLI argv for each supported coding agent engine.
-pub fn build_cli_args(engine: &str, prompt: &str) -> Vec<String> {
+/// Prompts are ALWAYS delivered via `stdin` rather than CLI arguments so long/multi-line
+/// prompts never trigger Windows `.cmd` batch argument errors (CVE-2024-24576 / 8191-char limit).
+pub fn build_cli_args(
+    engine: &str,
+    use_worktree: bool,
+    main_workspace_root: Option<&Path>,
+) -> Vec<String> {
     match engine {
-        "claude" => vec![
-            "-p".to_string(),
-            prompt.to_string(),
-            "--output-format".to_string(),
-            "text".to_string(),
-        ],
-        "codex" => vec!["exec".to_string(), prompt.to_string()],
-        "gemini" => vec!["-p".to_string(), prompt.to_string()],
-        _ => vec!["-p".to_string(), prompt.to_string()],
+        "claude" => {
+            let mut args = vec![
+                "-p".to_string(),
+                "--output-format".to_string(),
+                "text".to_string(),
+                "--permission-mode".to_string(),
+                "acceptEdits".to_string(),
+            ];
+            if use_worktree {
+                if let Some(root) = main_workspace_root {
+                    let norm = root.to_string_lossy().replace('\\', "/");
+                    if !norm.trim().is_empty() {
+                        args.push("--add-dir".to_string());
+                        args.push(norm);
+                    }
+                }
+            }
+            args
+        }
+        "codex" => vec!["exec".to_string(), "-".to_string()],
+        "gemini" => vec!["-p".to_string(), "".to_string()],
+        _ => vec!["-p".to_string()],
     }
+}
+
+/// Compose the full stdin payload for a headless worker. When `task_id` matches an existing
+/// `.mcp-server-box/tasks/<task_id>.md` file in the main repo, its content is embedded directly
+/// into stdin so isolated worktree workers never get blocked trying to read untracked task cards.
+pub fn compose_worker_stdin_prompt(
+    prompt: &str,
+    task_id: &str,
+    workspace_root: &Path,
+) -> String {
+    let tid = task_id.trim();
+    if tid.is_empty() || tid.contains('/') || tid.contains('\\') || tid.contains("..") {
+        return prompt.to_string();
+    }
+    let task_file = workspace_root
+        .join(".mcp-server-box")
+        .join("tasks")
+        .join(format!("{}.md", tid));
+    let Ok(raw) = std::fs::read_to_string(&task_file) else {
+        return prompt.to_string();
+    };
+    let trimmed_md = raw.trim();
+    if trimmed_md.is_empty() {
+        return prompt.to_string();
+    }
+    let bounded_md = if trimmed_md.len() > MAX_INJECTED_TASK_MD_BYTES {
+        let mut end = 0usize;
+        for (idx, ch) in trimmed_md.char_indices() {
+            if idx + ch.len_utf8() > MAX_INJECTED_TASK_MD_BYTES {
+                break;
+            }
+            end = idx + ch.len_utf8();
+        }
+        format!("{}\n... [task card truncated]", &trimmed_md[..end])
+    } else {
+        trimmed_md.to_string()
+    };
+    format!(
+        "{}\n\n---\n## 关联任务卡 ({}.md)\n{}\n",
+        prompt.trim(),
+        tid,
+        bounded_md
+    )
 }
 
 fn truncate_tail(raw: &str, max_chars: usize) -> String {
@@ -133,7 +197,8 @@ pub async fn dispatch_worker(
     let worker_id = record.id.clone();
     let state_bg = Arc::clone(state);
     let timeout_secs = params.timeout_secs.clamp(30, MAX_WORKER_TIMEOUT_SECS);
-    let argv = build_cli_args(&engine, prompt);
+    let argv = build_cli_args(&engine, params.use_worktree, Some(&params.workspace_root));
+    let stdin_payload = compose_worker_stdin_prompt(prompt, &params.task_id, &params.workspace_root);
     let preview_port = params.preview_port;
     let notify_im = params.notify_im;
     let requested_by = params.requested_by.clone();
@@ -146,12 +211,21 @@ pub async fn dispatch_worker(
         let mut cmd = Command::new(&bin_name);
         cmd.args(&argv)
             .current_dir(&workdir)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let exec_res = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
+        let spawn_and_run = async {
+            let mut child = cmd.spawn()?;
+            if let Some(mut child_stdin) = child.stdin.take() {
+                let _ = child_stdin.write_all(stdin_payload.as_bytes()).await;
+                let _ = child_stdin.shutdown().await;
+            }
+            child.wait_with_output().await
+        };
+
+        let exec_res = tokio::time::timeout(Duration::from_secs(timeout_secs), spawn_and_run).await;
         let (status, exit_code, output_tail) = match exec_res {
             Ok(Ok(out)) => {
                 let mut combined = String::new();
@@ -265,12 +339,39 @@ mod tests {
         assert_eq!(validate_engine("gemini").unwrap(), "gemini");
         assert!(validate_engine("bash").is_err());
 
+        // Main workspace mode: stdin-based prompt (no prompt in argv), controlled acceptEdits
         assert_eq!(
-            build_cli_args("claude", "fix tests"),
-            vec!["-p", "fix tests", "--output-format", "text"]
+            build_cli_args("claude", false, Some(Path::new("G:/repo"))),
+            vec!["-p", "--output-format", "text", "--permission-mode", "acceptEdits"]
         );
-        assert_eq!(build_cli_args("codex", "fix tests"), vec!["exec", "fix tests"]);
-        assert_eq!(build_cli_args("gemini", "fix tests"), vec!["-p", "fix tests"]);
+        // Isolated worktree mode: automatically grants --add-dir for main repo visibility
+        assert_eq!(
+            build_cli_args("claude", true, Some(Path::new("G:\\AICODE\\repo"))),
+            vec![
+                "-p",
+                "--output-format",
+                "text",
+                "--permission-mode",
+                "acceptEdits",
+                "--add-dir",
+                "G:/AICODE/repo"
+            ]
+        );
+        assert_eq!(build_cli_args("codex", false, None), vec!["exec", "-"]);
+        assert_eq!(build_cli_args("gemini", false, None), vec!["-p", ""]);
+    }
+
+    #[test]
+    fn composes_stdin_prompt_with_embedded_task_card() {
+        let dir = tempdir().unwrap();
+        let tasks_dir = dir.path().join(".mcp-server-box").join("tasks");
+        std::fs::create_dir_all(&tasks_dir).unwrap();
+        std::fs::write(tasks_dir.join("T-099.md"), "## 拆解子任务\n- [ ] 实现功能 A\n").unwrap();
+
+        let composed = compose_worker_stdin_prompt("按任务卡执行\n第二行", "T-099", dir.path());
+        assert!(composed.contains("按任务卡执行\n第二行"));
+        assert!(composed.contains("关联任务卡 (T-099.md)"));
+        assert!(composed.contains("实现功能 A"));
     }
 
     #[test]
