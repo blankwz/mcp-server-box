@@ -42,6 +42,8 @@ pub fn oauth_router(state: Arc<AppState>) -> Router {
             "/oauth/authorize",
             get(authorize_get).post(authorize_post),
         )
+        .route("/oauth/device/code", post(device_code_endpoint))
+        .route("/oauth/device", get(device_verify_get).post(device_verify_post))
         .route("/oauth/token", post(token_endpoint))
         .route("/oauth/revoke", post(revoke_endpoint))
         .with_state(state)
@@ -166,11 +168,16 @@ async fn authorization_server_metadata(
     Json(json!({
         "issuer": origin,
         "authorization_endpoint": format!("{}/oauth/authorize", origin),
+        "device_authorization_endpoint": format!("{}/oauth/device/code", origin),
         "token_endpoint": format!("{}/oauth/token", origin),
         "registration_endpoint": format!("{}/oauth/register", origin),
         "revocation_endpoint": format!("{}/oauth/revoke", origin),
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "grant_types_supported": [
+            "authorization_code",
+            "refresh_token",
+            "urn:ietf:params:oauth:grant-type:device_code"
+        ],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic", "none"],
         "scopes_supported": ["mcp:low", "mcp:medium", "mcp:full"],
@@ -734,6 +741,77 @@ async fn token_endpoint(
         .or_else(|| basic.as_ref().map(|(_, sec)| sec.clone()));
     let grant_type = params.get("grant_type").map(String::as_str).unwrap_or("");
 
+    // RFC 8628 Device Authorization Grant (used by `mcp-server-box agent`)
+    if grant_type == "urn:ietf:params:oauth:grant-type:device_code" {
+        let device_code = params.get("device_code").map(String::as_str).unwrap_or("").trim();
+        if device_code.is_empty() {
+            return oauth_token_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_request", "error_description": "missing device_code" }),
+            );
+        }
+        let device_status = {
+            let mut map = state.oauth_device_codes.write().await;
+            let now = Utc::now();
+            map.retain(|_, v| v.expires_at > now);
+            match map.get_mut(device_code) {
+                None => Err("expired_token"),
+                Some(entry) if entry.status == "pending" => Err("authorization_pending"),
+                Some(entry) if entry.status == "denied" => {
+                    map.remove(device_code);
+                    Err("access_denied")
+                }
+                Some(entry) if entry.status == "approved" => {
+                    entry.status = "consumed".to_string();
+                    let name = entry.device_name.clone();
+                    map.remove(device_code);
+                    Ok(name)
+                }
+                Some(_) => Err("expired_token"),
+            }
+        };
+        let device_name = match device_status {
+            Ok(name) => name,
+            Err(err_code) => {
+                return oauth_token_response(StatusCode::BAD_REQUEST, json!({ "error": err_code }));
+            }
+        };
+
+        let raw_access = generate_secret("msb_dev_", 24);
+        let token_hash = sha256_hex(&raw_access);
+        let token_prefix: String = raw_access.chars().take(14).collect();
+        let tok_name = format!("device:{}", device_name);
+        {
+            let mut cfg = state.config.write().await;
+            cfg.tokens.retain(|t| t.name != tok_name);
+            cfg.tokens.push(TokenConfig {
+                id: format!("dev_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                name: tok_name,
+                token_hash,
+                token_prefix,
+                token_value: None,
+                policy_id: "full".to_string(),
+                tool_profile: String::new(),
+                allowed_workspaces: vec![],
+                ip_whitelist: vec![],
+                expires_at: None,
+                revoked: false,
+                created_at: Utc::now(),
+            });
+        }
+        let _ = state.persist_config().await;
+
+        return oauth_token_response(
+            StatusCode::OK,
+            json!({
+                "access_token": raw_access,
+                "token_type": "Bearer",
+                "scope": "mcp:full",
+                "device_name": device_name
+            }),
+        );
+    }
+
     let client_opt = {
         let cfg = state.config.read().await;
         cfg.oauth_clients
@@ -979,6 +1057,167 @@ async fn revoke_endpoint(
         }
     }
     StatusCode::OK
+}
+
+#[derive(Deserialize)]
+struct DeviceCodeRequest {
+    #[serde(default)]
+    device_name: Option<String>,
+}
+
+fn generate_user_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = rand::rng();
+    use rand::Rng;
+    let mut out = String::with_capacity(9);
+    for i in 0..8 {
+        if i == 4 {
+            out.push('-');
+        }
+        let idx = rng.random_range(0..ALPHABET.len());
+        out.push(ALPHABET[idx] as char);
+    }
+    out
+}
+
+async fn device_code_endpoint(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<DeviceCodeRequest>,
+) -> impl IntoResponse {
+    let bind = state.config.read().await.server.bind.clone();
+    let origin = infer_origin(&headers, &bind);
+    let device_name = req
+        .device_name
+        .unwrap_or_else(|| "remote-node".to_string())
+        .trim()
+        .chars()
+        .take(64)
+        .collect::<String>();
+    let device_code = generate_secret("devcode_", 24);
+    let user_code = generate_user_code();
+    let now = Utc::now();
+    let expires_at = now + Duration::seconds(300);
+
+    {
+        let mut map = state.oauth_device_codes.write().await;
+        map.retain(|_, v| v.expires_at > now);
+        map.insert(
+            device_code.clone(),
+            crate::state::OAuthDeviceAuth {
+                device_code: device_code.clone(),
+                user_code: user_code.clone(),
+                device_name: device_name.clone(),
+                status: "pending".to_string(),
+                created_at: now,
+                expires_at,
+            },
+        );
+    }
+
+    Json(json!({
+        "device_code": device_code,
+        "user_code": user_code,
+        "verification_uri": format!("{}/oauth/device", origin),
+        "verification_uri_complete": format!("{}/oauth/device?user_code={}", origin, user_code),
+        "expires_in": 300,
+        "interval": 5
+    }))
+}
+
+pub async fn approve_device_by_user_code(
+    state: &AppState,
+    user_code: &str,
+    approve: bool,
+) -> anyhow::Result<String> {
+    let target = user_code.trim().to_ascii_uppercase();
+    let now = Utc::now();
+    let mut map = state.oauth_device_codes.write().await;
+    map.retain(|_, v| v.expires_at > now);
+    for entry in map.values_mut() {
+        if entry.user_code.eq_ignore_ascii_case(&target) && entry.status == "pending" {
+            entry.status = if approve {
+                "approved".to_string()
+            } else {
+                "denied".to_string()
+            };
+            return Ok(entry.device_name.clone());
+        }
+    }
+    anyhow::bail!("未找到匹配的待确认配对码或配对码已过期")
+}
+
+#[derive(Deserialize)]
+struct DeviceVerifyQuery {
+    #[serde(default)]
+    user_code: Option<String>,
+}
+
+async fn device_verify_get(Query(q): Query<DeviceVerifyQuery>) -> impl IntoResponse {
+    let code = q
+        .user_code
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(16)
+        .collect::<String>();
+    Html(format!(
+        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>设备配对验证 - mcp-server-box</title>
+<style>body{{font-family:system-ui,-apple-system,sans-serif;background:#f5f7fb;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0}}
+.card{{background:#fff;padding:28px 32px;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.08);max-width:420px;width:92%}}
+h2{{margin:0 0 8px;font-size:20px}}p{{color:#555;font-size:14px;line-height:1.5}}
+label{{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}}
+input{{width:100%;padding:10px 12px;border:1px solid #d9d9d9;border-radius:8px;box-sizing:border-box;font-size:15px}}
+.row{{display:flex;gap:10px;margin-top:18px}}
+button{{flex:1;padding:10px;border:none;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer}}
+.ok{{background:#1677ff;color:#fff}}.no{{background:#f0f0f0;color:#333}}</style></head>
+<body><div class="card"><h2>确认远程设备配对</h2>
+<p>请核对下方配对码与目标电脑终端中显示的代码完全一致，再输入管理员密码批准。</p>
+<form method="post" action="/oauth/device">
+<label>配对码 (User Code)</label><input name="user_code" value="{code}" required />
+<label>管理员密码</label><input name="password" type="password" required />
+<div class="row"><button class="ok" type="submit" name="decision" value="approve">批准设备接入</button>
+<button class="no" type="submit" name="decision" value="deny">拒绝</button></div>
+</form></div></body></html>"#,
+        code = code
+    ))
+}
+
+async fn device_verify_post(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let params = parse_form_urlencoded(&body);
+    let user_code = params.get("user_code").map(String::as_str).unwrap_or("");
+    let password = params.get("password").map(String::as_str).unwrap_or("");
+    let decision = params.get("decision").map(String::as_str).unwrap_or("deny");
+
+    let (pwd_ok, _) = {
+        let cfg = state.config.read().await;
+        crate::crypto::verify_password(password, &cfg.admin.password_hash)
+    };
+    if !pwd_ok {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Html("<h3>管理员密码错误，请返回重试。</h3>".to_string()),
+        );
+    }
+
+    let approve = decision == "approve";
+    match approve_device_by_user_code(&state, user_code, approve).await {
+        Ok(device_name) => {
+            let msg = if approve {
+                format!("<h3>已批准设备 {} 接入，可关闭此页面。</h3>", device_name)
+            } else {
+                format!("<h3>已拒绝设备 {} 的配对请求。</h3>", device_name)
+            };
+            (StatusCode::OK, Html(msg))
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Html(format!("<h3>操作失败：{}</h3>", e)),
+        ),
+    }
 }
 
 #[cfg(test)]

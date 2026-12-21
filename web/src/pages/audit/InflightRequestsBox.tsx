@@ -1,20 +1,38 @@
 import { useEffect, useState } from 'react';
 import { Button, Popconfirm, Tag, message } from 'antd';
-import { StopOutlined } from '@ant-design/icons';
+import { CodeOutlined, StopOutlined } from '@ant-design/icons';
 import { apiFetch, CooldownStatusItem, InflightRequestItem, InflightResponse } from '../../api';
 import { StatusDot } from '../../components/ui';
 import styles from './audit.module.css';
 
+interface TerminalSessionItem {
+  session_id: string;
+  workspace: string;
+  shell: string;
+  pid?: number | null;
+  cwd: string;
+  status: string;
+  created_at: string;
+}
+
 export function InflightRequestsBox() {
   const [items, setItems] = useState<InflightRequestItem[]>([]);
   const [cooldowns, setCooldowns] = useState<CooldownStatusItem[]>([]);
+  const [terminals, setTerminals] = useState<TerminalSessionItem[]>([]);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [closingTermId, setClosingTermId] = useState<string | null>(null);
 
   const load = async () => {
     try {
-      const res = await apiFetch<InflightResponse>('/api/admin/inflight');
+      const [res, termRes] = await Promise.all([
+        apiFetch<InflightResponse>('/api/admin/inflight'),
+        apiFetch<{ sessions: TerminalSessionItem[] }>('/api/admin/terminals').catch(() => ({
+          sessions: [],
+        })),
+      ]);
       setItems(res.items ?? []);
       setCooldowns(res.cooldowns ?? []);
+      setTerminals(termRes.sessions ?? []);
     } catch {
       // Ignore transient polling errors
     }
@@ -54,7 +72,22 @@ export function InflightRequestsBox() {
     }
   };
 
-  if (items.length === 0 && cooldowns.length === 0) {
+  const handleCloseTerminal = async (sessionId: string) => {
+    setClosingTermId(sessionId);
+    try {
+      await apiFetch(`/api/admin/terminals/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+      });
+      message.success('已关闭持久终端会话');
+      await load();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '关闭失败');
+    } finally {
+      setClosingTermId(null);
+    }
+  };
+
+  if (items.length === 0 && cooldowns.length === 0 && terminals.length === 0) {
     return null;
   }
 
@@ -118,6 +151,42 @@ export function InflightRequestsBox() {
                 <span className="mb-text-xs mb-muted">{cd.reason}</span>
               </div>
               <span className="mb-text-xs mb-tabular">剩余 {cd.remaining_secs}s</span>
+            </div>
+          ))}
+        </>
+      )}
+
+      {terminals.length > 0 && (
+        <>
+          <div className="mb-text-sm mb-fw-600">
+            活跃持久终端 ({terminals.length})
+          </div>
+          {terminals.map((t) => (
+            <div key={t.session_id} className={styles.procRow}>
+              <div className="mb-row-wrap">
+                <CodeOutlined />
+                <span className="mb-text-sm mb-fw-500">{t.shell}</span>
+                <Tag>{t.workspace}</Tag>
+                <code className="mb-mono mb-text-xs mb-muted">{t.session_id}</code>
+                {t.pid && <span className="mb-text-xs mb-muted">PID {t.pid}</span>}
+                <span className="mb-text-xs mb-muted">{t.cwd}</span>
+              </div>
+              <Popconfirm
+                title="确认强制关闭该持久终端？"
+                description="将终止该终端及其子进程树。"
+                okText="确认关闭"
+                cancelText="保留"
+                onConfirm={() => void handleCloseTerminal(t.session_id)}
+              >
+                <Button
+                  size="small"
+                  danger
+                  icon={<StopOutlined />}
+                  loading={closingTermId === t.session_id}
+                >
+                  关闭终端
+                </Button>
+              </Popconfirm>
             </div>
           ))}
         </>

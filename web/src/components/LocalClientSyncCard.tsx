@@ -1,8 +1,31 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Checkbox, Input, Modal, Select, message } from 'antd';
-import { CheckCircleOutlined, ImportOutlined, ReloadOutlined } from '@ant-design/icons';
-import { TokenItem, apiFetch } from '../api';
+import { Button, Checkbox, Input, Modal, Select, Tabs, message } from 'antd';
+import {
+  CheckCircleOutlined,
+  CopyOutlined,
+  DownloadOutlined,
+  ExportOutlined,
+  ImportOutlined,
+  LinkOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons';
+import { TokenItem, apiFetch, getAdminToken } from '../api';
 import { Section, StatusChip } from './ui';
+
+interface ClientManifestBundle {
+  server_name: string;
+  endpoint_url: string;
+  transport: string;
+  group?: string | null;
+  claude_code_cli: string;
+  claude_code_json: string;
+  cursor_deeplink: string;
+  cursor_json: string;
+  vscode_json: string;
+  gemini_extension: string;
+  mcp_registry: string;
+  web_connector_guide: string;
+}
 
 interface DetectedClient {
   id: string;
@@ -48,6 +71,11 @@ export function LocalClientSyncCard({
   const [discovered, setDiscovered] = useState<DiscoveredUpstream[]>([]);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportLoading, setExportLoading] = useState(false);
+  const [exportTransport, setExportTransport] = useState<'http' | 'sse'>('http');
+  const [exportGroup, setExportGroup] = useState('');
+  const [manifestBundle, setManifestBundle] = useState<ClientManifestBundle | null>(null);
 
   const activeTokens = tokens.filter((t) => !t.revoked && t.token);
 
@@ -170,12 +198,72 @@ export function LocalClientSyncCard({
     }
   };
 
+  const buildExportQuery = (tr: 'http' | 'sse', grp: string) => {
+    const qs = new URLSearchParams();
+    if (serverName.trim()) qs.set('server_name', serverName.trim());
+    if (endpointUrl.trim()) qs.set('endpoint_url', endpointUrl.trim());
+    if (grp.trim()) qs.set('group', grp.trim());
+    qs.set('transport', tr);
+    if (selectedTokenId) qs.set('token_id', selectedTokenId);
+    return qs.toString();
+  };
+
+  const loadManifestBundle = async (tr = exportTransport, grp = exportGroup) => {
+    setExportLoading(true);
+    try {
+      const bundle = await apiFetch<ClientManifestBundle>(
+        `/api/admin/clients/export-manifests?${buildExportQuery(tr, grp)}`
+      );
+      setManifestBundle(bundle);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '生成配置失败');
+    } finally {
+      setExportLoading(false);
+    }
+  };
+
+  const openManifestExport = () => {
+    setExportOpen(true);
+    void loadManifestBundle(exportTransport, exportGroup);
+  };
+
+  const handleDownloadBundleZip = async () => {
+    try {
+      const token = getAdminToken();
+      const resp = await fetch(
+        `/api/admin/clients/export-bundle.zip?${buildExportQuery(exportTransport, exportGroup)}`,
+        {
+          headers: token ? { 'x-admin-token': token } : undefined,
+        }
+      );
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'mcp-client-manifests.zip';
+      a.click();
+      URL.revokeObjectURL(url);
+      message.success('已下载 Manifest 压缩包');
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '下载失败');
+    }
+  };
+
+  const copySnippet = (text: string, label: string) => {
+    void navigator.clipboard?.writeText(text);
+    message.success(`已复制 ${label}`);
+  };
+
   return (
     <Section
       title="一键同步本机 AI 客户端配置"
       description="自动检测同机安装的 AI 客户端配置文件并安全写入（原配置自动备份），也可反向导入已有 MCP 服务到上游托管池。"
       actions={
         <div className="mb-row">
+          <Button size="small" icon={<ExportOutlined />} onClick={openManifestExport}>
+            导出多端 Manifest
+          </Button>
           <Button size="small" icon={<ImportOutlined />} onClick={() => void openReverseImport()}>
             反向导入已有 MCP
           </Button>
@@ -311,6 +399,216 @@ export function LocalClientSyncCard({
                 );
               })}
             </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        title="多客户端标准 Manifest 导出与一键接入"
+        open={exportOpen}
+        onCancel={() => setExportOpen(false)}
+        footer={
+          <div className="mb-row-between">
+            <Button icon={<DownloadOutlined />} onClick={() => void handleDownloadBundleZip()}>
+              下载 Manifest 压缩包 (.zip)
+            </Button>
+            <Button type="primary" onClick={() => setExportOpen(false)}>
+              完成
+            </Button>
+          </div>
+        }
+        width={760}
+      >
+        <div className="mb-stack-12">
+          <div className="mb-subtle-box mb-row-wrap mb-gap-12">
+            <div className="mb-row">
+              <span className="mb-text-xs mb-muted">协议：</span>
+              <Select
+                size="small"
+                style={{ width: 140 }}
+                value={exportTransport}
+                options={[
+                  { label: 'Streamable HTTP', value: 'http' },
+                  { label: 'Legacy SSE', value: 'sse' },
+                ]}
+                onChange={(val: 'http' | 'sse') => {
+                  setExportTransport(val);
+                  void loadManifestBundle(val, exportGroup);
+                }}
+              />
+            </div>
+            <div className="mb-row">
+              <span className="mb-text-xs mb-muted">工具分组 (可选)：</span>
+              <Input
+                size="small"
+                style={{ width: 140 }}
+                placeholder="如 coding"
+                value={exportGroup}
+                onChange={(e) => setExportGroup(e.target.value)}
+                onBlur={() => void loadManifestBundle(exportTransport, exportGroup)}
+              />
+            </div>
+            <Button
+              size="small"
+              loading={exportLoading}
+              onClick={() => void loadManifestBundle(exportTransport, exportGroup)}
+            >
+              重新生成
+            </Button>
+          </div>
+
+          {manifestBundle && (
+            <Tabs
+              size="small"
+              items={[
+                {
+                  key: 'claude_code',
+                  label: 'Claude Code',
+                  children: (
+                    <div className="mb-stack-8">
+                      <div className="mb-row-between">
+                        <span className="mb-text-xs mb-muted">命令行一键添加：</span>
+                        <Button
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() => copySnippet(manifestBundle.claude_code_cli, 'Claude Code CLI')}
+                        >
+                          复制命令
+                        </Button>
+                      </div>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                        {manifestBundle.claude_code_cli}
+                      </pre>
+                      <div className="mb-row-between">
+                        <span className="mb-text-xs mb-muted">项目根目录 .mcp.json：</span>
+                        <Button
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() => copySnippet(manifestBundle.claude_code_json, '.mcp.json')}
+                        >
+                          复制 JSON
+                        </Button>
+                      </div>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                        {manifestBundle.claude_code_json}
+                      </pre>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'cursor',
+                  label: 'Cursor',
+                  children: (
+                    <div className="mb-stack-8">
+                      <div className="mb-row-between">
+                        <a href={manifestBundle.cursor_deeplink} className="mb-text-sm">
+                          <LinkOutlined /> 一键唤起 Cursor 安装 (Deeplink)
+                        </a>
+                        <Button
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() => copySnippet(manifestBundle.cursor_json, 'Cursor mcp.json')}
+                        >
+                          复制 JSON
+                        </Button>
+                      </div>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                        {manifestBundle.cursor_json}
+                      </pre>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'vscode',
+                  label: 'VS Code',
+                  children: (
+                    <div className="mb-stack-8">
+                      <div className="mb-row-between">
+                        <span className="mb-text-xs mb-muted">.vscode/mcp.json：</span>
+                        <Button
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() => copySnippet(manifestBundle.vscode_json, 'VS Code mcp.json')}
+                        >
+                          复制 JSON
+                        </Button>
+                      </div>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                        {manifestBundle.vscode_json}
+                      </pre>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'gemini',
+                  label: 'Gemini CLI',
+                  children: (
+                    <div className="mb-stack-8">
+                      <div className="mb-row-between">
+                        <span className="mb-text-xs mb-muted">gemini-extension.json：</span>
+                        <Button
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() =>
+                            copySnippet(manifestBundle.gemini_extension, 'gemini-extension.json')
+                          }
+                        >
+                          复制 JSON
+                        </Button>
+                      </div>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                        {manifestBundle.gemini_extension}
+                      </pre>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'registry',
+                  label: 'MCP Registry',
+                  children: (
+                    <div className="mb-stack-8">
+                      <div className="mb-row-between">
+                        <span className="mb-text-xs mb-muted">Official MCP Registry server.json：</span>
+                        <Button
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() => copySnippet(manifestBundle.mcp_registry, 'server.json')}
+                        >
+                          复制 JSON
+                        </Button>
+                      </div>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                        {manifestBundle.mcp_registry}
+                      </pre>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'web',
+                  label: 'ChatGPT / claude.ai',
+                  children: (
+                    <div className="mb-stack-8">
+                      <div className="mb-row-between">
+                        <span className="mb-text-xs mb-muted">Web 端 OAuth 2.0 接入步骤：</span>
+                        <Button
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() => copySnippet(manifestBundle.endpoint_url, 'Endpoint URL')}
+                        >
+                          复制地址
+                        </Button>
+                      </div>
+                      <pre
+                        className="mb-mono mb-text-xs mb-subtle-box"
+                        style={{ whiteSpace: 'pre-wrap' }}
+                      >
+                        {manifestBundle.web_connector_guide}
+                      </pre>
+                    </div>
+                  ),
+                },
+              ]}
+            />
           )}
         </div>
       </Modal>

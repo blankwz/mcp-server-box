@@ -341,6 +341,7 @@ mod win_tray {
     const CMD_TUNNEL_SETTINGS: usize = 1012;
     const CMD_OPEN_PHRASES: usize = 1013;
     const CMD_RELOAD_CONFIG: usize = 1014;
+    const CMD_REVOKE_ALL_SESSIONS: usize = 1015;
     const CMD_EXIT: usize = 1003;
 
     #[repr(C)]
@@ -1163,8 +1164,10 @@ mod win_tray {
                             AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         }
                         let reload_txt = to_wide("重载配置 (不断链)");
+                        let revoke_txt = to_wide("立即吊销全部活跃会话");
                         AppendMenuW(menu, MF_STRING, CMD_RELOAD_CONFIG, reload_txt.as_ptr());
                         AppendMenuW(menu, MF_STRING, CMD_TOGGLE_KILL_SWITCH, kill_switch_txt.as_ptr());
+                        AppendMenuW(menu, MF_STRING, CMD_REVOKE_ALL_SESSIONS, revoke_txt.as_ptr());
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
                         // Tunnel Sidecar submenu (only when tunnel plugin is enabled)
@@ -1314,6 +1317,30 @@ mod win_tray {
                                         tracing::error!(
                                             error = %e,
                                             "System tray failed to toggle Kill Switch"
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    CMD_REVOKE_ALL_SESSIONS => {
+                        if let Some(ctx) = TRAY_CTX.get() {
+                            let state = Arc::clone(&ctx.state);
+                            ctx.rt.spawn(async move {
+                                match state.revoke_all_sessions(false).await {
+                                    Ok(rep) => {
+                                        tracing::warn!(
+                                            cancelled_inflight = rep.cancelled_inflight,
+                                            killed_processes = rep.killed_processes,
+                                            cleared_mcp_sessions = rep.cleared_mcp_sessions,
+                                            disconnected_nodes = rep.disconnected_nodes,
+                                            "System tray revoked all active sessions"
+                                        );
+                                    }
+                                    Err(e) => {
+                                        tracing::error!(
+                                            error = %e,
+                                            "System tray failed to revoke all sessions"
                                         );
                                     }
                                 }

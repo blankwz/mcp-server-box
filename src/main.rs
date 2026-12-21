@@ -3,6 +3,7 @@ mod approval;
 mod ask_user;
 mod bot_factory;
 mod cli_worker;
+mod client_export;
 mod client_sync;
 mod config;
 mod cooldown;
@@ -19,6 +20,8 @@ mod install_skill;
 mod instance_lock;
 mod magpie;
 mod mcp;
+mod node_agent;
+mod node_hub;
 mod oauth;
 mod ops_toolbox;
 mod patrol;
@@ -29,6 +32,7 @@ mod protocol_bridge;
 mod rate_limit;
 mod redaction;
 mod rustxng;
+mod search_pool;
 mod channels;
 mod security;
 mod service;
@@ -165,6 +169,21 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         dry_run: bool,
     },
+    /// Run as an outbound multi-node remote device agent connecting to a Hub mcp-server-box over WSS
+    Agent {
+        /// Hub mcp-server-box URL (e.g. https://home.example.com or http://127.0.0.1:8787)
+        #[arg(long)]
+        hub: String,
+        /// Device name registered on the Hub (defaults to hostname)
+        #[arg(long)]
+        name: Option<String>,
+        /// Do not persist device credentials to disk (memory-only session)
+        #[arg(long, default_value_t = false)]
+        no_persist_session: bool,
+        /// Revoke the saved device session on the Hub and delete local credentials
+        #[arg(long, default_value_t = false)]
+        logout: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -277,6 +296,12 @@ async fn main() -> Result<()> {
             username,
             dry_run,
         }) => cmd_remote_push(&url, &target, &username, dry_run).await,
+        Some(Commands::Agent {
+            hub,
+            name,
+            no_persist_session,
+            logout,
+        }) => node_agent::run_agent_cli(&hub, name.as_deref(), no_persist_session, logout).await,
     }
 }
 
@@ -861,6 +886,10 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         .merge(protocol_bridge::openapi_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(protocol_bridge::sse_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
         .merge(oauth::oauth_router(Arc::clone(&state)).layer(CorsLayer::permissive()))
+        .route(
+            "/ws/node",
+            axum::routing::get(node_hub::node_ws_handler).with_state(Arc::clone(&state)),
+        )
         .merge(admin::admin_router(Arc::clone(&state)).layer(local_admin_cors))
         .route(
             "/favicon.ico",
@@ -1482,7 +1511,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 76);
+        assert_eq!(tools.len(), 85);
         let full_policy = crate::config::default_policies()
             .into_iter()
             .find(|p| p.id == "full")

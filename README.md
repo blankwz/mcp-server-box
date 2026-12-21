@@ -168,11 +168,19 @@ Windows、macOS 和 Linux 都支持。桌面端可以带系统托盘运行，Lin
 | `builtin:protocol-bridge` | 协议桥接 | 将 MCP 工具自动转换为 OpenAPI 3.1 / REST 接口 |
 | `builtin:rustxng` | RustXNG | 免 API Key 的本地隐私元搜索引擎 |
 
+### 安全与信任边界
+
+- `mcp-server-box` 运行在你自己的电脑上，工具以当前操作系统用户权限在本地执行，不经过任何第三方云端中继。
+- 内置的工作空间目录白名单、`.mcpignore`、命令拦截规则与敏感窗口黑名单用于防止误操作（guardrails），但不等同于操作系统级沙箱（sandbox）。
+- 你可以随时在 Web 控制台顶栏或 Windows 系统托盘中点击**暂停所有 AI（Kill Switch）**、**立即吊销全部活跃会话**，或直接退出托盘程序来立即切断全部外部访问。
+- 完整的信任边界与远程多机节点凭证保护说明请查阅 [SECURITY.md](./SECURITY.md)。
+
 ### 常用命令行指令
 
 ```bash
 mcp-server-box init                 # 初始化默认配置文件
 mcp-server-box run --tray --open    # 启动服务、显示托盘图标并打开控制台
+mcp-server-box agent --hub <URL>    # 作为出站多机节点接入主控 Hub（免开入站端口）
 mcp-server-box doctor               # 检查运行环境与配置健康状态
 mcp-server-box check-config         # 校验配置文件语法与路径权限
 mcp-server-box reset-password       # 重置 Web 控制台管理员密码

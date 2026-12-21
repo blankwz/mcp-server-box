@@ -131,6 +131,20 @@ impl InflightTracker {
         }
         CancelOutcome::NotFound
     }
+
+    pub fn cancel_all(&self) -> usize {
+        let mut count = 0;
+        if let Ok(mut map) = self.entries.lock() {
+            for entry in map.values_mut() {
+                if let Some(tx) = entry.cancel_tx.take() {
+                    entry.cancelling = true;
+                    let _ = tx.send(());
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
 }
 
 #[cfg(test)]

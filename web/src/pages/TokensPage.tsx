@@ -9,6 +9,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { LocalClientSyncCard } from '../components/LocalClientSyncCard';
+import { NodesCard } from '../components/NodesCard';
 import {
   ActionMenu,
   ActionMenuItem,
@@ -310,6 +311,8 @@ export function TokensPage() {
       )}
 
       <LocalClientSyncCard tokens={ctrl.tokens} defaultEndpointUrl={ctrl.mcpUrl} />
+
+      <NodesCard hubBaseUrl={ctrl.mcpUrl} />
 
       <ConnectionDetailDrawer
         connection={ctrl.selectedConn}

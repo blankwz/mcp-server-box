@@ -75,8 +75,18 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/bots/{id}", delete(delete_bot_api))
         .route("/api/admin/mode", put(set_mode))
         .route("/api/admin/kill-switch", post(set_kill_switch))
+        .route("/api/admin/kill-switch/revoke-all", post(revoke_all_sessions_api))
         .route("/api/admin/processes", get(list_processes))
         .route("/api/admin/processes/{id}/stop", post(stop_process))
+        .route("/api/admin/terminals", get(list_terminals_api))
+        .route("/api/admin/terminals/{id}", delete(close_terminal_api))
+        .route("/api/admin/clients/export-manifests", get(export_client_manifests_api))
+        .route("/api/admin/clients/export-bundle.zip", get(export_client_bundle_zip_api))
+        .route("/api/admin/nodes", get(list_nodes_api))
+        .route("/api/admin/nodes/{name}/ping", post(ping_node_api))
+        .route("/api/admin/nodes/{name}/shutdown", post(shutdown_node_api))
+        .route("/api/admin/oauth/device/pending", get(list_pending_device_codes_api))
+        .route("/api/admin/oauth/device/approve", post(approve_device_code_api))
         .route("/api/admin/inflight", get(list_inflight_api))
         .route("/api/admin/inflight/{id}/cancel", post(cancel_inflight_api))
         .route("/api/admin/workspaces", get(list_workspaces).post(add_workspace))
@@ -8360,6 +8370,234 @@ async fn gemini_api_install_skill_api(
     let agents = req.agents.as_deref().unwrap_or("all");
     match crate::gemini_api::install_gemini_skill(&state, agents, req.global, req.dry_run).await {
         Ok(val) => Json(val).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RevokeAllReq {
+    #[serde(default)]
+    revoke_oauth_tokens: bool,
+}
+
+async fn revoke_all_sessions_api(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<RevokeAllReq>>,
+) -> Response {
+    let revoke_oauth = body.map(|b| b.0.revoke_oauth_tokens).unwrap_or(false);
+    match state.revoke_all_sessions(revoke_oauth).await {
+        Ok(report) => Json(json!({ "ok": true, "report": report })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ExportManifestsQuery {
+    #[serde(default)]
+    server_name: Option<String>,
+    #[serde(default)]
+    endpoint_url: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    transport: Option<String>,
+    #[serde(default)]
+    token_id: Option<String>,
+}
+
+async fn build_export_bundle_from_query(
+    state: &Arc<AppState>,
+    q: &ExportManifestsQuery,
+) -> Result<crate::client_export::ClientManifestBundle, String> {
+    let cfg = state.config.read().await;
+    let server_name = q
+        .server_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "mcp-server-box".to_string());
+    let base_url = q
+        .endpoint_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| state.tunnel.try_cached_tray_info().1)
+        .unwrap_or_else(|| format!("http://{}", state.active_bind));
+    let bearer = q.token_id.as_deref().and_then(|tid| {
+        cfg.tokens
+            .iter()
+            .find(|t| t.id == tid && !t.revoked)
+            .and_then(|t| t.token_value.clone())
+    });
+    let transport = q.transport.as_deref().unwrap_or("http");
+    crate::client_export::build_client_manifests(
+        &server_name,
+        &base_url,
+        q.group.as_deref(),
+        transport,
+        bearer.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )
+    .map_err(|e| e.to_string())
+}
+
+async fn export_client_manifests_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ExportManifestsQuery>,
+) -> Response {
+    match build_export_bundle_from_query(&state, &q).await {
+        Ok(bundle) => Json(bundle).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn export_client_bundle_zip_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ExportManifestsQuery>,
+) -> Response {
+    match build_export_bundle_from_query(&state, &q).await {
+        Ok(bundle) => match crate::client_export::build_manifest_zip_bytes(&bundle) {
+            Ok(bytes) => (
+                StatusCode::OK,
+                [
+                    (http::header::CONTENT_TYPE, "application/zip"),
+                    (
+                        http::header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"mcp-client-manifests.zip\"",
+                    ),
+                ],
+                bytes,
+            )
+                .into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        },
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn list_terminals_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let sessions = state.term_pool.list_sessions().await;
+    Json(json!({ "sessions": sessions }))
+}
+
+async fn close_terminal_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.term_pool.close_session(&id).await {
+        Ok(info) => Json(json!({ "ok": true, "session": info })).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_nodes_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let nodes = state.node_hub.list_nodes().await;
+    let now = Utc::now();
+    let pending: Vec<_> = {
+        let map = state.oauth_device_codes.read().await;
+        map.values()
+            .filter(|v| v.status == "pending" && v.expires_at > now)
+            .map(|v| {
+                json!({
+                    "user_code": v.user_code,
+                    "device_name": v.device_name,
+                    "created_at": v.created_at.to_rfc3339(),
+                    "expires_at": v.expires_at.to_rfc3339()
+                })
+            })
+            .collect()
+    };
+    Json(json!({ "nodes": nodes, "pending_devices": pending }))
+}
+
+async fn ping_node_api(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> Response {
+    match state.node_hub.ping_node(&name, 5).await {
+        Ok(rtt_ms) => Json(json!({ "ok": true, "node_name": name, "rtt_ms": rtt_ms })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn shutdown_node_api(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> Response {
+    match state
+        .node_hub
+        .shutdown_node(&name, "Shutdown requested from Admin Web UI")
+        .await
+    {
+        Ok(stopped) => Json(json!({ "ok": stopped, "node_name": name })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_pending_device_codes_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let now = Utc::now();
+    let pending: Vec<_> = state
+        .oauth_device_codes
+        .read()
+        .await
+        .values()
+        .filter(|v| v.status == "pending" && v.expires_at > now)
+        .map(|v| {
+            json!({
+                "user_code": v.user_code,
+                "device_name": v.device_name,
+                "created_at": v.created_at.to_rfc3339(),
+                "expires_at": v.expires_at.to_rfc3339()
+            })
+        })
+        .collect();
+    Json(json!({ "pending": pending }))
+}
+
+#[derive(Deserialize)]
+struct ApproveDeviceReq {
+    user_code: String,
+    #[serde(default = "default_true_flag")]
+    approve: bool,
+}
+
+async fn approve_device_code_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ApproveDeviceReq>,
+) -> Response {
+    match crate::oauth::approve_device_by_user_code(&state, &req.user_code, req.approve).await {
+        Ok(device_name) => Json(json!({
+            "ok": true,
+            "device_name": device_name,
+            "approved": req.approve
+        }))
+        .into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),

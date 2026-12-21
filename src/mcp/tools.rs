@@ -1219,6 +1219,111 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             }),
             ann_exec(false),
         ),
+        make_tool(
+            "term_list",
+            "List currently active persistent terminal sessions (session_id, workspace, shell, pid, cwd, status).",
+            json!({ "type": "object", "properties": {} }),
+            ann_readonly(false),
+        ),
+        // --- Streaming Paginated Search ---
+        make_tool(
+            "search_start",
+            "Start a bounded, cancelable streaming regex search across a workspace and return the first page of matches with a search_id.",
+            json!({
+                "type": "object",
+                "required": ["pattern"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
+                    "path": { "type": "string", "description": "Optional relative subdirectory (default: '.')" },
+                    "pattern": { "type": "string", "description": "Regular expression pattern" },
+                    "page_size": { "type": "integer", "description": "Matches per page (1-200, default: 50)" },
+                    "max_results": { "type": "integer", "description": "Total match cap (1-2000, default: 500)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "search_next",
+            "Fetch the next page of matches from an active streaming search session.",
+            json!({
+                "type": "object",
+                "required": ["search_id"],
+                "properties": {
+                    "search_id": { "type": "string", "description": "Search session ID returned by search_start" },
+                    "page_size": { "type": "integer", "description": "Matches per page (1-200, default: 50)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "search_stop",
+            "Stop and release an active streaming search session by search_id.",
+            json!({
+                "type": "object",
+                "required": ["search_id"],
+                "properties": {
+                    "search_id": { "type": "string", "description": "Search session ID to cancel and remove" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        // --- AI Audit Self-Inspection ---
+        make_tool(
+            "audit_recent_activity",
+            "Inspect recent redacted MCP tool call activity from the local SQLite audit log (helpful for self-debugging and verifying prior actions).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "description": "Max records to return (1-50, default: 20)" },
+                    "tool_name": { "type": "string", "description": "Optional exact tool name filter" },
+                    "only_errors": { "type": "boolean", "description": "Only return failed/blocked calls (default: false)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "audit_usage_stats",
+            "Aggregate recent MCP tool usage statistics (call counts, error counts, average duration) over the last N hours.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window_hours": { "type": "integer", "description": "Lookback window in hours (1-168, default: 24)" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        // --- Multi-Node Remote Devices ---
+        make_tool(
+            "device_list",
+            "List the local Hub and all currently connected remote device agents (online status, OS, arch, RTT latency).",
+            json!({ "type": "object", "properties": {} }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "device_ping",
+            "Measure live WebSocket round-trip latency (RTT in ms) to a connected remote device agent.",
+            json!({
+                "type": "object",
+                "required": ["node_name"],
+                "properties": {
+                    "node_name": { "type": "string", "description": "Target remote device name from device_list" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "device_shutdown",
+            "Gracefully disconnect and shut down a connected remote device agent (does not revoke saved credentials).",
+            json!({
+                "type": "object",
+                "required": ["node_name"],
+                "properties": {
+                    "node_name": { "type": "string", "description": "Target remote device name to shut down" },
+                    "reason": { "type": "string", "description": "Optional shutdown reason" }
+                }
+            }),
+            ann_exec(false),
+        ),
         // --- Lightweight Desktop Control ---
         make_tool(
             "desktop_screenshot",
@@ -1373,6 +1478,22 @@ pub async fn dispatch_tool(
     tool_name: &str,
     args: &JsonObject,
 ) -> Result<Vec<Content>> {
+    // Transparent multi-node remote dispatch when caller specifies `target_device`
+    if let Some(target_dev) = arg_str(args, "target_device")
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local") && !s.eq_ignore_ascii_case("hub"))
+    {
+        if !matches!(tool_name, "device_list" | "device_ping" | "device_shutdown") {
+            let max_bytes = state.config.read().await.security.max_output_bytes;
+            let val = state
+                .node_hub
+                .call_remote_tool(target_dev, tool_name, Value::Object(args.clone()), 60)
+                .await?;
+            let rendered = serde_json::to_string_pretty(&val)?;
+            return Ok(vec![Content::text(truncate_output(rendered, max_bytes))]);
+        }
+    }
+
     if matches!(
         tool_name,
         "task_list"
@@ -1389,6 +1510,7 @@ pub async fn dispatch_tool(
             | "fs_read_image"
             | "fs_create_transfer_url"
             | "fs_search"
+            | "search_start"
             | "fs_find_files"
             | "fs_batch_search"
             | "fs_quick_outline"
@@ -1499,6 +1621,15 @@ pub async fn dispatch_tool(
         "term_open" => tool_term_open(state, args).await?,
         "term_send" => tool_term_send(state, client, args).await?,
         "term_close" => tool_term_close(state, client, args).await?,
+        "term_list" => tool_term_list(state).await?,
+        "search_start" => tool_search_start(state, args).await?,
+        "search_next" => tool_search_next(state, args).await?,
+        "search_stop" => tool_search_stop(state, args).await?,
+        "audit_recent_activity" => tool_audit_recent_activity(state, args).await?,
+        "audit_usage_stats" => tool_audit_usage_stats(state, args).await?,
+        "device_list" => tool_device_list(state).await?,
+        "device_ping" => tool_device_ping(state, args).await?,
+        "device_shutdown" => tool_device_shutdown(state, args).await?,
         "desktop_clipboard" => tool_desktop_clipboard(state, args).await?,
         "desktop_open" => tool_desktop_open(state, client, args).await?,
         "desktop_windows" => desktop::list_desktop_windows().await?,
@@ -2711,6 +2842,9 @@ async fn tool_fs_read(
     let all_lines: Vec<&str> = content.lines().collect();
     let total = all_lines.len();
     let (start_idx, end_idx) = if let Some(tail) = tail_lines {
+        (total.saturating_sub(tail), total)
+    } else if let Some(neg) = args.get("start_line").and_then(|v| v.as_i64()).filter(|n| *n < 0) {
+        let tail = neg.unsigned_abs().clamp(1, 2000) as usize;
         (total.saturating_sub(tail), total)
     } else {
         let start_line = arg_u64(args, "start_line").unwrap_or(1).max(1) as usize;
@@ -6199,4 +6333,177 @@ async fn tool_bot_record_run(state: &Arc<AppState>, args: &JsonObject) -> Result
         }))?),
         None => bail!("NOT_FOUND: bot '{}' not found", bot_id),
     }
+}
+
+async fn tool_term_list(state: &Arc<AppState>) -> Result<String> {
+    let sessions = state.term_pool.list_sessions().await;
+    Ok(serde_json::to_string_pretty(&json!({
+        "count": sessions.len(),
+        "sessions": sessions
+    }))?)
+}
+
+async fn tool_search_start(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let ws = workspace_arg(args);
+    let rel = arg_str(args, "path").unwrap_or(".");
+    let pattern = arg_str(args, "pattern")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required parameter 'pattern'"))?;
+    let page_size = arg_u64(args, "page_size").unwrap_or(50).clamp(1, 200) as usize;
+    let max_results = arg_u64(args, "max_results").map(|v| v as usize);
+    let resolved = {
+        let cfg = state.config.read().await;
+        resolve_workspace_path(&cfg, ws, rel, false)?
+    };
+    let page = state
+        .search_pool
+        .start_search(
+            ws.to_string(),
+            resolved.abs_path,
+            pattern.to_string(),
+            max_results,
+            page_size,
+        )
+        .await?;
+    Ok(serde_json::to_string_pretty(&page)?)
+}
+
+async fn tool_search_next(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let search_id = arg_str(args, "search_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required parameter 'search_id'"))?;
+    let page_size = arg_u64(args, "page_size").unwrap_or(50).clamp(1, 200) as usize;
+    let page = state.search_pool.next_page(search_id, page_size).await?;
+    Ok(serde_json::to_string_pretty(&page)?)
+}
+
+async fn tool_search_stop(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let search_id = arg_str(args, "search_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required parameter 'search_id'"))?;
+    let stopped = state.search_pool.stop_search(search_id).await?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "search_id": search_id,
+        "stopped": stopped
+    }))?)
+}
+
+async fn tool_audit_recent_activity(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let limit = arg_u64(args, "limit").unwrap_or(20).clamp(1, 50) as i64;
+    let tool_filter = arg_str(args, "tool_name").map(str::trim).filter(|s| !s.is_empty());
+    let only_errors = args
+        .get("only_errors")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let status_filter = if only_errors { Some("error") } else { None };
+    let records = state
+        .db
+        .query_audits(tool_filter, status_filter, None, None, limit)?;
+    let redact_cfg = crate::redaction::RedactionConfig::default();
+    let items: Vec<Value> = records
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "timestamp": r.timestamp,
+                "tool_name": r.tool_name,
+                "workspace": r.workspace,
+                "status": r.status,
+                "duration_ms": r.duration_ms,
+                "args_summary": crate::redaction::redact_text(&r.args_summary, &redact_cfg).0,
+                "error_message": r.error_message.map(|e| crate::redaction::redact_text(&e, &redact_cfg).0),
+            })
+        })
+        .collect();
+    Ok(serde_json::to_string_pretty(&json!({
+        "count": items.len(),
+        "items": items
+    }))?)
+}
+
+async fn tool_audit_usage_stats(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let window_hours = arg_u64(args, "window_hours").unwrap_or(24).clamp(1, 168) as i64;
+    let cutoff = (chrono::Utc::now() - chrono::Duration::hours(window_hours)).to_rfc3339();
+    let records = state.db.query_audits(None, None, None, None, 500)?;
+    let mut by_tool: std::collections::BTreeMap<String, (u64, u64, i64)> =
+        std::collections::BTreeMap::new();
+    let mut total_calls = 0u64;
+    let mut total_errors = 0u64;
+    for r in records {
+        if r.timestamp < cutoff {
+            continue;
+        }
+        total_calls += 1;
+        let is_err = r.status != "ok";
+        if is_err {
+            total_errors += 1;
+        }
+        let entry = by_tool.entry(r.tool_name).or_insert((0, 0, 0));
+        entry.0 += 1;
+        if is_err {
+            entry.1 += 1;
+        }
+        entry.2 += r.duration_ms;
+    }
+    let stats: Vec<Value> = by_tool
+        .into_iter()
+        .map(|(tool, (calls, errs, dur_sum))| {
+            json!({
+                "tool_name": tool,
+                "calls": calls,
+                "errors": errs,
+                "avg_duration_ms": if calls > 0 { dur_sum / (calls as i64) } else { 0 }
+            })
+        })
+        .collect();
+    Ok(serde_json::to_string_pretty(&json!({
+        "window_hours": window_hours,
+        "total_calls": total_calls,
+        "total_errors": total_errors,
+        "by_tool": stats
+    }))?)
+}
+
+async fn tool_device_list(state: &Arc<AppState>) -> Result<String> {
+    let remote_nodes = state.node_hub.list_nodes().await;
+    Ok(serde_json::to_string_pretty(&json!({
+        "local_hub": {
+            "node_name": "local",
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "version": env!("CARGO_PKG_VERSION"),
+            "online": true
+        },
+        "remote_nodes": remote_nodes,
+        "remote_count": remote_nodes.len()
+    }))?)
+}
+
+async fn tool_device_ping(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let node_name = arg_str(args, "node_name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required parameter 'node_name'"))?;
+    let rtt_ms = state.node_hub.ping_node(node_name, 5).await?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "node_name": node_name,
+        "online": true,
+        "rtt_ms": rtt_ms
+    }))?)
+}
+
+async fn tool_device_shutdown(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let node_name = arg_str(args, "node_name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required parameter 'node_name'"))?;
+    let reason = arg_str(args, "reason").unwrap_or("Shutdown requested by MCP tool");
+    let stopped = state.node_hub.shutdown_node(node_name, reason).await?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "node_name": node_name,
+        "shutdown_sent": stopped
+    }))?)
 }

@@ -5,11 +5,13 @@ use crate::db::{AuditLogRecord, Database};
 use crate::desktop_uia::UiElementCache;
 use crate::hot_reload::HotReloadManager;
 use crate::inflight::InflightTracker;
+use crate::node_hub::NodeHub;
 use crate::plugins::PluginManager;
 use crate::port_preview::PortPreviewManager;
 use crate::proc_pool::ProcessPool;
 use crate::rate_limit::RateLimiter;
 use crate::rustxng::RustXngSidecarManager;
+use crate::search_pool::SearchSessionPool;
 use crate::security::AuthenticatedClient;
 use crate::term_pool::TerminalPool;
 use crate::tool_pinning::ToolPinManager;
@@ -33,12 +35,34 @@ pub struct OAuthAuthCode {
     pub expires_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct OAuthDeviceAuth {
+    pub device_code: String,
+    pub user_code: String,
+    pub device_name: String,
+    pub status: String, // "pending" | "approved" | "denied" | "consumed"
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RevokeAllReport {
+    pub cancelled_inflight: usize,
+    pub killed_processes: usize,
+    pub cleared_mcp_sessions: usize,
+    pub cleared_searches: usize,
+    pub disconnected_nodes: usize,
+    pub revoked_oauth_tokens: usize,
+}
+
 pub struct AppState {
     pub config_path: PathBuf,
     pub config: RwLock<AppConfig>,
     pub db: Arc<Database>,
     pub proc_pool: Arc<ProcessPool>,
     pub term_pool: Arc<TerminalPool>,
+    pub search_pool: Arc<SearchSessionPool>,
+    pub node_hub: Arc<NodeHub>,
     pub upstream_pool: Arc<UpstreamMcpPool>,
     pub tunnel: Arc<TunnelSidecarManager>,
     pub rustxng: Arc<RustXngSidecarManager>,
@@ -61,6 +85,7 @@ pub struct AppState {
     pub magpie_cancel_tx: broadcast::Sender<()>,
     pub admin_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
     pub oauth_codes: RwLock<HashMap<String, OAuthAuthCode>>,
+    pub oauth_device_codes: RwLock<HashMap<String, OAuthDeviceAuth>>,
     pub mcp_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
     pub default_client: Option<AuthenticatedClient>,
     pub started_at: DateTime<Utc>,
@@ -93,6 +118,8 @@ impl AppState {
             db,
             proc_pool: Arc::new(ProcessPool::new()),
             term_pool: Arc::new(TerminalPool::new()),
+            search_pool: Arc::new(SearchSessionPool::new()),
+            node_hub: Arc::new(NodeHub::new()),
             upstream_pool: Arc::new(UpstreamMcpPool::new()),
             tunnel: Arc::new(TunnelSidecarManager::new()),
             rustxng: Arc::new(RustXngSidecarManager::new()),
@@ -114,6 +141,7 @@ impl AppState {
             magpie_cancel_tx,
             admin_sessions: RwLock::new(HashMap::new()),
             oauth_codes: RwLock::new(HashMap::new()),
+            oauth_device_codes: RwLock::new(HashMap::new()),
             mcp_sessions: RwLock::new(HashMap::new()),
             default_client,
             started_at: Utc::now(),
@@ -255,6 +283,9 @@ impl AppState {
         self.persist_config().await?;
         let killed = if enable {
             let _ = self.magpie_cancel_tx.send(());
+            let _ = self.inflight.cancel_all();
+            let _ = self.search_pool.clear_all().await;
+            let _ = self.node_hub.disconnect_all().await;
             let p = self.proc_pool.kill_all().await;
             let t = self.term_pool.kill_all().await;
             let u = self.upstream_pool.shutdown_all_stdio().await;
@@ -263,6 +294,50 @@ impl AppState {
             0
         };
         Ok(killed)
+    }
+
+    pub async fn revoke_all_sessions(&self, revoke_oauth_tokens: bool) -> anyhow::Result<RevokeAllReport> {
+        let _ = self.magpie_cancel_tx.send(());
+        let cancelled_inflight = self.inflight.cancel_all();
+        let p = self.proc_pool.kill_all().await;
+        let t = self.term_pool.kill_all().await;
+        let u = self.upstream_pool.shutdown_all_stdio().await;
+        let cleared_searches = self.search_pool.clear_all().await;
+        let disconnected_nodes = self.node_hub.disconnect_all().await;
+
+        let cleared_mcp_sessions = {
+            let mut m = self.mcp_sessions.write().await;
+            let c = m.len();
+            m.clear();
+            c
+        };
+        self.oauth_codes.write().await.clear();
+        self.oauth_device_codes.write().await.clear();
+
+        let mut revoked_oauth_tokens = 0;
+        if revoke_oauth_tokens {
+            {
+                let mut cfg = self.config.write().await;
+                for tok in &mut cfg.tokens {
+                    if !tok.revoked && (tok.name.starts_with("oauth:") || tok.name.starts_with("device:")) {
+                        tok.revoked = true;
+                        revoked_oauth_tokens += 1;
+                    }
+                }
+            }
+            if revoked_oauth_tokens > 0 {
+                self.persist_config().await?;
+            }
+        }
+
+        Ok(RevokeAllReport {
+            cancelled_inflight,
+            killed_processes: p + t + u,
+            cleared_mcp_sessions,
+            cleared_searches,
+            disconnected_nodes,
+            revoked_oauth_tokens,
+        })
     }
 
     pub fn emit_audit(&self, rec: AuditLogRecord) {

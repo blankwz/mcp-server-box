@@ -311,6 +311,19 @@ impl TerminalPool {
         self.sessions.read().await.len()
     }
 
+    pub async fn list_sessions(&self) -> Vec<TerminalSessionInfo> {
+        self.reap_idle(DEFAULT_IDLE_REAP_SECS).await;
+        let entries: Vec<Arc<Mutex<TerminalEntry>>> =
+            self.sessions.read().await.values().cloned().collect();
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let guard = entry.lock().await;
+            out.push(guard.info.clone());
+        }
+        out.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        out
+    }
+
     /// Reap and forcefully terminate terminal sessions idle longer than `idle_secs`.
     pub async fn reap_idle(&self, idle_secs: u64) -> usize {
         let threshold = Duration::from_secs(idle_secs);

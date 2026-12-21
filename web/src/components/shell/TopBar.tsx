@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { Button, Popover, Segmented } from 'antd';
+import { Button, Popconfirm, Popover, Segmented, message } from 'antd';
 import {
+  DisconnectOutlined,
   LogoutOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   SettingOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { LoadedPlugin, ServerStatus } from '../../api';
+import { LoadedPlugin, ServerStatus, apiFetch } from '../../api';
 import { useThemeMode } from '../../theme/ThemeContext';
 import type { ThemeMode } from '../../theme/tokens';
 import { NavParams, PageKey } from '../../utils/navigation';
@@ -114,6 +115,33 @@ export function TopBar({
 }: TopBarProps) {
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
   const [accountOpen, setAccountOpen] = useState(false);
+  const [revokingAll, setRevokingAll] = useState(false);
+
+  const handleRevokeAll = async () => {
+    setRevokingAll(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        report: {
+          cancelled_inflight: number;
+          killed_processes: number;
+          cleared_mcp_sessions: number;
+          disconnected_nodes: number;
+        };
+      }>('/api/admin/kill-switch/revoke-all', {
+        method: 'POST',
+        body: JSON.stringify({ revoke_oauth_tokens: false }),
+      });
+      const r = res.report;
+      message.success(
+        `已吊销全部活跃会话（取消请求 ${r.cancelled_inflight}、结束进程 ${r.killed_processes}、清理会话 ${r.cleared_mcp_sessions}、断开节点 ${r.disconnected_nodes}）`
+      );
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '吊销失败');
+    } finally {
+      setRevokingAll(false);
+    }
+  };
 
   const crumbs = buildBreadcrumbs(page, params, plugins, onNavigate);
   const lastCrumb = crumbs[crumbs.length - 1];
@@ -177,6 +205,23 @@ export function TopBar({
             >
               {paused ? '恢复所有 AI' : '暂停所有 AI'}
             </Button>
+
+            <Popconfirm
+              title="确认吊销全部活跃会话？"
+              description="将取消所有进行中的工具请求、终止后台进程与持久终端、清空活跃 MCP 会话并断开在线多机节点。"
+              okText="确认吊销"
+              cancelText="取消"
+              onConfirm={() => void handleRevokeAll()}
+            >
+              <Button
+                type="default"
+                danger
+                icon={<DisconnectOutlined />}
+                loading={revokingAll}
+              >
+                吊销会话
+              </Button>
+            </Popconfirm>
 
             <Popover
               trigger="click"

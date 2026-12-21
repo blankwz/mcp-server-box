@@ -1419,7 +1419,7 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 39] = [
+const READONLY_TOOLS: [&str; 47] = [
     "workspace_list",
     "skill_list",
     "skill_read",
@@ -1459,6 +1459,14 @@ const READONLY_TOOLS: [&str; 39] = [
     "bot_list",
     "bot_heartbeat",
     "gemini_api_status",
+    "term_list",
+    "search_start",
+    "search_next",
+    "search_stop",
+    "audit_recent_activity",
+    "audit_usage_stats",
+    "device_list",
+    "device_ping",
 ];
 
 const MEDIUM_TOOLS: [&str; 26] = [
@@ -1490,7 +1498,7 @@ const MEDIUM_TOOLS: [&str; 26] = [
     "gemini_api_run",
 ];
 
-const EXEC_TOOLS: [&str; 11] = [
+const EXEC_TOOLS: [&str; 12] = [
     "shell_exec",
     "proc_start",
     "proc_logs",
@@ -1502,6 +1510,7 @@ const EXEC_TOOLS: [&str; 11] = [
     "desktop_close_window",
     "desktop_input",
     "worker_dispatch",
+    "device_shutdown",
 ];
 
 fn build_tool_map(allow_medium: bool, allow_exec: bool) -> BTreeMap<String, bool> {
