@@ -1331,7 +1331,7 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 31] = [
+const READONLY_TOOLS: [&str; 38] = [
     "workspace_list",
     "skill_list",
     "skill_read",
@@ -1363,9 +1363,16 @@ const READONLY_TOOLS: [&str; 31] = [
     "preview_list",
     "ask_user_status",
     "ask_user_list",
+    "patrol_heartbeat",
+    "worker_status",
+    "worker_list",
+    "run_timeline",
+    "bot_templates",
+    "bot_list",
+    "bot_heartbeat",
 ];
 
-const MEDIUM_TOOLS: [&str; 19] = [
+const MEDIUM_TOOLS: [&str; 25] = [
     "model_ask",
     "ask_user",
     "preview_expose_port",
@@ -1385,9 +1392,15 @@ const MEDIUM_TOOLS: [&str; 19] = [
     "desktop_screenshot",
     "desktop_clipboard",
     "desktop_ui_act",
+    "patrol_card_upsert",
+    "patrol_directive_create",
+    "patrol_directive_ack",
+    "fs_rollback_batch",
+    "bot_create",
+    "bot_record_run",
 ];
 
-const EXEC_TOOLS: [&str; 10] = [
+const EXEC_TOOLS: [&str; 11] = [
     "shell_exec",
     "proc_start",
     "proc_logs",
@@ -1398,6 +1411,7 @@ const EXEC_TOOLS: [&str; 10] = [
     "desktop_open",
     "desktop_close_window",
     "desktop_input",
+    "worker_dispatch",
 ];
 
 fn build_tool_map(allow_medium: bool, allow_exec: bool) -> BTreeMap<String, bool> {

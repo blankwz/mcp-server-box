@@ -1277,7 +1277,20 @@ mod tests {
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
         assert_eq!(tools.len(), 74);
+        let full_policy = crate::config::default_policies()
+            .into_iter()
+            .find(|p| p.id == "full")
+            .expect("full policy");
         for mut t in tools {
+            assert!(
+                full_policy
+                    .enabled_tools
+                    .get(t.name.as_ref())
+                    .copied()
+                    .unwrap_or(false),
+                "tool '{}' is missing from default full policy (build_tool_map in config.rs)",
+                t.name
+            );
             assert!(
                 t.annotations.is_some(),
                 "tool '{}' is missing ToolAnnotations",
