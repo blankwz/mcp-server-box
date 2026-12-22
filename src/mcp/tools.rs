@@ -560,6 +560,51 @@ pub fn all_tool_definitions() -> Vec<Tool> {
             ann_exec(true),
         ),
         make_tool(
+            "gemini_web_status",
+            "Gemini Web sidecar status and model counts (builtin:gemini-web).",
+            json!({ "type": "object", "properties": {} }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "gemini_web_models",
+            "List available Gemini Web models and thinking levels (builtin:gemini-web).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "compact": { "type": "boolean", "description": "Compact table output" }
+                }
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
+            "gemini_web_chat",
+            "Call a Gemini Web model via validated loopback bridge (builtin:gemini-web).",
+            json!({
+                "type": "object",
+                "required": ["prompt"],
+                "properties": {
+                    "prompt": { "type": "string", "description": "Prompt text" },
+                    "model": { "type": "string", "description": "Model ID" },
+                    "system_prompt": { "type": "string", "description": "System instruction" },
+                    "reasoning_effort": { "type": "string", "description": "off|minimal|low|medium|high|max" },
+                    "max_tokens": { "type": "integer", "description": "Max output tokens" },
+                    "temperature": { "type": "number", "description": "Sampling temperature" }
+                }
+            }),
+            ann_exec(true),
+        ),
+        make_tool(
+            "gemini_web_keepalive",
+            "Check Gemini Web accounts and refresh via Chrome CDP if empty (builtin:gemini-web).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "force": { "type": "boolean", "description": "Force CDP refresh" }
+                }
+            }),
+            ann_exec(false),
+        ),
+        make_tool(
             "preview_expose_port",
             "Temporarily expose a localhost (127.0.0.1) development port over the active HTTPS tunnel with HMAC-signed Cookie auth, WebSocket forwarding, TTL limit, and sensitive port blocking.",
             json!({
@@ -1619,6 +1664,10 @@ pub async fn dispatch_tool(
         "fs_find_files" => tool_fs_find_files(state, args).await?,
         "gemini_api_status" => tool_gemini_api_status(state).await?,
         "gemini_api_run" => tool_gemini_api_run(state, client, args).await?,
+        "gemini_web_status" => tool_gemini_web_status(state).await?,
+        "gemini_web_models" => tool_gemini_web_models(state, args).await?,
+        "gemini_web_chat" => tool_gemini_web_chat(state, args).await?,
+        "gemini_web_keepalive" => tool_gemini_web_keepalive(state, args).await?,
         "preview_expose_port" => tool_preview_expose_port(state, client, args).await?,
         "preview_list" => tool_preview_list(state).await?,
         "preview_revoke" => tool_preview_revoke(state, args).await?,
@@ -5867,6 +5916,89 @@ async fn tool_gemini_api_run(
         timeout_override,
     )
     .await?;
+    Ok(serde_json::to_string_pretty(&res)?)
+}
+
+async fn tool_gemini_web_status(state: &Arc<AppState>) -> Result<String> {
+    let cfg = state.config.read().await.gemini_web.clone();
+    let status = state.gemini_web.status(&cfg, &state.config_path).await;
+    Ok(serde_json::to_string_pretty(&status)?)
+}
+
+async fn tool_gemini_web_models(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let cfg = state.config.read().await.gemini_web.clone();
+    let cat = state.gemini_web.fetch_catalog(&cfg).await?;
+    let compact = args
+        .get("compact")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if compact {
+        let mut lines = vec![format!(
+            "gemini_web_models[{}]{{id|name|thinking|context|max_tokens|accounts}}:",
+            cat.models.len()
+        )];
+        for m in &cat.models {
+            lines.push(format!(
+                "{}|{}|{}|{}|{}|{}",
+                m.id,
+                m.display_name,
+                if m.thinking_levels.is_empty() {
+                    "-".to_string()
+                } else {
+                    m.thinking_levels.join(",")
+                },
+                m.context_window
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+                m.max_tokens
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+                m.available_account_count
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+            ));
+        }
+        if !cat.unavailable.is_empty() {
+            lines.push(format!("unavailable: {}", cat.unavailable.join(", ")));
+        }
+        return Ok(lines.join("\n"));
+    }
+    Ok(serde_json::to_string_pretty(&cat)?)
+}
+
+async fn tool_gemini_web_chat(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let prompt = arg_str(args, "prompt")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: prompt"))?;
+    let model = arg_str(args, "model");
+    let system_prompt = arg_str(args, "system_prompt");
+    let reasoning_effort = arg_str(args, "reasoning_effort");
+    let max_tokens = args.get("max_tokens").and_then(|v| v.as_u64());
+    let temperature = args.get("temperature").and_then(|v| v.as_f64());
+    let cfg = state.config.read().await.gemini_web.clone();
+    let res = state
+        .gemini_web
+        .chat(
+            &cfg,
+            model,
+            prompt,
+            system_prompt,
+            reasoning_effort,
+            max_tokens,
+            temperature,
+        )
+        .await?;
+    Ok(serde_json::to_string_pretty(&res)?)
+}
+
+async fn tool_gemini_web_keepalive(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    let cfg = state.config.read().await.gemini_web.clone();
+    let res = state
+        .gemini_web
+        .keepalive(&cfg, &state.config_path, force)
+        .await?;
     Ok(serde_json::to_string_pretty(&res)?)
 }
 

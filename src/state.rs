@@ -5,6 +5,7 @@ use crate::db::{AuditLogRecord, Database};
 use crate::desktop_uia::UiElementCache;
 use crate::expose::ExposeManager;
 use crate::fs_undo::FsUndoManager;
+use crate::gemini_web::GeminiWebManager;
 use crate::hot_reload::HotReloadManager;
 use crate::inflight::InflightTracker;
 use crate::node_hub::NodeHub;
@@ -69,6 +70,7 @@ pub struct AppState {
     pub upstream_pool: Arc<UpstreamMcpPool>,
     pub tunnel: Arc<TunnelSidecarManager>,
     pub rustxng: Arc<RustXngSidecarManager>,
+    pub gemini_web: Arc<GeminiWebManager>,
     pub plugins: Arc<PluginManager>,
     pub approvals: Arc<ApprovalManager>,
     pub tool_pins: Arc<ToolPinManager>,
@@ -131,6 +133,7 @@ impl AppState {
             upstream_pool: Arc::new(UpstreamMcpPool::new()),
             tunnel: Arc::new(TunnelSidecarManager::new()),
             rustxng: Arc::new(RustXngSidecarManager::new()),
+            gemini_web: Arc::new(GeminiWebManager::new()),
             plugins,
             approvals: Arc::new(ApprovalManager::new()),
             tool_pins,

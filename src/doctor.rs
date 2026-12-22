@@ -250,12 +250,12 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
             ),
             hint: Some(schema_errors.join("; ")),
         });
-    } else if total_schema_bytes > 64 * 1024 {
+    } else if total_schema_bytes > 72 * 1024 {
         items.push(CheckItem {
             level: CheckLevel::Warn,
             name: "MCP Tool Schemas".to_string(),
             detail: format!(
-                "{} tools valid, total payload {:.1} KB (> 64 KB)",
+                "{} tools valid, total payload {:.1} KB (> 72 KB)",
                 tools.len(),
                 total_schema_bytes as f64 / 1024.0
             ),

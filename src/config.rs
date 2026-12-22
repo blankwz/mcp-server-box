@@ -64,6 +64,80 @@ pub struct AppConfig {
     /// Built-in Gemini API CLI plugin (`builtin:gemini-api`) configuration
     #[serde(default)]
     pub gemini_api: GeminiApiConfig,
+    /// Built-in Gemini Web reverse-bridge plugin (`builtin:gemini-web`) configuration
+    #[serde(default)]
+    pub gemini_web: GeminiWebConfig,
+}
+
+fn default_gemini_web_port() -> u16 {
+    18007
+}
+
+fn default_gemini_web_timeout_secs() -> u64 {
+    180
+}
+
+fn default_gemini_web_cdp_address() -> String {
+    "127.0.0.1:9222".to_string()
+}
+
+fn default_gemini_web_continue_session() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeminiWebConfig {
+    /// Optional explicit path to `gemini-web2api(.exe)` binary (auto-discovered if empty)
+    #[serde(default)]
+    pub bin_path: String,
+    /// Optional custom auth directory for Gemini-Web2API sessions (defaults to `<config_dir>/gemini-web2api/auth`)
+    #[serde(default)]
+    pub auth_dir: String,
+    /// Loopback port for managed sidecar mode (default 18007)
+    #[serde(default = "default_gemini_web_port")]
+    pub port: u16,
+    /// Optional external loopback Gemini-Web2API URL (e.g. `http://127.0.0.1:8007/v1`); disables sidecar spawn when set
+    #[serde(default)]
+    pub external_url: String,
+    /// Default model ID (e.g. `gemini-auto`, `gemini-neon-task`)
+    #[serde(default)]
+    pub default_model: String,
+    /// Default thinking level (`off`, `minimal`, `low`, `medium`, `high`, `max`)
+    #[serde(default)]
+    pub default_thinking_level: String,
+    /// Optional advertised context window cap in tokens (`GEMINI_WEB_CONTEXT_LIMIT` equivalent)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_limit: Option<u64>,
+    /// Enable `GEMINI_CONTINUE_SESSION=true` on managed sidecar
+    #[serde(default = "default_gemini_web_continue_session")]
+    pub continue_session: bool,
+    /// Auto-start sidecar on mcp-server-box boot when plugin is enabled
+    #[serde(default)]
+    pub auto_start: bool,
+    /// Chrome DevTools Protocol address for cookie keepalive (`setup --cdp`)
+    #[serde(default = "default_gemini_web_cdp_address")]
+    pub cdp_address: String,
+    /// Request timeout in seconds (15..=600, default 180)
+    #[serde(default = "default_gemini_web_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+impl Default for GeminiWebConfig {
+    fn default() -> Self {
+        Self {
+            bin_path: String::new(),
+            auth_dir: String::new(),
+            port: default_gemini_web_port(),
+            external_url: String::new(),
+            default_model: String::new(),
+            default_thinking_level: String::new(),
+            context_limit: None,
+            continue_session: default_gemini_web_continue_session(),
+            auto_start: false,
+            cdp_address: default_gemini_web_cdp_address(),
+            timeout_secs: default_gemini_web_timeout_secs(),
+        }
+    }
 }
 
 fn default_gemini_api_timeout_secs() -> u64 {
@@ -1474,7 +1548,7 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 47] = [
+const READONLY_TOOLS: [&str; 49] = [
     "workspace_list",
     "skill_list",
     "skill_read",
@@ -1514,6 +1588,8 @@ const READONLY_TOOLS: [&str; 47] = [
     "bot_list",
     "bot_heartbeat",
     "gemini_api_status",
+    "gemini_web_status",
+    "gemini_web_models",
     "term_list",
     "search_start",
     "search_next",
@@ -1524,7 +1600,7 @@ const READONLY_TOOLS: [&str; 47] = [
     "device_ping",
 ];
 
-const MEDIUM_TOOLS: [&str; 28] = [
+const MEDIUM_TOOLS: [&str; 30] = [
     "model_ask",
     "ask_user",
     "preview_expose_port",
@@ -1553,6 +1629,8 @@ const MEDIUM_TOOLS: [&str; 28] = [
     "bot_create",
     "bot_record_run",
     "gemini_api_run",
+    "gemini_web_chat",
+    "gemini_web_keepalive",
 ];
 
 const EXEC_TOOLS: [&str; 12] = [
@@ -1730,6 +1808,7 @@ impl AppConfig {
             ops_toolbox: OpsToolboxConfig::default(),
             channels: ChannelsConfig::default(),
             gemini_api: GeminiApiConfig::default(),
+            gemini_web: GeminiWebConfig::default(),
         }
     }
 

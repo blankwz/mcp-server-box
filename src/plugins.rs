@@ -21,6 +21,7 @@ pub const BUILTIN_OPS_TOOLBOX: &str = "builtin:ops-toolbox";
 pub const BUILTIN_CHANNELS: &str = "builtin:channels";
 pub const BUILTIN_BOT_FACTORY: &str = "builtin:bot-factory";
 pub const BUILTIN_GEMINI_API: &str = "builtin:gemini-api";
+pub const BUILTIN_GEMINI_WEB: &str = "builtin:gemini-web";
 
 pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_AI_CHAT,
@@ -34,6 +35,7 @@ pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_CHANNELS,
     BUILTIN_BOT_FACTORY,
     BUILTIN_GEMINI_API,
+    BUILTIN_GEMINI_WEB,
 ];
 
 /// Built-in plugins temporarily hidden outside `dev` mode until testing completes.
@@ -2215,6 +2217,43 @@ fn build_builtin_plugin(entry: &PluginEntry) -> LoadedPlugin {
             tools: vec![
                 "gemini_api_status".to_string(),
                 "gemini_api_run".to_string(),
+            ],
+            source_type: "builtin".to_string(),
+            load_error: None,
+            root_dir: None,
+            server_entry: None,
+        },
+        BUILTIN_GEMINI_WEB => LoadedPlugin {
+            id: "gemini-web".to_string(),
+            spec: BUILTIN_GEMINI_WEB.to_string(),
+            name: "Gemini Web 逆向桥接".to_string(),
+            version: ver,
+            description: "One-click Gemini-Web2API sidecar manager, loopback OpenAI-compatible bridge with streamed tool-call validation & context-overflow normalization, CDP keepalive, and direct Gemini Web model control MCP tools.".to_string(),
+            summary_zh: "Gemini Web 逆向与模型直控插件：支持一键下载并托管 Gemini-Web2API 本地边车（或接入已有环回实例），提供带流式 Tool Call 校验与上下文溢出标准化的 OpenAI 兼容桥接端点（/v1/gemini-web/*）、CDP 会话保活以及 gemini_web_* 直控 MCP 工具。".to_string(),
+            kind: "page".to_string(),
+            builtin: true,
+            enabled,
+            icon: Some("api".to_string()),
+            page: Some(MagpiePageManifest {
+                title: "Gemini Web 逆向桥接".to_string(),
+                titles: BTreeMap::from([("zh".to_string(), "Gemini Web 逆向桥接".to_string())]),
+                file: "builtin://gemini-web".to_string(),
+                icon: Some("api".to_string()),
+                replaces: None,
+            }),
+            panels: vec![],
+            panel_urls: vec![],
+            permissions: vec![],
+            actions: vec![],
+            options: opts,
+            default_options: json!({}),
+            page_token: None,
+            page_url: None,
+            tools: vec![
+                "gemini_web_status".to_string(),
+                "gemini_web_models".to_string(),
+                "gemini_web_chat".to_string(),
+                "gemini_web_keepalive".to_string(),
             ],
             source_type: "builtin".to_string(),
             load_error: None,

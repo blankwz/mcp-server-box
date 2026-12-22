@@ -9,6 +9,7 @@ import { ChatPage } from './ChatPage';
 import { OpsToolboxPage } from './OpsToolboxPage';
 import { BotFactoryPage } from './BotFactoryPage';
 import { GeminiApiPage } from './GeminiApiPage';
+import { GeminiWebPage } from './GeminiWebPage';
 import { ProtocolBridgePage } from './ProtocolBridgePage';
 import { RustXngPage } from './RustXngPage';
 import { SessionsPage } from './SessionsPage';
@@ -122,6 +123,13 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
         '内置插件 · Gemini API CLI',
         '暴露 MCP 工具：gemini_api_status / gemini_api_run（支持一键安装、dry-run 脱敏预演与多模态素材落盘）',
         <GeminiApiPage />
+      );
+    }
+    if (plugin.id === 'gemini-web') {
+      return renderBuiltinWrap(
+        '内置插件 · Gemini Web 逆向桥接',
+        '暴露 MCP 工具：gemini_web_status / gemini_web_models / gemini_web_chat / gemini_web_keepalive，并提供 OpenAI 兼容校验端点 /v1/gemini-web/*',
+        <GeminiWebPage />
       );
     }
     if (plugin.id === 'channels') {

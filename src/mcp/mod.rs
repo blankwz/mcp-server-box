@@ -368,6 +368,11 @@ impl ServerHandler for McpBoxHandler {
             .plugins
             .is_enabled(crate::plugins::BUILTIN_GEMINI_API)
             .await;
+        let gemini_web_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
+            .await;
         let token_profile = cfg.tool_profile_for_token(&client.token_name);
         let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
             .into_iter()
@@ -386,6 +391,9 @@ impl ServerHandler for McpBoxHandler {
                     return false;
                 }
                 if !gemini_api_on && name.starts_with("gemini_api_") {
+                    return false;
+                }
+                if !gemini_web_on && name.starts_with("gemini_web_") {
                     return false;
                 }
                 if !crate::config::tool_allowed_by_profile(&token_profile, name) {
@@ -1720,6 +1728,37 @@ impl ServerHandler for McpBoxHandler {
             {
                 let msg = format!(
                     "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:gemini-api]: tool '{}' requires enabling builtin plugin 'builtin:gemini-api' in Admin UI -> Plugins.",
+                    tool_name
+                );
+                let dur = started.elapsed().as_millis() as i64;
+                if let Ok(rec) = self.state.db.insert_audit_with_context(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                ) {
+                    self.state.emit_audit(rec);
+                }
+                return Ok(CallToolResult::error(vec![Content::text(msg)]));
+            }
+        }
+
+        // Gate 0c: Builtin plugin gate (gemini-web)
+        if tool_name.starts_with("gemini_web_") {
+            if !self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
+                .await
+            {
+                let msg = format!(
+                    "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:gemini-web]: tool '{}' requires enabling builtin plugin 'builtin:gemini-web' in Admin UI -> Plugins.",
                     tool_name
                 );
                 let dur = started.elapsed().as_millis() as i64;
