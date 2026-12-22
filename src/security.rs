@@ -196,10 +196,98 @@ pub fn check_kill_switch(cfg: &AppConfig) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpAuthSource {
+    Bearer,
+    UrlToken,
+    Basic,
+}
+
+/// Extract optional `?token=<secret>` from a raw query string and return the remaining
+/// query string with every `token` parameter stripped (so secrets never leak into logs
+/// or downstream handlers).
+pub fn extract_url_token_and_strip_query(raw_query: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(query) = raw_query else {
+        return (None, None);
+    };
+    if query.is_empty() {
+        return (None, None);
+    }
+    let mut extracted: Option<String> = None;
+    let mut kept_pairs: Vec<&str> = Vec::new();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (pair, ""),
+        };
+        if k.eq_ignore_ascii_case("token") {
+            if extracted.is_none() && !v.trim().is_empty() {
+                let decoded = url::form_urlencoded::parse(pair.as_bytes())
+                    .next()
+                    .map(|(_, val)| val.into_owned())
+                    .unwrap_or_else(|| v.to_string());
+                let trimmed = decoded.trim().to_string();
+                if !trimmed.is_empty() {
+                    extracted = Some(trimmed);
+                }
+            }
+        } else {
+            kept_pairs.push(pair);
+        }
+    }
+    let stripped = if kept_pairs.is_empty() {
+        None
+    } else {
+        Some(kept_pairs.join("&"))
+    };
+    (extracted, stripped)
+}
+
+/// Extract the token secret from an `Authorization: Basic <base64(user:pass)>` header.
+/// Uses the password part when non-empty; falls back to username if password is empty
+/// (supporting clients that put the API token in either field).
+pub fn extract_basic_auth_secret(auth_header: &str) -> Option<String> {
+    use base64::Engine;
+    let b64 = auth_header
+        .strip_prefix("Basic ")
+        .or_else(|| auth_header.strip_prefix("basic "))?
+        .trim();
+    if b64.is_empty() {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let text = String::from_utf8(decoded).ok()?;
+    let (user, pass) = text.split_once(':')?;
+    let candidate = if !pass.trim().is_empty() {
+        pass.trim()
+    } else {
+        user.trim()
+    };
+    if candidate.is_empty() {
+        None
+    } else {
+        Some(candidate.to_string())
+    }
+}
+
 /// Gate 2: Bearer Token + Expiration + Optional IP Whitelist (resolves bound policy_id)
 pub fn verify_mcp_bearer(
     cfg: &AppConfig,
     bearer_token: Option<&str>,
+    client_ip: &str,
+) -> Result<AuthenticatedClient> {
+    verify_mcp_credential(cfg, bearer_token, McpAuthSource::Bearer, client_ip)
+}
+
+/// Gate 2 (extended): Constant-time credential verification supporting Bearer,
+/// opt-in URL-Token (`?token=`), and opt-in HTTP Basic Auth.
+pub fn verify_mcp_credential(
+    cfg: &AppConfig,
+    raw_token: Option<&str>,
+    source: McpAuthSource,
     client_ip: &str,
 ) -> Result<AuthenticatedClient> {
     check_kill_switch(cfg)?;
@@ -210,7 +298,7 @@ pub fn verify_mcp_bearer(
         bail!("IP_NOT_ALLOWED: client IP '{}' is not in global whitelist", client_ip);
     }
 
-    let raw = bearer_token
+    let raw = raw_token
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("UNAUTHORIZED: missing Bearer token"))?;
@@ -227,6 +315,18 @@ pub fn verify_mcp_bearer(
                 if exp < now {
                     bail!("UNAUTHORIZED: token '{}' has expired", tok.name);
                 }
+            }
+            if source == McpAuthSource::UrlToken && !tok.allow_url_token {
+                bail!(
+                    "UNAUTHORIZED: URL-token auth (?token=) is disabled for token '{}'",
+                    tok.name
+                );
+            }
+            if source == McpAuthSource::Basic && !tok.allow_basic_auth {
+                bail!(
+                    "UNAUTHORIZED: HTTP Basic auth is disabled for token '{}'",
+                    tok.name
+                );
             }
             if !tok.ip_whitelist.is_empty() && !tok.ip_whitelist.iter().any(|ip| ip == client_ip) {
                 bail!(
@@ -1243,5 +1343,59 @@ mod rustxng_hardening_tests {
         assert!(enforce_output_budget_contents(&mut items, 256));
         let out = items[0].as_text().unwrap().text.as_str();
         assert!(out.contains("OUTPUT_TRUNCATED"));
+    }
+
+    #[test]
+    fn url_token_extraction_strips_secret_and_preserves_other_params() {
+        let (tok, stripped) =
+            extract_url_token_and_strip_query(Some("group=coding&token=mcp_live_abc123&foo=bar"));
+        assert_eq!(tok.as_deref(), Some("mcp_live_abc123"));
+        assert_eq!(stripped.as_deref(), Some("group=coding&foo=bar"));
+
+        let (tok2, stripped2) = extract_url_token_and_strip_query(Some("token=only_secret"));
+        assert_eq!(tok2.as_deref(), Some("only_secret"));
+        assert_eq!(stripped2, None);
+
+        let (tok3, stripped3) = extract_url_token_and_strip_query(Some("group=ops"));
+        assert_eq!(tok3, None);
+        assert_eq!(stripped3.as_deref(), Some("group=ops"));
+    }
+
+    #[test]
+    fn basic_auth_extraction_reads_password_or_username_fallback() {
+        use base64::Engine;
+        let hdr = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("mcp:mcp_live_xyz")
+        );
+        assert_eq!(extract_basic_auth_secret(&hdr).as_deref(), Some("mcp_live_xyz"));
+
+        let hdr_user_only = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("mcp_live_onlyuser:")
+        );
+        assert_eq!(
+            extract_basic_auth_secret(&hdr_user_only).as_deref(),
+            Some("mcp_live_onlyuser")
+        );
+        assert_eq!(extract_basic_auth_secret("Bearer abc"), None);
+    }
+
+    #[test]
+    fn url_token_and_basic_auth_require_explicit_opt_in() {
+        let mut cfg = AppConfig::new_default("AdminPass#1", "mcp_live_tok1", Path::new("."));
+        // Default: Bearer works, UrlToken and Basic are rejected
+        assert!(verify_mcp_credential(&cfg, Some("mcp_live_tok1"), McpAuthSource::Bearer, "127.0.0.1").is_ok());
+        assert!(verify_mcp_credential(&cfg, Some("mcp_live_tok1"), McpAuthSource::UrlToken, "127.0.0.1").is_err());
+        assert!(verify_mcp_credential(&cfg, Some("mcp_live_tok1"), McpAuthSource::Basic, "127.0.0.1").is_err());
+
+        // Enable UrlToken only
+        cfg.tokens[0].allow_url_token = true;
+        assert!(verify_mcp_credential(&cfg, Some("mcp_live_tok1"), McpAuthSource::UrlToken, "127.0.0.1").is_ok());
+        assert!(verify_mcp_credential(&cfg, Some("mcp_live_tok1"), McpAuthSource::Basic, "127.0.0.1").is_err());
+
+        // Enable Basic Auth
+        cfg.tokens[0].allow_basic_auth = true;
+        assert!(verify_mcp_credential(&cfg, Some("mcp_live_tok1"), McpAuthSource::Basic, "127.0.0.1").is_ok());
     }
 }

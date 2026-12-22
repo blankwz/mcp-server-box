@@ -3,7 +3,7 @@ pub mod tools;
 use crate::config::{SecurityMode, WorkspacePermission};
 use crate::security::{
     check_tool_gate, extract_client_ip, extract_request_route_info, is_mutating_or_exec_tool,
-    verify_mcp_bearer, AuthenticatedClient, RequestRouteInfo,
+    AuthenticatedClient, RequestRouteInfo,
 };
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, Request, State};
@@ -2300,15 +2300,48 @@ pub async fn mcp_auth_middleware(
         }
     }
 
-    let bearer = req
+    // Always strip `?token=<secret>` from the request URI before verification, logging, or
+    // forwarding so secrets never leak into tracing logs, diagnostic JSON, or downstream handlers.
+    let (url_token, stripped_query) =
+        crate::security::extract_url_token_and_strip_query(req.uri().query());
+    if url_token.is_some() {
+        let path_only = req.uri().path().to_string();
+        let new_pq = match stripped_query {
+            Some(ref q) if !q.is_empty() => format!("{}?{}", path_only, q),
+            _ => path_only,
+        };
+        if let Ok(pq) = new_pq.parse::<http::uri::PathAndQuery>() {
+            let mut parts = req.uri().clone().into_parts();
+            parts.path_and_query = Some(pq);
+            if let Ok(clean_uri) = http::Uri::from_parts(parts) {
+                *req.uri_mut() = clean_uri;
+            }
+        }
+    }
+
+    let auth_header_str = req
         .headers()
         .get(http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")));
+        .and_then(|v| v.to_str().ok());
+
+    let (cred_token, cred_source): (Option<String>, crate::security::McpAuthSource) =
+        if let Some(bearer) = auth_header_str
+            .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        {
+            (Some(bearer.to_string()), crate::security::McpAuthSource::Bearer)
+        } else if let Some(basic_secret) =
+            auth_header_str.and_then(crate::security::extract_basic_auth_secret)
+        {
+            (Some(basic_secret), crate::security::McpAuthSource::Basic)
+        } else if let Some(utok) = url_token {
+            (Some(utok), crate::security::McpAuthSource::UrlToken)
+        } else {
+            (None, crate::security::McpAuthSource::Bearer)
+        };
 
     let auth_res = {
         let cfg = state.config.read().await;
-        verify_mcp_bearer(&cfg, bearer, &client_ip)
+        crate::security::verify_mcp_credential(&cfg, cred_token.as_deref(), cred_source, &client_ip)
     };
 
     match auth_res {

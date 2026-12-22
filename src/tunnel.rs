@@ -35,6 +35,8 @@ pub struct TunnelBinaryCandidate {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TunnelStatusSnapshot {
+    pub mode: String,
+    pub external_public_url: String,
     pub running: bool,
     pub configured_bin_path: String,
     pub resolved_bin_path: Option<String>,
@@ -547,6 +549,72 @@ impl TunnelSidecarManager {
             cfg.allow_origin.trim().to_string()
         };
 
+        let mode = crate::config::normalize_tunnel_mode(&cfg.mode).to_string();
+        let external_public_url = cfg.external_public_url.trim().trim_end_matches('/').to_string();
+
+        if mode == "local_only" {
+            return TunnelStatusSnapshot {
+                mode,
+                external_public_url,
+                running: false,
+                configured_bin_path: cfg.bin_path.clone(),
+                resolved_bin_path: resolved_bin,
+                candidates,
+                data_dir,
+                allow_origin,
+                auto_start: cfg.auto_start,
+                local_port,
+                pid: None,
+                embed_url: None,
+                sidecar_url: None,
+                public_url: None,
+                tunnel_state: Some("local_only".to_string()),
+                raw_status: None,
+                last_error: None,
+                configured_protocol: normalize_tunnel_protocol(&cfg.protocol).to_string(),
+                effective_protocol: "local_only".to_string(),
+                fallback_to_http2: false,
+                restart_attempts: 0,
+            };
+        }
+
+        if mode == "external" {
+            let ext_opt = if external_public_url.starts_with("http://")
+                || external_public_url.starts_with("https://")
+            {
+                Some(external_public_url.clone())
+            } else {
+                None
+            };
+            return TunnelStatusSnapshot {
+                mode,
+                external_public_url,
+                running: ext_opt.is_some(),
+                configured_bin_path: cfg.bin_path.clone(),
+                resolved_bin_path: resolved_bin,
+                candidates,
+                data_dir,
+                allow_origin,
+                auto_start: cfg.auto_start,
+                local_port,
+                pid: None,
+                embed_url: None,
+                sidecar_url: None,
+                public_url: ext_opt.clone(),
+                tunnel_state: Some(if ext_opt.is_some() {
+                    "external".to_string()
+                } else {
+                    "external_unconfigured".to_string()
+                }),
+                raw_status: None,
+                last_error: None,
+                configured_protocol: normalize_tunnel_protocol(&cfg.protocol).to_string(),
+                effective_protocol: "external".to_string(),
+                fallback_to_http2: false,
+                restart_attempts: 0,
+            };
+        }
+
         let (running, hs, last_error, effective_protocol, fallback_to_http2, restart_attempts) = {
             let mut rt = self.runtime.lock().await;
             let mut alive = false;
@@ -618,6 +686,8 @@ impl TunnelSidecarManager {
         }
 
         TunnelStatusSnapshot {
+            mode,
+            external_public_url,
             running,
             configured_bin_path: cfg.bin_path.clone(),
             resolved_bin_path: resolved_bin,
@@ -657,6 +727,8 @@ impl TunnelSidecarManager {
             (rt.child.take(), rt.handshake.take())
         };
 
+        let sidecar_port = hs_opt.as_ref().map(|h| h.port);
+
         if let Some(hs) = hs_opt {
             let url = format!("{}/shutdown", hs.api_base.trim_end_matches('/'));
             let _ = self
@@ -674,8 +746,47 @@ impl TunnelSidecarManager {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
             }
-            tracing::info!("tunnel-gui sidecar stopped");
+            if let Some(port) = sidecar_port {
+                match verify_port_released_after_stop(port, Duration::from_millis(800)) {
+                    PortReleaseStatus::Released => {
+                        tracing::info!(port, "tunnel-gui sidecar stopped and port released");
+                    }
+                    PortReleaseStatus::StillInUse => {
+                        tracing::warn!(
+                            port,
+                            "tunnel-gui owned process exited, but port is still held by an unrelated listener; continuing shutdown without blocking"
+                        );
+                    }
+                }
+            } else {
+                tracing::info!("tunnel-gui sidecar stopped");
+            }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortReleaseStatus {
+    Released,
+    StillInUse,
+}
+
+/// Non-blocking port-release verification after stopping an owned process.
+/// Returns `Released` as soon as `127.0.0.1:<port>` can be bound again, or `StillInUse`
+/// after `timeout` so an unrelated listener never hangs shutdown.
+pub fn verify_port_released_after_stop(port: u16, timeout: Duration) -> PortReleaseStatus {
+    if port == 0 {
+        return PortReleaseStatus::Released;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return PortReleaseStatus::Released;
+        }
+        if std::time::Instant::now() >= deadline {
+            return PortReleaseStatus::StillInUse;
+        }
+        std::thread::sleep(Duration::from_millis(40));
     }
 }
 

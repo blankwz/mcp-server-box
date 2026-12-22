@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  web-and-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install & Build Web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          npm run lint:ui
+
+      - name: Playwright Demo Smoke Test (?demo=1)
+        working-directory: web
+        run: |
+          npx --yes @playwright/test install chromium
+          npx --yes @playwright/test test
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Unit & Integration Tests
+        run: cargo test --locked

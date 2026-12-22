@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   Button,
   Checkbox,
@@ -10,8 +11,14 @@ import {
   Switch,
   message,
 } from 'antd';
-import { DeleteOutlined, LockOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons';
-import { SystemSettings, WorkspaceItem } from '../../api';
+import {
+  DeleteOutlined,
+  DownloadOutlined,
+  LockOutlined,
+  ReloadOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+import { apiFetch, DualTrackHealth, SanitizedDiagnosticsBundle, SystemSettings, WorkspaceItem } from '../../api';
 import { TotpSecurityCard } from '../../components/TotpSecurityCard';
 import { Banner, CopyText, KeyValueList, Section, StatusChip } from '../../components/ui';
 import styles from './settings.module.css';
@@ -251,6 +258,45 @@ export function AboutSettingsSection({
   doctorReport,
   onRunDoctor,
 }: AboutSettingsSectionProps) {
+  const [dualHealth, setDualHealth] = useState<DualTrackHealth | null>(null);
+  const [exportingDiag, setExportingDiag] = useState(false);
+
+  const loadDualHealth = async () => {
+    try {
+      const h = await apiFetch<DualTrackHealth>('/api/admin/diagnostics/health');
+      setDualHealth(h);
+    } catch {
+      // non-fatal
+    }
+  };
+
+  useEffect(() => {
+    void loadDualHealth();
+  }, []);
+
+  const handleExportSanitizedDiag = async () => {
+    setExportingDiag(true);
+    try {
+      const bundle = await apiFetch<SanitizedDiagnosticsBundle>('/api/admin/diagnostics/export');
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mcp-server-box-diagnostics-v${bundle.app_version || '0.38.0'}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      message.success('已导出零敏感信息脱敏诊断包（不含路径、密钥、域名与原始日志）');
+    } catch (e: unknown) {
+      message.error(`导出失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setExportingDiag(false);
+    }
+  };
+
   if (!settings) return null;
 
   return (
@@ -312,19 +358,51 @@ export function AboutSettingsSection({
 
       <Section
         title="环境健康体检 (Doctor)"
-        description="检测配置文件、SQLite 数据库可写性、工作区目录、端口占用与安全策略。"
+        description="本地与公网双轨独立健康状态检测；支持一键导出零敏感信息的脱敏诊断包。"
         actions={
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={doctorLoading}
-            onClick={onRunDoctor}
-          >
-            运行体检
-          </Button>
+          <div className="mb-row-wrap">
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              loading={exportingDiag}
+              onClick={() => void handleExportSanitizedDiag()}
+            >
+              导出脱敏诊断包
+            </Button>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={doctorLoading}
+              onClick={() => {
+                void loadDualHealth();
+                onRunDoctor();
+              }}
+            >
+              运行体检
+            </Button>
+          </div>
         }
       >
         <div className={styles.sectionCard}>
+          {dualHealth && (
+            <div className="mb-row-wrap mb-mb-12">
+              <StatusChip tone={dualHealth.local_ok ? 'success' : 'danger'} dot>
+                本地回环 :{dualHealth.local_port} ({dualHealth.local_status})
+              </StatusChip>
+              <StatusChip
+                tone={
+                  dualHealth.public_status === 'healthy'
+                    ? 'success'
+                    : dualHealth.public_status === 'local_only'
+                      ? 'neutral'
+                      : 'warning'
+                }
+                dot
+              >
+                公网发现 ({dualHealth.public_mode}: {dualHealth.public_status})
+              </StatusChip>
+            </div>
+          )}
           {!doctorReport ? (
             <div className="mb-text-xs mb-muted">
               点击右上角「运行体检」立即执行本机环境自检。

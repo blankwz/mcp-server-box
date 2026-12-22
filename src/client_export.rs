@@ -21,6 +21,8 @@ pub struct ClientManifestBundle {
     pub gemini_extension: String,
     pub mcp_registry: String,
     pub claude_desktop_stdio_json: String,
+    pub url_token_endpoint: Option<String>,
+    pub basic_auth_hint: Option<String>,
     pub web_connector_guide: String,
 }
 
@@ -208,13 +210,34 @@ pub fn build_client_manifests(
         }
     }))?;
 
+    // 6.6. URL-Token & HTTP Basic Auth compatibility helpers (requires opt-in per token)
+    let url_token_endpoint = token_clean.map(|tok| {
+        format!(
+            "{}?token={}",
+            endpoint_url,
+            url::form_urlencoded::byte_serialize(tok.as_bytes()).collect::<String>()
+        )
+    });
+    let basic_auth_hint = token_clean.map(|tok| {
+        format!(
+            "Username: mcp (任意非空用户名) / Password: {} (需在对应令牌开启 Basic Auth 兼容)",
+            tok
+        )
+    });
+
     // 7. Web AI Connector Guide (ChatGPT / claude.ai)
-    let web_connector_guide = format!(
+    let mut web_connector_guide = format!(
         "1. 打开 ChatGPT (设置 -> Apps & Connectors -> 开发者模式 -> 创建连接器) 或 claude.ai (Settings -> Connectors -> Add custom connector)。\n\
          2. 填写远程 MCP 服务地址：{}\n\
          3. 认证方式选择 OAuth 2.0（无需手动粘贴密钥），点击连接后使用你的管理员账号完成授权即可。",
         endpoint_url
     );
+    if let Some(ref utok_url) = url_token_endpoint {
+        web_connector_guide.push_str(&format!(
+            "\n\n[兼容模式 - 仅支持单 URL 的客户端]（需先在对应令牌开启 URL-Token 兼容）：\n{}",
+            utok_url
+        ));
+    }
 
     Ok(ClientManifestBundle {
         server_name: name,
@@ -229,6 +252,8 @@ pub fn build_client_manifests(
         gemini_extension,
         mcp_registry,
         claude_desktop_stdio_json,
+        url_token_endpoint,
+        basic_auth_hint,
         web_connector_guide,
     })
 }

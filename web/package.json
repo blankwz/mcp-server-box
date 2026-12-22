@@ -1,13 +1,14 @@
 {
   "name": "mcp-server-box-web",
   "private": true,
-  "version": "0.37.1",
+  "version": "0.38.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "lint:ui": "node scripts/ui-lint.mjs"
+    "lint:ui": "node scripts/ui-lint.mjs",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.2",
