@@ -8785,6 +8785,43 @@ async fn gemini_web_update_config_api(
             }
         }
     }
+    if let Some(p) = req.port {
+        if p < 1024 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "监听端口必须位于 1024-65535 之间" })),
+            )
+                .into_response();
+        }
+    }
+    if let Some(ref dt) = req.default_thinking_level {
+        let trimmed = dt.trim();
+        if !trimmed.is_empty() && !crate::gemini_web::VALID_THINKING_LEVELS.contains(&trimmed) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": format!(
+                        "不支持的思考强度 '{}'，可选: {}",
+                        trimmed,
+                        crate::gemini_web::VALID_THINKING_LEVELS.join(", ")
+                    )
+                })),
+            )
+                .into_response();
+        }
+    }
+    if let Some(ref cdp) = req.cdp_address {
+        let trimmed = cdp.trim();
+        if !trimmed.is_empty() {
+            if let Err(e) = crate::gemini_web::validate_loopback_host_port(trimmed) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    }
     let updated_cfg = {
         let mut cfg = state.config.write().await;
         if let Some(bp) = req.bin_path {
@@ -8794,9 +8831,7 @@ async fn gemini_web_update_config_api(
             cfg.gemini_web.auth_dir = ad.trim().to_string();
         }
         if let Some(p) = req.port {
-            if p >= 1024 {
-                cfg.gemini_web.port = p;
-            }
+            cfg.gemini_web.port = p;
         }
         if let Some(ext) = req.external_url {
             cfg.gemini_web.external_url = ext.trim().to_string();

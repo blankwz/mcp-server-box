@@ -1,8 +1,9 @@
 use crate::config::GeminiWebConfig;
-use crate::security::verify_mcp_bearer;
+use crate::security::{extract_client_ip, verify_mcp_bearer};
 use crate::state::AppState;
 use anyhow::{anyhow, bail, Context, Result};
-use axum::extract::State;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -11,12 +12,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
+use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 
 pub const GEMINI_WEB2API_RELEASES_API: &str =
     "https://api.github.com/repos/Mag1cFall/Gemini-Web2API/releases/latest";
@@ -69,6 +71,39 @@ pub fn validate_loopback_base_url(raw: &str) -> Result<String> {
         bail!("Gemini Web 后端 URL 不允许携带凭据、查询参数或锚点");
     }
     Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+/// Strictly enforce loopback-only `host:port` for Chrome CDP keepalive (`setup --cdp`).
+pub fn validate_loopback_host_port(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("CDP 地址不能为空");
+    }
+    let parsed = url::Url::parse(&format!("http://{}", trimmed))
+        .context("CDP 地址格式应为 host:port（如 127.0.0.1:9222）")?;
+    let host = parsed.host_str().unwrap_or("");
+    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1") {
+        bail!("CDP 地址仅允许本机环回地址（127.0.0.1 / localhost / [::1]）");
+    }
+    if parsed.port().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != "/"
+    {
+        bail!("CDP 地址必须为纯 host:port 格式（例如 127.0.0.1:9222）");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn read_log_tail(path: &Path, max_lines: usize) -> String {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = raw.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join(" | ").trim().to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -246,8 +281,18 @@ impl GeminiWebManager {
         let listen = format!("127.0.0.1:{}", port);
         let data_dir = default_data_dir(config_path);
         let auth_dir = Self::auth_dir_for(cfg, config_path);
+        std::fs::create_dir_all(&data_dir)
+            .with_context(|| format!("创建数据目录失败: {}", data_dir.display()))?;
         std::fs::create_dir_all(&auth_dir)
             .with_context(|| format!("创建认证目录失败: {}", auth_dir.display()))?;
+
+        let log_path = data_dir.join("sidecar.log");
+        let stderr_stdio = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
 
         let mut cmd = Command::new(&bin);
         cmd.arg("--listen")
@@ -257,7 +302,7 @@ impl GeminiWebManager {
             .current_dir(&data_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(stderr_stdio)
             .kill_on_drop(true);
 
         if cfg.continue_session {
@@ -282,9 +327,26 @@ impl GeminiWebManager {
             rt.last_error = None;
         }
 
-        // Brief readiness wait (up to 4 seconds)
+        // Brief readiness wait (up to 4 seconds) with early-exit crash diagnostics
         let v1_base = format!("http://{}/v1", listen);
         for _ in 0..16 {
+            {
+                let mut rt = self.runtime.lock().await;
+                if let Some(c) = rt.child.as_mut() {
+                    if let Ok(Some(exit)) = c.try_wait() {
+                        rt.child = None;
+                        rt.pid = None;
+                        let tail = read_log_tail(&log_path, 5);
+                        let msg = if tail.is_empty() {
+                            format!("gemini-web2api 启动后立即退出（{exit}），请检查端口 {port} 是否被占用")
+                        } else {
+                            format!("gemini-web2api 启动后立即退出（{exit}）: {tail}")
+                        };
+                        rt.last_error = Some(msg.clone());
+                        bail!("{msg}");
+                    }
+                }
+            }
             if self
                 .http
                 .get(format!("{}/models", v1_base))
@@ -822,7 +884,7 @@ fn extract_binary_from_zip(archive_bytes: &[u8], dest_bin: &Path) -> Result<()> 
     let mut zip = zip::ZipArchive::new(cursor).context("打开 ZIP 压缩包失败")?;
     let target_name = binary_filename();
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i)?;
+        let entry = zip.by_index(i)?;
         if entry.is_dir() {
             continue;
         }
@@ -837,7 +899,12 @@ fn extract_binary_from_zip(archive_bytes: &[u8], dest_bin: &Path) -> Result<()> 
         let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if fname.eq_ignore_ascii_case(target_name) {
             let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
+            entry
+                .take(MAX_DOWNLOAD_BYTES as u64 + 1)
+                .read_to_end(&mut buf)?;
+            if buf.len() > MAX_DOWNLOAD_BYTES {
+                bail!("ZIP 内可执行文件超出体积上限 ({} bytes)", MAX_DOWNLOAD_BYTES);
+            }
             let tmp = dest_bin.with_extension("part");
             std::fs::write(&tmp, &buf)?;
             std::fs::rename(&tmp, dest_bin)?;
@@ -1208,7 +1275,8 @@ pub fn validate_sse_stream_buffer(raw_sse: &str, request: &Value) -> Result<Stri
 }
 
 /// Mount OpenAI-compatible guarded bridge routes (`/v1/gemini-web/models` and
-/// `/v1/gemini-web/chat/completions`) protected by MCP Bearer Token + `builtin:gemini-web` Gate 0.
+/// `/v1/gemini-web/chat/completions`) protected by MCP Bearer Token, IP whitelist,
+/// bound policy permission, and `builtin:gemini-web` Gate 0.
 pub fn bridge_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/v1/gemini-web/models", get(bridge_models_handler))
@@ -1216,10 +1284,16 @@ pub fn bridge_router(state: Arc<AppState>) -> Router {
             "/v1/gemini-web/chat/completions",
             post(bridge_chat_completions_handler),
         )
+        .layer(DefaultBodyLimit::max(MAX_CHAT_BODY_BYTES))
         .with_state(state)
 }
 
-async fn require_bridge_access(state: &Arc<AppState>, headers: &HeaderMap) -> Result<(), Response> {
+async fn require_bridge_access(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    required_tool: &str,
+) -> Result<(), Response> {
     if !state
         .plugins
         .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
@@ -1237,11 +1311,29 @@ async fn require_bridge_access(state: &Arc<AppState>, headers: &HeaderMap) -> Re
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")));
+    let client_ip = extract_client_ip(headers, &peer_addr.ip().to_string());
     let cfg = state.config.read().await;
-    if verify_mcp_bearer(&cfg, bearer, "127.0.0.1").is_err() {
+    let client = match verify_mcp_bearer(&cfg, bearer, &client_ip) {
+        Ok(c) => c,
+        Err(_) => {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": { "message": "Unauthorized: invalid Bearer token or blocked IP" } })),
+            )
+                .into_response());
+        }
+    };
+    if !cfg.is_tool_enabled_for_policy(&client.policy_id, required_tool) {
         return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": { "message": "Unauthorized: invalid Bearer token" } })),
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": {
+                    "message": format!(
+                        "Forbidden: token policy '{}' does not allow '{}'",
+                        client.policy_id, required_tool
+                    )
+                }
+            })),
         )
             .into_response());
     }
@@ -1250,9 +1342,12 @@ async fn require_bridge_access(state: &Arc<AppState>, headers: &HeaderMap) -> Re
 
 async fn bridge_models_handler(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = require_bridge_access(&state, &headers).await {
+    if let Err(resp) =
+        require_bridge_access(&state, &headers, peer_addr, "gemini_web_models").await
+    {
         return resp;
     }
     let cfg = state.config.read().await.gemini_web.clone();
@@ -1286,10 +1381,13 @@ async fn bridge_models_handler(
 
 async fn bridge_chat_completions_handler(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(resp) = require_bridge_access(&state, &headers).await {
+    if let Err(resp) =
+        require_bridge_access(&state, &headers, peer_addr, "gemini_web_chat").await
+    {
         return resp;
     }
     if body.len() > MAX_CHAT_BODY_BYTES {
@@ -1309,6 +1407,22 @@ async fn bridge_chat_completions_handler(
                 .into_response();
         }
     };
+    let valid_messages = request
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|arr| !arr.is_empty())
+        .unwrap_or(false);
+    let valid_n = request
+        .get("n")
+        .map(|n| n.as_u64() == Some(1))
+        .unwrap_or(true);
+    if !valid_messages || !valid_n {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "message": "Expected non-empty messages array and n=1" } })),
+        )
+            .into_response();
+    }
     let req_model = request.get("model").and_then(Value::as_str).unwrap_or("");
     let req_effort = request.get("reasoning_effort").and_then(Value::as_str);
     let is_stream = request.get("stream").and_then(Value::as_bool).unwrap_or(false);
@@ -1363,34 +1477,198 @@ async fn bridge_chat_completions_handler(
     }
 
     if is_stream {
-        let raw_text = match resp.text().await {
-            Ok(t) => t,
-            Err(_) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({ "error": { "message": "Failed reading upstream stream" } })),
-                )
-                    .into_response();
+        let req_model_owned = req_model.to_string();
+        let req_effort_owned = req_effort.map(str::to_string);
+        let req_cloned = request.clone();
+        let (tx, rx) = mpsc::channel::<Result<String, std::io::Error>>(32);
+
+        let mut resp = resp;
+        tokio::spawn(async move {
+            let mut line_buf = String::new();
+            let mut total_bytes: usize = 0;
+            let mut calls: BTreeMap<usize, (String, String, String, String)> = BTreeMap::new();
+            let mut pending: Vec<String> = Vec::new();
+            let mut finish_reason: Option<String> = None;
+
+            while let Ok(Some(bytes)) = resp.chunk().await {
+                total_bytes = total_bytes.saturating_add(bytes.len());
+                if total_bytes > MAX_CHAT_BODY_BYTES {
+                    let _ = tx
+                        .send(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "Upstream SSE response exceeded size limit",
+                        )))
+                        .await;
+                    return;
+                }
+                line_buf.push_str(&String::from_utf8_lossy(&bytes));
+
+                while let Some(nl_pos) = line_buf.find('\n') {
+                    let mut line = line_buf[..nl_pos].to_string();
+                    line_buf.drain(..=nl_pos);
+                    if line.ends_with('\r') {
+                        line.pop();
+                    }
+                    if line == ": ping" {
+                        if tx.send(Ok(": ping\n\n".to_string())).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    let Some(rest) = line.strip_prefix("data:") else {
+                        continue;
+                    };
+                    let data = rest.trim();
+                    if data == "[DONE]" {
+                        let assembled: Vec<Value> = calls
+                            .values()
+                            .map(|(id, ctype, name, args)| {
+                                json!({
+                                    "id": id,
+                                    "type": ctype,
+                                    "function": { "name": name, "arguments": args }
+                                })
+                            })
+                            .collect();
+                        if validate_tool_calls_complete(
+                            &assembled,
+                            finish_reason.as_deref(),
+                            &req_cloned,
+                        )
+                        .is_err()
+                        {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "Stream tool_call validation failed",
+                                )))
+                                .await;
+                            return;
+                        }
+                        for frame in pending.drain(..) {
+                            if tx.send(Ok(format!("data: {frame}\n\n"))).await.is_err() {
+                                return;
+                            }
+                        }
+                        let _ = tx.send(Ok("data: [DONE]\n\n".to_string())).await;
+                        return;
+                    }
+                    let chunk: Value = match serde_json::from_str(data) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "Invalid SSE JSON frame",
+                                )))
+                                .await;
+                            return;
+                        }
+                    };
+                    if let Err(e) = verify_response_metadata(
+                        &chunk,
+                        &req_model_owned,
+                        req_effort_owned.as_deref(),
+                    ) {
+                        if e.to_string().contains("CONTEXT_LENGTH_EXCEEDED") {
+                            let _ = tx
+                                .send(Ok(format!(
+                                    "data: {}\n\n",
+                                    sanitized_context_overflow_body()
+                                )))
+                                .await;
+                            return;
+                        }
+                        let _ = tx
+                            .send(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                e.to_string(),
+                            )))
+                            .await;
+                        return;
+                    }
+                    if let Some(choice) = chunk
+                        .get("choices")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                    {
+                        if let Some(tcs) = choice
+                            .get("delta")
+                            .and_then(|d| d.get("tool_calls"))
+                            .and_then(Value::as_array)
+                        {
+                            for part in tcs {
+                                let Some(idx) = part.get("index").and_then(Value::as_u64) else {
+                                    let _ = tx
+                                        .send(Err(std::io::Error::new(
+                                            std::io::ErrorKind::InvalidData,
+                                            "tool_call delta missing index",
+                                        )))
+                                        .await;
+                                    return;
+                                };
+                                let entry = calls.entry(idx as usize).or_insert_with(|| {
+                                    (
+                                        part.get("id")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        part.get("type")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("function")
+                                            .to_string(),
+                                        part.get("function")
+                                            .and_then(|f| f.get("name"))
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        String::new(),
+                                    )
+                                });
+                                if let Some(arg_part) = part
+                                    .get("function")
+                                    .and_then(|f| f.get("arguments"))
+                                    .and_then(Value::as_str)
+                                {
+                                    entry.3.push_str(arg_part);
+                                }
+                            }
+                        }
+                        if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+                            if !fr.is_empty() {
+                                finish_reason = Some(fr.to_string());
+                            }
+                        }
+                    }
+                    // Plain text frames stream immediately; once tool_calls or finish_reason
+                    // appear, buffer until [DONE] is validated.
+                    if !calls.is_empty() || finish_reason.is_some() {
+                        pending.push(data.to_string());
+                    } else if tx.send(Ok(format!("data: {data}\n\n"))).await.is_err() {
+                        return;
+                    }
+                }
             }
-        };
-        match validate_sse_stream_buffer(&raw_text, &request) {
-            Ok(validated) => (
-                StatusCode::OK,
-                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
-                validated,
-            )
-                .into_response(),
-            Err(e) if e.to_string().contains("CONTEXT_LENGTH_EXCEEDED") => (
-                StatusCode::BAD_REQUEST,
-                Json(sanitized_context_overflow_body()),
-            )
-                .into_response(),
-            Err(e) => (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": { "message": format!("Stream validation failed: {}", e) } })),
-            )
-                .into_response(),
-        }
+            let _ = tx
+                .send(Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "Upstream SSE stream terminated before [DONE]",
+                )))
+                .await;
+        });
+
+        let out_stream = futures_util::stream::unfold(rx, |mut rx| async {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        (
+            StatusCode::OK,
+            [
+                (axum::http::header::CONTENT_TYPE, "text/event-stream"),
+                (axum::http::header::CACHE_CONTROL, "no-cache"),
+            ],
+            Body::from_stream(out_stream),
+        )
+            .into_response()
     } else {
         let reply: Value = match resp.json().await {
             Ok(v) => v,

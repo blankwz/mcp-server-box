@@ -1,0 +1,50 @@
+.fullWidth {
+  width: 100%;
+}
+
+.fieldLabel {
+  display: block;
+}
+
+.fieldWide {
+  min-width: 260px;
+}
+
+.fieldMedium {
+  min-width: 200px;
+}
+
+.fieldSmall {
+  min-width: 160px;
+}
+
+.controlWidth180 {
+  width: 180px;
+}
+
+.controlWidth160 {
+  width: 160px;
+}
+
+.controlWidth220 {
+  width: 220px;
+}
+
+.switchRow {
+  padding-top: 4px;
+}
+
+.successIcon {
+  color: var(--mb-success, var(--color-success));
+}
+
+.replyBox {
+  margin: 0;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--mb-bg-subtle, rgba(0, 0, 0, 0.04));
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow: auto;
+}

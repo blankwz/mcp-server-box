@@ -27,6 +27,7 @@ import {
   SyncOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../api';
+import styles from './GeminiWebPage.module.css';
 
 interface GeminiWebStatus {
   installed: boolean;
@@ -304,7 +305,7 @@ export function GeminiWebPage() {
   };
 
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size={16}>
+    <Space direction="vertical" className={styles.fullWidth} size={16}>
       <Alert
         type="warning"
         showIcon
@@ -331,7 +332,7 @@ export function GeminiWebPage() {
           </Space>
         }
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+        <Space direction="vertical" className={styles.fullWidth} size={12}>
           <Space wrap size={8}>
             <Tag color={status?.installed ? 'success' : 'default'}>
               {status?.installed ? '已安装二进制' : '未安装二进制'}
@@ -349,7 +350,7 @@ export function GeminiWebPage() {
           </Space>
 
           {status?.last_error && !status.reachable && (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            <Typography.Text type="secondary" className="mb-text-xs">
               状态说明：{status.last_error}
             </Typography.Text>
           )}
@@ -420,10 +421,10 @@ export function GeminiWebPage() {
           </Button>
         }
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+        <Space direction="vertical" className={styles.fullWidth} size={10}>
           <Space wrap size={16}>
             <div>
-              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+              <Typography.Text type="secondary" className={`${styles.fieldLabel} mb-text-xs`}>
                 边车监听端口（127.0.0.1）
               </Typography.Text>
               <InputNumber
@@ -433,8 +434,8 @@ export function GeminiWebPage() {
                 onChange={(v) => setPortInput(Number(v) || 18007)}
               />
             </div>
-            <div style={{ minWidth: 260 }}>
-              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+            <div className={styles.fieldWide}>
+              <Typography.Text type="secondary" className={`${styles.fieldLabel} mb-text-xs`}>
                 外部环回地址（留空使用内置边车，例如 http://127.0.0.1:8007/v1）
               </Typography.Text>
               <Input
@@ -443,8 +444,8 @@ export function GeminiWebPage() {
                 placeholder="留空则托管内置边车"
               />
             </div>
-            <div style={{ minWidth: 200 }}>
-              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+            <div className={styles.fieldMedium}>
+              <Typography.Text type="secondary" className={`${styles.fieldLabel} mb-text-xs`}>
                 默认模型 ID
               </Typography.Text>
               <Input
@@ -453,12 +454,12 @@ export function GeminiWebPage() {
                 placeholder="gemini-auto"
               />
             </div>
-            <div style={{ minWidth: 160 }}>
-              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+            <div className={styles.fieldSmall}>
+              <Typography.Text type="secondary" className={`${styles.fieldLabel} mb-text-xs`}>
                 默认思考强度
               </Typography.Text>
               <Select
-                style={{ width: 160 }}
+                className={styles.controlWidth160}
                 value={defaultThinkingInput}
                 options={THINKING_OPTIONS}
                 onChange={setDefaultThinkingInput}
@@ -468,11 +469,11 @@ export function GeminiWebPage() {
 
           <Space wrap size={16}>
             <div>
-              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+              <Typography.Text type="secondary" className={`${styles.fieldLabel} mb-text-xs`}>
                 上下文窗口上限（Tokens，留空不限流）
               </Typography.Text>
               <InputNumber
-                style={{ width: 180 }}
+                className={styles.controlWidth180}
                 min={8192}
                 max={2000000}
                 value={contextLimitInput}
@@ -481,18 +482,18 @@ export function GeminiWebPage() {
               />
             </div>
             <div>
-              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+              <Typography.Text type="secondary" className={`${styles.fieldLabel} mb-text-xs`}>
                 CDP 保活地址
               </Typography.Text>
               <Input
-                style={{ width: 180 }}
+                className={styles.controlWidth180}
                 value={cdpAddressInput}
                 onChange={(e) => setCdpAddressInput(e.target.value)}
                 placeholder="127.0.0.1:9222"
               />
             </div>
             <div>
-              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+              <Typography.Text type="secondary" className={`${styles.fieldLabel} mb-text-xs`}>
                 请求超时（秒）
               </Typography.Text>
               <InputNumber
@@ -502,8 +503,8 @@ export function GeminiWebPage() {
                 onChange={(v) => setTimeoutInput(Number(v) || 180)}
               />
             </div>
-            <div style={{ minWidth: 240 }}>
-              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+            <div className={styles.fieldWide}>
+              <Typography.Text type="secondary" className={`${styles.fieldLabel} mb-text-xs`}>
                 自定义二进制路径（留空自动探测）
               </Typography.Text>
               <Input
@@ -514,7 +515,7 @@ export function GeminiWebPage() {
             </div>
           </Space>
 
-          <Space wrap size={24} style={{ paddingTop: 4 }}>
+          <Space wrap size={24} className={styles.switchRow}>
             <Space size={8}>
               <Switch checked={continueSessionInput} onChange={setContinueSessionInput} />
               <Typography.Text>启用增量会话续传（GEMINI_CONTINUE_SESSION）</Typography.Text>
@@ -532,7 +533,7 @@ export function GeminiWebPage() {
           size="small"
           title={
             <Space size={8}>
-              <CheckCircleOutlined style={{ color: '#52c41a' }} />
+              <CheckCircleOutlined className={styles.successIcon} />
               <span>实时可用模型目录（{catalog.models.length}）</span>
             </Space>
           }
@@ -570,16 +571,16 @@ export function GeminiWebPage() {
       )}
 
       <Card size="small" title="直控模型快速测试（走内置协议校验网关）">
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+        <Space direction="vertical" className={styles.fullWidth} size={10}>
           <Space wrap size={12}>
             <Input
-              style={{ width: 220 }}
+              className={styles.controlWidth220}
               value={testModel}
               onChange={(e) => setTestModel(e.target.value)}
               placeholder="模型 ID（留空使用默认）"
             />
             <Select
-              style={{ width: 160 }}
+              className={styles.controlWidth160}
               value={testThinking}
               options={THINKING_OPTIONS}
               onChange={setTestThinking}
@@ -601,19 +602,7 @@ export function GeminiWebPage() {
             placeholder="输入一段测试提示词，验证 Gemini Web 逆向通道与元数据校验..."
           />
           {testReply && (
-            <pre
-              style={{
-                margin: 0,
-                padding: 12,
-                borderRadius: 6,
-                background: 'rgba(0,0,0,0.04)',
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
-                maxHeight: 260,
-                overflow: 'auto',
-                fontSize: 12,
-              }}
-            >
+            <pre className={`${styles.replyBox} mb-text-xs`}>
               {testReply}
             </pre>
           )}
