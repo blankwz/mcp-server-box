@@ -483,3 +483,305 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
 
     Ok(DoctorReport { items })
 }
+
+/// Independent Local vs Public dual-track health status.
+/// Public tunnel/proxy failures never degrade or mask local loopback MCP health.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DualTrackHealth {
+    pub local_ok: bool,
+    pub local_port: u16,
+    pub local_status: String,
+    pub public_mode: String,
+    pub public_configured: bool,
+    pub public_tunnel_connected: bool,
+    pub public_discovery_ok: Option<bool>,
+    pub public_status: String,
+    pub checked_at: String,
+}
+
+/// Privacy-safe check item inside a sanitized diagnostics export.
+/// Strictly omits raw logs, file paths, hostnames, IPs, credentials, commands, and tool payloads.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SanitizedCheckItem {
+    pub code: String,
+    pub level: String,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SanitizedConfigSummary {
+    pub schema_version: u32,
+    pub security_mode: String,
+    pub kill_switch_active: bool,
+    pub workspace_count: usize,
+    pub token_count: usize,
+    pub active_token_count: usize,
+    pub url_token_enabled_count: usize,
+    pub basic_auth_enabled_count: usize,
+    pub oauth_client_count: usize,
+    pub upstream_count: usize,
+    pub tool_group_count: usize,
+    pub tunnel_mode: String,
+    pub tunnel_protocol: String,
+    pub mcp_tool_count: usize,
+    pub mcp_schema_bytes: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SanitizedAuditSummary {
+    pub window_hours: i64,
+    pub total_calls: i64,
+    pub error_calls: i64,
+    pub blocked_calls: i64,
+}
+
+/// Zero-sensitive-data diagnostics snapshot safe to attach to GitHub Issues or share with support.
+/// Excludes raw logs, local paths, public URLs/IPs, credentials, commands, and tool inputs/outputs.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SanitizedDiagnosticsBundle {
+    pub schema_version: String,
+    pub exported_at: String,
+    pub app_version: String,
+    pub os: String,
+    pub arch: String,
+    pub privacy_notice: String,
+    pub dual_health: DualTrackHealth,
+    pub config_summary: SanitizedConfigSummary,
+    pub checks: Vec<SanitizedCheckItem>,
+    pub audit_summary_24h: SanitizedAuditSummary,
+}
+
+/// Probe local loopback health and optional public discovery health independently.
+pub async fn probe_dual_track_health(
+    cfg: &AppConfig,
+    tunnel_running: bool,
+    effective_public_url: Option<&str>,
+) -> DualTrackHealth {
+    let local_port = crate::tunnel::TunnelSidecarManager::parse_bind_port(&cfg.server.bind);
+    let mode = crate::config::normalize_tunnel_mode(&cfg.tunnel.mode).to_string();
+    let checked_at = chrono::Utc::now().to_rfc3339();
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok();
+
+    let local_ok = if let Some(ref c) = client {
+        let local_url = format!("http://127.0.0.1:{}/healthz", local_port);
+        match c.get(&local_url).send().await {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        }
+    } else {
+        true
+    };
+    let local_status = if local_ok {
+        "healthy".to_string()
+    } else {
+        "unreachable".to_string()
+    };
+
+    if mode == "local_only" {
+        return DualTrackHealth {
+            local_ok,
+            local_port,
+            local_status,
+            public_mode: mode,
+            public_configured: false,
+            public_tunnel_connected: false,
+            public_discovery_ok: None,
+            public_status: "local_only".to_string(),
+            checked_at,
+        };
+    }
+
+    let pub_base = effective_public_url
+        .map(str::trim)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        .map(|s| s.trim_end_matches('/'));
+
+    let public_configured = pub_base.is_some();
+    let public_tunnel_connected = if mode == "external" {
+        public_configured
+    } else {
+        tunnel_running
+    };
+
+    let public_discovery_ok = match (pub_base, &client) {
+        (Some(base), Some(c)) => {
+            let prm_url = format!("{}/.well-known/oauth-protected-resource", base);
+            match c.get(&prm_url).send().await {
+                Ok(resp) => Some(resp.status().is_success()),
+                Err(_) => Some(false),
+            }
+        }
+        _ => None,
+    };
+
+    let public_status = if !public_configured {
+        if mode == "external" {
+            "external_url_missing".to_string()
+        } else if tunnel_running {
+            "tunnel_starting".to_string()
+        } else {
+            "stopped".to_string()
+        }
+    } else if public_discovery_ok == Some(true) {
+        "healthy".to_string()
+    } else if public_tunnel_connected {
+        "discovery_unreachable".to_string()
+    } else {
+        "offline".to_string()
+    };
+
+    DualTrackHealth {
+        local_ok,
+        local_port,
+        local_status,
+        public_mode: mode,
+        public_configured,
+        public_tunnel_connected,
+        public_discovery_ok,
+        public_status,
+        checked_at,
+    }
+}
+
+/// Build a strictly sanitized diagnostics bundle from live config, dual-track health, and aggregate counts.
+pub fn build_sanitized_diagnostics_bundle(
+    cfg: &AppConfig,
+    dual_health: DualTrackHealth,
+    audit_total_24h: i64,
+    audit_errors_24h: i64,
+    audit_blocked_24h: i64,
+) -> SanitizedDiagnosticsBundle {
+    let tools = all_tool_definitions();
+    let mcp_schema_bytes = serde_json::to_vec(&tools).map(|b| b.len()).unwrap_or(0);
+    let schema_valid = tools
+        .iter()
+        .all(|t| validate_gemini_schema(t.name.as_ref(), &t.input_schema).is_ok());
+    let active_tokens = cfg
+        .tokens
+        .iter()
+        .filter(|t| !t.revoked && t.expires_at.map(|e| e > chrono::Utc::now()).unwrap_or(true))
+        .count();
+    let url_token_enabled_count = cfg
+        .tokens
+        .iter()
+        .filter(|t| !t.revoked && t.allow_url_token)
+        .count();
+    let basic_auth_enabled_count = cfg
+        .tokens
+        .iter()
+        .filter(|t| !t.revoked && t.allow_basic_auth)
+        .count();
+
+    let mut checks = vec![
+        SanitizedCheckItem {
+            code: "local_healthz".to_string(),
+            level: if dual_health.local_ok { "pass" } else { "fail" }.to_string(),
+            passed: dual_health.local_ok,
+        },
+        SanitizedCheckItem {
+            code: "workspaces_configured".to_string(),
+            level: if !cfg.workspaces.is_empty() { "pass" } else { "warn" }.to_string(),
+            passed: !cfg.workspaces.is_empty(),
+        },
+        SanitizedCheckItem {
+            code: "active_tokens_present".to_string(),
+            level: if active_tokens > 0 { "pass" } else { "warn" }.to_string(),
+            passed: active_tokens > 0,
+        },
+        SanitizedCheckItem {
+            code: "mcp_schema_valid".to_string(),
+            level: if schema_valid { "pass" } else { "fail" }.to_string(),
+            passed: schema_valid,
+        },
+        SanitizedCheckItem {
+            code: "kill_switch_clear".to_string(),
+            level: if !cfg.security.kill_switch { "pass" } else { "warn" }.to_string(),
+            passed: !cfg.security.kill_switch,
+        },
+    ];
+    if dual_health.public_mode != "local_only" {
+        let pub_ok = dual_health.public_discovery_ok == Some(true);
+        checks.push(SanitizedCheckItem {
+            code: "public_discovery".to_string(),
+            level: if pub_ok { "pass" } else { "warn" }.to_string(),
+            passed: pub_ok,
+        });
+    }
+
+    SanitizedDiagnosticsBundle {
+        schema_version: "1.0".to_string(),
+        exported_at: chrono::Utc::now().to_rfc3339(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        privacy_notice: "Excludes raw logs, local paths, public URLs/IPs, credentials, commands, and tool inputs/outputs.".to_string(),
+        dual_health,
+        config_summary: SanitizedConfigSummary {
+            schema_version: cfg.schema_version,
+            security_mode: format!("{:?}", cfg.security.mode).to_ascii_lowercase(),
+            kill_switch_active: cfg.security.kill_switch,
+            workspace_count: cfg.workspaces.len(),
+            token_count: cfg.tokens.len(),
+            active_token_count: active_tokens,
+            url_token_enabled_count,
+            basic_auth_enabled_count,
+            oauth_client_count: cfg.oauth_clients.len(),
+            upstream_count: cfg.upstreams.len(),
+            tool_group_count: cfg.tool_groups.len(),
+            tunnel_mode: crate::config::normalize_tunnel_mode(&cfg.tunnel.mode).to_string(),
+            tunnel_protocol: crate::tunnel::normalize_tunnel_protocol(&cfg.tunnel.protocol).to_string(),
+            mcp_tool_count: tools.len(),
+            mcp_schema_bytes,
+        },
+        checks,
+        audit_summary_24h: SanitizedAuditSummary {
+            window_hours: 24,
+            total_calls: audit_total_24h,
+            error_calls: audit_errors_24h,
+            blocked_calls: audit_blocked_24h,
+        },
+    }
+}
+
+#[cfg(test)]
+mod sanitized_diagnostics_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn diagnostics_export_contains_zero_sensitive_data() {
+        let secret_token = "mcp_live_super_secret_token_999999";
+        let secret_path = PathBuf::from("/Users/alice/private-secret-repo");
+        let mut cfg = AppConfig::new_default("AdminPass#1234", secret_token, &secret_path);
+        cfg.tunnel.mode = "external".to_string();
+        cfg.tunnel.external_public_url = "https://secret-home.example.org".to_string();
+        cfg.tokens[0].allow_url_token = true;
+
+        let health = DualTrackHealth {
+            local_ok: true,
+            local_port: 8787,
+            local_status: "healthy".to_string(),
+            public_mode: "external".to_string(),
+            public_configured: true,
+            public_tunnel_connected: true,
+            public_discovery_ok: Some(true),
+            public_status: "healthy".to_string(),
+            checked_at: "2026-12-22T00:00:00Z".to_string(),
+        };
+
+        let bundle = build_sanitized_diagnostics_bundle(&cfg, health, 42, 2, 1);
+        let serialized = serde_json::to_string_pretty(&bundle).unwrap();
+
+        assert!(!serialized.contains(secret_token));
+        assert!(!serialized.contains("private-secret-repo"));
+        assert!(!serialized.contains("secret-home.example.org"));
+        assert!(!serialized.contains("AdminPass"));
+        assert_eq!(bundle.config_summary.url_token_enabled_count, 1);
+        assert_eq!(bundle.config_summary.basic_auth_enabled_count, 0);
+        assert_eq!(bundle.config_summary.tunnel_mode, "external");
+    }
+}

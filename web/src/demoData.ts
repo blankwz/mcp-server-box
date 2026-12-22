@@ -78,20 +78,104 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
   if (cleanPath === '/api/admin/tokens') {
     return [
       {
+        id: 'tok_demo_1',
         name: 'claude-code-demo',
         policy_id: 'standard',
         enabled: true,
+        revoked: false,
+        allow_url_token: false,
+        allow_basic_auth: false,
         allowed_workspaces: ['demo-app'],
         created_at: new Date(Date.now() - 86400 * 3 * 1000).toISOString(),
       },
       {
+        id: 'tok_demo_2',
         name: 'cursor-demo',
         policy_id: 'readonly',
         enabled: true,
+        revoked: false,
+        allow_url_token: true,
+        allow_basic_auth: false,
         allowed_workspaces: ['demo-app', 'docs-handbook'],
         created_at: new Date(Date.now() - 86400 * 1 * 1000).toISOString(),
       },
     ];
+  }
+
+  if (cleanPath === '/api/admin/diagnostics/health') {
+    return {
+      local_ok: true,
+      local_port: 8787,
+      local_status: 'healthy',
+      public_mode: 'local_only',
+      public_configured: false,
+      public_tunnel_connected: false,
+      public_discovery_ok: null,
+      public_status: 'local_only',
+      checked_at: new Date().toISOString(),
+    };
+  }
+
+  if (cleanPath === '/api/admin/diagnostics/export') {
+    return {
+      schema_version: '1.0',
+      exported_at: new Date().toISOString(),
+      app_version: '0.38.0',
+      os: 'demo',
+      arch: 'x86_64',
+      privacy_notice:
+        'Excludes raw logs, local paths, public URLs/IPs, credentials, commands, and tool inputs/outputs.',
+      dual_health: {
+        local_ok: true,
+        local_port: 8787,
+        local_status: 'healthy',
+        public_mode: 'local_only',
+        public_configured: false,
+        public_tunnel_connected: false,
+        public_discovery_ok: null,
+        public_status: 'local_only',
+        checked_at: new Date().toISOString(),
+      },
+      config_summary: {
+        schema_version: 2,
+        security_mode: 'readonly',
+        kill_switch_active: false,
+        workspace_count: 2,
+        token_count: 2,
+        active_token_count: 2,
+        url_token_enabled_count: 1,
+        basic_auth_enabled_count: 0,
+        tunnel_mode: 'local_only',
+      },
+      checks: [
+        { code: 'local_healthz', level: 'pass', passed: true },
+        { code: 'workspaces_configured', level: 'pass', passed: true },
+        { code: 'active_tokens_present', level: 'pass', passed: true },
+        { code: 'mcp_schema_valid', level: 'pass', passed: true },
+      ],
+      audit_summary_24h: { window_hours: 24, total_calls: 12, error_calls: 0, blocked_calls: 0 },
+    };
+  }
+
+  if (cleanPath === '/api/admin/tunnel/status') {
+    return {
+      mode: 'local_only',
+      external_public_url: '',
+      running: false,
+      configured_bin_path: '',
+      resolved_bin_path: null,
+      candidates: [],
+      data_dir: './tunnel-data',
+      allow_origin: '*',
+      auto_start: false,
+      local_port: 8787,
+      public_url: null,
+      tunnel_state: 'local_only',
+      configured_protocol: 'auto',
+      effective_protocol: 'local_only',
+      fallback_to_http2: false,
+      restart_attempts: 0,
+    };
   }
 
   if (cleanPath === '/api/admin/diagnostics/wire') {

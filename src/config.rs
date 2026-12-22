@@ -5,8 +5,17 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 2;
+
+fn default_legacy_schema_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
+    /// Config schema version used for safe backup-before-migration
+    #[serde(default = "default_legacy_schema_version")]
+    pub schema_version: u32,
     pub server: ServerConfig,
     pub admin: AdminConfig,
     pub security: SecurityConfig,
@@ -608,6 +617,12 @@ impl Default for QuickPhrasesConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TunnelConfig {
+    /// Remote access mode: "sidecar" (embedded tunnel-gui), "local_only", or "external" (FRP / reverse proxy)
+    #[serde(default = "default_tunnel_mode")]
+    pub mode: String,
+    /// Public HTTPS base URL when `mode == "external"` (e.g. self-hosted FRP / Nginx / Caddy)
+    #[serde(default)]
+    pub external_public_url: String,
     /// Automatically start tunnel-gui sidecar when mcp-server-box launches
     #[serde(default)]
     pub auto_start: bool,
@@ -625,6 +640,18 @@ pub struct TunnelConfig {
     pub protocol: String,
 }
 
+fn default_tunnel_mode() -> String {
+    "sidecar".to_string()
+}
+
+pub fn normalize_tunnel_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "local_only" | "local" | "none" => "local_only",
+        "external" | "frp" | "reverse_proxy" => "external",
+        _ => "sidecar",
+    }
+}
+
 fn default_tunnel_allow_origin() -> String {
     "*".to_string()
 }
@@ -636,6 +663,8 @@ fn default_tunnel_protocol() -> String {
 impl Default for TunnelConfig {
     fn default() -> Self {
         Self {
+            mode: default_tunnel_mode(),
+            external_public_url: String::new(),
             auto_start: false,
             bin_path: String::new(),
             data_dir: String::new(),
@@ -1264,6 +1293,14 @@ pub struct TokenConfig {
     pub ip_whitelist: Vec<String>,
     #[serde(default)]
     pub tool_profile: String,
+    /// Opt-in compatibility: allow authenticating `/mcp` via `?token=<secret>` query parameter
+    /// (stripped immediately before logging/forwarding; default false)
+    #[serde(default)]
+    pub allow_url_token: bool,
+    /// Opt-in compatibility: allow authenticating `/mcp` via `Authorization: Basic ...`
+    /// (default false)
+    #[serde(default)]
+    pub allow_basic_auth: bool,
     #[serde(default)]
     pub revoked: bool,
 }
@@ -1622,6 +1659,7 @@ impl AppConfig {
         let now = Utc::now();
         let token_prefix: String = initial_token_plain.chars().take(14).collect();
         Self {
+            schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
             server: ServerConfig {
                 bind: default_bind(),
                 db_path: default_db_path(),
@@ -1675,6 +1713,8 @@ impl AppConfig {
                 allowed_workspaces: vec![],
                 ip_whitelist: vec![],
                 tool_profile: String::new(),
+                allow_url_token: false,
+                allow_basic_auth: false,
                 revoked: false,
             }],
             oauth_clients: vec![],
@@ -1805,6 +1845,10 @@ impl AppConfig {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let mut to_save = self.clone();
+        // Backup-before-migration: if an existing on-disk config has an older schema_version
+        // (or none), preserve an untouched `.bak.<timestamp>` copy before upgrading.
+        let _ = backup_config_before_migration(path, CURRENT_CONFIG_SCHEMA_VERSION);
+        to_save.schema_version = CURRENT_CONFIG_SCHEMA_VERSION;
         for tok in &mut to_save.tokens {
             if let Some(ref val) = tok.token_value {
                 if !val.is_empty() {
@@ -1878,6 +1922,7 @@ impl AppConfig {
             let _ = std::fs::remove_file(&tmp_path);
             write_res?;
         }
+        harden_config_permissions(path);
         Ok(())
     }
 
@@ -1909,5 +1954,111 @@ impl AppConfig {
                 .unwrap_or_else(|| Path::new("."))
                 .join(db)
         }
+    }
+}
+
+/// Tighten Unix permissions on the config file (`0600`) and its private parent directory (`0700`).
+/// Skips system/shared parent directories such as `/`, `/tmp`, `/etc`, `/var`.
+pub fn harden_config_permissions(config_path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(config_path, std::fs::Permissions::from_mode(0o600));
+        if let Some(parent) = config_path.parent() {
+            let p_str = parent.to_string_lossy();
+            let is_shared_dir = parent.as_os_str().is_empty()
+                || p_str == "."
+                || p_str == "/"
+                || p_str == "/tmp"
+                || p_str == "/var"
+                || p_str == "/etc"
+                || p_str == "/var/tmp";
+            if !is_shared_dir && parent.is_dir() {
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = config_path;
+    }
+}
+
+/// Inspect an existing on-disk config file; if its `schema_version` is missing or lower than
+/// `target_version`, preserve an untouched `.bak.<timestamp>` backup copy before overwriting.
+/// Returns `Ok(Some(backup_path))` when a backup was created.
+pub fn backup_config_before_migration(
+    config_path: &Path,
+    target_version: u32,
+) -> Result<Option<PathBuf>> {
+    if !config_path.exists() {
+        return Ok(None);
+    }
+    let raw = match std::fs::read_to_string(config_path) {
+        Ok(s) => s,
+        Err(_) => return Ok(None),
+    };
+    let on_disk_version: u32 = toml::from_str::<toml::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("schema_version").and_then(|n| n.as_integer()))
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(1);
+
+    if on_disk_version >= target_version {
+        return Ok(None);
+    }
+
+    let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+    let fname = config_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let backup_path = config_path.with_file_name(format!("{}.v{}.bak.{}", fname, on_disk_version, ts));
+    std::fs::copy(config_path, &backup_path).with_context(|| {
+        format!(
+            "failed to back up legacy config {} -> {}",
+            config_path.display(),
+            backup_path.display()
+        )
+    })?;
+    harden_config_permissions(&backup_path);
+    Ok(Some(backup_path))
+}
+
+#[cfg(test)]
+mod config_migration_tests {
+    use super::*;
+
+    #[test]
+    fn backs_up_legacy_config_before_schema_upgrade() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let legacy_toml = "
+[server]
+bind = \"127.0.0.1:8787\"
+";
+        std::fs::write(&cfg_path, legacy_toml).unwrap();
+
+        let bak = backup_config_before_migration(&cfg_path, CURRENT_CONFIG_SCHEMA_VERSION)
+            .expect("backup ok")
+            .expect("backup should be created for legacy v1 config");
+        assert!(bak.exists());
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), legacy_toml);
+
+        // Once upgraded to current schema_version, no duplicate backup is created
+        let upgraded = format!("schema_version = {}\n{}", CURRENT_CONFIG_SCHEMA_VERSION, legacy_toml);
+        std::fs::write(&cfg_path, upgraded).unwrap();
+        let bak2 = backup_config_before_migration(&cfg_path, CURRENT_CONFIG_SCHEMA_VERSION)
+            .expect("backup check ok");
+        assert!(bak2.is_none());
+    }
+
+    #[test]
+    fn normalizes_tunnel_modes() {
+        assert_eq!(normalize_tunnel_mode("local_only"), "local_only");
+        assert_eq!(normalize_tunnel_mode("frp"), "external");
+        assert_eq!(normalize_tunnel_mode("external"), "external");
+        assert_eq!(normalize_tunnel_mode("sidecar"), "sidecar");
+        assert_eq!(normalize_tunnel_mode("unknown"), "sidecar");
     }
 }

@@ -266,7 +266,39 @@ export interface TokenItem {
   expires_at: string | null;
   ip_whitelist: string[];
   tool_profile?: string;
+  allow_url_token?: boolean;
+  allow_basic_auth?: boolean;
   revoked: boolean;
+}
+
+export interface DualTrackHealth {
+  local_ok: boolean;
+  local_port: number;
+  local_status: string;
+  public_mode: 'sidecar' | 'external' | 'local_only' | string;
+  public_configured: boolean;
+  public_tunnel_connected: boolean;
+  public_discovery_ok: boolean | null;
+  public_status: string;
+  checked_at: string;
+}
+
+export interface SanitizedDiagnosticsBundle {
+  schema_version: string;
+  exported_at: string;
+  app_version: string;
+  os: string;
+  arch: string;
+  privacy_notice: string;
+  dual_health: DualTrackHealth;
+  config_summary: Record<string, unknown>;
+  checks: { code: string; level: string; passed: boolean }[];
+  audit_summary_24h: {
+    window_hours: number;
+    total_calls: number;
+    error_calls: number;
+    blocked_calls: number;
+  };
 }
 
 export interface AuditRecord {

@@ -81,6 +81,8 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/diagnostics/wire", get(get_wire_diag_api))
         .route("/api/admin/diagnostics/wire/arm", post(arm_wire_diag_api))
         .route("/api/admin/diagnostics/wire/disarm", post(disarm_wire_diag_api))
+        .route("/api/admin/diagnostics/health", get(get_dual_track_health_api))
+        .route("/api/admin/diagnostics/export", get(export_sanitized_diagnostics_api))
         .route("/api/admin/processes", get(list_processes))
         .route("/api/admin/processes/{id}/stop", post(stop_process))
         .route("/api/admin/terminals", get(list_terminals_api))
@@ -155,6 +157,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/tokens/{id}/workspaces", put(update_token_workspaces))
         .route("/api/admin/tokens/{id}/expires", put(update_token_expires))
         .route("/api/admin/tokens/{id}/profile", put(update_token_profile))
+        .route("/api/admin/tokens/{id}/auth-compat", put(update_token_auth_compat))
         .route("/api/admin/tokens/{id}/revoke", post(revoke_token))
         .route("/api/admin/tokens/{id}/restore", post(restore_token))
         .route("/api/admin/tokens/{id}", put(update_token_meta).delete(delete_token))
@@ -1134,6 +1137,8 @@ struct TokenView {
     expires_at: Option<String>,
     ip_whitelist: Vec<String>,
     tool_profile: String,
+    allow_url_token: bool,
+    allow_basic_auth: bool,
     revoked: bool,
 }
 
@@ -1155,6 +1160,8 @@ async fn list_tokens(State(state): State<Arc<AppState>>) -> impl IntoResponse {
             expires_at: t.expires_at.map(|e| e.to_rfc3339()),
             ip_whitelist: t.ip_whitelist.clone(),
             tool_profile: t.tool_profile.clone(),
+            allow_url_token: t.allow_url_token,
+            allow_basic_auth: t.allow_basic_auth,
             revoked: t.revoked,
         })
         .collect();
@@ -1177,6 +1184,10 @@ struct CreateTokenReq {
     ip_whitelist: Vec<String>,
     #[serde(default)]
     tool_profile: String,
+    #[serde(default)]
+    allow_url_token: bool,
+    #[serde(default)]
+    allow_basic_auth: bool,
 }
 
 fn default_low() -> String {
@@ -1238,6 +1249,8 @@ async fn create_token(
             expires_at,
             ip_whitelist: req.ip_whitelist,
             tool_profile: stored_profile,
+            allow_url_token: req.allow_url_token,
+            allow_basic_auth: req.allow_basic_auth,
             revoked: false,
         });
     }
@@ -1386,6 +1399,43 @@ async fn update_token_profile(
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
     }
     Json(json!({ "id": id, "tool_profile": stored })).into_response()
+}
+
+#[derive(Deserialize)]
+struct UpdateTokenAuthCompatReq {
+    #[serde(default)]
+    allow_url_token: Option<bool>,
+    #[serde(default)]
+    allow_basic_auth: Option<bool>,
+}
+
+async fn update_token_auth_compat(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateTokenAuthCompatReq>,
+) -> impl IntoResponse {
+    let (allow_url_token, allow_basic_auth) = {
+        let mut cfg = state.config.write().await;
+        let Some(tok) = cfg.tokens.iter_mut().find(|t| t.id == id) else {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "token not found" }))).into_response();
+        };
+        if let Some(v) = req.allow_url_token {
+            tok.allow_url_token = v;
+        }
+        if let Some(v) = req.allow_basic_auth {
+            tok.allow_basic_auth = v;
+        }
+        (tok.allow_url_token, tok.allow_basic_auth)
+    };
+    if let Err(e) = state.persist_config().await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    Json(json!({
+        "id": id,
+        "allow_url_token": allow_url_token,
+        "allow_basic_auth": allow_basic_auth
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -3770,6 +3820,10 @@ fn tunnel_config_dir(state: &AppState) -> std::path::PathBuf {
 #[derive(Deserialize)]
 struct UpdateTunnelConfigReq {
     #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    external_public_url: Option<String>,
+    #[serde(default)]
     auto_start: Option<bool>,
     #[serde(default)]
     bin_path: Option<String>,
@@ -3798,6 +3852,23 @@ async fn update_tunnel_config_api(
 ) -> impl IntoResponse {
     let (tunnel_cfg, bind) = {
         let mut cfg = state.config.write().await;
+        if let Some(v) = req.mode {
+            cfg.tunnel.mode = crate::config::normalize_tunnel_mode(&v).to_string();
+        }
+        if let Some(v) = req.external_public_url {
+            let clean = v.trim().trim_end_matches('/').to_string();
+            if !clean.is_empty()
+                && !clean.starts_with("http://")
+                && !clean.starts_with("https://")
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "外部公网地址必须以 http:// 或 https:// 开头" })),
+                )
+                    .into_response();
+            }
+            cfg.tunnel.external_public_url = clean;
+        }
         if let Some(v) = req.auto_start {
             cfg.tunnel.auto_start = v;
         }
@@ -8914,6 +8985,90 @@ async fn disarm_wire_diag_api(
 ) -> impl IntoResponse {
     let clear = body.map(|Json(b)| b.clear_capture).unwrap_or(false);
     Json(state.wire_diag.disarm(clear))
+}
+
+async fn resolve_effective_public_url_for_health(state: &AppState) -> (bool, Option<String>) {
+    let (tunnel_cfg, bind) = {
+        let cfg = state.config.read().await;
+        (cfg.tunnel.clone(), cfg.server.bind.clone())
+    };
+    let mode = crate::config::normalize_tunnel_mode(&tunnel_cfg.mode);
+    if mode == "local_only" {
+        return (false, None);
+    }
+    if mode == "external" {
+        let ext = tunnel_cfg.external_public_url.trim().trim_end_matches('/').to_string();
+        let ok = ext.starts_with("http://") || ext.starts_with("https://");
+        return (ok, if ok { Some(ext) } else { None });
+    }
+    let cfg_dir = tunnel_config_dir(state);
+    let local_port = crate::tunnel::TunnelSidecarManager::parse_bind_port(&bind);
+    let snap = state.tunnel.status(&tunnel_cfg, &cfg_dir, local_port).await;
+    let fallback_origin = state
+        .last_public_origin
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    (snap.running, snap.public_url.or(fallback_origin))
+}
+
+async fn get_dual_track_health_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let (tunnel_running, pub_url) = resolve_effective_public_url_for_health(&state).await;
+    let health =
+        crate::doctor::probe_dual_track_health(&cfg, tunnel_running, pub_url.as_deref()).await;
+    Json(health)
+}
+
+#[derive(Deserialize, Default)]
+struct ExportDiagnosticsQuery {
+    #[serde(default)]
+    download: Option<u8>,
+}
+
+async fn export_sanitized_diagnostics_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ExportDiagnosticsQuery>,
+) -> Response {
+    let cfg = state.config.read().await.clone();
+    let (tunnel_running, pub_url) = resolve_effective_public_url_for_health(&state).await;
+    let health =
+        crate::doctor::probe_dual_track_health(&cfg, tunnel_running, pub_url.as_deref()).await;
+
+    let cutoff = (Utc::now() - Duration::hours(24)).to_rfc3339();
+    let (mut total, mut errs, mut blocked) = (0i64, 0i64, 0i64);
+    if let Ok(records) = state.db.query_audits(None, None, None, None, 500) {
+        for r in records {
+            if r.timestamp < cutoff {
+                continue;
+            }
+            total += 1;
+            if r.status == "blocked" || r.status == "denied" {
+                blocked += 1;
+            } else if r.status != "ok" {
+                errs += 1;
+            }
+        }
+    }
+
+    let bundle =
+        crate::doctor::build_sanitized_diagnostics_bundle(&cfg, health, total, errs, blocked);
+    if q.download.unwrap_or(0) == 1 {
+        let body = serde_json::to_string_pretty(&bundle).unwrap_or_else(|_| "{}".to_string());
+        return (
+            StatusCode::OK,
+            [
+                (http::header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (
+                    http::header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"mcp-server-box-diagnostics.json\"",
+                ),
+            ],
+            body,
+        )
+            .into_response();
+    }
+    Json(bundle).into_response()
 }
 
 #[cfg(test)]

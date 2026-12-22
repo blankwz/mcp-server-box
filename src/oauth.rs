@@ -796,6 +796,8 @@ async fn token_endpoint(
                 token_value: None,
                 policy_id: "full".to_string(),
                 tool_profile: String::new(),
+                allow_url_token: false,
+                allow_basic_auth: false,
                 allowed_workspaces: vec![],
                 ip_whitelist: vec![],
                 expires_at: None,
@@ -983,6 +985,8 @@ async fn token_endpoint(
         expires_at: Some(now + Duration::seconds(expires_in_secs)),
         ip_whitelist: vec![],
         tool_profile: String::new(),
+        allow_url_token: false,
+        allow_basic_auth: false,
         revoked: false,
     };
 

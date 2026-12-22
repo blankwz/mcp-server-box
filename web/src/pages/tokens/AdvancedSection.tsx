@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button, Input, InputNumber, Select, message } from 'antd';
+import { Button, Input, InputNumber, Select, Switch, message } from 'antd';
 import {
   CheckOutlined,
   CopyOutlined,
@@ -142,6 +142,26 @@ export function AdvancedSection({
       onReload();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '更新工具集失败');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleUpdateAuthCompat = async (patch: {
+    allow_url_token?: boolean;
+    allow_basic_auth?: boolean;
+  }) => {
+    if (!activeRuntimeToken) return;
+    setSavingProfile(true);
+    try {
+      await apiFetch(`/api/admin/tokens/${activeRuntimeToken.id}/auth-compat`, {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      });
+      message.success('已更新令牌认证兼容策略');
+      onReload();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '更新认证兼容策略失败');
     } finally {
       setSavingProfile(false);
     }
@@ -327,6 +347,36 @@ export function AdvancedSection({
                   { label: '桌面自动化 (desktop-rpa)', value: 'desktop-rpa' },
                 ]}
               />
+            ),
+          },
+          {
+            key: 'auth_compat',
+            label: '认证兼容模式',
+            value: (
+              <div className="mb-stack-8">
+                <div className="mb-row-wrap">
+                  <Switch
+                    size="small"
+                    loading={savingProfile}
+                    checked={Boolean(activeRuntimeToken.allow_url_token)}
+                    onChange={(checked) => void handleUpdateAuthCompat({ allow_url_token: checked })}
+                  />
+                  <span className="mb-text-xs">
+                    允许 URL-Token (<code className="mb-mono">?token=</code>，进日志前自动剥离)
+                  </span>
+                </div>
+                <div className="mb-row-wrap">
+                  <Switch
+                    size="small"
+                    loading={savingProfile}
+                    checked={Boolean(activeRuntimeToken.allow_basic_auth)}
+                    onChange={(checked) => void handleUpdateAuthCompat({ allow_basic_auth: checked })}
+                  />
+                  <span className="mb-text-xs">
+                    允许 HTTP Basic Auth (用户名任意，密码填令牌)
+                  </span>
+                </div>
+              </div>
             ),
           },
           {

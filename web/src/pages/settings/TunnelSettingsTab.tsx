@@ -24,6 +24,8 @@ export interface TunnelBinaryCandidate {
 }
 
 export interface TunnelStatusSnapshot {
+  mode?: 'sidecar' | 'external' | 'local_only' | string;
+  external_public_url?: string;
   running: boolean;
   configured_bin_path: string;
   resolved_bin_path?: string | null;
@@ -52,11 +54,14 @@ export function TunnelSettingsTab() {
   const [livePublicUrl, setLivePublicUrl] = useState<string>('');
   const [liveTunnelState, setLiveTunnelState] = useState<string>('');
 
+  const [mode, setMode] = useState<'sidecar' | 'external' | 'local_only'>('sidecar');
+  const [externalPublicUrl, setExternalPublicUrl] = useState('');
   const [binPath, setBinPath] = useState('');
   const [dataDir, setDataDir] = useState('');
   const [allowOrigin, setAllowOrigin] = useState('*');
   const [autoStart, setAutoStart] = useState(false);
   const [protocol, setProtocol] = useState<'auto' | 'quic' | 'http2'>('auto');
+  const [formDirty, setFormDirty] = useState(false);
 
   const loadStatus = useCallback(async (syncForm = false) => {
     try {
@@ -68,7 +73,10 @@ export function TunnelSettingsTab() {
       if (snap.tunnel_state) setLiveTunnelState(snap.tunnel_state);
       else if (!snap.running) setLiveTunnelState('');
 
-      if (syncForm) {
+      if (syncForm && !formDirty) {
+        const m = (snap.mode || 'sidecar') as 'sidecar' | 'external' | 'local_only';
+        setMode(m);
+        setExternalPublicUrl(snap.external_public_url || '');
         setBinPath(snap.configured_bin_path || '');
         setDataDir(snap.data_dir || '');
         setAllowOrigin(snap.allow_origin || '*');
@@ -81,7 +89,7 @@ export function TunnelSettingsTab() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [formDirty]);
 
   useEffect(() => {
     void loadStatus(true);
@@ -122,6 +130,8 @@ export function TunnelSettingsTab() {
       const snap = await apiFetch<TunnelStatusSnapshot>('/api/admin/tunnel/config', {
         method: 'PUT',
         body: JSON.stringify({
+          mode,
+          external_public_url: externalPublicUrl.trim(),
           bin_path: binPath,
           data_dir: dataDir,
           allow_origin: allowOrigin || '*',
@@ -130,6 +140,7 @@ export function TunnelSettingsTab() {
         }),
       });
       setStatus(snap);
+      setFormDirty(false);
       message.success('内网穿透配置已保存');
     } catch (e: unknown) {
       message.error(`保存失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -358,12 +369,46 @@ export function TunnelSettingsTab() {
             children: (
               <div className="mb-stack-12">
                 <div>
+                  <div className={styles.fieldLabel}>远程接入模式</div>
+                  <Select
+                    size="small"
+                    value={mode}
+                    onChange={(val) => {
+                      setMode(val);
+                      setFormDirty(true);
+                    }}
+                    options={[
+                      { value: 'sidecar', label: '内置 Tunnel-GUI 边车（Cloudflare Tunnel）' },
+                      { value: 'external', label: '外部反代 / 自建 FRP（仅复用公网域名）' },
+                      { value: 'local_only', label: '仅本地回环（不暴露公网）' },
+                    ]}
+                  />
+                </div>
+                {mode === 'external' && (
+                  <div>
+                    <div className={styles.fieldLabel}>
+                      外部公网 HTTPS 地址（FRP / Nginx / Caddy，不含尾部 /mcp）
+                    </div>
+                    <Input
+                      value={externalPublicUrl}
+                      onChange={(e) => {
+                        setExternalPublicUrl(e.target.value);
+                        setFormDirty(true);
+                      }}
+                      placeholder="例如：https://mcp.example.com"
+                    />
+                  </div>
+                )}
+                <div>
                   <div className={styles.fieldLabel}>
                     tunnel-gui 可执行文件路径（留空自动探测同目录 / bin / PATH）
                   </div>
                   <Input
                     value={binPath}
-                    onChange={(e) => setBinPath(e.target.value)}
+                    onChange={(e) => {
+                      setBinPath(e.target.value);
+                      setFormDirty(true);
+                    }}
                     placeholder="例如：./bin/tunnel-gui.exe"
                   />
                 </div>
