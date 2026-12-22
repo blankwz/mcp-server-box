@@ -1292,7 +1292,15 @@ async fn update_token_meta(
             return (StatusCode::NOT_FOUND, Json(json!({ "error": "token not found" }))).into_response();
         };
         if let Some(ref name) = req.name {
-            tok.name = name.trim().to_string();
+            let trimmed = name.trim();
+            if !tok.name.starts_with("oauth:") && trimmed.starts_with("oauth:") {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "普通连接名称不能以 oauth: 开头" })),
+                )
+                    .into_response();
+            }
+            tok.name = trimmed.to_string();
         }
         if let Some(ref app) = req.app_name {
             tok.app_name = app.trim().to_string();
@@ -2030,6 +2038,20 @@ async fn update_oauth_client(
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(json!({ "error": format!("policy '{}' not found", pid) })),
+                )
+                    .into_response();
+            }
+        }
+        if let Some(ref name) = req.name {
+            let trimmed = name.trim();
+            if cfg
+                .oauth_clients
+                .iter()
+                .any(|c| c.client_id != client_id && c.name == trimmed)
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": format!("已存在同名网页版连接「{}」", trimmed) })),
                 )
                     .into_response();
             }

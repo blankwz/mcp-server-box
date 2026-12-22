@@ -104,7 +104,7 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
           apiFetch<AuditRecord[]>('/api/admin/audits?limit=200'),
           apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=100'),
           apiFetch<{ sessions: DashboardSessionItem[] }>(
-            '/api/admin/sessions?sort_by=last_at'
+            '/api/admin/sessions?sort_by=recent&limit=8'
           ).catch(() => ({ sessions: [] as DashboardSessionItem[] })),
           apiFetch<SystemSettings>('/api/admin/settings').catch(() => null),
         ]);
@@ -252,22 +252,29 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
       ? status.tunnel.public_url.replace(/\/+$/, '')
       : null;
 
+    let effectiveScope = addrScope;
+    if (effectiveScope === 'lan' && !lanBase) {
+      effectiveScope = 'local';
+    } else if (effectiveScope === 'public' && !publicBase) {
+      effectiveScope = 'local';
+    }
     let activeBase = localBase;
-    if (addrScope === 'lan' && lanBase) {
+    if (effectiveScope === 'lan' && lanBase) {
       activeBase = lanBase;
-    } else if (addrScope === 'public' && publicBase) {
+    } else if (effectiveScope === 'public' && publicBase) {
       activeBase = publicBase;
     }
     const qrBase =
-      addrScope === 'local' ? publicBase || lanBase || localBase : activeBase;
+      effectiveScope === 'local' ? publicBase || lanBase || localBase : activeBase;
     const qrNote =
-      addrScope === 'local' && qrBase !== localBase
+      effectiveScope === 'local' && qrBase !== localBase
         ? '已自动切换为手机可访问地址'
-        : addrScope === 'local'
+        : effectiveScope === 'local'
           ? '未检测到内网地址，请确保与本机同网络'
           : '手机扫码直接打开 Web 控制台';
 
     return {
+      effectiveScope,
       localBase,
       lanBase,
       publicBase,
@@ -342,7 +349,7 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
       <div className={styles.addressBar}>
         <Segmented
           size="small"
-          value={addrScope}
+          value={addressInfo.effectiveScope}
           onChange={(v) => setAddrScope(v as 'local' | 'lan' | 'public')}
           options={[
             { label: '本地', value: 'local' },

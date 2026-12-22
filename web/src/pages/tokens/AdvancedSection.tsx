@@ -70,6 +70,13 @@ export function AdvancedSection({
   const connIdKey =
     connection.kind === 'token' ? connection.item.id : connection.item.client_id;
 
+  const origIpsJson = JSON.stringify(
+    connection.kind === 'token' ? connection.item.ip_whitelist || [] : []
+  );
+  const origRedirectsJson = JSON.stringify(
+    connection.kind === 'oauth' ? connection.item.redirect_uris || [] : []
+  );
+
   useEffect(() => {
     setEditName(connection.item.name);
     setEditAppName(connection.item.app_name || '');
@@ -82,6 +89,8 @@ export function AdvancedSection({
     connection.item.app_name,
     connection.item.account,
     connection.kind,
+    origIpsJson,
+    origRedirectsJson,
   ]);
 
   const origIps = connection.kind === 'token' ? connection.item.ip_whitelist || [] : [];
@@ -363,7 +372,7 @@ export function AdvancedSection({
 
   return (
     <Section
-      title="高级信息与基础设置"
+      title="1. 高级信息与基础设置"
       actions={
         <Button
           type="primary"

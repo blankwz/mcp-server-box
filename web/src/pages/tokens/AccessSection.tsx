@@ -39,7 +39,7 @@ export function AccessSection({
 }: AccessSectionProps) {
   return (
     <Section
-      title="1. 它能操作本机的哪些资源"
+      title="2. 它能操作本机的哪些资源"
       description="选择权限方案与可访问文件夹，实际生效权限会综合全局读写总开关与文件夹开关。"
     >
       <div className="mb-stack-12">

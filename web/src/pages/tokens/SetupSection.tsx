@@ -153,7 +153,7 @@ export function SetupSection({ connection, mcpUrl, secretText }: SetupSectionPro
   return (
     <div data-focus-id="connection-setup-section">
       <Section
-        title="2. 在 AI 所在电脑上接入"
+        title="3. 在 AI 所在电脑上接入"
         description="复制配置文件、下载 ZIP 配置包，或一键写入到同机 AI 目录。"
       >
         <div className="mb-stack-12">
