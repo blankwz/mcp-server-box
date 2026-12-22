@@ -256,6 +256,8 @@ export interface PoliciesOverview {
 export interface TokenItem {
   id: string;
   name: string;
+  app_name?: string;
+  account?: string;
   token_prefix: string;
   token?: string | null;
   policy_id: string;
@@ -318,12 +320,26 @@ export interface SnapshotDiffResponse {
 export interface OAuthClientItem {
   client_id: string;
   name: string;
+  app_name?: string;
+  account?: string;
   client_secret_prefix: string | null;
   client_secret?: string | null;
   default_policy_id: string;
   allowed_workspaces: string[];
   redirect_uris: string[];
   created_at: string;
+}
+
+export interface DashboardSessionItem {
+  session_key: string;
+  title: string;
+  workspace: string;
+  task_id: string;
+  source_agent: string;
+  conversation_count: number;
+  mcp_tool_calls: number;
+  first_at: string;
+  last_at: string;
 }
 
 export interface PortPreviewItem {

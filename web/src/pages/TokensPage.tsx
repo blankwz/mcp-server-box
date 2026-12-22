@@ -123,8 +123,17 @@ export function TokensPage() {
             )}
             <span className={styles.connName}>{name}</span>
           </div>
-          {isOAuth && <StatusChip tone="accent">网页版</StatusChip>}
+          <div className="mb-row">
+            {conn.item.app_name && <StatusChip tone="neutral">{conn.item.app_name}</StatusChip>}
+            {isOAuth && <StatusChip tone="accent">网页版</StatusChip>}
+          </div>
         </div>
+
+        {conn.item.account && (
+          <div className="mb-text-xs mb-muted">
+            账号：<span className="mb-text">{conn.item.account}</span>
+          </div>
+        )}
 
         <div className={styles.connMeta}>
           权限：<span className="mb-text mb-fw-500">{getPolicyDisplayName(pid)}</span>
@@ -327,6 +336,7 @@ export function TokensPage() {
         onChangePolicy={ctrl.handleChangePolicy}
         onChangeWorkspaces={ctrl.handleChangeWorkspaces}
         onChangeOAuthConfig={ctrl.handleChangeOAuthConfig}
+        onUpdateTokenMeta={ctrl.handleUpdateTokenMeta}
         onRevokeToken={ctrl.handleRevoke}
         onRestoreToken={ctrl.handleRestore}
         onReload={() => void ctrl.load(false)}

@@ -133,18 +133,41 @@ export function WorkspacesPage() {
     );
   }
 
+  const copyProjectRef = (rec: WorkspaceItem, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const target = rec.aliases?.[0] || rec.name;
+    void navigator.clipboard?.writeText(target);
+    message.success(`已复制「${target}」`);
+  };
+
   const columns: ColumnsType<WorkspaceItem> = [
     {
-      title: '名称 / 路径',
+      title: '名称 / 别名 / 路径',
       key: 'name',
-      render: (_, rec) => (
-        <div className={styles.projectCell}>
-          <span className={styles.projectName}>{rec.name}</span>
-          <span className={styles.projectPath} title={rec.path}>
-            {rec.path}
-          </span>
-        </div>
-      ),
+      render: (_, rec) => {
+        const aliasLabel = rec.aliases?.length ? rec.aliases.join(' / ') : '';
+        const copyTarget = rec.aliases?.[0] || rec.name;
+        return (
+          <div className={styles.projectCell}>
+            <div className="mb-row-wrap">
+              <span className={styles.projectName}>{rec.name}</span>
+              {aliasLabel && <StatusChip tone="accent">{aliasLabel}</StatusChip>}
+              <Tooltip title={`快捷复制「${copyTarget}」给 AI 使用`}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<CopyOutlined />}
+                  aria-label={`复制 ${copyTarget}`}
+                  onClick={(e) => copyProjectRef(rec, e)}
+                />
+              </Tooltip>
+            </div>
+            <span className={styles.projectPath} title={rec.path}>
+              {rec.path}
+            </span>
+          </div>
+        );
+      },
     },
     {
       title: '权限',
@@ -334,7 +357,21 @@ export function WorkspacesPage() {
                 onClick={() => ctrl.openProjectWorkbench(rec, 'overview')}
               >
                 <div className="mb-row-between">
-                  <span className={styles.projectName}>{rec.name}</span>
+                  <div className="mb-row-wrap">
+                    <span className={styles.projectName}>{rec.name}</span>
+                    {rec.aliases && rec.aliases.length > 0 && (
+                      <StatusChip tone="accent">{rec.aliases.join(' / ')}</StatusChip>
+                    )}
+                    <Tooltip title={`快捷复制「${rec.aliases?.[0] || rec.name}」`}>
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<CopyOutlined />}
+                        aria-label={`复制 ${rec.aliases?.[0] || rec.name}`}
+                        onClick={(e) => copyProjectRef(rec, e)}
+                      />
+                    </Tooltip>
+                  </div>
                   <div className="mb-row" onClick={(e) => e.stopPropagation()}>
                     <Switch
                       size="small"

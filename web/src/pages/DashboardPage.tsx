@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button } from 'antd';
+import { Button, Popover, QRCode, Segmented, Tooltip, message } from 'antd';
 import {
-  EditOutlined,
-  EyeOutlined,
+  CheckOutlined,
+  CopyOutlined,
   FolderOutlined,
-  PlayCircleOutlined,
+  MessageOutlined,
   PlusOutlined,
+  QrcodeOutlined,
   RollbackOutlined,
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import {
   AuditRecord,
+  DashboardSessionItem,
   ManagedProcess,
   OAuthClientItem,
   ServerStatus,
   SnapshotItem,
+  SystemSettings,
   TokenItem,
   WorkspaceItem,
   apiFetch,
@@ -34,7 +37,6 @@ import {
   StatusDot,
 } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
-import { TOOL_VERB_MAP, extractTargetFromArgs } from '../utils/terminology';
 import styles from './DashboardPage.module.css';
 import { FirstTimeWizard } from './home/FirstTimeWizard';
 
@@ -79,6 +81,10 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
   const [procs, setProcs] = useState<ManagedProcess[]>([]);
   const [audits, setAudits] = useState<AuditRecord[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
+  const [sessions, setSessions] = useState<DashboardSessionItem[]>([]);
+  const [sysSettings, setSysSettings] = useState<SystemSettings | null>(null);
+  const [addrScope, setAddrScope] = useState<'local' | 'lan' | 'public'>('local');
+  const [copiedAddrKey, setCopiedAddrKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [wizardDismissed, setWizardDismissed] = useState(false);
@@ -89,20 +95,27 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
     if (isInitial) setLoading(true);
     setLoadError(null);
     try {
-      const [wsData, tokData, oaData, pData, aData, sData] = await Promise.all([
-        apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
-        apiFetch<TokenItem[]>('/api/admin/tokens'),
-        apiFetch<OAuthClientItem[]>('/api/admin/oauth-clients'),
-        apiFetch<ManagedProcess[]>('/api/admin/processes'),
-        apiFetch<AuditRecord[]>('/api/admin/audits?limit=200'),
-        apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=100'),
-      ]);
+      const [wsData, tokData, oaData, pData, aData, sData, sessData, settingsData] =
+        await Promise.all([
+          apiFetch<WorkspaceItem[]>('/api/admin/workspaces'),
+          apiFetch<TokenItem[]>('/api/admin/tokens'),
+          apiFetch<OAuthClientItem[]>('/api/admin/oauth-clients'),
+          apiFetch<ManagedProcess[]>('/api/admin/processes'),
+          apiFetch<AuditRecord[]>('/api/admin/audits?limit=200'),
+          apiFetch<SnapshotItem[]>('/api/admin/snapshots?limit=100'),
+          apiFetch<{ sessions: DashboardSessionItem[] }>(
+            '/api/admin/sessions?sort_by=last_at'
+          ).catch(() => ({ sessions: [] as DashboardSessionItem[] })),
+          apiFetch<SystemSettings>('/api/admin/settings').catch(() => null),
+        ]);
       setWorkspaces(wsData);
       setTokens(tokData);
       setOAuthClients(oaData);
       setProcs(pData);
       setAudits(aData);
       setSnapshots(sData);
+      setSessions(sessData.sessions || []);
+      setSysSettings(settingsData);
     } catch (e: unknown) {
       setLoadError(e instanceof Error ? e.message : '无法加载首页数据');
     } finally {
@@ -223,10 +236,58 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
       .slice(0, 5);
   }, [workspaces, audits]);
 
-  const recentActivity = useMemo(
-    () => audits.filter((a) => !isNoiseAuthProbe(a)).slice(0, 8),
-    [audits]
-  );
+  const recentSessions = useMemo(() => sessions.slice(0, 8), [sessions]);
+
+  const addressInfo = useMemo(() => {
+    const bindRaw = sysSettings?.active_bind || status?.bind || '127.0.0.1:8787';
+    const portFromBind = bindRaw.includes(':') ? bindRaw.split(':').pop() : '';
+    const port = sysSettings?.port || Number(portFromBind) || 8787;
+    const localBase = `http://127.0.0.1:${port}`;
+    const lanIface =
+      sysSettings?.lan_interfaces?.find((i) => i.is_private) ||
+      sysSettings?.lan_interfaces?.[0] ||
+      null;
+    const lanBase = lanIface ? `http://${lanIface.ip}:${port}` : null;
+    const publicBase = status?.tunnel?.public_url
+      ? status.tunnel.public_url.replace(/\/+$/, '')
+      : null;
+
+    let activeBase = localBase;
+    if (addrScope === 'lan' && lanBase) {
+      activeBase = lanBase;
+    } else if (addrScope === 'public' && publicBase) {
+      activeBase = publicBase;
+    }
+    const qrBase =
+      addrScope === 'local' ? publicBase || lanBase || localBase : activeBase;
+    const qrNote =
+      addrScope === 'local' && qrBase !== localBase
+        ? '已自动切换为手机可访问地址'
+        : addrScope === 'local'
+          ? '未检测到内网地址，请确保与本机同网络'
+          : '手机扫码直接打开 Web 控制台';
+
+    return {
+      localBase,
+      lanBase,
+      publicBase,
+      httpUrl: activeBase,
+      mcpAddrUrl: `${activeBase}/mcp`,
+      qrUrl: qrBase,
+      qrNote,
+    };
+  }, [sysSettings, status, addrScope]);
+
+  const handleCopyAddress = async (key: string, text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAddrKey(key);
+      message.success(`已复制${label}`);
+      window.setTimeout(() => setCopiedAddrKey((cur) => (cur === key ? null : cur)), 1500);
+    } catch {
+      message.error('复制失败');
+    }
+  };
 
   if (needsWizard) {
     return (
@@ -275,6 +336,72 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
         >
           连接新的 AI
         </Button>
+      </div>
+
+      {/* 1.5 Service Address Bar + Hover QR Code */}
+      <div className={styles.addressBar}>
+        <Segmented
+          size="small"
+          value={addrScope}
+          onChange={(v) => setAddrScope(v as 'local' | 'lan' | 'public')}
+          options={[
+            { label: '本地', value: 'local' },
+            { label: '内网', value: 'lan', disabled: !addressInfo.lanBase },
+            ...(addressInfo.publicBase ? [{ label: '公网', value: 'public' }] : []),
+          ]}
+        />
+
+        <div className={styles.addressItems}>
+          <div className={styles.addressChip}>
+            <span className={styles.addressLabel}>HTTP</span>
+            <code className={styles.addressCode} title={addressInfo.httpUrl}>
+              {addressInfo.httpUrl}
+            </code>
+            <Tooltip title="复制 HTTP 地址">
+              <Button
+                type="text"
+                size="small"
+                icon={copiedAddrKey === 'http' ? <CheckOutlined /> : <CopyOutlined />}
+                onClick={() => void handleCopyAddress('http', addressInfo.httpUrl, ' HTTP 地址')}
+              />
+            </Tooltip>
+          </div>
+
+          <div className={styles.addressChip}>
+            <span className={styles.addressLabel}>MCP</span>
+            <code className={styles.addressCode} title={addressInfo.mcpAddrUrl}>
+              {addressInfo.mcpAddrUrl}
+            </code>
+            <Tooltip title="复制 MCP 地址">
+              <Button
+                type="text"
+                size="small"
+                icon={copiedAddrKey === 'mcp' ? <CheckOutlined /> : <CopyOutlined />}
+                onClick={() => void handleCopyAddress('mcp', addressInfo.mcpAddrUrl, ' MCP 地址')}
+              />
+            </Tooltip>
+          </div>
+        </div>
+
+        <Popover
+          trigger="hover"
+          placement="bottomRight"
+          content={
+            <div className={styles.qrPopover}>
+              <QRCode value={addressInfo.qrUrl} size={152} bordered={false} />
+              <div className="mb-text-xs mb-fw-500">{addressInfo.qrNote}</div>
+              <code className={styles.qrUrlText}>{addressInfo.qrUrl}</code>
+            </div>
+          }
+        >
+          <Button
+            type="text"
+            size="small"
+            className={styles.qrTrigger}
+            icon={<QrcodeOutlined />}
+            aria-label="手机扫码打开 Web"
+          />
+        </Popover>
       </div>
 
       {/* 2. Needs Your Attention (shown only when non-empty, <= 3 Banner rows) */}
@@ -339,7 +466,7 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
         </div>
       ) : (
         <div className={styles.twoCol}>
-          {/* 4L. Recent Activity (8 natural-language rows) */}
+          {/* 4L. Recent Activity (Recent Session Titles) */}
           <Section
             title="最近活动"
             actions={
@@ -350,81 +477,44 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
           >
             {loading ? (
               <ListSkeleton rows={4} />
-            ) : recentActivity.length === 0 ? (
+            ) : recentSessions.length === 0 ? (
               <div className={styles.listBox}>
                 <EmptyState
-                  title="AI 还没有做过任何事"
-                  description="连接成功后，它的每一次查看、修改与命令运行都会记录在这里。"
+                  title="还没有 AI 会话记录"
+                  description="连接 AI 并开始对话后，最近的会话标题会展示在这里。"
                 />
               </div>
             ) : (
               <div className={styles.listBox}>
-                {recentActivity.map((rec) => {
-                  const meta = TOOL_VERB_MAP[rec.tool_name] || {
-                    verb: `调用了 ${rec.tool_name}`,
-                    category: 'system',
-                  };
-                  const target = extractTargetFromArgs(rec.args_summary);
-                  const isBlocked = rec.status === 'blocked';
-                  const icon = isBlocked ? (
-                    <StopOutlined className="mb-danger" />
-                  ) : meta.category === 'write' ? (
-                    <EditOutlined className="mb-accent" />
-                  ) : meta.category === 'exec' ? (
-                    <PlayCircleOutlined className="mb-warning" />
-                  ) : (
-                    <EyeOutlined className="mb-muted" />
-                  );
-
-                  return (
-                    <div
-                      key={rec.id}
-                      className={styles.listRow}
-                      onClick={() => navigate('activity')}
-                    >
-                      <div className={styles.rowMain}>
-                        <span className={styles.rowIcon}>{icon}</span>
-                        <span className={styles.rowText}>
-                          <button
-                            type="button"
-                            className={styles.inlineLink}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              navigate('connections', { conn: rec.token_name });
-                            }}
-                          >
-                            {rec.token_name}
-                          </button>{' '}
-                          {isBlocked ? '尝试' : ''}
-                          {meta.verb}
-                          {rec.workspace && (
-                            <>
-                              {' '}
-                              <button
-                                type="button"
-                                className={styles.inlineLink}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  navigate('folders', { folder: rec.workspace });
-                                }}
-                              >
-                                {rec.workspace}
-                              </button>
-                            </>
-                          )}
-                          {target && (
-                            <>
-                              {rec.workspace ? ' / ' : ' '}
-                              <code className={styles.targetCode}>{target}</code>
-                            </>
-                          )}
-                          {isBlocked && <span className="mb-danger">，被拦下</span>}
-                        </span>
-                      </div>
-                      <RelativeTime value={rec.timestamp} />
+                {recentSessions.map((sess) => (
+                  <div
+                    key={sess.session_key}
+                    className={styles.listRow}
+                    onClick={() => navigate('activity')}
+                  >
+                    <div className={styles.rowMain}>
+                      <span className={styles.rowIcon}>
+                        <MessageOutlined className="mb-accent" />
+                      </span>
+                      <span className={styles.rowText} title={sess.title || sess.session_key}>
+                        {sess.title || sess.session_key}
+                      </span>
+                      {sess.workspace && (
+                        <button
+                          type="button"
+                          className={styles.inlineLink}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate('folders', { folder: sess.workspace });
+                          }}
+                        >
+                          {sess.workspace}
+                        </button>
+                      )}
                     </div>
-                  );
-                })}
+                    <RelativeTime value={sess.last_at} />
+                  </div>
+                ))}
               </div>
             )}
           </Section>

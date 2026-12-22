@@ -151,7 +151,7 @@ export function useWorkspacesController() {
   const openAddModal = () => {
     setEditingWs(null);
     form.resetFields();
-    form.setFieldsValue({ allowWrite: true, name: '', path: '', aliases: [], description: '' });
+    form.setFieldsValue({ allowWrite: true, name: '', path: '', aliases: '', description: '' });
     setAddOpen(true);
   };
 
@@ -161,7 +161,7 @@ export function useWorkspacesController() {
       name: ws.name,
       path: ws.path,
       allowWrite: ws.permission === 'RW',
-      aliases: ws.aliases || [],
+      aliases: (ws.aliases || []).join(', '),
       description: ws.description || '',
     });
     setAddOpen(true);
@@ -170,8 +170,17 @@ export function useWorkspacesController() {
   const handleSave = async () => {
     const vals = await form.validateFields();
     const cleanedPath = String(vals.path || '').replace(/[\\/]+$/, '');
+    const parsedAliases: string[] = Array.isArray(vals.aliases)
+      ? vals.aliases.map((s: unknown) => String(s).trim()).filter(Boolean)
+      : String(vals.aliases || '')
+          .split(/[,，/、]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
     const autoName =
-      vals.name?.trim() || cleanedPath.split(/[\\/]/).filter(Boolean).pop() || 'project';
+      vals.name?.trim() ||
+      cleanedPath.split(/[\\/]/).filter(Boolean).pop() ||
+      parsedAliases[0] ||
+      'project';
     const permission: 'RO' | 'RW' = vals.allowWrite ? 'RW' : 'RO';
     try {
       if (editingWs) {
@@ -181,7 +190,7 @@ export function useWorkspacesController() {
             path: vals.path,
             permission,
             description: vals.description || '',
-            aliases: Array.isArray(vals.aliases) ? vals.aliases : [],
+            aliases: parsedAliases,
           }),
         });
         message.success('文件夹设置已更新');
@@ -193,7 +202,7 @@ export function useWorkspacesController() {
             path: vals.path,
             permission,
             description: vals.description || '',
-            aliases: Array.isArray(vals.aliases) ? vals.aliases : [],
+            aliases: parsedAliases,
           }),
         });
         message.success(`已添加文件夹「${autoName}」`);

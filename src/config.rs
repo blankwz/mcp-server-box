@@ -1245,6 +1245,10 @@ pub fn normalize_display_path(raw: &str) -> String {
 pub struct TokenConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub app_name: String,
+    #[serde(default)]
+    pub account: String,
     pub token_hash: String,
     pub token_prefix: String,
     #[serde(default)]
@@ -1362,6 +1366,10 @@ pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
 pub struct OAuthClientConfig {
     pub client_id: String,
     pub name: String,
+    #[serde(default)]
+    pub app_name: String,
+    #[serde(default)]
+    pub account: String,
     #[serde(default)]
     pub client_secret_hash: Option<String>,
     #[serde(default)]
@@ -1656,6 +1664,8 @@ impl AppConfig {
             tokens: vec![TokenConfig {
                 id: format!("tok_{}", uuid::Uuid::new_v4().simple()),
                 name: "initial-client".to_string(),
+                app_name: String::new(),
+                account: String::new(),
                 token_hash: sha256_hex(initial_token_plain),
                 token_prefix,
                 token_value: Some(initial_token_plain.to_string()),

@@ -1,4 +1,4 @@
-import { Select } from 'antd';
+import { Collapse, Select } from 'antd';
 import { PolicyProfile, WorkspaceItem } from '../../api';
 import { EffectiveAccess, Section } from '../../components/ui';
 import { getPolicyDisplayName } from '../../utils/terminology';
@@ -90,15 +90,23 @@ export function AccessSection({
           </div>
         </div>
 
-        <div className="mb-subtle-box mb-stack-8">
-          <div className="mb-text-xs mb-muted">实际生效权限（悬停查看原因并一键修复）：</div>
-          <EffectiveAccess
-            mode="by-folder"
-            folders={accessibleFolders}
-            policy={currentPolicy}
-            onUpdated={onReload}
-          />
-        </div>
+        <Collapse
+          size="small"
+          items={[
+            {
+              key: 'effective',
+              label: `实际生效权限（${accessibleFolders.length} 个文件夹，点击展开查看原因并一键修复）`,
+              children: (
+                <EffectiveAccess
+                  mode="by-folder"
+                  folders={accessibleFolders}
+                  policy={currentPolicy}
+                  onUpdated={onReload}
+                />
+              ),
+            },
+          ]}
+        />
       </div>
     </Section>
   );

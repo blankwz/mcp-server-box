@@ -1,12 +1,13 @@
 import { buildZipBlob } from '../../utils/simpleZip';
 
-export type ClientKind = 'claude_code' | 'cursor' | 'agents' | 'gemini_web';
+export type ClientKind = 'claude_code' | 'cursor' | 'agents' | 'gemini_web' | 'other';
 
 export const CLIENT_OPTIONS: {
   key: ClientKind;
   name: string;
   desc: string;
   defaultConnName: string;
+  defaultAppName: string;
   mcpPath: string;
   skillPath: string;
   cmdPath: string;
@@ -16,6 +17,7 @@ export const CLIENT_OPTIONS: {
     name: 'Claude Code',
     desc: '命令行 AI 编程助手（.mcp.json）',
     defaultConnName: 'Claude Code · 本机',
+    defaultAppName: 'Claude Code',
     mcpPath: '.mcp.json',
     skillPath: '.claude/skills/mcp-server-box/SKILL.md',
     cmdPath: '.claude/commands/box.md',
@@ -25,15 +27,17 @@ export const CLIENT_OPTIONS: {
     name: 'Cursor',
     desc: 'AI 代码编辑器（.cursor/mcp.json）',
     defaultConnName: 'Cursor · 我的电脑',
+    defaultAppName: 'Cursor',
     mcpPath: '.cursor/mcp.json',
     skillPath: '.cursor/rules/mcp-server-box.mdc',
     cmdPath: '.cursor/commands/box.md',
   },
   {
     key: 'agents',
-    name: 'Antigravity / Codex / 其他',
+    name: 'Antigravity / Codex',
     desc: '遵循通用 .agents / HTTP MCP 规范的客户端',
-    defaultConnName: 'AI 客户端 · 本机',
+    defaultConnName: 'Codex · 本机',
+    defaultAppName: 'Codex',
     mcpPath: '.mcp.json',
     skillPath: '.agents/skills/mcp-server-box/SKILL.md',
     cmdPath: '.agents/workflows/box.md',
@@ -43,9 +47,20 @@ export const CLIENT_OPTIONS: {
     name: 'Gemini 网页版',
     desc: '浏览器中的 AI，使用网页版连接（OAuth 2.1）',
     defaultConnName: 'Gemini 网页版',
+    defaultAppName: 'Gemini 网页版',
     mcpPath: 'Custom Connector',
     skillPath: 'gemini-instructions.md',
     cmdPath: '',
+  },
+  {
+    key: 'other',
+    name: '其他客户端',
+    desc: '自定义 App 与账号，支持通用 Streamable HTTP 或 OAuth 接入',
+    defaultConnName: '自定义 AI 客户端',
+    defaultAppName: '',
+    mcpPath: '.mcp.json',
+    skillPath: '.agents/skills/mcp-server-box/SKILL.md',
+    cmdPath: '.agents/workflows/box.md',
   },
 ];
 

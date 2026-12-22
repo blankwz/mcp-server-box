@@ -157,7 +157,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/tokens/{id}/profile", put(update_token_profile))
         .route("/api/admin/tokens/{id}/revoke", post(revoke_token))
         .route("/api/admin/tokens/{id}/restore", post(restore_token))
-        .route("/api/admin/tokens/{id}", delete(delete_token))
+        .route("/api/admin/tokens/{id}", put(update_token_meta).delete(delete_token))
         .route("/api/admin/oauth-clients", get(list_oauth_clients).post(create_oauth_client))
         .route(
             "/api/admin/oauth-clients/{client_id}",
@@ -1124,6 +1124,8 @@ async fn update_limits(
 struct TokenView {
     id: String,
     name: String,
+    app_name: String,
+    account: String,
     token_prefix: String,
     token: Option<String>,
     policy_id: String,
@@ -1143,6 +1145,8 @@ async fn list_tokens(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         .map(|t| TokenView {
             id: t.id.clone(),
             name: t.name.clone(),
+            app_name: t.app_name.clone(),
+            account: t.account.clone(),
             token_prefix: t.token_prefix.clone(),
             token: t.token_value.clone(),
             policy_id: t.policy_id.clone(),
@@ -1160,6 +1164,10 @@ async fn list_tokens(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 #[derive(Deserialize)]
 struct CreateTokenReq {
     name: String,
+    #[serde(default)]
+    app_name: String,
+    #[serde(default)]
+    account: String,
     #[serde(default = "default_low")]
     policy_id: String,
     #[serde(default)]
@@ -1219,6 +1227,8 @@ async fn create_token(
         cfg.tokens.push(TokenConfig {
             id: id.clone(),
             name: req.name.trim().to_string(),
+            app_name: req.app_name.trim().to_string(),
+            account: req.account.trim().to_string(),
             token_hash: sha256_hex(&plain_token),
             token_prefix: prefix,
             token_value: Some(plain_token.clone()),
@@ -1245,6 +1255,72 @@ async fn create_token(
         })),
     )
         .into_response()
+}
+
+#[derive(Deserialize)]
+struct UpdateTokenMetaReq {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    app_name: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    ip_whitelist: Option<Vec<String>>,
+}
+
+async fn update_token_meta(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateTokenMetaReq>,
+) -> impl IntoResponse {
+    if let Some(ref name) = req.name {
+        if name.trim().is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "name cannot be empty" })),
+            )
+                .into_response();
+        }
+    }
+    let updated_name;
+    let updated_app;
+    let updated_account;
+    {
+        let mut cfg = state.config.write().await;
+        let Some(tok) = cfg.tokens.iter_mut().find(|t| t.id == id) else {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "token not found" }))).into_response();
+        };
+        if let Some(ref name) = req.name {
+            tok.name = name.trim().to_string();
+        }
+        if let Some(ref app) = req.app_name {
+            tok.app_name = app.trim().to_string();
+        }
+        if let Some(ref acc) = req.account {
+            tok.account = acc.trim().to_string();
+        }
+        if let Some(ref ips) = req.ip_whitelist {
+            tok.ip_whitelist = ips
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        updated_name = tok.name.clone();
+        updated_app = tok.app_name.clone();
+        updated_account = tok.account.clone();
+    }
+    if let Err(e) = state.persist_config().await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    Json(json!({
+        "id": id,
+        "name": updated_name,
+        "app_name": updated_app,
+        "account": updated_account
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1819,6 +1895,8 @@ async fn batch_rollback_snapshots(
 struct OAuthClientView {
     client_id: String,
     name: String,
+    app_name: String,
+    account: String,
     client_secret_prefix: Option<String>,
     client_secret: Option<String>,
     default_policy_id: String,
@@ -1835,6 +1913,8 @@ async fn list_oauth_clients(State(state): State<Arc<AppState>>) -> impl IntoResp
         .map(|c| OAuthClientView {
             client_id: c.client_id.clone(),
             name: c.name.clone(),
+            app_name: c.app_name.clone(),
+            account: c.account.clone(),
             client_secret_prefix: c.client_secret_prefix.clone(),
             client_secret: c.client_secret.clone(),
             default_policy_id: c.default_policy_id.clone(),
@@ -1849,6 +1929,10 @@ async fn list_oauth_clients(State(state): State<Arc<AppState>>) -> impl IntoResp
 #[derive(Deserialize)]
 struct CreateOAuthClientReq {
     name: String,
+    #[serde(default)]
+    app_name: String,
+    #[serde(default)]
+    account: String,
     #[serde(default = "default_low")]
     default_policy_id: String,
     #[serde(default)]
@@ -1871,6 +1955,8 @@ async fn create_oauth_client(
     let entry = OAuthClientConfig {
         client_id: client_id.clone(),
         name: req.name.trim().to_string(),
+        app_name: req.app_name.trim().to_string(),
+        account: req.account.trim().to_string(),
         client_secret_hash: Some(sha256_hex(&client_secret)),
         client_secret_prefix: Some(secret_prefix),
         client_secret: Some(client_secret.clone()),
@@ -1909,9 +1995,17 @@ async fn create_oauth_client(
 #[derive(Deserialize)]
 struct UpdateOAuthClientReq {
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    app_name: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
     default_policy_id: Option<String>,
     #[serde(default)]
     allowed_workspaces: Option<Vec<String>>,
+    #[serde(default)]
+    redirect_uris: Option<Vec<String>>,
 }
 
 async fn update_oauth_client(
@@ -1919,6 +2013,15 @@ async fn update_oauth_client(
     Path(client_id): Path<String>,
     Json(req): Json<UpdateOAuthClientReq>,
 ) -> impl IntoResponse {
+    if let Some(ref name) = req.name {
+        if name.trim().is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "name cannot be empty" })),
+            )
+                .into_response();
+        }
+    }
     let synced_tokens;
     {
         let mut cfg = state.config.write().await;
@@ -1934,16 +2037,38 @@ async fn update_oauth_client(
         let Some(client) = cfg.oauth_clients.iter_mut().find(|c| c.client_id == client_id) else {
             return (StatusCode::NOT_FOUND, Json(json!({ "error": "oauth client not found" }))).into_response();
         };
+        let old_linked_token_name = format!("oauth:{}", client.name);
+        if let Some(ref name) = req.name {
+            client.name = name.trim().to_string();
+        }
+        if let Some(ref app) = req.app_name {
+            client.app_name = app.trim().to_string();
+        }
+        if let Some(ref acc) = req.account {
+            client.account = acc.trim().to_string();
+        }
         if let Some(ref pid) = req.default_policy_id {
             client.default_policy_id = pid.clone();
         }
         if let Some(ref ws) = req.allowed_workspaces {
             client.allowed_workspaces = ws.clone();
         }
-        let linked_token_name = format!("oauth:{}", client.name);
+        if let Some(ref uris) = req.redirect_uris {
+            client.redirect_uris = uris
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        let new_linked_token_name = format!("oauth:{}", client.name);
+        let next_app = client.app_name.clone();
+        let next_acc = client.account.clone();
         let mut count = 0usize;
         for tok in &mut cfg.tokens {
-            if tok.name == linked_token_name {
+            if tok.name == old_linked_token_name {
+                tok.name = new_linked_token_name.clone();
+                tok.app_name = next_app.clone();
+                tok.account = next_acc.clone();
                 if let Some(ref pid) = req.default_policy_id {
                     tok.policy_id = pid.clone();
                 }

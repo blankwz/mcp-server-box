@@ -1,8 +1,14 @@
-import { useState } from 'react';
-import { Button, Collapse, InputNumber, Select, message } from 'antd';
-import { CheckOutlined, CopyOutlined, EyeInvisibleOutlined, EyeOutlined } from '@ant-design/icons';
+import { useEffect, useState } from 'react';
+import { Button, Input, InputNumber, Select, message } from 'antd';
+import {
+  CheckOutlined,
+  CopyOutlined,
+  EyeInvisibleOutlined,
+  EyeOutlined,
+  SaveOutlined,
+} from '@ant-design/icons';
 import { TokenItem, apiFetch } from '../../api';
-import { CopyText, KeyValueList, RelativeTime, StatusChip } from '../../components/ui';
+import { CopyText, KeyValueList, RelativeTime, Section, StatusChip } from '../../components/ui';
 import type { UnifiedConnection } from './ConnectionDetailDrawer';
 import styles from './tokens.module.css';
 
@@ -12,6 +18,21 @@ export interface AdvancedSectionProps {
   secretText: string;
   primaryLinkedToken: TokenItem | null;
   activeRuntimeToken: TokenItem | null;
+  onUpdateTokenMeta?: (
+    tokenId: string,
+    patch: { name?: string; app_name?: string; account?: string; ip_whitelist?: string[] }
+  ) => Promise<void>;
+  onChangeOAuthConfig?: (
+    clientId: string,
+    patch: {
+      name?: string;
+      app_name?: string;
+      account?: string;
+      default_policy_id?: string;
+      allowed_workspaces?: string[];
+      redirect_uris?: string[];
+    }
+  ) => Promise<void>;
   onRevokeToken?: (tokenId: string) => Promise<void>;
   onRestoreToken?: (tokenId: string) => Promise<void>;
   onReload: () => void;
@@ -23,6 +44,8 @@ export function AdvancedSection({
   secretText,
   primaryLinkedToken,
   activeRuntimeToken,
+  onUpdateTokenMeta,
+  onChangeOAuthConfig,
   onRevokeToken,
   onRestoreToken,
   onReload,
@@ -32,6 +55,71 @@ export function AdvancedSection({
   const [customDays, setCustomDays] = useState<number | null>(30);
   const [savingExpires, setSavingExpires] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [savingMeta, setSavingMeta] = useState(false);
+
+  const [editName, setEditName] = useState(connection.item.name);
+  const [editAppName, setEditAppName] = useState(connection.item.app_name || '');
+  const [editAccount, setEditAccount] = useState(connection.item.account || '');
+  const [editIpList, setEditIpList] = useState<string[]>(
+    connection.kind === 'token' ? connection.item.ip_whitelist || [] : []
+  );
+  const [editRedirectUris, setEditRedirectUris] = useState<string[]>(
+    connection.kind === 'oauth' ? connection.item.redirect_uris || [] : []
+  );
+
+  const connIdKey =
+    connection.kind === 'token' ? connection.item.id : connection.item.client_id;
+
+  useEffect(() => {
+    setEditName(connection.item.name);
+    setEditAppName(connection.item.app_name || '');
+    setEditAccount(connection.item.account || '');
+    setEditIpList(connection.kind === 'token' ? connection.item.ip_whitelist || [] : []);
+    setEditRedirectUris(connection.kind === 'oauth' ? connection.item.redirect_uris || [] : []);
+  }, [
+    connIdKey,
+    connection.item.name,
+    connection.item.app_name,
+    connection.item.account,
+    connection.kind,
+  ]);
+
+  const origIps = connection.kind === 'token' ? connection.item.ip_whitelist || [] : [];
+  const origRedirects = connection.kind === 'oauth' ? connection.item.redirect_uris || [] : [];
+  const metaDirty =
+    editName.trim() !== connection.item.name ||
+    editAppName.trim() !== (connection.item.app_name || '') ||
+    editAccount.trim() !== (connection.item.account || '') ||
+    (connection.kind === 'token' && JSON.stringify(editIpList) !== JSON.stringify(origIps)) ||
+    (connection.kind === 'oauth' &&
+      JSON.stringify(editRedirectUris) !== JSON.stringify(origRedirects));
+
+  const handleSaveMeta = async () => {
+    if (!editName.trim()) {
+      message.warning('卡片名称不能为空');
+      return;
+    }
+    setSavingMeta(true);
+    try {
+      if (connection.kind === 'token' && onUpdateTokenMeta) {
+        await onUpdateTokenMeta(connection.item.id, {
+          name: editName.trim(),
+          app_name: editAppName.trim(),
+          account: editAccount.trim(),
+          ip_whitelist: editIpList,
+        });
+      } else if (connection.kind === 'oauth' && onChangeOAuthConfig) {
+        await onChangeOAuthConfig(connection.item.client_id, {
+          name: editName.trim(),
+          app_name: editAppName.trim(),
+          account: editAccount.trim(),
+          redirect_uris: editRedirectUris,
+        });
+      }
+    } finally {
+      setSavingMeta(false);
+    }
+  };
 
   const handleUpdateProfile = async (profile: string) => {
     if (!activeRuntimeToken) return;
@@ -235,9 +323,21 @@ export function AdvancedSection({
           {
             key: 'ip',
             label: 'IP 限制',
-            value: activeRuntimeToken.ip_whitelist?.length
-              ? activeRuntimeToken.ip_whitelist.join(', ')
-              : '不限制',
+            value:
+              connection.kind === 'token' ? (
+                <Select
+                  mode="tags"
+                  size="small"
+                  className="w-full"
+                  value={editIpList}
+                  onChange={setEditIpList}
+                  placeholder="留空不限制，例如 127.0.0.1"
+                />
+              ) : activeRuntimeToken.ip_whitelist?.length ? (
+                activeRuntimeToken.ip_whitelist.join(', ')
+              ) : (
+                '不限制'
+              ),
           },
         ]
       : []),
@@ -246,24 +346,70 @@ export function AdvancedSection({
           {
             key: 'redirect',
             label: '回调地址',
-            value: connection.item.redirect_uris?.length
-              ? connection.item.redirect_uris.join(', ')
-              : '自动允许标准 HTTPS 回调',
+            value: (
+              <Select
+                mode="tags"
+                size="small"
+                className="w-full"
+                value={editRedirectUris}
+                onChange={setEditRedirectUris}
+                placeholder="留空自动允许标准 HTTPS 回调"
+              />
+            ),
           },
         ]
       : []),
   ];
 
   return (
-    <Collapse
-      size="small"
-      items={[
-        {
-          key: 'advanced',
-          label: '高级信息（有效期、密钥与访问限制）',
-          children: <KeyValueList columns={1} items={items} />,
-        },
-      ]}
-    />
+    <Section
+      title="高级信息与基础设置"
+      actions={
+        <Button
+          type="primary"
+          size="small"
+          icon={<SaveOutlined />}
+          disabled={!metaDirty}
+          loading={savingMeta}
+          onClick={() => void handleSaveMeta()}
+        >
+          保存修改
+        </Button>
+      }
+    >
+      <div className="mb-stack-12">
+        <div className={styles.optionGrid3}>
+          <div>
+            <div className={styles.fieldLabel}>卡片名称</div>
+            <Input
+              size="small"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              placeholder="连接名称"
+            />
+          </div>
+          <div>
+            <div className={styles.fieldLabel}>App 名称（可选）</div>
+            <Input
+              size="small"
+              value={editAppName}
+              onChange={(e) => setEditAppName(e.target.value)}
+              placeholder="例如 Cursor / Gemini"
+            />
+          </div>
+          <div>
+            <div className={styles.fieldLabel}>账号（可选）</div>
+            <Input
+              size="small"
+              value={editAccount}
+              onChange={(e) => setEditAccount(e.target.value)}
+              placeholder="例如 work@gmail.com"
+            />
+          </div>
+        </div>
+
+        <KeyValueList columns={1} items={items} />
+      </div>
+    </Section>
   );
 }

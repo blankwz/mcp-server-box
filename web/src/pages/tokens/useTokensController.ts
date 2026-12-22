@@ -121,6 +121,8 @@ export function useTokensController() {
       const wsText = (c.item.allowed_workspaces || []).join(' ').toLowerCase();
       return (
         c.item.name.toLowerCase().includes(kw) ||
+        (c.item.app_name || '').toLowerCase().includes(kw) ||
+        (c.item.account || '').toLowerCase().includes(kw) ||
         wsText.includes(kw) ||
         getPolicyDisplayName(pid).toLowerCase().includes(kw)
       );
@@ -213,17 +215,40 @@ export function useTokensController() {
 
   const handleChangeOAuthConfig = async (
     clientId: string,
-    patch: { default_policy_id?: string; allowed_workspaces?: string[] }
+    patch: {
+      name?: string;
+      app_name?: string;
+      account?: string;
+      default_policy_id?: string;
+      allowed_workspaces?: string[];
+      redirect_uris?: string[];
+    }
   ) => {
     try {
       await apiFetch(`/api/admin/oauth-clients/${encodeURIComponent(clientId)}`, {
         method: 'PUT',
         body: JSON.stringify(patch),
       });
-      message.success('已同步更新网页版连接权限配置');
+      message.success('已同步更新网页版连接配置');
       await load(false);
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '更新失败');
+    }
+  };
+
+  const handleUpdateTokenMeta = async (
+    tokenId: string,
+    patch: { name?: string; app_name?: string; account?: string; ip_whitelist?: string[] }
+  ) => {
+    try {
+      await apiFetch(`/api/admin/tokens/${encodeURIComponent(tokenId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      });
+      message.success('已保存连接信息');
+      await load(false);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '保存失败');
     }
   };
 
@@ -325,6 +350,7 @@ export function useTokensController() {
     handleChangePolicy,
     handleChangeWorkspaces,
     handleChangeOAuthConfig,
+    handleUpdateTokenMeta,
     handleRestore,
     handleRevoke,
     handleDelete,

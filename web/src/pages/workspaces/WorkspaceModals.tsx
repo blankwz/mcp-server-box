@@ -1,4 +1,4 @@
-import { Button, Collapse, Form, Input, Modal, Select, Switch } from 'antd';
+import { Button, Form, Input, Modal, Switch } from 'antd';
 import type { FormInstance } from 'antd';
 import { FolderOpenOutlined } from '@ant-design/icons';
 import { WorkspaceItem } from '../../api';
@@ -57,6 +57,14 @@ export function WorkspaceModals({
       >
         <Form form={form} layout="vertical">
           <Form.Item
+            name="aliases"
+            label="别名"
+            extra={<span className="mb-text-xs mb-muted">常用简称（如 box），多个可用逗号分隔，AI 可用别名快速定位</span>}
+          >
+            <Input placeholder="例如 box 或 前端项目" />
+          </Form.Item>
+
+          <Form.Item
             name="path"
             label="选择本机文件夹"
             rules={[{ required: true, message: '请选择或输入目录路径' }]}
@@ -92,36 +100,17 @@ export function WorkspaceModals({
             <Switch />
           </Form.Item>
 
-          <Collapse
-            size="small"
-            items={[
-              {
-                key: 'optional',
-                label: '让 AI 更好地找到它（可选）',
-                children: (
-                  <>
-                    <Form.Item
-                      name="name"
-                      label="项目名称"
-                      extra={<span className="mb-text-xs mb-muted">留空将根据目录名自动生成</span>}
-                    >
-                      <Input disabled={!!editingWs} placeholder="例如 gTool" />
-                    </Form.Item>
-                    <Form.Item
-                      name="aliases"
-                      label="别名"
-                      extra={<span className="mb-text-xs mb-muted">AI 可用这些名字指代该文件夹</span>}
-                    >
-                      <Select mode="tags" open={false} placeholder="输入别名后按回车" />
-                    </Form.Item>
-                    <Form.Item name="description" label="项目说明">
-                      <Input placeholder="一句简短说明" />
-                    </Form.Item>
-                  </>
-                ),
-              },
-            ]}
-          />
+          <Form.Item
+            name="name"
+            label="项目名称（可选）"
+            extra={<span className="mb-text-xs mb-muted">留空将根据目录名自动生成</span>}
+          >
+            <Input disabled={!!editingWs} placeholder="留空自动取目录名" />
+          </Form.Item>
+
+          <Form.Item name="description" label="项目说明（可选）">
+            <Input placeholder="一句简短说明" />
+          </Form.Item>
         </Form>
       </Modal>
 

@@ -276,6 +276,8 @@ async fn dynamic_client_register(
     let entry = OAuthClientConfig {
         client_id: client_id.clone(),
         name: client_name,
+        app_name: String::new(),
+        account: String::new(),
         client_secret_hash: plain_secret.as_deref().map(sha256_hex),
         client_secret_prefix: plain_secret
             .as_deref()
@@ -787,6 +789,8 @@ async fn token_endpoint(
             cfg.tokens.push(TokenConfig {
                 id: format!("dev_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
                 name: tok_name,
+                app_name: "Device Agent".to_string(),
+                account: String::new(),
                 token_hash,
                 token_prefix,
                 token_value: None,
@@ -968,6 +972,8 @@ async fn token_endpoint(
     let token_entry = TokenConfig {
         id: format!("tok_{}", uuid::Uuid::new_v4().simple()),
         name: format!("oauth:{}", client.name),
+        app_name: client.app_name.clone(),
+        account: client.account.clone(),
         token_hash: sha256_hex(&access_token),
         token_prefix: access_token.chars().take(14).collect(),
         token_value: Some(access_token.clone()),
@@ -1258,6 +1264,8 @@ mod tests {
         let client = OAuthClientConfig {
             client_id: "cid".into(),
             name: "test".into(),
+            app_name: String::new(),
+            account: String::new(),
             client_secret_hash: None,
             client_secret_prefix: None,
             client_secret: None,

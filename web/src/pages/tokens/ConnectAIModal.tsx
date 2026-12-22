@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Collapse, Input, InputNumber, Modal, Select, Steps, message } from 'antd';
+import { Button, Collapse, Input, InputNumber, Modal, Segmented, Select, Steps, message } from 'antd';
 import { CheckCircleOutlined, CopyOutlined, StopOutlined } from '@ant-design/icons';
 import { PolicyProfile, WorkspaceItem, apiFetch } from '../../api';
 import { Banner, CodeBlock } from '../../components/ui';
@@ -45,13 +45,19 @@ export function ConnectAIModal({
   const { status, setGlobalWriteMode } = useNavigation();
   const [step, setStep] = useState(0);
   const [clientKind, setClientKind] = useState<ClientKind>('cursor');
+  const [otherAuthMode, setOtherAuthMode] = useState<'token' | 'oauth'>('token');
   const [name, setName] = useState('Cursor · 我的电脑');
+  const [appName, setAppName] = useState('Cursor');
+  const [account, setAccount] = useState('');
   const [policyId, setPolicyId] = useState('low');
   const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
   const [expiresDays, setExpiresDays] = useState<number | null>(null);
   const [ipWhitelist, setIpWhitelist] = useState<string[]>([]);
   const [redirectUris, setRedirectUris] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
+
+  const isOAuthFlow =
+    clientKind === 'gemini_web' || (clientKind === 'other' && otherAuthMode === 'oauth');
 
   const [createdSecret, setCreatedSecret] = useState<{
     name: string;
@@ -63,7 +69,10 @@ export function ConnectAIModal({
   const resetAndClose = () => {
     setStep(0);
     setClientKind('cursor');
+    setOtherAuthMode('token');
     setName('Cursor · 我的电脑');
+    setAppName('Cursor');
+    setAccount('');
     setPolicyId('low');
     setSelectedFolders([]);
     setExpiresDays(null);
@@ -75,7 +84,12 @@ export function ConnectAIModal({
 
   const handleSelectClient = (kind: ClientKind) => {
     setClientKind(kind);
-    setName(getClientMeta(kind).defaultConnName);
+    const meta = getClientMeta(kind);
+    setName(meta.defaultConnName);
+    setAppName(meta.defaultAppName);
+    if (kind !== 'other') {
+      setOtherAuthMode('token');
+    }
   };
 
   const handleCreate = async () => {
@@ -89,7 +103,7 @@ export function ConnectAIModal({
         await setGlobalWriteMode('readwrite');
       }
 
-      if (clientKind === 'gemini_web') {
+      if (isOAuthFlow) {
         const res = await apiFetch<{
           name: string;
           client_id: string;
@@ -98,6 +112,8 @@ export function ConnectAIModal({
           method: 'POST',
           body: JSON.stringify({
             name: name.trim(),
+            app_name: appName.trim(),
+            account: account.trim(),
             default_policy_id: policyId,
             allowed_workspaces: selectedFolders,
             redirect_uris: redirectUris,
@@ -114,6 +130,8 @@ export function ConnectAIModal({
           method: 'POST',
           body: JSON.stringify({
             name: name.trim(),
+            app_name: appName.trim(),
+            account: account.trim(),
             policy_id: policyId,
             allowed_workspaces: selectedFolders,
             expires_in_days: expiresDays,
@@ -190,15 +208,49 @@ export function ConnectAIModal({
               })}
             </div>
 
+            {clientKind === 'other' && (
+              <div>
+                <div className={styles.fieldLabel}>接入协议</div>
+                <Segmented
+                  size="small"
+                  value={otherAuthMode}
+                  onChange={(v) => setOtherAuthMode(v as 'token' | 'oauth')}
+                  options={[
+                    { label: 'Bearer Token（通用 HTTP MCP）', value: 'token' },
+                    { label: 'OAuth 2.1（网页端授权）', value: 'oauth' },
+                  ]}
+                />
+              </div>
+            )}
+
             <div>
-              <div className={styles.fieldLabel}>连接名称</div>
+              <div className={styles.fieldLabel}>卡片名称</div>
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="例如 Cursor · 我的电脑"
               />
               <div className="mb-text-xs mb-tertiary">
-                方便在活动记录里分辨是哪个 AI 做的操作
+                方便在列表和活动记录里分辨是哪个 AI 连接
+              </div>
+            </div>
+
+            <div className={styles.optionGrid2}>
+              <div>
+                <div className={styles.fieldLabel}>App 名称（可选）</div>
+                <Input
+                  value={appName}
+                  onChange={(e) => setAppName(e.target.value)}
+                  placeholder="例如 Cherry Studio / Windsurf / Cursor"
+                />
+              </div>
+              <div>
+                <div className={styles.fieldLabel}>账号（可选）</div>
+                <Input
+                  value={account}
+                  onChange={(e) => setAccount(e.target.value)}
+                  placeholder="例如 work@gmail.com 或 个人号"
+                />
               </div>
             </div>
 
@@ -267,13 +319,14 @@ export function ConnectAIModal({
 
             <Collapse
               size="small"
+              defaultActiveKey={['adv']}
               items={[
                 {
                   key: 'adv',
                   label: '高级选项（有效期与访问限制）',
                   children: (
                     <div className="mb-stack-12">
-                      {clientKind !== 'gemini_web' ? (
+                      {!isOAuthFlow ? (
                         <>
                           <div>
                             <div className={styles.fieldLabel}>有效天数（留空表示永不过期）</div>

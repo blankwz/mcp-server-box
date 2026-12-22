@@ -29,7 +29,18 @@ export interface ConnectionDetailDrawerProps {
   onChangeWorkspaces: (tokenId: string, allowedWorkspaces: string[]) => Promise<void>;
   onChangeOAuthConfig?: (
     clientId: string,
-    patch: { default_policy_id?: string; allowed_workspaces?: string[] }
+    patch: {
+      name?: string;
+      app_name?: string;
+      account?: string;
+      default_policy_id?: string;
+      allowed_workspaces?: string[];
+      redirect_uris?: string[];
+    }
+  ) => Promise<void>;
+  onUpdateTokenMeta?: (
+    tokenId: string,
+    patch: { name?: string; app_name?: string; account?: string; ip_whitelist?: string[] }
   ) => Promise<void>;
   onRevokeToken?: (tokenId: string) => Promise<void>;
   onRestoreToken?: (tokenId: string) => Promise<void>;
@@ -46,6 +57,7 @@ export function ConnectionDetailDrawer({
   onChangePolicy,
   onChangeWorkspaces,
   onChangeOAuthConfig,
+  onUpdateTokenMeta,
   onRevokeToken,
   onRestoreToken,
   onReload,
@@ -149,6 +161,19 @@ export function ConnectionDetailDrawer({
     >
       {connection && (
         <div className="mb-stack-24">
+          <AdvancedSection
+            connection={connection}
+            mcpUrl={mcpUrl}
+            secretText={secretText}
+            primaryLinkedToken={primaryLinkedToken}
+            activeRuntimeToken={activeRuntimeToken}
+            onUpdateTokenMeta={onUpdateTokenMeta}
+            onChangeOAuthConfig={onChangeOAuthConfig}
+            onRevokeToken={onRevokeToken}
+            onRestoreToken={onRestoreToken}
+            onReload={onReload}
+          />
+
           <AccessSection
             connection={connection}
             policies={policies}
@@ -167,17 +192,6 @@ export function ConnectionDetailDrawer({
           <SetupSection connection={connection} mcpUrl={mcpUrl} secretText={secretText} />
 
           <RecentActivitySection connName={connName} records={recentRecords} onClose={onClose} />
-
-          <AdvancedSection
-            connection={connection}
-            mcpUrl={mcpUrl}
-            secretText={secretText}
-            primaryLinkedToken={primaryLinkedToken}
-            activeRuntimeToken={activeRuntimeToken}
-            onRevokeToken={onRevokeToken}
-            onRestoreToken={onRestoreToken}
-            onReload={onReload}
-          />
         </div>
       )}
     </DetailDrawer>
