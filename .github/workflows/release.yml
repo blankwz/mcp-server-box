@@ -99,6 +99,10 @@ jobs:
         with:
           key: ${{ matrix.name }}
 
+      - name: Run unit tests (macOS native arch)
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test
+
       - name: Build release binary
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
@@ -115,6 +119,16 @@ jobs:
           chmod +x "dist_pkg/${{ matrix.bin_name }}"
           tar -czf "mcp-server-box-${{ matrix.name }}.tar.gz" -C dist_pkg .
 
+      - name: Package macOS DMG (.app + Applications symlink)
+        if: startsWith(matrix.name, 'macos-')
+        shell: bash
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          bash scripts/package-macos-dmg.sh \
+            "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" \
+            "${VERSION:-0.0.0}" \
+            "mcp-server-box-${{ matrix.name }}.dmg"
+
       - name: Package archive (Windows)
         if: matrix.archive_ext == 'zip'
         shell: pwsh
@@ -128,7 +142,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mcp-server-box-${{ matrix.name }}
-          path: mcp-server-box-${{ matrix.name }}.${{ matrix.archive_ext }}
+          path: mcp-server-box-${{ matrix.name }}.*
 
   publish-release:
     name: Publish GitHub Release
