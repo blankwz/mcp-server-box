@@ -264,7 +264,7 @@ export function ToolsPage() {
                     min={1024}
                     max={524288}
                     step={4096}
-                    style={{ width: '100%' }}
+                    className="mb-w-full"
                     value={overview.max_output_bytes}
                     onChange={(v) => setOverview({ ...overview, max_output_bytes: v || 32768 })}
                   />
@@ -274,7 +274,7 @@ export function ToolsPage() {
                   <InputNumber
                     min={1}
                     max={300}
-                    style={{ width: '100%' }}
+                    className="mb-w-full"
                     value={overview.shell_timeout_secs}
                     onChange={(v) => setOverview({ ...overview, shell_timeout_secs: v || 30 })}
                   />

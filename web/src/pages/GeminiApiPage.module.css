@@ -1,0 +1,24 @@
+.fullWidth {
+  width: 100%;
+}
+
+.binPathInput {
+  width: 280px;
+}
+
+.modelInput {
+  width: 220px;
+}
+
+.timeoutInput {
+  width: 150px;
+}
+
+.agentsInput {
+  width: 240px;
+}
+
+.skillOutput {
+  margin: 0;
+  white-space: pre-wrap;
+}

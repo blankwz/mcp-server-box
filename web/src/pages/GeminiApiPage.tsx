@@ -22,6 +22,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../api';
+import styles from './GeminiApiPage.module.css';
 
 interface GeminiApiStatus {
   installed: boolean;
@@ -142,7 +143,7 @@ export function GeminiApiPage() {
   };
 
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size={16}>
+    <Space direction="vertical" className={styles.fullWidth} size={16}>
       <Card
         size="small"
         title={
@@ -157,7 +158,7 @@ export function GeminiApiPage() {
           </Button>
         }
       >
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+        <Space direction="vertical" className={styles.fullWidth} size={12}>
           <Space wrap size={8}>
             {status?.installed ? (
               <Tag color="success" icon={<CheckCircleOutlined />}>
@@ -174,12 +175,12 @@ export function GeminiApiPage() {
           </Space>
 
           {status?.bin_path && (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            <Typography.Text type="secondary" className="mb-text-xs">
               二进制路径：<code>{status.bin_path}</code>
             </Typography.Text>
           )}
           {!status?.installed && status?.install_dir && (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            <Typography.Text type="secondary" className="mb-text-xs">
               点击下方按钮将自动从 GitHub Releases 下载官方单文件到 <code>{status.install_dir}</code> 并校验版本。
             </Typography.Text>
           )}
@@ -198,7 +199,7 @@ export function GeminiApiPage() {
       </Card>
 
       <Card size="small" title="API Key 与运行配置">
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+        <Space direction="vertical" className={styles.fullWidth} size={10}>
           <Input.Password
             value={apiKeyInput}
             onChange={(e) => setApiKeyInput(e.target.value)}
@@ -208,18 +209,18 @@ export function GeminiApiPage() {
                 : '输入 Google AI Studio 的 GEMINI_API_KEY（本地加密存储）'
             }
           />
-          <Space wrap style={{ width: '100%' }}>
+          <Space wrap className={styles.fullWidth}>
             <Input
               value={binPathInput}
               onChange={(e) => setBinPathInput(e.target.value)}
               placeholder="自定义二进制路径（留空自动探测）"
-              style={{ width: 280 }}
+              className={styles.binPathInput}
             />
             <Input
               value={defaultModelInput}
               onChange={(e) => setDefaultModelInput(e.target.value)}
               placeholder="默认模型（可选，留空走官方默认）"
-              style={{ width: 220 }}
+              className={styles.modelInput}
             />
             <InputNumber
               min={10}
@@ -227,7 +228,7 @@ export function GeminiApiPage() {
               value={timeoutInput}
               onChange={(v) => setTimeoutInput(v || 120)}
               addonAfter="秒超时"
-              style={{ width: 150 }}
+              className={styles.timeoutInput}
             />
           </Space>
           <Space wrap>
@@ -256,17 +257,17 @@ export function GeminiApiPage() {
       </Card>
 
       <Card size="small" title="一键安装官方 Skill（供 Claude Code / Codex / Cursor 调用）">
-        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+        <Space direction="vertical" className={styles.fullWidth} size={10}>
           <Space wrap>
             <Input
               value={agentsInput}
               onChange={(e) => setAgentsInput(e.target.value)}
               placeholder="目标客户端，如 all 或 claude-code,codex"
-              style={{ width: 240 }}
+              className={styles.agentsInput}
             />
             <Space size={6}>
               <Switch checked={globalSkill} onChange={setGlobalSkill} />
-              <Typography.Text style={{ fontSize: 13 }}>全局安装（--global）</Typography.Text>
+              <Typography.Text className="mb-text-sm">全局安装（--global）</Typography.Text>
             </Space>
             <Button
               icon={<EyeOutlined />}
@@ -290,7 +291,7 @@ export function GeminiApiPage() {
               type="info"
               message="install-skill 输出"
               description={
-                <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12 }}>{skillOutput}</pre>
+                <pre className={`${styles.skillOutput} mb-text-xs`}>{skillOutput}</pre>
               }
             />
           )}

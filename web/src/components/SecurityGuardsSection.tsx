@@ -190,7 +190,7 @@ export function SecurityGuardsSection() {
               <div className={styles.fieldLabel}>自定义正则规则（命中替换为 [REDACTED:CUSTOM]）</div>
               <Select
                 mode="tags"
-                style={{ width: '100%' }}
+                className="mb-w-full"
                 disabled={!redaction.enabled}
                 placeholder="输入正则后回车添加"
                 value={redaction.custom_patterns}
@@ -201,7 +201,7 @@ export function SecurityGuardsSection() {
               <div className={styles.fieldLabel}>脱敏白名单（包含以下字面值时跳过脱敏）</div>
               <Select
                 mode="tags"
-                style={{ width: '100%' }}
+                className="mb-w-full"
                 disabled={!redaction.enabled}
                 placeholder="例如 test@example.com"
                 value={redaction.allowlist}
@@ -246,7 +246,7 @@ export function SecurityGuardsSection() {
               <div className={styles.fieldLabel}>必须人工审批的工具</div>
               <Select
                 mode="tags"
-                style={{ width: '100%' }}
+                className="mb-w-full"
                 disabled={!approval.enabled}
                 value={approval.require_approval_tools}
                 options={SUGGESTED_TOOLS.map((t) => ({ label: t, value: t }))}
@@ -257,7 +257,7 @@ export function SecurityGuardsSection() {
               <div className={styles.fieldLabel}>触发审批的高危参数关键词</div>
               <Select
                 mode="tags"
-                style={{ width: '100%' }}
+                className="mb-w-full"
                 disabled={!approval.enabled}
                 value={approval.require_approval_keywords}
                 onChange={(v) => setApproval({ ...approval, require_approval_keywords: v })}
@@ -312,7 +312,7 @@ export function SecurityGuardsSection() {
               </div>
               <Select
                 mode="tags"
-                style={{ width: '100%' }}
+                className="mb-w-full"
                 placeholder="例如 127.0.0.1, localhost, *.example.com"
                 value={allowedHosts}
                 onChange={setAllowedHosts}
@@ -321,7 +321,7 @@ export function SecurityGuardsSection() {
             <div>
               <div className={styles.fieldLabel}>全局 MCP 工具响应字节上限 (4096 - 524288 B)</div>
               <InputNumber
-                style={{ width: '100%' }}
+                className="mb-w-full"
                 min={4096}
                 max={524288}
                 step={4096}
