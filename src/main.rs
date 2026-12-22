@@ -18,6 +18,7 @@ mod fast_find;
 mod fs_budget;
 mod fs_undo;
 mod gemini_api;
+mod gemini_web;
 mod hot_reload;
 mod inflight;
 mod install_skill;
@@ -940,6 +941,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         )
         .merge(port_preview::preview_router(Arc::clone(&state)))
         .merge(expose::expose_router(Arc::clone(&state)))
+        .merge(gemini_web::bridge_router(Arc::clone(&state)))
         .merge(
             protocol_bridge::openapi_router(Arc::clone(&state))
                 .layer(middleware::from_fn(add_corp_cross_origin_header))
@@ -1184,6 +1186,29 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         }
     });
 
+    // Best-effort auto-start of Gemini Web sidecar when enabled in config & plugin is active
+    let state_gweb_init = Arc::clone(&state);
+    tokio::spawn(async move {
+        let gw_cfg = state_gweb_init.config.read().await.gemini_web.clone();
+        if gw_cfg.auto_start
+            && gw_cfg.external_url.trim().is_empty()
+            && state_gweb_init
+                .plugins
+                .is_enabled(plugins::BUILTIN_GEMINI_WEB)
+                .await
+        {
+            if let Err(e) = state_gweb_init
+                .gemini_web
+                .start(&gw_cfg, &state_gweb_init.config_path)
+                .await
+            {
+                tracing::warn!(error = %e, "Auto-start Gemini Web sidecar failed");
+            } else {
+                tracing::info!(port = gw_cfg.port, "Auto-started Gemini Web sidecar");
+            }
+        }
+    });
+
     // Spawn background Ops Toolbox scheduler (checks every 30s for due tasks)
     ops_toolbox::spawn_ops_scheduler(Arc::clone(&state));
 
@@ -1250,6 +1275,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         state_shutdown.plugins.shutdown_tool_host().await;
         state_shutdown.tunnel.shutdown().await;
         state_shutdown.rustxng.shutdown().await;
+        state_shutdown.gemini_web.shutdown().await;
     })
     .await?;
 
@@ -1681,7 +1707,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 87);
+        assert_eq!(tools.len(), 91);
         let full_policy = crate::config::default_policies()
             .into_iter()
             .find(|p| p.id == "full")

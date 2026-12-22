@@ -56,6 +56,15 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/gemini-api/config", put(gemini_api_update_config_api))
         .route("/api/admin/gemini-api/install", post(gemini_api_install_api))
         .route("/api/admin/gemini-api/install-skill", post(gemini_api_install_skill_api))
+        .route("/api/admin/gemini-web/status", get(gemini_web_status_api))
+        .route("/api/admin/gemini-web/config", put(gemini_web_update_config_api))
+        .route("/api/admin/gemini-web/install", post(gemini_web_install_api))
+        .route("/api/admin/gemini-web/start", post(gemini_web_start_api))
+        .route("/api/admin/gemini-web/stop", post(gemini_web_stop_api))
+        .route("/api/admin/gemini-web/models", get(gemini_web_models_api))
+        .route("/api/admin/gemini-web/doctor", get(gemini_web_doctor_api))
+        .route("/api/admin/gemini-web/keepalive", post(gemini_web_keepalive_api))
+        .route("/api/admin/gemini-web/chat", post(gemini_web_chat_api))
         .route(
             "/api/admin/patrol/cards",
             get(list_patrol_cards_api).post(upsert_patrol_card_api),
@@ -8721,6 +8730,225 @@ async fn gemini_api_install_skill_api(
         Ok(val) => Json(val).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn gemini_web_status_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.gemini_web.clone();
+    Json(state.gemini_web.status(&cfg, &state.config_path).await)
+}
+
+#[derive(Deserialize)]
+struct UpdateGeminiWebConfigReq {
+    #[serde(default)]
+    bin_path: Option<String>,
+    #[serde(default)]
+    auth_dir: Option<String>,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    external_url: Option<String>,
+    #[serde(default)]
+    default_model: Option<String>,
+    #[serde(default)]
+    default_thinking_level: Option<String>,
+    #[serde(default)]
+    context_limit: Option<u64>,
+    #[serde(default)]
+    clear_context_limit: bool,
+    #[serde(default)]
+    continue_session: Option<bool>,
+    #[serde(default)]
+    auto_start: Option<bool>,
+    #[serde(default)]
+    cdp_address: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+
+async fn gemini_web_update_config_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateGeminiWebConfigReq>,
+) -> Response {
+    if let Some(ref ext) = req.external_url {
+        let trimmed = ext.trim();
+        if !trimmed.is_empty() {
+            if let Err(e) = crate::gemini_web::validate_loopback_base_url(trimmed) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let updated_cfg = {
+        let mut cfg = state.config.write().await;
+        if let Some(bp) = req.bin_path {
+            cfg.gemini_web.bin_path = bp.trim().to_string();
+        }
+        if let Some(ad) = req.auth_dir {
+            cfg.gemini_web.auth_dir = ad.trim().to_string();
+        }
+        if let Some(p) = req.port {
+            if p >= 1024 {
+                cfg.gemini_web.port = p;
+            }
+        }
+        if let Some(ext) = req.external_url {
+            cfg.gemini_web.external_url = ext.trim().to_string();
+        }
+        if let Some(dm) = req.default_model {
+            cfg.gemini_web.default_model = dm.trim().to_string();
+        }
+        if let Some(dt) = req.default_thinking_level {
+            cfg.gemini_web.default_thinking_level = dt.trim().to_string();
+        }
+        if req.clear_context_limit {
+            cfg.gemini_web.context_limit = None;
+        } else if let Some(cl) = req.context_limit {
+            cfg.gemini_web.context_limit = if cl > 0 { Some(cl) } else { None };
+        }
+        if let Some(cs) = req.continue_session {
+            cfg.gemini_web.continue_session = cs;
+        }
+        if let Some(a) = req.auto_start {
+            cfg.gemini_web.auto_start = a;
+        }
+        if let Some(cdp) = req.cdp_address {
+            cfg.gemini_web.cdp_address = cdp.trim().to_string();
+        }
+        if let Some(ts) = req.timeout_secs {
+            cfg.gemini_web.timeout_secs = ts.clamp(15, 600);
+        }
+        cfg.gemini_web.clone()
+    };
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(
+        state
+            .gemini_web
+            .status(&updated_cfg, &state.config_path)
+            .await,
+    )
+    .into_response()
+}
+
+async fn gemini_web_install_api(State(state): State<Arc<AppState>>) -> Response {
+    match crate::gemini_web::install_latest_binary(&state).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn gemini_web_start_api(State(state): State<Arc<AppState>>) -> Response {
+    let cfg = state.config.read().await.gemini_web.clone();
+    match state.gemini_web.start(&cfg, &state.config_path).await {
+        Ok(pid) => Json(json!({ "ok": true, "pid": pid })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn gemini_web_stop_api(State(state): State<Arc<AppState>>) -> Response {
+    let stopped = state.gemini_web.stop().await;
+    Json(json!({ "ok": true, "stopped": stopped })).into_response()
+}
+
+async fn gemini_web_models_api(State(state): State<Arc<AppState>>) -> Response {
+    let cfg = state.config.read().await.gemini_web.clone();
+    match state.gemini_web.fetch_catalog(&cfg).await {
+        Ok(cat) => Json(cat).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn gemini_web_doctor_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.gemini_web.clone();
+    Json(state.gemini_web.doctor(&cfg).await)
+}
+
+#[derive(Deserialize)]
+struct GeminiWebKeepaliveReq {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn gemini_web_keepalive_api(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<GeminiWebKeepaliveReq>>,
+) -> Response {
+    let force = body.map(|b| b.0.force).unwrap_or(false);
+    let cfg = state.config.read().await.gemini_web.clone();
+    match state
+        .gemini_web
+        .keepalive(&cfg, &state.config_path, force)
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct GeminiWebChatReq {
+    prompt: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    system_prompt: Option<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
+    max_tokens: Option<u64>,
+    #[serde(default)]
+    temperature: Option<f64>,
+}
+
+async fn gemini_web_chat_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<GeminiWebChatReq>,
+) -> Response {
+    let cfg = state.config.read().await.gemini_web.clone();
+    match state
+        .gemini_web
+        .chat(
+            &cfg,
+            req.model.as_deref(),
+            &req.prompt,
+            req.system_prompt.as_deref(),
+            req.reasoning_effort.as_deref(),
+            req.max_tokens,
+            req.temperature,
+        )
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),

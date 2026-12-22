@@ -1000,6 +1000,10 @@ pub async fn collect_tools_for_scope(
         .plugins
         .is_enabled(crate::plugins::BUILTIN_GEMINI_API)
         .await;
+    let gemini_web_on = state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
+        .await;
 
     let cfg = state.config.read().await;
     let group_cfg = group_id
@@ -1019,6 +1023,9 @@ pub async fn collect_tools_for_scope(
             continue;
         }
         if !gemini_on && name.starts_with("gemini_api_") {
+            continue;
+        }
+        if !gemini_web_on && name.starts_with("gemini_web_") {
             continue;
         }
         if !prof.is_empty() && !crate::config::tool_allowed_by_profile(prof, name) {
@@ -1361,6 +1368,10 @@ async fn collect_sse_tools_for_client(
         .plugins
         .is_enabled(crate::plugins::BUILTIN_GEMINI_API)
         .await;
+    let gemini_web_on = state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
+        .await;
 
     let cfg = state.config.read().await;
     let group_cfg = group_id
@@ -1383,6 +1394,9 @@ async fn collect_sse_tools_for_client(
             continue;
         }
         if !gemini_on && name.starts_with("gemini_api_") {
+            continue;
+        }
+        if !gemini_web_on && name.starts_with("gemini_web_") {
             continue;
         }
         if !cfg.is_tool_enabled_for_policy(&client.policy_id, name) {

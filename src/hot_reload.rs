@@ -321,6 +321,9 @@ pub fn diff_config_sections(old: &AppConfig, new: &AppConfig) -> Vec<String> {
     if json_changed(&old.gemini_api, &new.gemini_api) {
         changed.push("gemini_api".to_string());
     }
+    if json_changed(&old.gemini_web, &new.gemini_web) {
+        changed.push("gemini_web".to_string());
+    }
     changed
 }
 
