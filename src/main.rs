@@ -849,43 +849,30 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
     }
 
     // 2. Backfill historical remote agent conversations into workspace Tasks so past sessions
-    //    also appear on the Tasks board with review status.
+    //    without task files still appear on the Tasks board, without touching pre-existing tasks.
     {
         if let Ok(mut logs) = state.db.list_agent_conversations(None, None, 300) {
             // Replay oldest-first so user_input creates task and agent_output advances it to in_review
             logs.reverse();
             let cfg = state.config.read().await;
+            let mut by_root: std::collections::HashMap<PathBuf, Vec<&db::AgentConversationRecord>> =
+                std::collections::HashMap::new();
             for rec in &logs {
                 if rec.workspace.trim().is_empty() || rec.session_key.trim().is_empty() {
-                    continue;
-                }
-                let parsed_mode = tasks::AgentTaskMode::parse_opt(Some(&rec.task_mode))
-                    .unwrap_or(tasks::AgentTaskMode::Auto);
-                if parsed_mode == tasks::AgentTaskMode::LogOnly {
                     continue;
                 }
                 if let Some(ws) = cfg
                     .find_workspace(&rec.workspace)
                     .filter(|w| matches!(w.permission, config::WorkspacePermission::Rw))
                 {
-                    let root = PathBuf::from(&ws.path);
-                    let explicit_tid = if rec.task_id.trim().is_empty() {
-                        None
-                    } else {
-                        Some(rec.task_id.as_str())
-                    };
-                    let _ = tasks::upsert_remote_agent_task_with_mode(
-                        &root,
-                        &rec.source_agent,
-                        &rec.session_key,
-                        &rec.direction,
-                        &rec.summary,
-                        &rec.content,
-                        &rec.content,
-                        parsed_mode,
-                        explicit_tid,
-                    );
+                    by_root
+                        .entry(PathBuf::from(&ws.path))
+                        .or_default()
+                        .push(rec);
                 }
+            }
+            for (root, ws_logs) in by_root {
+                let _ = tasks::backfill_remote_agent_conversations(&root, &ws_logs);
             }
         }
     }

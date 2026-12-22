@@ -1,6 +1,7 @@
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub const TASKS_REL_DIR: &str = ".mcp-server-box/tasks";
@@ -1164,36 +1165,43 @@ pub fn upsert_remote_agent_task_with_mode(
                 let mut task = get_workspace_task(workspace_root, &id)?;
                 let clean_reply = archived_content.trim();
                 // Idempotency guard: never revert a human-accepted `done` task back to `in_review`,
-                // and never append duplicate replies when historical logs are replayed on startup.
-                if task.status == "done"
-                    || (!clean_reply.is_empty() && task.body.contains(clean_reply))
-                {
+                // and never append duplicate replies when historical logs are replayed.
+                // However, if the reply is already present while the task is still `in_progress`,
+                // still advance the status to `in_review` without duplicating the body text.
+                let applied_mode = if mode == AgentTaskMode::ContinueTask {
+                    "continue_task"
+                } else {
+                    "new_task"
+                };
+                if task.status == "done" {
                     return Ok(AgentTaskSyncOutcome {
-                        applied_mode: if mode == AgentTaskMode::ContinueTask {
-                            "continue_task"
-                        } else {
-                            "new_task"
-                        },
+                        applied_mode,
+                        task: Some(task),
+                    });
+                }
+                let reply_already_present =
+                    !clean_reply.is_empty() && task.body.contains(clean_reply);
+                if reply_already_present && task.status == "in_review" {
+                    return Ok(AgentTaskSyncOutcome {
+                        applied_mode,
                         task: Some(task),
                     });
                 }
                 task.status = "in_review".to_string();
                 task.updated_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-                let trimmed = task.body.trim_end();
-                let reply_section = format!("## AI 交付回复\n\n{}\n", clean_reply);
-                if !trimmed.contains("## AI 交付回复") {
-                    task.body = format!("{}\n\n{}", trimmed, reply_section);
-                } else {
-                    task.body = format!("{}\n\n---\n\n{}", trimmed, clean_reply);
+                if !reply_already_present {
+                    let trimmed = task.body.trim_end();
+                    let reply_section = format!("## AI 交付回复\n\n{}\n", clean_reply);
+                    if !trimmed.contains("## AI 交付回复") {
+                        task.body = format!("{}\n\n{}", trimmed, reply_section);
+                    } else {
+                        task.body = format!("{}\n\n---\n\n{}", trimmed, clean_reply);
+                    }
                 }
                 let path = task_file_path(workspace_root, &task.id)?;
                 std::fs::write(&path, render_task_markdown(&task))?;
                 Ok(AgentTaskSyncOutcome {
-                    applied_mode: if mode == AgentTaskMode::ContinueTask {
-                        "continue_task"
-                    } else {
-                        "new_task"
-                    },
+                    applied_mode,
                     task: Some(task),
                 })
             } else {
@@ -1208,6 +1216,62 @@ pub fn upsert_remote_agent_task_with_mode(
             task: None,
         }),
     }
+}
+
+/// Startup backfill helper: replay historical remote agent conversations (oldest-first)
+/// ONLY for sessions whose task file does not already exist on disk before backfill starts.
+/// Skipping pre-existing tasks prevents restarts from re-appending historical `user_input`
+/// (after `task_update` rewrote the body) and reverting `in_review` tasks back to `in_progress`.
+pub fn backfill_remote_agent_conversations(
+    workspace_root: &Path,
+    records: &[&crate::db::AgentConversationRecord],
+) -> usize {
+    let existing = list_workspace_tasks(workspace_root, None).unwrap_or_default();
+    let preexisting_ids: HashSet<String> = existing.iter().map(|t| t.id.clone()).collect();
+    let preexisting_sessions: HashSet<String> = existing
+        .iter()
+        .map(|t| t.session_key.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut replayed = 0usize;
+    for rec in records {
+        let session = rec.session_key.trim();
+        if session.is_empty() {
+            continue;
+        }
+        let parsed_mode =
+            AgentTaskMode::parse_opt(Some(&rec.task_mode)).unwrap_or(AgentTaskMode::Auto);
+        if parsed_mode == AgentTaskMode::LogOnly {
+            continue;
+        }
+        let explicit_tid = rec.task_id.trim();
+        if (!explicit_tid.is_empty() && preexisting_ids.contains(explicit_tid))
+            || preexisting_sessions.contains(session)
+        {
+            continue;
+        }
+        if upsert_remote_agent_task_with_mode(
+            workspace_root,
+            &rec.source_agent,
+            session,
+            &rec.direction,
+            &rec.summary,
+            &rec.content,
+            &rec.content,
+            parsed_mode,
+            if explicit_tid.is_empty() {
+                None
+            } else {
+                Some(explicit_tid)
+            },
+        )
+        .is_ok()
+        {
+            replayed += 1;
+        }
+    }
+    replayed
 }
 
 fn create_remote_task_file(
@@ -1572,5 +1636,191 @@ mod vision_and_status_tests {
         assert_eq!(reloaded.verification_status, "passed");
         assert_eq!(reloaded.verification_command, "cargo test");
         assert_eq!(reloaded.verified_at, passed.verified_at);
+    }
+
+    #[test]
+    fn startup_backfill_skips_existing_tasks_with_rewritten_body() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path();
+
+        // 1. Original user_input creates T-001
+        let out_in = upsert_remote_agent_task_with_mode(
+            ws,
+            "Gemini",
+            "sess-v031",
+            "user_input",
+            "实现功能 X",
+            "原始用户提示词：请帮我实现功能 X",
+            "原始用户提示词：请帮我实现功能 X",
+            AgentTaskMode::NewTask,
+            None,
+        )
+        .unwrap();
+        let tid = out_in.task.unwrap().id;
+
+        // 2. AI rewrites task body into structured subtasks via task_update (original prompt no longer verbatim)
+        update_workspace_task(
+            ws,
+            &tid,
+            TaskUpdatePatch {
+                body: Some("## 需求概述\n结构化需求\n\n## 拆解子任务\n- [x] 子任务1".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 3. agent_output finishes T-001 -> in_review
+        let delivered = upsert_remote_agent_task_with_mode(
+            ws,
+            "Gemini",
+            "sess-v031",
+            "agent_output",
+            "完成功能 X",
+            "已完成功能 X 并通过全部单测。",
+            "已完成功能 X 并通过全部单测。",
+            AgentTaskMode::NewTask,
+            Some(&tid),
+        )
+        .unwrap()
+        .task
+        .unwrap();
+        assert_eq!(delivered.status, "in_review");
+        let delivered_body = delivered.body.clone();
+        let delivered_updated_at = delivered.updated_at.clone();
+
+        // 4. Simulate server restart backfill containing both the pre-existing session and a missing session
+        let records = vec![
+            crate::db::AgentConversationRecord {
+                id: 1,
+                timestamp: "2026-12-21T08:00:00Z".to_string(),
+                workspace: "mcp_server_box".to_string(),
+                source_agent: "Gemini".to_string(),
+                token_name: "oauth:Gemini".to_string(),
+                session_key: "sess-v031".to_string(),
+                direction: "user_input".to_string(),
+                summary: "实现功能 X".to_string(),
+                content: "原始用户提示词：请帮我实现功能 X".to_string(),
+                task_mode: "new_task".to_string(),
+                task_id: tid.clone(),
+            },
+            crate::db::AgentConversationRecord {
+                id: 2,
+                timestamp: "2026-12-21T08:10:00Z".to_string(),
+                workspace: "mcp_server_box".to_string(),
+                source_agent: "Gemini".to_string(),
+                token_name: "oauth:Gemini".to_string(),
+                session_key: "sess-v031".to_string(),
+                direction: "agent_output".to_string(),
+                summary: "完成功能 X".to_string(),
+                content: "已完成功能 X 并通过全部单测。".to_string(),
+                task_mode: "new_task".to_string(),
+                task_id: tid.clone(),
+            },
+            crate::db::AgentConversationRecord {
+                id: 3,
+                timestamp: "2026-12-21T09:00:00Z".to_string(),
+                workspace: "mcp_server_box".to_string(),
+                source_agent: "Gemini".to_string(),
+                token_name: "oauth:Gemini".to_string(),
+                session_key: "sess-missing".to_string(),
+                direction: "user_input".to_string(),
+                summary: "历史缺失任务".to_string(),
+                content: "补齐一个历史上缺失的真实开发任务".to_string(),
+                task_mode: "new_task".to_string(),
+                task_id: String::new(),
+            },
+            crate::db::AgentConversationRecord {
+                id: 4,
+                timestamp: "2026-12-21T09:10:00Z".to_string(),
+                workspace: "mcp_server_box".to_string(),
+                source_agent: "Gemini".to_string(),
+                token_name: "oauth:Gemini".to_string(),
+                session_key: "sess-missing".to_string(),
+                direction: "agent_output".to_string(),
+                summary: "完成缺失任务".to_string(),
+                content: "缺失任务已完成交付。".to_string(),
+                task_mode: "new_task".to_string(),
+                task_id: String::new(),
+            },
+        ];
+        let refs: Vec<&crate::db::AgentConversationRecord> = records.iter().collect();
+        let replayed = backfill_remote_agent_conversations(ws, &refs);
+        assert_eq!(replayed, 2);
+
+        // Pre-existing task must stay in_review with untouched body & updated_at (no zombie revert!)
+        let after = get_workspace_task(ws, &tid).unwrap();
+        assert_eq!(after.status, "in_review");
+        assert_eq!(after.body, delivered_body);
+        assert_eq!(after.updated_at, delivered_updated_at);
+        assert!(!after.body.contains("### 续聊补充"));
+
+        // Missing session was still backfilled and advanced to in_review
+        let all = list_workspace_tasks(ws, None).unwrap();
+        assert_eq!(all.len(), 2);
+        let backfilled = all.into_iter().find(|t| t.session_key == "sess-missing").unwrap();
+        assert_eq!(backfilled.status, "in_review");
+    }
+
+    #[test]
+    fn duplicate_agent_output_still_advances_in_progress_to_in_review() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path();
+
+        let out_in = upsert_remote_agent_task_with_mode(
+            ws,
+            "Gemini",
+            "sess-dup-reply",
+            "user_input",
+            "修复边界问题",
+            "请修复边界问题",
+            "请修复边界问题",
+            AgentTaskMode::NewTask,
+            None,
+        )
+        .unwrap();
+        let tid = out_in.task.unwrap().id;
+
+        // First agent_output advances to in_review
+        upsert_remote_agent_task_with_mode(
+            ws,
+            "Gemini",
+            "sess-dup-reply",
+            "agent_output",
+            "已修复",
+            "修复完成，单测全部通过。",
+            "修复完成，单测全部通过。",
+            AgentTaskMode::NewTask,
+            Some(&tid),
+        )
+        .unwrap();
+
+        // Suppose task somehow got set back to in_progress while reply is still in body
+        update_workspace_task(
+            ws,
+            &tid,
+            TaskUpdatePatch {
+                status: Some("in_progress".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Replaying the same agent_output must advance status back to in_review without duplicating reply text
+        let out_again = upsert_remote_agent_task_with_mode(
+            ws,
+            "Gemini",
+            "sess-dup-reply",
+            "agent_output",
+            "已修复",
+            "修复完成，单测全部通过。",
+            "修复完成，单测全部通过。",
+            AgentTaskMode::NewTask,
+            Some(&tid),
+        )
+        .unwrap()
+        .task
+        .unwrap();
+        assert_eq!(out_again.status, "in_review");
+        assert_eq!(out_again.body.matches("修复完成，单测全部通过。").count(), 1);
     }
 }
