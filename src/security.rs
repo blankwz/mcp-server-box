@@ -143,6 +143,7 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "worker_dispatch"
             | "bot_create"
             | "bot_record_run"
+            | "bot_schedule_sync"
             | "gemini_web_keepalive"
     )
 }

@@ -218,5 +218,53 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
     return [];
   }
 
+  if (cleanPath === '/api/admin/bots/templates') {
+    return { templates: [] };
+  }
+
+  if (
+    cleanPath === '/api/admin/bots' ||
+    cleanPath === '/api/admin/patrol/cards' ||
+    cleanPath === '/api/admin/patrol/directives' ||
+    cleanPath === '/api/admin/workers'
+  ) {
+    return { items: [] };
+  }
+
+  if (cleanPath === '/api/admin/bots/sync-state') {
+    const now = new Date().toISOString();
+    return {
+      server_time_utc: now,
+      heartbeat_meta: {
+        last_heartbeat_at: new Date(Date.now() - 18 * 60 * 1000).toISOString(),
+        last_peer_client: 'Web AI',
+        total_heartbeats: 12,
+      },
+      remote_schedules: [
+        {
+          id: 'S-001',
+          peer_client: 'Web AI',
+          remote_id: 'demo-sched-1',
+          name: 'McpHome 总巡检',
+          cadence: '0 * * * *',
+          status: 'active',
+          notes: 'Demo synthetic schedule',
+          last_synced_at: now,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      pending_directives: [],
+      all_directives: [],
+      active_bot_count: 1,
+      total_bot_count: 1,
+      min_cooldown_mins: 60,
+      recommended_cron: '0 * * * *',
+      recommended_cadence: '每小时一次（适配高频 Bot）',
+      loop_health: 'active',
+      deadlock_warning: false,
+    };
+  }
+
   return {};
 }

@@ -75,10 +75,23 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             get(list_patrol_directives_api).post(create_patrol_directive_api),
         )
         .route(
+            "/api/admin/patrol/directives/{id}",
+            delete(delete_patrol_directive_api),
+        )
+        .route(
             "/api/admin/workers",
             get(list_cli_workers_api).post(dispatch_cli_worker_api),
         )
         .route("/api/admin/bots/templates", get(list_bot_templates_api))
+        .route("/api/admin/bots/sync-state", get(get_bot_sync_state_api))
+        .route(
+            "/api/admin/bots/remote-schedules",
+            post(upsert_remote_schedule_api),
+        )
+        .route(
+            "/api/admin/bots/remote-schedules/{id}",
+            delete(delete_remote_schedule_api),
+        )
         .route(
             "/api/admin/bots",
             get(list_bots_api).post(upsert_bot_api),
@@ -8386,13 +8399,107 @@ async fn create_patrol_directive_api(
     };
     match state.db.create_schedule_directive(
         &action,
-        req.target_schedule.as_deref().unwrap_or("巡检 McpHome 检测卡片与反向指令").trim(),
+        req.target_schedule.as_deref().unwrap_or("McpHome 总巡检").trim(),
         req.cron.as_deref().unwrap_or("").trim(),
         req.trigger_description.as_deref().unwrap_or("").trim(),
         req.query_override.as_deref().unwrap_or("").trim(),
         req.reason.as_deref().unwrap_or("").trim(),
     ) {
         Ok(rec) => Json(json!({ "ok": true, "directive": rec })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_patrol_directive_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.db.delete_schedule_directive(&id.to_ascii_uppercase()) {
+        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("未找到指令 {}", id) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_bot_sync_state_api(State(state): State<Arc<AppState>>) -> Response {
+    match crate::bot_factory::build_sync_state(&state) {
+        Ok(payload) => Json(payload).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpsertRemoteScheduleReq {
+    peer_client: Option<String>,
+    remote_id: Option<String>,
+    name: String,
+    cadence: Option<String>,
+    status: Option<String>,
+    notes: Option<String>,
+}
+
+async fn upsert_remote_schedule_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpsertRemoteScheduleReq>,
+) -> Response {
+    let name = req.name.trim();
+    if name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "请填写对端定时任务名称" })),
+        )
+            .into_response();
+    }
+    let status = match crate::bot_factory::validate_remote_schedule_status(
+        req.status.as_deref().unwrap_or("active"),
+    ) {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    };
+    match state.db.upsert_remote_schedule(
+        req.peer_client.as_deref().unwrap_or("Web AI"),
+        req.remote_id.as_deref().unwrap_or(""),
+        name,
+        req.cadence.as_deref().unwrap_or(""),
+        &status,
+        req.notes.as_deref().unwrap_or(""),
+    ) {
+        Ok(rec) => Json(json!({ "ok": true, "schedule": rec })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_remote_schedule_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.db.delete_remote_schedule(&id.to_ascii_uppercase()) {
+        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("未找到对端定时记录 {}", id) })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

@@ -723,14 +723,14 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "patrol_directive_create",
-            "Enqueue a reverse schedule directive instructing a remote scheduled AI (e.g. Gemini) to update, pause, resume, or add a one-off schedule on its next patrol_heartbeat pull.",
+            "Enqueue a reverse schedule directive instructing any remote scheduled Web AI client (e.g. Gemini, ChatGPT Tasks, Claude) to create, update, pause, resume, delete, or add a one-off schedule on its next heartbeat pull.",
             json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "description": "Directive action: update_schedule, pause_schedule, resume_schedule, or create_one_off" },
-                    "target_schedule": { "type": "string", "description": "Target schedule title or keyword (e.g. '定时巡检 McpHome 检测卡片')" },
-                    "cron": { "type": "string", "description": "New cron expression (for update_schedule; Gemini minimum cadence is hourly e.g. '0 * * * *')" },
+                    "action": { "type": "string", "description": "Directive action: create_schedule, update_schedule, pause_schedule, resume_schedule, delete_schedule, or create_one_off" },
+                    "target_schedule": { "type": "string", "description": "Target schedule title or keyword (e.g. 'McpHome 总巡检')" },
+                    "cron": { "type": "string", "description": "New cron expression (for create_schedule / update_schedule, e.g. '0 * * * *')" },
                     "trigger_description": { "type": "string", "description": "Human-readable cadence description (e.g. '每小时整点左右')" },
                     "query_override": { "type": "string", "description": "Optional updated patrol prompt/instructions" },
                     "reason": { "type": "string", "description": "Why this schedule change is being requested" }
@@ -900,12 +900,13 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "bot_heartbeat",
-            "[Plugin: bot-factory] Smart plugin heartbeat for scheduled AI: returns ONLY active Bots whose cooldown has elapsed, plus tripped circuit-breaker Bots, pending reverse schedule directives, answered questions, and active workers.",
+            "[Plugin: bot-factory] Smart plugin heartbeat for any scheduled Web AI client (Gemini, ChatGPT Tasks, Claude, etc.): returns ONLY active Bots whose cooldown has elapsed, plus tripped circuit-breaker Bots, pending reverse schedule directives, answered questions, and active workers.",
             json!({
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional workspace filter" },
-                    "limit": { "type": "integer", "description": "Max bots to inspect (1-100, default: 50)" }
+                    "limit": { "type": "integer", "description": "Max bots to inspect (1-100, default: 50)" },
+                    "peer_client": { "type": "string", "description": "Optional name of the calling Web AI scheduler (e.g. 'Gemini', 'ChatGPT', 'Claude')" }
                 }
             }),
             ann_readonly(false),
@@ -923,6 +924,37 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                     "memory_notes": { "type": "string", "description": "Optional updated per-Bot memory notes" },
                     "watermark": { "type": "string", "description": "Optional updated incremental patrol cursor" },
                     "pending_publish": { "type": "string", "description": "Staged publish payload (empty string \"\" clears)" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
+            "bot_schedule_sync",
+            "[Plugin: bot-factory] Sync remote scheduled task state from any Web AI client (e.g. Gemini, ChatGPT Tasks, Claude) into McpHome's local schedule registry so the control diagram shows real peer timer status.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "peer_client": { "type": "string", "description": "Name of the Web AI scheduler (e.g. 'Gemini', 'ChatGPT', 'Claude', 'Web AI')" },
+                    "schedules": {
+                        "type": "array",
+                        "description": "List of remote schedules to upsert",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "remote_id": { "type": "string", "description": "Optional native schedule ID on the peer platform" },
+                                "name": { "type": "string", "description": "Schedule title/name" },
+                                "cadence": { "type": "string", "description": "Cron or human-readable cadence (e.g. '0 * * * *' or '每小时一次')" },
+                                "status": { "type": "string", "description": "Schedule status: active, paused, deleted, or unknown" },
+                                "notes": { "type": "string", "description": "Optional short note or next-run hint" }
+                            },
+                            "required": ["name"]
+                        }
+                    },
+                    "remote_id": { "type": "string", "description": "Shortcut for syncing a single schedule: optional native ID" },
+                    "name": { "type": "string", "description": "Shortcut for syncing a single schedule: title/name" },
+                    "cadence": { "type": "string", "description": "Shortcut for syncing a single schedule: cron or cadence" },
+                    "status": { "type": "string", "description": "Shortcut for syncing a single schedule: active, paused, deleted, or unknown" },
+                    "notes": { "type": "string", "description": "Shortcut for syncing a single schedule: short note" }
                 }
             }),
             ann_write(false),
@@ -1690,6 +1722,7 @@ pub async fn dispatch_tool(
         "bot_list" => tool_bot_list(state, client, args).await?,
         "bot_heartbeat" => tool_bot_heartbeat(state, client, args).await?,
         "bot_record_run" => tool_bot_record_run(state, args).await?,
+        "bot_schedule_sync" => tool_bot_schedule_sync(state, args).await?,
         "fs_batch_search" => tool_fs_batch_search(state, args).await?,
         "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
@@ -6671,7 +6704,10 @@ async fn tool_bot_heartbeat(
         .and_then(|v| v.as_u64())
         .map(|n| n as usize)
         .unwrap_or(50);
-    let payload = crate::bot_factory::build_bot_heartbeat(state, workspace, limit)?;
+    let peer_client = arg_str(args, "peer_client")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let payload = crate::bot_factory::build_bot_heartbeat(state, workspace, limit, peer_client)?;
     Ok(serde_json::to_string_pretty(&payload)?)
 }
 
@@ -6706,6 +6742,106 @@ async fn tool_bot_record_run(state: &Arc<AppState>, args: &JsonObject) -> Result
         }))?),
         None => bail!("NOT_FOUND: bot '{}' not found", bot_id),
     }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+async fn tool_bot_schedule_sync(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+    const MAX_SYNC_ITEMS: usize = 50;
+    let default_peer_raw = arg_str(args, "peer_client")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Web AI");
+    let default_peer = truncate_chars(default_peer_raw, 64);
+
+    let mut synced = Vec::new();
+    if let Some(arr) = args.get("schedules").and_then(|v| v.as_array()) {
+        if arr.len() > MAX_SYNC_ITEMS {
+            bail!(
+                "TOO_MANY_SCHEDULES: max {} schedules per bot_schedule_sync call (got {})",
+                MAX_SYNC_ITEMS,
+                arr.len()
+            );
+        }
+        for item in arr {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let name = truncate_chars(
+                obj.get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or(""),
+                160,
+            );
+            if name.is_empty() {
+                continue;
+            }
+            let peer = truncate_chars(
+                obj.get("peer_client")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&default_peer),
+                64,
+            );
+            let remote_id = truncate_chars(
+                obj.get("remote_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim(),
+                128,
+            );
+            let cadence = truncate_chars(
+                obj.get("cadence")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim(),
+                120,
+            );
+            let status_raw = obj
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("active");
+            let status = crate::bot_factory::validate_remote_schedule_status(status_raw)?;
+            let notes = truncate_chars(
+                obj.get("notes")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim(),
+                500,
+            );
+            let rec = state
+                .db
+                .upsert_remote_schedule(&peer, &remote_id, &name, &cadence, &status, &notes)?;
+            synced.push(rec);
+        }
+    } else if let Some(name_raw) = arg_str(args, "name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let name = truncate_chars(name_raw, 160);
+        let remote_id = truncate_chars(arg_str(args, "remote_id").unwrap_or("").trim(), 128);
+        let cadence = truncate_chars(arg_str(args, "cadence").unwrap_or("").trim(), 120);
+        let status = crate::bot_factory::validate_remote_schedule_status(
+            arg_str(args, "status").unwrap_or("active"),
+        )?;
+        let notes = truncate_chars(arg_str(args, "notes").unwrap_or("").trim(), 500);
+        let rec = state
+            .db
+            .upsert_remote_schedule(&default_peer, &remote_id, &name, &cadence, &status, &notes)?;
+        synced.push(rec);
+    } else {
+        bail!("missing required argument: provide either `schedules` array or top-level `name`");
+    }
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "ok": true,
+        "synced_count": synced.len(),
+        "items": synced,
+    }))?)
 }
 
 async fn tool_term_list(state: &Arc<AppState>) -> Result<String> {

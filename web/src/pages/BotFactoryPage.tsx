@@ -9,6 +9,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../api';
+import { BotControlDiagram, type BotSyncState } from '../components/BotControlDiagram';
 import { PatrolAndWorkersCard } from '../components/PatrolAndWorkersCard';
 import { Section, StatusChip } from '../components/ui';
 
@@ -52,11 +53,17 @@ interface BotBlueprintItem {
 export function BotFactoryPage() {
   const [templates, setTemplates] = useState<BotTemplateItem[]>([]);
   const [bots, setBots] = useState<BotBlueprintItem[]>([]);
+  const [syncState, setSyncState] = useState<BotSyncState | null>(null);
   const [loading, setLoading] = useState(false);
   const [workspaceInput, setWorkspaceInput] = useState('');
   const [creatingTpl, setCreatingTpl] = useState<string | null>(null);
   const [editingBot, setEditingBot] = useState<BotBlueprintItem | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [syncHint, setSyncHint] = useState<{
+    text: string;
+    action: 'create_schedule' | 'update_schedule' | 'pause_schedule';
+    cron?: string;
+  } | null>(null);
 
   const handleSaveEdit = async () => {
     if (!editingBot) return;
@@ -78,6 +85,22 @@ export function BotFactoryPage() {
         }),
       });
       message.success(`已保存 ${editingBot.name} (${editingBot.id})`);
+      const prevBot = bots.find((b) => b.id === editingBot.id);
+      if (prevBot && prevBot.cooldown_mins !== editingBot.cooldown_mins && editingBot.status === 'active') {
+        const nextCron =
+          editingBot.cooldown_mins <= 90
+            ? '0 * * * *'
+            : editingBot.cooldown_mins <= 240
+              ? '0 */4 * * *'
+              : '0 9 * * *';
+        if (nextCron !== syncState?.recommended_cron) {
+          setSyncHint({
+            text: `已调整「${editingBot.name}」冷却时间为 ${editingBot.cooldown_mins} 分钟，建议同步更新对端总心跳频率为 ${nextCron}。`,
+            action: 'update_schedule',
+            cron: nextCron,
+          });
+        }
+      }
       setEditingBot(null);
       await load();
     } catch (e: unknown) {
@@ -90,12 +113,14 @@ export function BotFactoryPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [tRes, bRes] = await Promise.all([
+      const [tRes, bRes, sRes] = await Promise.all([
         apiFetch<{ templates: BotTemplateItem[] }>('/api/admin/bots/templates'),
         apiFetch<{ items: BotBlueprintItem[] }>('/api/admin/bots'),
+        apiFetch<BotSyncState>('/api/admin/bots/sync-state'),
       ]);
       setTemplates(tRes.templates || []);
       setBots(bRes.items || []);
+      setSyncState(sRes || null);
     } catch {
       // ignore transient errors
     } finally {
@@ -118,6 +143,13 @@ export function BotFactoryPage() {
         }),
       });
       message.success(`已启用「${tpl.name}」`);
+      if (bots.filter((b) => b.status === 'active').length === 0) {
+        setSyncHint({
+          text: `已启用首个活跃 Bot「${tpl.name}」，如对端 Web AI 尚未绑定总心跳，可使用上方「复制『创建总心跳』提示词」或入队同步频率。`,
+          action: 'update_schedule',
+          cron: tpl.cooldown_mins <= 90 ? '0 * * * *' : tpl.cooldown_mins <= 240 ? '0 */4 * * *' : '0 9 * * *',
+        });
+      }
       await load();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '启用 Bot 失败');
@@ -138,6 +170,15 @@ export function BotFactoryPage() {
           ? `已恢复 ${bot.name}（失败计数已清零）`
           : `已暂停 ${bot.name}`
       );
+      const remainingActive = bots.filter((b) =>
+        b.id === bot.id ? nextStatus === 'active' : b.status === 'active'
+      ).length;
+      if (remainingActive === 0) {
+        setSyncHint({
+          text: '当前已无运行中的 Bot，建议入队「暂停对端定时器」指令以节省对端 Web AI 定时额度。',
+          action: 'pause_schedule',
+        });
+      }
       await load();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '切换状态失败');
@@ -148,14 +189,57 @@ export function BotFactoryPage() {
     try {
       await apiFetch(`/api/admin/bots/${encodeURIComponent(id)}`, { method: 'DELETE' });
       message.success(`已删除 Bot ${id}`);
+      const remainingActive = bots.filter((b) => b.id !== id && b.status === 'active').length;
+      if (remainingActive === 0) {
+        setSyncHint({
+          text: '删除后已无运行中的 Bot，建议入队「暂停对端定时器」指令以节省对端 Web AI 定时额度。',
+          action: 'pause_schedule',
+        });
+      }
       await load();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '删除失败');
     }
   };
 
+  const handleApplySyncHint = async () => {
+    if (!syncHint) return;
+    try {
+      await apiFetch('/api/admin/patrol/directives', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: syncHint.action,
+          target_schedule: 'McpHome 总巡检',
+          cron: syncHint.cron || '',
+          reason: syncHint.text,
+        }),
+      });
+      message.success('已写入被动指令队列');
+      setSyncHint(null);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '写入队列失败');
+    }
+  };
+
   return (
     <div className="mb-stack-16">
+      <BotControlDiagram syncState={syncState} loading={loading} onRefresh={() => void load()} />
+
+      {syncHint && (
+        <div className="mb-subtle-box mb-row-between">
+          <span className="mb-text-xs">{syncHint.text}</span>
+          <div className="mb-row-wrap">
+            <Button size="small" type="primary" onClick={() => void handleApplySyncHint()}>
+              写入被动同步队列
+            </Button>
+            <Button size="small" onClick={() => setSyncHint(null)}>
+              忽略
+            </Button>
+          </div>
+        </div>
+      )}
+
       <Section
         title="一键启用预设 Bot"
         description="选择角色模板即可启用，后台自动绑定 Tool Profile、自治等级（L1/L2/L3）、冷却去重与失败熔断。"
@@ -273,8 +357,8 @@ export function BotFactoryPage() {
         items={[
           {
             key: 'advanced',
-            label: '高级控制台：自定义巡检卡片 · 反向控制 Gemini 定时器 · 无头 CLI Worker',
-            children: <PatrolAndWorkersCard />,
+            label: '高级控制台：自定义巡检卡片 · 反向定时指令队列 · 无头 CLI Worker',
+            children: <PatrolAndWorkersCard onChanged={() => void load()} />,
           },
         ]}
       />

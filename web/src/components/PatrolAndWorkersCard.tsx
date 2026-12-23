@@ -70,7 +70,7 @@ const DIRECTIVE_PRESETS = [
   { label: '调整为每天早 9 点（0 9 * * *）', value: '0 9 * * *' },
 ];
 
-export function PatrolAndWorkersCard() {
+export function PatrolAndWorkersCard({ onChanged }: { onChanged?: () => void } = {}) {
   const [cards, setCards] = useState<PatrolCardItem[]>([]);
   const [directives, setDirectives] = useState<ScheduleDirectiveItem[]>([]);
   const [workers, setWorkers] = useState<CliWorkerItem[]>([]);
@@ -85,6 +85,7 @@ export function PatrolAndWorkersCard() {
 
   // Reverse directive creation state
   const [dirAction, setDirAction] = useState('update_schedule');
+  const [dirTarget, setDirTarget] = useState('McpHome 总巡检');
   const [dirCron, setDirCron] = useState('0 * * * *');
   const [dirReason, setDirReason] = useState('');
   const [submittingDir, setSubmittingDir] = useState(false);
@@ -174,30 +175,43 @@ export function PatrolAndWorkersCard() {
   const handleCreateDirective = async () => {
     setSubmittingDir(true);
     try {
-      const desc =
-        dirAction === 'update_schedule'
-          ? dirCron === '0 * * * *'
-            ? '每小时整点左右巡检一次'
-            : dirCron === '0 */4 * * *'
-              ? '每 4 小时左右巡检一次'
-              : `按 ${dirCron} 巡检`
-          : '';
+      const needsCron = dirAction === 'update_schedule' || dirAction === 'create_schedule';
+      const desc = needsCron
+        ? dirCron === '0 * * * *'
+          ? '每小时整点左右巡检一次'
+          : dirCron === '0 */4 * * *'
+            ? '每 4 小时左右巡检一次'
+            : `按 ${dirCron} 巡检`
+        : '';
       await apiFetch('/api/admin/patrol/directives', {
         method: 'POST',
         body: JSON.stringify({
           action: dirAction,
-          cron: dirAction === 'update_schedule' ? dirCron : '',
+          target_schedule: dirTarget.trim() || 'McpHome 总巡检',
+          cron: needsCron ? dirCron : '',
           trigger_description: desc,
           reason: dirReason.trim() || '由 Web 管理端手动下发',
         }),
       });
-      message.success('反向定时器指令已入队，Gemini 下次巡检将自动执行并回执');
+      message.success('反向定时指令已入队，对端 Web AI 下次心跳将自动执行并回执');
       setDirReason('');
       await loadAll();
+      onChanged?.();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '下发指令失败');
     } finally {
       setSubmittingDir(false);
+    }
+  };
+
+  const handleDeleteDirective = async (id: string) => {
+    try {
+      await apiFetch(`/api/admin/patrol/directives/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      message.success(`已删除指令 ${id}`);
+      await loadAll();
+      onChanged?.();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '删除指令失败');
     }
   };
 
@@ -234,8 +248,8 @@ export function PatrolAndWorkersCard() {
 
   return (
     <Section
-      title="主动巡检卡片、反向定时器指令与无头 CLI Worker"
-      description="配置 Gemini 定时巡检卡片，反向通知 Gemini 调整定时器，或后台派发本机无头编码 CLI 并在独立分支执行。"
+      title="主动巡检卡片、反向定时指令队列与无头 CLI Worker"
+      description="配置对端 Web AI 定时巡检卡片，通过被动队列通知对端（Gemini / ChatGPT / Claude 等）增删改停定时器，或后台派发本机无头编码 CLI。"
       actions={
         <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void loadAll()}>
           刷新
@@ -348,13 +362,20 @@ export function PatrolAndWorkersCard() {
                       value={dirAction}
                       onChange={setDirAction}
                       options={[
+                        { label: '新建对端定时器 (create_schedule)', value: 'create_schedule' },
                         { label: '调整巡检频率 (update_schedule)', value: 'update_schedule' },
-                        { label: '暂停 Gemini 定时器 (pause_schedule)', value: 'pause_schedule' },
-                        { label: '恢复 Gemini 定时器 (resume_schedule)', value: 'resume_schedule' },
+                        { label: '暂停对端定时器 (pause_schedule)', value: 'pause_schedule' },
+                        { label: '恢复对端定时器 (resume_schedule)', value: 'resume_schedule' },
+                        { label: '删除对端定时器 (delete_schedule)', value: 'delete_schedule' },
                         { label: '追加一次性巡检 (create_one_off)', value: 'create_one_off' },
                       ]}
                     />
-                    {dirAction === 'update_schedule' && (
+                    <Input
+                      value={dirTarget}
+                      onChange={(e) => setDirTarget(e.target.value)}
+                      placeholder="目标定时名称（默认 McpHome 总巡检）"
+                    />
+                    {(dirAction === 'update_schedule' || dirAction === 'create_schedule') && (
                       <Select value={dirCron} onChange={setDirCron} options={DIRECTIVE_PRESETS} />
                     )}
                     <Input
@@ -383,14 +404,23 @@ export function PatrolAndWorkersCard() {
                           <div className="mb-row-wrap">
                             <Tag>{d.id}</Tag>
                             <strong>{d.action}</strong>
+                            {d.target_schedule && <Tag>{d.target_schedule}</Tag>}
                             {d.cron && <Tag color="purple">{d.cron}</Tag>}
                             <StatusChip
                               tone={d.status === 'acked' ? 'success' : d.status === 'pending' ? 'warning' : 'neutral'}
                             >
-                              {d.status === 'acked' ? '已回执' : d.status === 'pending' ? '待 Gemini 拉取' : d.status}
+                              {d.status === 'acked' ? '已回执' : d.status === 'pending' ? '待对端拉取' : d.status}
                             </StatusChip>
                           </div>
-                          <span className="mb-text-xs mb-muted">{d.created_at}</span>
+                          <div className="mb-row-wrap">
+                            <span className="mb-text-xs mb-muted">{d.created_at}</span>
+                            <Popconfirm
+                              title={`确认删除指令 ${d.id}？`}
+                              onConfirm={() => void handleDeleteDirective(d.id)}
+                            >
+                              <Button size="small" danger icon={<DeleteOutlined />} />
+                            </Popconfirm>
+                          </div>
                         </div>
                         {d.reason && <div className="mb-text-xs mb-muted">原因：{d.reason}</div>}
                         {d.ack_note && <div className="mb-text-xs">回执：{d.ack_note}</div>}

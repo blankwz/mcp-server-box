@@ -7,7 +7,10 @@
 //! - Per-Bot Tool Profile binding, Cooldown deduplication, Memory notes, and Circuit Breaker
 
 use crate::config::ChannelConfig;
-use crate::db::{AsyncQuestionRecord, BotBlueprintRecord, CliWorkerRecord, ScheduleDirectiveRecord};
+use crate::db::{
+    AsyncQuestionRecord, BotBlueprintRecord, BotHeartbeatMeta, CliWorkerRecord, PatrolCardRecord,
+    RemoteScheduleRecord, ScheduleDirectiveRecord,
+};
 use crate::state::AppState;
 use anyhow::{bail, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -17,6 +20,7 @@ use std::sync::Arc;
 pub const ALLOWED_AUTONOMY_LEVELS: &[&str] = &["L1", "L2", "L3"];
 pub const ALLOWED_BOT_STATUSES: &[&str] = &["active", "paused", "tripped"];
 pub const ALLOWED_RUN_OUTCOMES: &[&str] = &["ok", "skipped", "failed"];
+pub const ALLOWED_REMOTE_SCHEDULE_STATUSES: &[&str] = &["active", "paused", "deleted", "unknown"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BotTemplate {
@@ -150,6 +154,117 @@ pub fn validate_run_outcome(raw: &str) -> Result<String> {
     Ok(norm)
 }
 
+pub fn validate_remote_schedule_status(raw: &str) -> Result<String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return Ok("active".to_string());
+    }
+    if !ALLOWED_REMOTE_SCHEDULE_STATUSES.contains(&norm.as_str()) {
+        bail!(
+            "INVALID_REMOTE_SCHEDULE_STATUS: '{}' (expected one of: {})",
+            raw,
+            ALLOWED_REMOTE_SCHEDULE_STATUSES.join(", ")
+        );
+    }
+    Ok(norm)
+}
+
+pub fn compute_recommended_cadence(min_cooldown_mins: Option<i64>) -> (&'static str, &'static str) {
+    match min_cooldown_mins {
+        None => ("0 9 * * *", "已暂停（当前无运行中 Bot）"),
+        Some(m) if m <= 90 => ("0 * * * *", "每小时一次（适配高频 Bot）"),
+        Some(m) if m <= 240 => ("0 */4 * * *", "每 4 小时一次"),
+        Some(_) => ("0 9 * * *", "每天一次（早 9 点）"),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BotSyncStatePayload {
+    pub server_time_utc: String,
+    pub heartbeat_meta: BotHeartbeatMeta,
+    pub remote_schedules: Vec<RemoteScheduleRecord>,
+    pub pending_directives: Vec<ScheduleDirectiveRecord>,
+    pub all_directives: Vec<ScheduleDirectiveRecord>,
+    pub active_bot_count: usize,
+    pub total_bot_count: usize,
+    pub min_cooldown_mins: Option<i64>,
+    pub recommended_cron: String,
+    pub recommended_cadence: String,
+    pub loop_health: String,
+    pub deadlock_warning: bool,
+}
+
+pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
+    let now = Utc::now();
+    let bots = state.db.list_bot_blueprints(None, None, 200)?;
+    let total_bot_count = bots.len();
+    let active_bots: Vec<&BotBlueprintRecord> =
+        bots.iter().filter(|b| b.status == "active").collect();
+    let active_bot_count = active_bots.len();
+    let min_cooldown_mins = active_bots
+        .iter()
+        .map(|b| b.cooldown_mins.max(0))
+        .min();
+    let (rec_cron, rec_cadence) = compute_recommended_cadence(min_cooldown_mins);
+
+    let heartbeat_meta = state.db.get_bot_heartbeat_meta()?;
+    let remote_schedules = state.db.list_remote_schedules(50)?;
+    let all_directives = state.db.list_schedule_directives(None, 50)?;
+    let pending_directives: Vec<ScheduleDirectiveRecord> = all_directives
+        .iter()
+        .filter(|d| d.status == "pending")
+        .cloned()
+        .collect();
+
+    let has_active_remote = remote_schedules.iter().any(|s| s.status == "active");
+    let has_paused_remote =
+        !has_active_remote && remote_schedules.iter().any(|s| s.status == "paused");
+
+    let stale_window_mins = min_cooldown_mins
+        .unwrap_or(0)
+        .saturating_mul(2)
+        .saturating_add(120)
+        .max(26 * 60);
+
+    let recent_heartbeat = heartbeat_meta
+        .last_heartbeat_at
+        .as_deref()
+        .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+        .map(|dt| now - dt.with_timezone(&Utc) <= Duration::minutes(stale_window_mins))
+        .unwrap_or(false);
+
+    let loop_health = if has_paused_remote {
+        "paused"
+    } else if recent_heartbeat || has_active_remote {
+        if heartbeat_meta.last_heartbeat_at.is_some() && !recent_heartbeat {
+            "stale"
+        } else {
+            "active"
+        }
+    } else if heartbeat_meta.last_heartbeat_at.is_some() {
+        "stale"
+    } else {
+        "unbound"
+    };
+
+    let deadlock_warning = !pending_directives.is_empty() && loop_health != "active";
+
+    Ok(BotSyncStatePayload {
+        server_time_utc: now.to_rfc3339(),
+        heartbeat_meta,
+        remote_schedules,
+        pending_directives,
+        all_directives,
+        active_bot_count,
+        total_bot_count,
+        min_cooldown_mins,
+        recommended_cron: rec_cron.to_string(),
+        recommended_cadence: rec_cadence.to_string(),
+        loop_health: loop_health.to_string(),
+        deadlock_warning,
+    })
+}
+
 /// Returns true if an active bot is due to run (not inside its cooldown window).
 pub fn is_bot_due(bot: &BotBlueprintRecord, now: DateTime<Utc>) -> bool {
     if bot.status != "active" {
@@ -181,6 +296,7 @@ pub struct BotHeartbeatPayload {
     pub server_time_utc: String,
     pub due_bots: Vec<BotBlueprintRecord>,
     pub staged_publish_bots: Vec<StagedPublishEntry>,
+    pub active_patrol_cards: Vec<PatrolCardRecord>,
     pub cooling_down_count: usize,
     pub tripped_bots: Vec<BotBlueprintRecord>,
     pub pending_directives: Vec<ScheduleDirectiveRecord>,
@@ -245,21 +361,26 @@ pub fn build_bot_heartbeat(
     state: &Arc<AppState>,
     workspace: Option<&str>,
     limit: usize,
+    peer_client: Option<&str>,
 ) -> Result<BotHeartbeatPayload> {
     let now = Utc::now();
+    let _ = state
+        .db
+        .record_bot_heartbeat_meta(peer_client.unwrap_or(""));
     // Fetch full pool (up to 200) BEFORE FIFO sorting so SQL `ORDER BY updated_at DESC` never starves older bots
     let all_bots = state.db.list_bot_blueprints(None, workspace, 200)?;
     let (due_bots, staged_publish_bots, cooling_down_count, tripped_bots) =
         partition_heartbeat_bots(all_bots, now, limit);
 
     let pending_directives = state.db.list_schedule_directives(Some("pending"), 50)?;
+    let active_patrol_cards = state.db.list_patrol_cards(Some("active"), workspace, 50)?;
     let answered_questions = state.db.list_async_questions(Some("answered"), workspace, 20)?;
     let active_workers = state.db.list_cli_workers(workspace, None, 10)?;
 
     let mut tips = Vec::new();
     if !pending_directives.is_empty() {
         tips.push(format!(
-            "PRIORITY: {} reverse schedule directive(s) pending. Apply via schedule tools and call patrol_directive_ack.",
+            "PRIORITY: {} reverse schedule directive(s) pending. Apply via your native schedule tools (create/update/pause/resume/delete/create_one_off), call `patrol_directive_ack`, and report the updated schedule via `bot_schedule_sync`.",
             pending_directives.len()
         ));
     }
@@ -275,6 +396,12 @@ pub fn build_bot_heartbeat(
             due_bots.len()
         ));
     }
+    if !active_patrol_cards.is_empty() {
+        tips.push(format!(
+            "{} custom active patrol card(s) attached; inspect and record via `patrol_card_upsert(..., mark_checked=true)`.",
+            active_patrol_cards.len()
+        ));
+    }
     if !tripped_bots.is_empty() {
         tips.push(format!(
             "ALERT: {} Bot(s) tripped circuit breaker after consecutive failures and need human review.",
@@ -282,13 +409,16 @@ pub fn build_bot_heartbeat(
         ));
     }
     if tips.is_empty() {
-        tips.push("All bots are either cooling down or idle; no action needed.".to_string());
+        tips.push("All bots are either cooling down or idle; keep your reply to a single quiet line (no pollution).".to_string());
+    } else {
+        tips.push("Keep your response ultra-brief (1-2 lines) unless a Bot's notify_condition explicitly triggers.".to_string());
     }
 
     Ok(BotHeartbeatPayload {
         server_time_utc: now.to_rfc3339(),
         due_bots,
         staged_publish_bots,
+        active_patrol_cards,
         cooling_down_count,
         tripped_bots,
         pending_directives,
@@ -632,5 +762,70 @@ mod tests {
             .update_bot_blueprint_patrol_state(&b1_done.id, None, None, Some(&huge))
             .unwrap_err();
         assert!(err.to_string().contains("PENDING_PUBLISH_TOO_LARGE"));
+    }
+
+    #[test]
+    fn remote_schedules_heartbeat_meta_and_directive_delete_roundtrip() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("sync.db")).unwrap();
+
+        let meta0 = db.get_bot_heartbeat_meta().unwrap();
+        assert_eq!(meta0.total_heartbeats, 0);
+        assert!(meta0.last_heartbeat_at.is_none());
+
+        db.record_bot_heartbeat_meta("ChatGPT Tasks").unwrap();
+        db.record_bot_heartbeat_meta("").unwrap();
+        let meta1 = db.get_bot_heartbeat_meta().unwrap();
+        assert_eq!(meta1.total_heartbeats, 2);
+        assert_eq!(meta1.last_peer_client, "ChatGPT Tasks");
+        assert!(meta1.last_heartbeat_at.is_some());
+
+        // First sync without remote_id, second sync WITH remote_id should dedup into same row
+        let s1 = db
+            .upsert_remote_schedule(
+                "Gemini",
+                "",
+                "McpHome 总巡检",
+                "0 * * * *",
+                "active",
+                "initial sync",
+            )
+            .unwrap();
+        assert_eq!(s1.id, "S-001");
+        let s1_upd = db
+            .upsert_remote_schedule(
+                "Gemini",
+                "sched-01",
+                "McpHome 总巡检",
+                "0 */4 * * *",
+                "paused",
+                "paused by directive",
+            )
+            .unwrap();
+        assert_eq!(s1_upd.id, "S-001");
+        assert_eq!(s1_upd.remote_id, "sched-01");
+        assert_eq!(s1_upd.status, "paused");
+        assert_eq!(s1_upd.cadence, "0 */4 * * *");
+        assert_eq!(db.list_remote_schedules(20).unwrap().len(), 1);
+        assert!(db.delete_remote_schedule("S-001").unwrap());
+        assert!(db.list_remote_schedules(20).unwrap().is_empty());
+
+        // Pending directives with identical action+target+cron deduplicate cleanly
+        let d1 = db
+            .create_schedule_directive("delete_schedule", "McpHome 总巡检", "", "", "", "cleanup 1")
+            .unwrap();
+        let d2 = db
+            .create_schedule_directive("delete_schedule", "McpHome 总巡检", "", "", "", "cleanup 2")
+            .unwrap();
+        assert_eq!(d1.id, d2.id);
+        assert_eq!(d2.reason, "cleanup 2");
+        assert_eq!(db.list_schedule_directives(Some("pending"), 10).unwrap().len(), 1);
+        assert!(db.delete_schedule_directive(&d1.id).unwrap());
+        assert!(db.list_schedule_directives(None, 10).unwrap().is_empty());
+
+        assert_eq!(compute_recommended_cadence(Some(60)).0, "0 * * * *");
+        assert_eq!(compute_recommended_cadence(Some(180)).0, "0 */4 * * *");
+        assert_eq!(compute_recommended_cadence(Some(360)).0, "0 9 * * *");
+        assert_eq!(compute_recommended_cadence(None).0, "0 9 * * *");
     }
 }

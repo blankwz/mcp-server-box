@@ -1,12 +1,13 @@
 //! Patrol Cards & Reverse Schedule Directives (`patrol_*` tools).
 //!
-//! Enables a clean Pull-with-Reverse-Directives loop between Gemini's native
-//! Scheduled Actions and local `mcp-server-box`:
-//! - Gemini runs a periodic scheduled patrol that calls `patrol_heartbeat`.
+//! Enables a clean Pull-with-Reverse-Directives loop between ANY Web AI client
+//! with native scheduled tasks (e.g. Gemini, ChatGPT Tasks, Claude) and local `mcp-server-box`:
+//! - The remote Web AI runs a single periodic heartbeat that calls `bot_heartbeat` / `patrol_heartbeat`.
 //! - `mcp-server-box` returns active patrol cards, recently answered `ask_user`
 //!   cards, running CLI workers, AND any pending `schedule_directives`.
-//! - When `pending_directives` is non-empty, Gemini updates/pauses/resumes its
-//!   own schedule via its native schedule tools and calls `patrol_directive_ack`.
+//! - When `pending_directives` is non-empty, the remote AI creates/updates/pauses/resumes/deletes
+//!   its own schedule via its native schedule tools, calls `patrol_directive_ack`, and reports the
+//!   latest state via `bot_schedule_sync`.
 
 use crate::db::{AsyncQuestionRecord, CliWorkerRecord, PatrolCardRecord, ScheduleDirectiveRecord};
 use crate::state::AppState;
@@ -16,9 +17,11 @@ use serde::Serialize;
 use std::sync::Arc;
 
 pub const ALLOWED_DIRECTIVE_ACTIONS: &[&str] = &[
+    "create_schedule",
     "update_schedule",
     "pause_schedule",
     "resume_schedule",
+    "delete_schedule",
     "create_one_off",
 ];
 
@@ -43,6 +46,7 @@ pub fn build_heartbeat(
     limit: usize,
 ) -> Result<PatrolHeartbeatPayload> {
     let lim = limit.clamp(1, 100);
+    let _ = state.db.record_bot_heartbeat_meta("");
     let active_cards = state.db.list_patrol_cards(Some("active"), workspace, lim)?;
     let pending_directives = state.db.list_schedule_directives(Some("pending"), 50)?;
     let answered_questions = state.db.list_async_questions(Some("answered"), workspace, 20)?;
@@ -52,7 +56,7 @@ pub fn build_heartbeat(
     let mut tips = Vec::new();
     if !pending_directives.is_empty() {
         tips.push(format!(
-            "PRIORITY: {} pending reverse schedule directive(s) found. Execute each directive using your native schedule tools (update/pause/resume/create_one_off), then call `patrol_directive_ack` with each directive_id.",
+            "PRIORITY: {} pending reverse schedule directive(s) found. Execute each directive using your native schedule tools (create/update/pause/resume/delete/create_one_off), call `patrol_directive_ack` with each directive_id, and sync the updated schedule snapshot via `bot_schedule_sync`.",
             pending_directives.len()
         ));
     }
@@ -201,8 +205,12 @@ mod tests {
 
     #[test]
     fn directive_action_validation_rejects_unknown() {
+        assert!(validate_directive_action("create_schedule").is_ok());
         assert!(validate_directive_action("update_schedule").is_ok());
         assert!(validate_directive_action("pause_schedule").is_ok());
+        assert!(validate_directive_action("resume_schedule").is_ok());
+        assert!(validate_directive_action("delete_schedule").is_ok());
+        assert!(validate_directive_action("create_one_off").is_ok());
         assert!(validate_directive_action("rm_rf").is_err());
     }
 }

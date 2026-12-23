@@ -261,6 +261,28 @@ CREATE TABLE IF NOT EXISTS bot_blueprints (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bot_blueprints_status ON bot_blueprints(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS remote_schedules (
+    id             TEXT PRIMARY KEY,
+    peer_client    TEXT NOT NULL DEFAULT 'Web AI',
+    remote_id      TEXT NOT NULL DEFAULT '',
+    name           TEXT NOT NULL,
+    cadence        TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'active',
+    notes          TEXT NOT NULL DEFAULT '',
+    last_synced_at TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_remote_schedules_status ON remote_schedules(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS bot_heartbeat_meta (
+    id                INTEGER PRIMARY KEY CHECK (id = 1),
+    last_heartbeat_at TEXT NOT NULL DEFAULT '',
+    last_peer_client  TEXT NOT NULL DEFAULT '',
+    total_heartbeats  INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,6 +376,27 @@ pub struct BotBlueprintRecord {
     pub pending_publish: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteScheduleRecord {
+    pub id: String,
+    pub peer_client: String,
+    pub remote_id: String,
+    pub name: String,
+    pub cadence: String,
+    pub status: String,
+    pub notes: String,
+    pub last_synced_at: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BotHeartbeatMeta {
+    pub last_heartbeat_at: Option<String>,
+    pub last_peer_client: String,
+    pub total_heartbeats: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2840,21 +2883,45 @@ impl Database {
     ) -> Result<ScheduleDirectiveRecord> {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
-        let id = Self::next_seq_id(&conn, "schedule_directives", "D")?;
-        conn.execute(
-            "INSERT INTO schedule_directives (id, action, target_schedule, cron, trigger_description, query_override, reason, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
-            params![
-                id,
-                action,
-                target_schedule,
-                cron,
-                trigger_description,
-                query_override,
-                reason,
-                now
-            ],
-        )?;
+        // Deduplicate identical pending directives (same action + target_schedule + cron)
+        let existing_pending: Option<String> = conn
+            .query_row(
+                "SELECT id FROM schedule_directives
+                 WHERE status = 'pending' AND action = ?1 AND lower(target_schedule) = lower(?2) AND cron = ?3
+                 ORDER BY created_at DESC LIMIT 1",
+                params![action, target_schedule, cron],
+                |r| r.get(0),
+            )
+            .ok();
+        let id = if let Some(eid) = existing_pending {
+            conn.execute(
+                "UPDATE schedule_directives
+                 SET trigger_description = CASE WHEN ?1 != '' THEN ?1 ELSE trigger_description END,
+                     query_override = CASE WHEN ?2 != '' THEN ?2 ELSE query_override END,
+                     reason = CASE WHEN ?3 != '' THEN ?3 ELSE reason END,
+                     created_at = ?4
+                 WHERE id = ?5",
+                params![trigger_description, query_override, reason, now, eid],
+            )?;
+            eid
+        } else {
+            let new_id = Self::next_seq_id(&conn, "schedule_directives", "D")?;
+            conn.execute(
+                "INSERT INTO schedule_directives (id, action, target_schedule, cron, trigger_description, query_override, reason, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+                params![
+                    new_id,
+                    action,
+                    target_schedule,
+                    cron,
+                    trigger_description,
+                    query_override,
+                    reason,
+                    now
+                ],
+            )?;
+            new_id
+        };
         let mut stmt = conn.prepare(
             "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at
              FROM schedule_directives WHERE id = ?1",
@@ -2909,6 +2976,154 @@ impl Database {
              FROM schedule_directives WHERE id = ?1",
         )?;
         Ok(Some(stmt.query_row(params![id], map_schedule_directive_row)?))
+    }
+
+    pub fn delete_schedule_directive(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM schedule_directives WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    // ── Remote Peer Schedule Registry & Heartbeat Meta ────────────────────────
+
+    pub fn record_bot_heartbeat_meta(&self, peer_client: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let peer = peer_client.trim();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO bot_heartbeat_meta (id, last_heartbeat_at, last_peer_client, total_heartbeats)
+             VALUES (1, ?1, ?2, 1)
+             ON CONFLICT(id) DO UPDATE SET
+               last_heartbeat_at = excluded.last_heartbeat_at,
+               last_peer_client = CASE WHEN excluded.last_peer_client != '' THEN excluded.last_peer_client ELSE bot_heartbeat_meta.last_peer_client END,
+               total_heartbeats = bot_heartbeat_meta.total_heartbeats + 1",
+            params![now, peer],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_bot_heartbeat_meta(&self) -> Result<BotHeartbeatMeta> {
+        let conn = self.conn.lock().unwrap();
+        let res = conn.query_row(
+            "SELECT last_heartbeat_at, last_peer_client, total_heartbeats FROM bot_heartbeat_meta WHERE id = 1",
+            [],
+            |r| {
+                let ts: String = r.get(0)?;
+                Ok(BotHeartbeatMeta {
+                    last_heartbeat_at: if ts.trim().is_empty() { None } else { Some(ts) },
+                    last_peer_client: r.get(1)?,
+                    total_heartbeats: r.get(2)?,
+                })
+            },
+        );
+        match res {
+            Ok(m) => Ok(m),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(BotHeartbeatMeta::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn upsert_remote_schedule(
+        &self,
+        peer_client: &str,
+        remote_id: &str,
+        name: &str,
+        cadence: &str,
+        status: &str,
+        notes: &str,
+    ) -> Result<RemoteScheduleRecord> {
+        let now = Utc::now().to_rfc3339();
+        let peer = if peer_client.trim().is_empty() {
+            "Web AI"
+        } else {
+            peer_client.trim()
+        };
+        let rid = remote_id.trim();
+        let nm = name.trim();
+        let cad = cadence.trim();
+        let st = if status.trim().is_empty() {
+            "active"
+        } else {
+            status.trim()
+        };
+        let nt = notes.trim();
+        let conn = self.conn.lock().unwrap();
+
+        let existing_id: Option<String> = if !rid.is_empty() {
+            conn.query_row(
+                "SELECT id FROM remote_schedules WHERE remote_id = ?1 LIMIT 1",
+                params![rid],
+                |r| r.get(0),
+            )
+            .ok()
+            .or_else(|| {
+                conn.query_row(
+                    "SELECT id FROM remote_schedules WHERE lower(peer_client) = lower(?1) AND lower(name) = lower(?2) LIMIT 1",
+                    params![peer, nm],
+                    |r| r.get(0),
+                )
+                .ok()
+            })
+        } else {
+            conn.query_row(
+                "SELECT id FROM remote_schedules WHERE lower(peer_client) = lower(?1) AND lower(name) = lower(?2) LIMIT 1",
+                params![peer, nm],
+                |r| r.get(0),
+            )
+            .ok()
+        };
+
+        let target_id = if let Some(eid) = existing_id {
+            conn.execute(
+                "UPDATE remote_schedules SET
+                   peer_client = ?1,
+                   remote_id = CASE WHEN ?2 != '' THEN ?2 ELSE remote_id END,
+                   name = CASE WHEN ?3 != '' THEN ?3 ELSE name END,
+                   cadence = CASE WHEN ?4 != '' THEN ?4 ELSE cadence END,
+                   status = ?5,
+                   notes = CASE WHEN ?6 != '' THEN ?6 ELSE notes END,
+                   last_synced_at = ?7,
+                   updated_at = ?7
+                 WHERE id = ?8",
+                params![peer, rid, nm, cad, st, nt, now, eid],
+            )?;
+            eid
+        } else {
+            let new_id = Self::next_seq_id(&conn, "remote_schedules", "S")?;
+            conn.execute(
+                "INSERT INTO remote_schedules (id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8)",
+                params![new_id, peer, rid, nm, cad, st, nt, now],
+            )?;
+            new_id
+        };
+
+        let mut stmt = conn.prepare(
+            "SELECT id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at
+             FROM remote_schedules WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![target_id], map_remote_schedule_row)?)
+    }
+
+    pub fn list_remote_schedules(&self, limit: usize) -> Result<Vec<RemoteScheduleRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let lim = limit.clamp(1, 200) as i64;
+        let mut stmt = conn.prepare(
+            "SELECT id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at
+             FROM remote_schedules ORDER BY updated_at DESC LIMIT ?1",
+        )?;
+        let mut rows = stmt.query(params![lim])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(map_remote_schedule_row(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_remote_schedule(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM remote_schedules WHERE id = ?1", params![id])?;
+        Ok(n > 0)
     }
 
     // ── Headless CLI Workers ──────────────────────────────────────────────────
@@ -3309,6 +3524,23 @@ fn map_schedule_directive_row(
         ack_note: row.get(8)?,
         created_at: row.get(9)?,
         acked_at: row.get(10)?,
+    })
+}
+
+fn map_remote_schedule_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<RemoteScheduleRecord> {
+    Ok(RemoteScheduleRecord {
+        id: row.get(0)?,
+        peer_client: row.get(1)?,
+        remote_id: row.get(2)?,
+        name: row.get(3)?,
+        cadence: row.get(4)?,
+        status: row.get(5)?,
+        notes: row.get(6)?,
+        last_synced_at: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
     })
 }
 
