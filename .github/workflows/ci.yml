@@ -28,8 +28,9 @@ jobs:
       - name: Playwright Demo Smoke Test (?demo=1)
         working-directory: web
         run: |
-          npx --yes @playwright/test install chromium
-          npx --yes @playwright/test test
+          npm install --no-save @playwright/test
+          npx playwright install --with-deps chromium
+          npx playwright test
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
