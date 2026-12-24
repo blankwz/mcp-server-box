@@ -253,6 +253,8 @@ export function TokensPage() {
           filters={
             <Select
               allowClear
+              popupMatchSelectWidth={false}
+              optionFilterProp="label"
               className={styles.filterSelect}
               placeholder="全部权限方案"
               value={ctrl.policyFilter || undefined}

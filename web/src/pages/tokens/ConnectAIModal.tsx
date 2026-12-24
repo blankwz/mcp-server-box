@@ -363,6 +363,9 @@ export function ConnectAIModal({
               <div className={styles.fieldLabel}>允许访问的项目文件夹</div>
               <Select
                 mode="multiple"
+                showSearch
+                optionFilterProp="label"
+                popupMatchSelectWidth={false}
                 className="mb-w-full"
                 placeholder="默认可访问全部项目文件夹"
                 value={selectedFolders}
@@ -403,6 +406,8 @@ export function ConnectAIModal({
                             <div className={styles.fieldLabel}>IP 访问限制（留空不限）</div>
                             <Select
                               mode="tags"
+                              open={false}
+                              suffixIcon={null}
                               className="mb-w-full"
                               value={ipWhitelist}
                               onChange={setIpWhitelist}
@@ -417,6 +422,8 @@ export function ConnectAIModal({
                           </div>
                           <Select
                             mode="tags"
+                            open={false}
+                            suffixIcon={null}
                             className="mb-w-full"
                             value={redirectUris}
                             onChange={setRedirectUris}

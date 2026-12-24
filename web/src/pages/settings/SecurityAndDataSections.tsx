@@ -184,6 +184,9 @@ export function DataSettingsSection({
             <Form.Item name="workspace" label="按项目文件夹定向清理（可选）">
               <Select
                 allowClear
+                showSearch
+                optionFilterProp="label"
+                popupMatchSelectWidth={false}
                 placeholder="留空表示清理全部文件夹"
                 options={workspaces.map((w) => ({
                   value: w.name,

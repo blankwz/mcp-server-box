@@ -307,7 +307,9 @@ export function PolicyToolGroupsSection({
                       </div>
                       <Select
                         mode="tags"
-                        style={{ width: '100%' }}
+                        open={false}
+                        suffixIcon={null}
+                        className="mb-w-full"
                         value={activePolicy.shell_whitelist}
                         placeholder="输入命令后回车添加，留空表示不允许运行任何命令"
                         onChange={(vals) =>
@@ -320,7 +322,9 @@ export function PolicyToolGroupsSection({
                       <div className={styles.fieldLabel}>允许启动的后台程序</div>
                       <Select
                         mode="tags"
-                        style={{ width: '100%' }}
+                        open={false}
+                        suffixIcon={null}
+                        className="mb-w-full"
                         value={activePolicy.proc_whitelist}
                         placeholder="输入程序命令后回车添加，例如 npm run dev"
                         onChange={(vals) =>
@@ -338,6 +342,8 @@ export function PolicyToolGroupsSection({
                       </div>
                       <Select
                         mode="tags"
+                        open={false}
+                        suffixIcon={null}
                         className={styles.fullWidth}
                         value={activePolicy.allowed_services || []}
                         placeholder="输入允许启停的服务名后回车添加，例如 GameViewerService"
@@ -411,7 +417,9 @@ export function PolicyToolGroupsSection({
                       <div className={styles.fieldLabel}>额外禁止的关键词（全局生效）</div>
                       <Select
                         mode="tags"
-                        style={{ width: '100%' }}
+                        open={false}
+                        suffixIcon={null}
+                        className="mb-w-full"
                         value={overview.blocked_command_patterns || []}
                         placeholder="例如 docker rm、npm publish（系统已内置高危删除与提权拦截）"
                         onChange={(vals) =>
@@ -459,7 +467,9 @@ export function PolicyToolGroupsSection({
                         <div className={styles.fieldLabel}>允许操作的应用白名单（留空不限）</div>
                         <Select
                           mode="tags"
-                          style={{ width: '100%' }}
+                          open={false}
+                          suffixIcon={null}
+                          className="mb-w-full"
                           value={dp.allowed_apps}
                           placeholder="例如 Code.exe、chrome.exe"
                           onChange={(vals) => patchDp({ allowed_apps: vals })}
@@ -469,7 +479,9 @@ export function PolicyToolGroupsSection({
                         <div className={styles.fieldLabel}>隐私黑名单（截屏遮罩 & 禁止读取）</div>
                         <Select
                           mode="tags"
-                          style={{ width: '100%' }}
+                          open={false}
+                          suffixIcon={null}
+                          className="mb-w-full"
                           value={dp.excluded_apps}
                           placeholder="例如 1password、keepass"
                           onChange={(vals) => patchDp({ excluded_apps: vals })}
@@ -482,7 +494,9 @@ export function PolicyToolGroupsSection({
                         <div className={styles.fieldLabel}>拦截的高危快捷键</div>
                         <Select
                           mode="tags"
-                          style={{ width: '100%' }}
+                          open={false}
+                          suffixIcon={null}
+                          className="mb-w-full"
                           value={dp.blocked_hotkeys}
                           placeholder="例如 alt+f4、win+l、ctrl+alt+del"
                           onChange={(vals) => patchDp({ blocked_hotkeys: vals })}
@@ -492,7 +506,9 @@ export function PolicyToolGroupsSection({
                         <div className={styles.fieldLabel}>敏感按钮/操作关键词拦截</div>
                         <Select
                           mode="tags"
-                          style={{ width: '100%' }}
+                          open={false}
+                          suffixIcon={null}
+                          className="mb-w-full"
                           value={dp.sensitive_action_keywords}
                           placeholder="例如 删除、支付、转账、delete、pay"
                           onChange={(vals) => patchDp({ sensitive_action_keywords: vals })}

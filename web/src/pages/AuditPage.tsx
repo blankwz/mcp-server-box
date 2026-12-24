@@ -178,6 +178,8 @@ export function AuditPage() {
               <>
                 <Select
                   showSearch
+                  optionFilterProp="label"
+                  popupMatchSelectWidth={false}
                   allowClear
                   className={styles.filterSelect}
                   value={ctrl.connFilter || undefined}
@@ -192,6 +194,8 @@ export function AuditPage() {
                 />
                 <Select
                   showSearch
+                  optionFilterProp="label"
+                  popupMatchSelectWidth={false}
                   allowClear
                   className={styles.filterSelect}
                   value={ctrl.folderFilter || undefined}
@@ -205,6 +209,7 @@ export function AuditPage() {
                   options={ctrl.folders.map((f) => ({ value: f, label: f }))}
                 />
                 <Select
+                  popupMatchSelectWidth={false}
                   allowClear
                   className={styles.filterSelect}
                   value={ctrl.statusFilter || undefined}
@@ -222,6 +227,7 @@ export function AuditPage() {
                   ]}
                 />
                 <Select
+                  popupMatchSelectWidth={false}
                   allowClear
                   className={styles.filterSelect}
                   value={ctrl.timeRange || undefined}

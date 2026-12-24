@@ -232,6 +232,8 @@ export function AgentLogsTimeline({ workspace }: AgentLogsTimelineProps) {
           !workspace && workspaceOptions.length > 0 ? (
             <Select
               showSearch
+              optionFilterProp="label"
+              popupMatchSelectWidth={false}
               allowClear
               className={styles.filterSelect}
               placeholder="全部项目"

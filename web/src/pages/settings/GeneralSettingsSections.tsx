@@ -210,7 +210,7 @@ export function GeneralSettingsSections({
                 }
                 rules={[{ required: true, message: '请选择监听地址' }]}
               >
-                <Select options={hostOptions} />
+                <Select options={hostOptions} popupMatchSelectWidth={false} />
               </Form.Item>
 
               <Form.Item
@@ -264,6 +264,7 @@ export function GeneralSettingsSections({
                           tokenSeparators={[',', ' ', '\n']}
                           placeholder="输入允许访问的 IP，回车添加（留空表示不限制）"
                           open={false}
+                          suffixIcon={null}
                         />
                       </Form.Item>
                     ),

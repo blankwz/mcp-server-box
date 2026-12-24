@@ -432,8 +432,10 @@ export function AdvancedSection({
               connection.kind === 'token' ? (
                 <Select
                   mode="tags"
+                  open={false}
+                  suffixIcon={null}
                   size="small"
-                  className="w-full"
+                  className="mb-w-full"
                   value={editIpList}
                   onChange={setEditIpList}
                   placeholder="留空不限制，例如 127.0.0.1"
@@ -454,8 +456,10 @@ export function AdvancedSection({
             value: (
               <Select
                 mode="tags"
+                open={false}
+                suffixIcon={null}
                 size="small"
-                className="w-full"
+                className="mb-w-full"
                 value={editRedirectUris}
                 onChange={setEditRedirectUris}
                 placeholder="留空自动允许标准 HTTPS 回调"

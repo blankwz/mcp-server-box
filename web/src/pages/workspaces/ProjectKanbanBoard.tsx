@@ -137,33 +137,37 @@ export function ProjectKanbanBoard({
           <>
             {!lockedWorkspace && (
               <Select
+                showSearch
+                allowClear
+                optionFilterProp="label"
+                popupMatchSelectWidth={false}
                 className={styles.filterSelect}
-                value={kb.selectedWs}
-                onChange={kb.setSelectedWs}
-                options={[
-                  { value: 'all', label: '全部项目' },
-                  ...workspaces.map((w) => ({ value: w.name, label: w.name })),
-                ]}
+                placeholder="全部项目"
+                value={kb.selectedWs === 'all' ? undefined : kb.selectedWs}
+                onChange={(v) => kb.setSelectedWs(v || 'all')}
+                options={workspaces.map((w) => ({ value: w.name, label: w.name }))}
               />
             )}
             <Select
+              allowClear
+              popupMatchSelectWidth={false}
               className={styles.filterSelect}
-              value={kb.selectedType}
-              onChange={kb.setSelectedType}
-              options={[
-                { value: 'all', label: '全部类型' },
-                ...(Object.keys(TASK_TYPE_META) as TaskType[]).map((k) => ({
-                  value: k,
-                  label: TASK_TYPE_META[k].label,
-                })),
-              ]}
+              placeholder="全部类型"
+              value={kb.selectedType === 'all' ? undefined : kb.selectedType}
+              onChange={(v) => kb.setSelectedType(v || 'all')}
+              options={(Object.keys(TASK_TYPE_META) as TaskType[]).map((k) => ({
+                value: k,
+                label: TASK_TYPE_META[k].label,
+              }))}
             />
             <Select
+              allowClear
+              popupMatchSelectWidth={false}
               className={styles.filterSelect}
-              value={kb.selectedSource}
-              onChange={(v) => kb.setSelectedSource(v as 'all' | 'manual' | 'remote')}
+              placeholder="全部来源"
+              value={kb.selectedSource === 'all' ? undefined : kb.selectedSource}
+              onChange={(v) => kb.setSelectedSource((v || 'all') as 'all' | 'manual' | 'remote')}
               options={[
-                { value: 'all', label: '全部来源' },
                 { value: 'manual', label: '本地创建' },
                 { value: 'remote', label: 'AI / 远端' },
               ]}

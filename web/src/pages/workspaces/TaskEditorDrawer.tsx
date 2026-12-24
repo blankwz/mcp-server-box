@@ -147,6 +147,7 @@ export function TaskEditorDrawer({
             <div className="mb-stack-4">
               <span className="mb-text-xs mb-muted">状态</span>
               <Select
+                popupMatchSelectWidth={false}
                 className={styles.filterSelect}
                 value={formStatus}
                 onChange={(v) => onFormStatusChange(v as TaskStatus)}
@@ -158,6 +159,7 @@ export function TaskEditorDrawer({
           <div className="mb-stack-4">
             <span className="mb-text-xs mb-muted">优先级</span>
             <Select
+              popupMatchSelectWidth={false}
               className={styles.filterSelect}
               value={formPriority}
               onChange={(v) => onFormPriorityChange(v as TaskPriority)}

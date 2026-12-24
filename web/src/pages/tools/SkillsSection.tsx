@@ -321,7 +321,9 @@ export function SkillsSection() {
             </div>
             <Select
               mode="tags"
-              style={{ width: '100%' }}
+              open={false}
+              suffixIcon={null}
+              className="mb-w-full"
               value={data.paths}
               disabled={savingCfg}
               onChange={(vals) => {

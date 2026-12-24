@@ -48,6 +48,8 @@ export function AccessSection({
             <div className={styles.fieldLabel}>权限方案</div>
             <Select
               className="mb-w-full"
+              popupMatchSelectWidth={false}
+              optionFilterProp="label"
               value={policyId}
               disabled={isDisabled}
               onChange={(v) => {
@@ -68,6 +70,9 @@ export function AccessSection({
             <div className={styles.fieldLabel}>可访问的本机文件夹（留空表示全部）</div>
             <Select
               mode="multiple"
+              showSearch
+              optionFilterProp="label"
+              popupMatchSelectWidth={false}
               className="mb-w-full"
               placeholder="全部本机项目文件夹"
               value={allowedWs}
