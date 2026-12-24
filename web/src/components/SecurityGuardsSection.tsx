@@ -20,6 +20,8 @@ export interface ApprovalConfig {
   require_approval_keywords: string[];
   desktop_notify: boolean;
   webhook_url: string;
+  notify_im?: boolean;
+  allow_oneshot_whitelist_override?: boolean;
 }
 
 export interface PendingApprovalItem {
@@ -51,6 +53,8 @@ const SUGGESTED_TOOLS = [
   'fs_write',
   'proc_start',
   'term_send',
+  'desktop_launch_app',
+  'sys_service_control',
   'desktop_input',
   'desktop_close_window',
   'worktree_finish',
@@ -271,6 +275,28 @@ export function SecurityGuardsSection() {
                 onChange={(v) => setApproval({ ...approval, desktop_notify: v })}
               />
               <span className="mb-text-sm">触发审批时弹出桌面通知气泡</span>
+            </div>
+            <div className="mb-row">
+              <Switch
+                size="small"
+                checked={approval.notify_im !== false}
+                onChange={(v) => setApproval({ ...approval, notify_im: v })}
+              />
+              <span className="mb-text-sm">
+                同步推送审批卡片到已启用的 IM 通道（支持 /approve 与 /deny 远程回复）
+              </span>
+            </div>
+            <div className="mb-row">
+              <Switch
+                size="small"
+                checked={approval.allow_oneshot_whitelist_override !== false}
+                onChange={(v) =>
+                  setApproval({ ...approval, allow_oneshot_whitelist_override: v })
+                }
+              />
+              <span className="mb-text-sm">
+                允许非高危命令通过 IM 远程一次性放行（不修改静态白名单）
+              </span>
             </div>
             <div>
               <div className={styles.fieldLabel}>远程审批提醒 Webhook（可选）</div>

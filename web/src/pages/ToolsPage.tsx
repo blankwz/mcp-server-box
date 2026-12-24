@@ -22,6 +22,18 @@ import { SkillsSection } from './tools/SkillsSection';
 import { UpstreamMcpSection } from './tools/UpstreamMcpSection';
 import styles from './tools/tools.module.css';
 
+const POLICY_SECTIONS = [
+  { id: 'presets', label: '预设方案' },
+  { id: 'capabilities', label: '能力与白名单' },
+  { id: 'guards', label: '安全与审批' },
+  { id: 'pins', label: '工具钉选' },
+  { id: 'skills', label: 'Skills' },
+  { id: 'upstream', label: '上游 MCP' },
+  { id: 'limits', label: '高级限制' },
+] as const;
+
+type PolicySectionId = (typeof POLICY_SECTIONS)[number]['id'];
+
 export function ToolsPage() {
   const { params, navigate } = useNavigation();
 
@@ -30,6 +42,7 @@ export function ToolsPage() {
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [oauthClients, setOAuthClients] = useState<OAuthClientItem[]>([]);
   const [activeId, setActiveId] = useState<string>('low');
+  const [activeSection, setActiveSection] = useState<PolicySectionId>('presets');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -73,6 +86,45 @@ export function ToolsPage() {
       }
     }
   }, [params.policy, params.focus]);
+
+  useEffect(() => {
+    if (!overview) return;
+    const els = POLICY_SECTIONS.map((s) => document.getElementById(`policy-sec-${s.id}`)).filter(
+      (el): el is HTMLElement => !!el
+    );
+    if (els.length === 0 || typeof IntersectionObserver === 'undefined') return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0) {
+          const id = visible[0].target.id.replace('policy-sec-', '') as PolicySectionId;
+          setActiveSection(id);
+        }
+      },
+      { rootMargin: '-72px 0px -65% 0px', threshold: 0 }
+    );
+    els.forEach((el) => obs.observe(el));
+    return () => obs.disconnect();
+  }, [overview]);
+
+  const scrollToSection = (secId: PolicySectionId) => {
+    setActiveSection(secId);
+    const el = document.getElementById(`policy-sec-${secId}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const jumpToWhitelist = () => {
+    setActiveSection('capabilities');
+    setExpandedGroups((prev) => ({ ...prev, exec: true }));
+    window.requestAnimationFrame(() => {
+      const target =
+        document.querySelector('[data-focus-id="policy-group-exec"]') ||
+        document.getElementById('policy-sec-capabilities');
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
 
   const isDirty = useMemo(() => {
     if (!overview || !originalSnapshot) return false;
@@ -187,6 +239,28 @@ export function ToolsPage() {
         description="规定 AI 可以使用哪些能力。实际生效时，修改与命令还受左侧「允许 AI 修改」总开关和文件夹权限约束。"
       />
 
+      <nav className={styles.stickyNav} aria-label="权限方案页内导航">
+        {POLICY_SECTIONS.map((sec) => (
+          <button
+            key={sec.id}
+            type="button"
+            className={
+              activeSection === sec.id
+                ? `${styles.navPill} ${styles.navPillActive}`
+                : styles.navPill
+            }
+            onClick={() => scrollToSection(sec.id)}
+          >
+            {sec.label}
+          </button>
+        ))}
+        <span className={styles.navDivider} />
+        <button type="button" className={styles.navPillQuick} onClick={jumpToWhitelist}>
+          直达：命令 / 应用 / 服务白名单
+        </button>
+      </nav>
+
+      <div id="policy-sec-presets" className={styles.secAnchor}>
       <Section title="三档预设方案" description="点击任一方案在下方精细开关工具、命令与桌面边界。">
         <div className={styles.policyGrid}>
           {overview.policies.map((p) => {
@@ -242,10 +316,12 @@ export function ToolsPage() {
           })}
         </div>
       </Section>
+      </div>
 
+      <div id="policy-sec-capabilities" className={styles.secAnchor}>
       <Section
         title={`「${getPolicyDisplayName(activePolicy.id, activePolicy.name)}」包含的能力`}
-        description="展开分组可单独启停每项能力，并设置允许运行的命令与桌面操控策略。"
+        description="展开分组可单独启停核心 5 组高频能力并配置命令/应用/服务白名单（其余内置自动化与插件工具随方案同步启用）。"
       >
         <PolicyToolGroupsSection
           overview={overview}
@@ -258,34 +334,33 @@ export function ToolsPage() {
           onUpdateOverview={setOverview}
         />
       </Section>
+      </div>
 
-      <SecurityGuardsSection />
+      <div id="policy-sec-guards" className={styles.secAnchor}>
+        <SecurityGuardsSection />
+      </div>
 
-      <ToolGroupsAndPinsSection />
+      <div id="policy-sec-pins" className={styles.secAnchor}>
+        <ToolGroupsAndPinsSection />
+      </div>
 
-      <SkillsSection />
+      <div id="policy-sec-skills" className={styles.secAnchor}>
+        <SkillsSection />
+      </div>
 
-      <UpstreamMcpSection activePolicy={activePolicy} onUpdatePolicy={updateActivePolicy} />
+      <div id="policy-sec-upstream" className={styles.secAnchor}>
+        <UpstreamMcpSection activePolicy={activePolicy} onUpdatePolicy={updateActivePolicy} />
+      </div>
 
+      <div id="policy-sec-limits" className={styles.secAnchor}>
       <Collapse
         size="small"
         items={[
           {
             key: 'advanced',
-            label: '高级限制（最大输出与命令超时）',
+            label: '高级限制（命令超时）',
             children: (
               <div className={styles.fieldGrid2}>
-                <div>
-                  <div className={styles.fieldLabel}>单次最大输出 (Bytes)</div>
-                  <InputNumber
-                    min={1024}
-                    max={524288}
-                    step={4096}
-                    className="mb-w-full"
-                    value={overview.max_output_bytes}
-                    onChange={(v) => setOverview({ ...overview, max_output_bytes: v || 32768 })}
-                  />
-                </div>
                 <div>
                   <div className={styles.fieldLabel}>命令超时自动结束 (秒)</div>
                   <InputNumber
@@ -296,11 +371,15 @@ export function ToolsPage() {
                     onChange={(v) => setOverview({ ...overview, shell_timeout_secs: v || 30 })}
                   />
                 </div>
+                <div className="mb-text-xs mb-muted">
+                  单次工具响应字节上限已统一归口至上方「安全与审批 → 传输与输出预算防护」中配置。
+                </div>
               </div>
             ),
           },
         ]}
       />
+      </div>
 
       <StickySaveBar
         open={isDirty}

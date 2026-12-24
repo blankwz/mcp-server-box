@@ -153,6 +153,11 @@ export const TOOL_META: Record<string, ToolMeta> = {
     desc: '列出宿主机当前正在监听的本地 TCP/UDP 端口列表',
     risk: 'readonly',
   },
+  policy_self_inspect: {
+    label: '当前策略自省',
+    desc: '只读查看当前连接生效的权限方案、白名单、桌面模式与宿主机管理员权限水位',
+    risk: 'readonly',
+  },
   sys_overview: {
     label: '系统资源概况',
     desc: '获取宿主机 CPU、内存、Swap、运行时长与磁盘使用率总览',
@@ -160,8 +165,13 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
   sys_processes: {
     label: '进程列表排查',
-    desc: '按 CPU/内存/PID 排序并按名称过滤当前宿主机运行中的进程',
+    desc: '按 CPU/内存/PID 排序并按名称或路径过滤当前宿主机运行中的进程（含 PPID 与路径）',
     risk: 'readonly',
+  },
+  sys_service_control: {
+    label: '受控系统服务管理',
+    desc: '只读查询或对白名单内的本机系统服务执行启动/停止/重启（带权限水位提示）',
+    risk: 'exec',
   },
   sys_log_tail: {
     label: '日志尾部检索',
@@ -210,8 +220,13 @@ export const TOOL_META: Record<string, ToolMeta> = {
   },
   desktop_open: {
     label: '系统默认打开',
-    desc: '调用系统默认程序打开 HTTP/HTTPS 网址或已授权工作空间内的文件/文件夹',
+    desc: '调用系统默认程序打开 HTTP/HTTPS 网址或已授权工作空间内的非脚本文件/文件夹',
     risk: 'desktop',
+  },
+  desktop_launch_app: {
+    label: '受控应用启动',
+    desc: '按策略预配置别名脱离式启动白名单内的本机桌面应用，不接受任意路径',
+    risk: 'exec',
   },
   desktop_close_window: {
     label: '优雅关闭窗口',

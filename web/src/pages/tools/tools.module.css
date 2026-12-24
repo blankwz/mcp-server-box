@@ -226,3 +226,79 @@
 .appList {
   margin-top: 8px;
 }
+
+.stickyNav {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: var(--mb-radius-surface);
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.stickyNav::-webkit-scrollbar {
+  display: none;
+}
+
+.navPill {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mb-text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: var(--mb-radius-pill);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.navPill:hover {
+  background: var(--mb-bg-hover);
+  color: var(--mb-text);
+}
+
+.navPillActive {
+  background: var(--mb-accent-subtle);
+  border-color: var(--mb-accent);
+  color: var(--mb-accent);
+}
+
+.navDivider {
+  width: 1px;
+  height: 16px;
+  background: var(--mb-border);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+.navPillQuick {
+  border: 1px dashed var(--mb-border-strong);
+  background: var(--mb-bg-subtle);
+  color: var(--mb-text);
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: var(--mb-radius-pill);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.navPillQuick:hover {
+  border-color: var(--mb-accent);
+  color: var(--mb-accent);
+}
+
+.secAnchor {
+  scroll-margin-top: 64px;
+}
