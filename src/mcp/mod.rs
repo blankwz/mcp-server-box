@@ -1858,10 +1858,11 @@ impl ServerHandler for McpBoxHandler {
             &tool_name,
             &args_summary,
         ) {
+            let state_for_im = Arc::clone(&self.state);
             if let Err(msg) = self
                 .state
                 .approvals
-                .request_approval(
+                .request_approval_with_hook(
                     &approval_cfg,
                     &client.token_name,
                     &client.client_ip,
@@ -1869,6 +1870,13 @@ impl ServerHandler for McpBoxHandler {
                     &tool_name,
                     &args_summary,
                     &reason,
+                    move |view, timeout_secs| {
+                        crate::ask_user::spawn_approval_im_broadcast(
+                            state_for_im,
+                            view,
+                            timeout_secs,
+                        );
+                    },
                 )
                 .await
             {

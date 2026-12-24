@@ -1,4 +1,4 @@
-import { Button, Select, Switch, Tooltip } from 'antd';
+import { Button, Input, Popconfirm, Select, Switch, Tooltip } from 'antd';
 import {
   CodeOutlined,
   DesktopOutlined,
@@ -9,8 +9,14 @@ import {
   SearchOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import React from 'react';
-import { DesktopExecutionMode, DesktopPolicy, PoliciesOverview, PolicyProfile } from '../../api';
+import React, { useState } from 'react';
+import {
+  AllowedAppEntry,
+  DesktopExecutionMode,
+  DesktopPolicy,
+  PoliciesOverview,
+  PolicyProfile,
+} from '../../api';
 import { getToolMeta } from '../../components/ToolNameBadge';
 import styles from './tools.module.css';
 
@@ -31,6 +37,7 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
     title: '查看代码',
     tools: [
       { name: 'workspace_list' },
+      { name: 'policy_self_inspect' },
       { name: 'skill_list' },
       { name: 'skill_read' },
       { name: 'model_list' },
@@ -100,6 +107,7 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
       { name: 'term_open', riskNote: '打开交互式终端会话' },
       { name: 'term_send', riskNote: '向终端发送命令' },
       { name: 'term_close' },
+      { name: 'sys_service_control', riskNote: '查询或启停受控白名单内的本机系统服务' },
     ],
   },
   {
@@ -114,6 +122,7 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
       { name: 'desktop_screenshot', riskNote: 'AI 将能看到当前屏幕画面（自动遮罩黑名单应用）' },
       { name: 'desktop_clipboard', riskNote: '读取或修改系统剪贴板文本' },
       { name: 'desktop_open', riskNote: '使用本机默认程序打开网址或文件' },
+      { name: 'desktop_launch_app', riskNote: '按预配置别名脱离式启动白名单内的本机桌面应用' },
       { name: 'desktop_close_window', riskNote: '优雅关闭指定的桌面窗口（含系统进程保护）' },
       { name: 'desktop_ui_act', riskNote: 'Background 模式通过无障碍接口操作控件，不移动鼠标' },
       { name: 'desktop_input', riskNote: 'Drive 模式接管键鼠执行指令流（双击 Esc 急停）' },
@@ -141,11 +150,36 @@ export function PolicyToolGroupsSection({
   onUpdatePolicy,
   onUpdateOverview,
 }: PolicyToolGroupsSectionProps) {
+  const [newAppAlias, setNewAppAlias] = useState('');
+  const [newAppPath, setNewAppPath] = useState('');
+
   const addQuickCommand = (cmd: string) => {
     if (activePolicy.shell_whitelist.includes(cmd)) return;
     onUpdatePolicy((p) => ({
       ...p,
       shell_whitelist: [...p.shell_whitelist, cmd],
+    }));
+  };
+
+  const addAllowedApp = () => {
+    const alias = newAppAlias.trim();
+    const path = newAppPath.trim();
+    if (!alias || !path) return;
+    const existing = activePolicy.allowed_apps || [];
+    if (existing.some((a) => a.alias.toLowerCase() === alias.toLowerCase())) return;
+    const next: AllowedAppEntry = { alias, path, args: [], description: '' };
+    onUpdatePolicy((p) => ({
+      ...p,
+      allowed_apps: [...(p.allowed_apps || []), next],
+    }));
+    setNewAppAlias('');
+    setNewAppPath('');
+  };
+
+  const removeAllowedApp = (alias: string) => {
+    onUpdatePolicy((p) => ({
+      ...p,
+      allowed_apps: (p.allowed_apps || []).filter((a) => a.alias !== alias),
     }));
   };
 
@@ -273,6 +307,66 @@ export function PolicyToolGroupsSection({
                           onUpdatePolicy((p) => ({ ...p, proc_whitelist: vals }))
                         }
                       />
+                    </div>
+
+                    <div>
+                      <div className={styles.fieldLabel}>受控本机服务白名单（sys_service_control）</div>
+                      <Select
+                        mode="tags"
+                        className="mb-full-width"
+                        value={activePolicy.allowed_services || []}
+                        placeholder="输入允许启停的服务名后回车添加，例如 GameViewerService"
+                        onChange={(vals) =>
+                          onUpdatePolicy((p) => ({ ...p, allowed_services: vals }))
+                        }
+                      />
+                    </div>
+
+                    <div>
+                      <div className={styles.fieldLabel}>受控本机应用白名单（desktop_launch_app）</div>
+                      <div className={styles.fieldGrid3}>
+                        <Input
+                          size="small"
+                          value={newAppAlias}
+                          placeholder="别名，如 uu"
+                          onChange={(e) => setNewAppAlias(e.target.value)}
+                        />
+                        <Input
+                          size="small"
+                          value={newAppPath}
+                          placeholder="可执行文件绝对路径，如 d:\Program Files\Netease\GameViewer\GameViewer.exe"
+                          onChange={(e) => setNewAppPath(e.target.value)}
+                        />
+                        <Button
+                          size="small"
+                          type="primary"
+                          disabled={!newAppAlias.trim() || !newAppPath.trim()}
+                          onClick={addAllowedApp}
+                        >
+                          添加应用
+                        </Button>
+                      </div>
+                      {(activePolicy.allowed_apps || []).length > 0 && (
+                        <div className="mb-stack-8">
+                          {(activePolicy.allowed_apps || []).map((app) => (
+                            <div key={app.alias} className="mb-row-between mb-text-xs">
+                              <span>
+                                <strong>{app.alias}</strong> — <code>{app.path}</code>
+                              </span>
+                              <Popconfirm
+                                title={`移除受控应用「${app.alias}」？`}
+                                okText="移除"
+                                cancelText="取消"
+                                onConfirm={() => removeAllowedApp(app.alias)}
+                              >
+                                <Button size="small" danger type="link">
+                                  移除
+                                </Button>
+                              </Popconfirm>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div>

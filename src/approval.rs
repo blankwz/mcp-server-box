@@ -59,6 +59,12 @@ pub struct ApprovalConfig {
     /// Optional Webhook URL (Feishu / DingTalk / WeCom / Slack / generic JSON) for remote approval alerts
     #[serde(default)]
     pub webhook_url: String,
+    /// Broadcast pending approval cards to enabled IM channels (with `/approve <id>` & `/deny <id>`)
+    #[serde(default = "default_true")]
+    pub notify_im: bool,
+    /// Allow remote one-shot approval override when a non-dangerous `shell_exec` command is not in `shell_whitelist`
+    #[serde(default = "default_true")]
+    pub allow_oneshot_whitelist_override: bool,
 }
 
 impl Default for ApprovalConfig {
@@ -70,6 +76,8 @@ impl Default for ApprovalConfig {
             require_approval_keywords: default_approval_keywords(),
             desktop_notify: true,
             webhook_url: String::new(),
+            notify_im: true,
+            allow_oneshot_whitelist_override: true,
         }
     }
 }
@@ -202,6 +210,35 @@ impl ApprovalManager {
         args_summary: &str,
         reason: &str,
     ) -> Result<ApprovalDecision, String> {
+        self.request_approval_with_hook(
+            cfg,
+            token_name,
+            client_ip,
+            workspace,
+            tool_name,
+            args_summary,
+            reason,
+            |_, _| {},
+        )
+        .await
+    }
+
+    /// Suspend the calling MCP request until an operator approves/denies or timeout expires,
+    /// invoking `on_created(view, timeout_secs)` right after enqueueing (e.g. for IM channel broadcast).
+    pub async fn request_approval_with_hook<F>(
+        &self,
+        cfg: &ApprovalConfig,
+        token_name: &str,
+        client_ip: &str,
+        workspace: &str,
+        tool_name: &str,
+        args_summary: &str,
+        reason: &str,
+        on_created: F,
+    ) -> Result<ApprovalDecision, String>
+    where
+        F: FnOnce(PendingApprovalView, u64),
+    {
         let id = format!("apr_{}", uuid::Uuid::new_v4().simple());
         let timeout_secs = cfg.timeout_secs.clamp(10, 300);
         let now = Utc::now();
@@ -223,13 +260,14 @@ impl ApprovalManager {
             map.insert(id.clone(), PendingEntry { view, tx });
         }
 
-        // Fire non-blocking desktop toast & optional remote Webhook alert
+        // Fire non-blocking desktop toast, optional Webhook alert, and caller hook (e.g. IM broadcast)
         if cfg.desktop_notify {
             spawn_desktop_approval_toast(&view_for_notify);
         }
         if !cfg.webhook_url.trim().is_empty() {
-            spawn_webhook_approval_alert(cfg.webhook_url.trim().to_string(), view_for_notify);
+            spawn_webhook_approval_alert(cfg.webhook_url.trim().to_string(), view_for_notify.clone());
         }
+        on_created(view_for_notify, timeout_secs);
 
         let wait_res =
             tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await;
@@ -247,7 +285,7 @@ impl ApprovalManager {
                 Ok(ApprovalDecision::ApproveSession)
             }
             Ok(Ok(ApprovalDecision::Deny)) => Err(format!(
-                "APPROVAL_DENIED: 管理员在 Web 控制台拒绝了 '{}' 调用（{}）",
+                "APPROVAL_DENIED: 管理员拒绝了 '{}' 调用（{}）",
                 tool_name, reason
             )),
             Ok(Err(_)) => Err(format!(
@@ -255,7 +293,7 @@ impl ApprovalManager {
                 tool_name
             )),
             Err(_) => Err(format!(
-                "APPROVAL_TIMEOUT: '{}' 等待人工审批超过 {} 秒已自动拒绝（请在 Web 控制台「权限 → 实时审批」处理）",
+                "APPROVAL_TIMEOUT: '{}' 等待人工审批超过 {} 秒已自动拒绝（可通过 IM 回复 /approve <id> 或在 Web 控制台「实时审批」处理）",
                 tool_name, timeout_secs
             )),
         }

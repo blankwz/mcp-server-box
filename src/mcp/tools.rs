@@ -1258,7 +1258,7 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         // --- Controlled Shell Exec (High-risk, disabled by default) ---
         make_tool(
             "shell_exec",
-            "Execute a whitelisted command inside a workspace with configurable Smart Hold (default 45s, max 120s) & Kill Switch. Prefer passing `args` array to bypass shell quoting/PowerShell comma splitting.",
+            "Execute a whitelisted command inside a workspace with configurable Smart Hold (default 45s, max 120s) & Kill Switch. Prefer passing `args` array to bypass shell quoting/PowerShell comma splitting. For non-dangerous commands outside shell_whitelist, pass `request_oneshot_approval=true` to request one-time remote approval via IM (/approve <id>) or Web UI.",
             json!({
                 "type": "object",
                 "required": ["command"],
@@ -1270,7 +1270,8 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                         "items": { "type": "string" },
                         "description": "Optional explicit argv array (bypasses shell/PowerShell parsing, e.g. ['script.py', '80,443'])"
                     },
-                    "timeout_secs": { "type": "integer", "description": "Optional Smart Hold seconds (1-120, default: 45; if still running after hold, auto-promotes to background process)" }
+                    "timeout_secs": { "type": "integer", "description": "Optional Smart Hold seconds (1-120, default: 45; if still running after hold, auto-promotes to background process)" },
+                    "request_oneshot_approval": { "type": "boolean", "description": "If true and the command is not in shell_whitelist (while still passing built-in dangerous command checks), pause and request a one-time remote approval via IM (/approve <id>) or Web UI without modifying the static whitelist (default: false)" }
                 }
             }),
             ann_exec(true),
@@ -1500,6 +1501,31 @@ pub fn all_tool_definitions() -> Vec<Tool> {
                 }
             }),
             ann_exec(true),
+        ),
+        make_tool(
+            "desktop_launch_app",
+            "Launch an explicitly whitelisted host desktop application by its configured alias (detached from the server process so GUI apps stay alive). Arbitrary paths are never accepted; configure aliases in Policy -> allowed_apps.",
+            json!({
+                "type": "object",
+                "required": ["app_name"],
+                "properties": {
+                    "app_name": { "type": "string", "description": "Configured application alias from the active policy's allowed_apps (case-insensitive)" }
+                }
+            }),
+            ann_exec(false),
+        ),
+        make_tool(
+            "sys_service_control",
+            "Query status or start/stop/restart an explicitly whitelisted OS service (Windows SCM via sc, Linux systemd, macOS launchctl). Read-only 'status' works for any valid service name; mutating actions require the service in Policy -> allowed_services and report elevation hints if admin privileges are needed.",
+            json!({
+                "type": "object",
+                "required": ["service_name"],
+                "properties": {
+                    "service_name": { "type": "string", "description": "OS service name (e.g. 'GameViewerService')" },
+                    "action": { "type": "string", "enum": ["status", "start", "stop", "restart"], "description": "Service action (default: 'status')" }
+                }
+            }),
+            ann_exec(false),
         ),
         make_tool(
             "desktop_windows",
@@ -1743,7 +1769,7 @@ pub async fn dispatch_tool(
         "fs_delete" => tool_fs_delete(state, &client.token_name, args).await?,
         "fs_move" => tool_fs_move(state, &client.token_name, args).await?,
         "fs_apply_edits" => {
-            tool_fs_apply_edits(state, &client.token_name, &client.policy_id, args).await?
+            tool_fs_apply_edits(state, client, args).await?
         }
         "env_runtime" => tool_env_runtime().await?,
         "env_vars" => tool_env_vars(args)?,
@@ -1757,7 +1783,7 @@ pub async fn dispatch_tool(
         "sys_log_tail" => tool_sys_log_tail(state, args).await?,
         "local_http_probe" => tool_local_http_probe(args).await?,
         "net_probe" => tool_net_probe(args).await?,
-        "shell_exec" => tool_shell_exec(state, &client.policy_id, args).await?,
+        "shell_exec" => tool_shell_exec(state, client, args).await?,
         "proc_start" => tool_proc_start(state, &client.policy_id, args).await?,
         "proc_logs" => tool_proc_logs(state, client, args).await?,
         "proc_stop" => tool_proc_stop(state, client, args).await?,
@@ -1775,6 +1801,8 @@ pub async fn dispatch_tool(
         "device_shutdown" => tool_device_shutdown(state, args).await?,
         "desktop_clipboard" => tool_desktop_clipboard(state, args).await?,
         "desktop_open" => tool_desktop_open(state, client, args).await?,
+        "desktop_launch_app" => tool_desktop_launch_app(state, client, args).await?,
+        "sys_service_control" => tool_sys_service_control(state, client, args).await?,
         "desktop_windows" => desktop::list_desktop_windows().await?,
         "desktop_close_window" => tool_desktop_close_window(args).await?,
         "desktop_ui_tree" => tool_desktop_ui_tree(state, client, args).await?,
@@ -4499,9 +4527,15 @@ async fn tool_policy_self_inspect(
             "level": p.level,
             "shell_whitelist": p.shell_whitelist,
             "proc_whitelist": p.proc_whitelist,
+            "allowed_apps": p.allowed_apps.iter().map(|a| json!({
+                "alias": a.alias,
+                "description": a.description,
+            })).collect::<Vec<_>>(),
+            "allowed_services": p.allowed_services,
             "desktop_max_mode": format!("{:?}", p.desktop_policy.max_mode),
         })),
-        "web_ui_config_hint": "Web UI -> 工具与策略 -> 选择对应策略 -> 修改 Shell 命令白名单 / 后台进程白名单 / 桌面策略",
+        "remote_oneshot_approval_enabled": cfg.security.approval.allow_oneshot_whitelist_override,
+        "web_ui_config_hint": "Web UI -> 工具与策略 -> 选择对应策略 -> 修改 Shell 命令白名单 / 后台进程白名单 / 受控应用与服务白名单",
     });
     Ok(serde_json::to_string_pretty(&info)?)
 }
@@ -4828,7 +4862,11 @@ pub fn resolve_proc_wait_secs(requested: Option<u64>) -> u64 {
     requested.unwrap_or(0).min(MAX_SMART_HOLD_SECS)
 }
 
-async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObject) -> Result<String> {
+async fn tool_shell_exec(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     const SMART_OUTPUT_BYTES: usize = 10 * 1024;
     let ws = workspace_arg(args);
     let command =
@@ -4838,25 +4876,58 @@ async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
             .filter_map(|item| item.as_str().map(String::from))
             .collect()
     });
+    let ask_oneshot = args
+        .get("request_oneshot_approval")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let check_line = match &explicit_args {
         Some(a) if !a.is_empty() => format!("{} {}", command, a.join(" ")),
         _ => command.to_string(),
     };
 
-    let (resolved, hold_secs) = {
+    let (resolved, hold_secs, needs_oneshot_approval) = {
         let cfg = state.config.read().await;
         let policy = cfg
-            .get_policy(policy_id)
-            .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", policy_id))?;
-        validate_command_with_context(
+            .get_policy(&client.policy_id)
+            .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", client.policy_id))?;
+        // Built-in + custom dangerous command denylist can NEVER be bypassed, even by one-shot approval.
+        check_dangerous_command(&check_line, &cfg.security.blocked_command_patterns)?;
+
+        let wl_res = validate_command_with_context(
             &check_line,
             &policy.shell_whitelist,
             &cfg.security.blocked_command_patterns,
             Some(&policy.id),
             Some(&policy.name),
             "Shell 命令白名单 (shell_whitelist)",
-        )?;
+        );
+        let oneshot_ctx = match wl_res {
+            Ok(()) => None,
+            Err(wl_err) => {
+                let approval_cfg = cfg.security.approval.clone();
+                if approval_cfg.allow_oneshot_whitelist_override
+                    && (ask_oneshot || approval_cfg.enabled)
+                {
+                    Some((
+                        approval_cfg,
+                        format!(
+                            "命令 '{}' 不在策略 '{}' 白名单内，申请远程一次性放行",
+                            command.trim(),
+                            policy.name
+                        ),
+                    ))
+                } else if approval_cfg.allow_oneshot_whitelist_override {
+                    bail!(
+                        "{} Or pass request_oneshot_approval=true to request a one-time remote approval via IM (/approve <id>) or Web UI.",
+                        wl_err
+                    );
+                } else {
+                    return Err(wl_err);
+                }
+            }
+        };
+
         let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
         crate::security::check_script_file_safety(
             &resolved.abs_path,
@@ -4864,8 +4935,28 @@ async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
             explicit_args.as_deref(),
         )?;
         let hold = resolve_shell_hold_secs(arg_u64(args, "timeout_secs"), cfg.security.smart_hold_secs);
-        (resolved, hold)
+        (resolved, hold, oneshot_ctx)
     };
+
+    if let Some((approval_cfg, reason)) = needs_oneshot_approval {
+        let state_for_im = Arc::clone(state);
+        state
+            .approvals
+            .request_approval_with_hook(
+                &approval_cfg,
+                &client.token_name,
+                &client.client_ip,
+                &resolved.workspace_name,
+                "shell_exec (one-shot whitelist override)",
+                &check_line,
+                &reason,
+                move |view, timeout_secs| {
+                    crate::ask_user::spawn_approval_im_broadcast(state_for_im, view, timeout_secs);
+                },
+            )
+            .await
+            .map_err(|e| anyhow!(e))?;
+    }
 
     // Start via ProcessPool; when `args` array is provided, spawn executable directly (no PowerShell comma splitting!)
     let info = if let Some(argv) = &explicit_args {
@@ -5387,6 +5478,191 @@ async fn tool_desktop_open(
     Ok(format!("Opened '{}' in workspace '{}'", resolved.rel_path, resolved.workspace_name))
 }
 
+async fn tool_desktop_launch_app(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let app_name = arg_str(args, "app_name")
+        .ok_or_else(|| anyhow!("missing required parameter 'app_name'"))?
+        .trim();
+    if app_name.is_empty() {
+        bail!("'app_name' must not be empty");
+    }
+
+    let entry = {
+        let cfg = state.config.read().await;
+        let policy = cfg
+            .get_policy(&client.policy_id)
+            .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", client.policy_id))?;
+        let found = policy
+            .allowed_apps
+            .iter()
+            .find(|a| a.alias.eq_ignore_ascii_case(app_name))
+            .cloned();
+        match found {
+            Some(e) => e,
+            None => {
+                let aliases: Vec<&str> = policy.allowed_apps.iter().map(|a| a.alias.as_str()).collect();
+                bail!(
+                    "APP_NOT_WHITELISTED: '{}' is not in allowed_apps {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 工具与策略 -> select policy '{}' -> 受控本机应用白名单 and register an alias + executable path.",
+                    app_name,
+                    aliases,
+                    policy.name,
+                    policy.id,
+                    policy.name
+                );
+            }
+        }
+    };
+
+    let pid = desktop::launch_whitelisted_app(&entry.path, &entry.args).await?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "status": "launched",
+        "alias": entry.alias,
+        "path": entry.path,
+        "pid": pid,
+    }))?)
+}
+
+fn validate_service_name(name: &str) -> Result<&str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        bail!("INVALID_SERVICE_NAME: service_name must be 1..=128 characters");
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | ' '))
+    {
+        bail!("INVALID_SERVICE_NAME: '{}' contains disallowed characters", trimmed);
+    }
+    Ok(trimmed)
+}
+
+async fn run_service_cmd(program: &str, argv: &[&str]) -> Result<(bool, i32, String)> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(argv).stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        .await
+        .map_err(|_| anyhow!("service command '{}' timed out", program))??;
+    let code = out.status.code().unwrap_or(-1);
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !stderr.trim().is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&stderr);
+    }
+    Ok((out.status.success(), code, text.trim().to_string()))
+}
+
+async fn tool_sys_service_control(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let raw_name = arg_str(args, "service_name")
+        .ok_or_else(|| anyhow!("missing required parameter 'service_name'"))?;
+    let service_name = validate_service_name(raw_name)?.to_string();
+    let action = arg_str(args, "action").unwrap_or("status").trim().to_ascii_lowercase();
+    if !matches!(action.as_str(), "status" | "start" | "stop" | "restart") {
+        bail!("INVALID_ACTION: '{}' (expected status|start|stop|restart)", action);
+    }
+
+    if action != "status" {
+        let cfg = state.config.read().await;
+        let policy = cfg
+            .get_policy(&client.policy_id)
+            .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", client.policy_id))?;
+        let allowed = policy.allowed_services.iter().any(|s| {
+            #[cfg(target_os = "windows")]
+            {
+                s.eq_ignore_ascii_case(&service_name)
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                s == &service_name
+            }
+        });
+        if !allowed {
+            bail!(
+                "SERVICE_NOT_WHITELISTED: service '{}' is not in allowed_services {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 工具与策略 -> select policy '{}' -> 受控本机服务白名单 and add '{}'.",
+                service_name,
+                policy.allowed_services,
+                policy.name,
+                policy.id,
+                policy.name,
+                service_name
+            );
+        }
+    }
+
+    let is_elevated = is_process_elevated();
+    let (ok, exit_code, output) = {
+        #[cfg(target_os = "windows")]
+        {
+            match action.as_str() {
+                "status" => run_service_cmd("sc", &["query", &service_name]).await?,
+                "start" => run_service_cmd("sc", &["start", &service_name]).await?,
+                "stop" => run_service_cmd("sc", &["stop", &service_name]).await?,
+                "restart" => {
+                    let (stop_ok, stop_code, stop_out) =
+                        run_service_cmd("sc", &["stop", &service_name]).await?;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let (start_ok, start_code, start_out) =
+                        run_service_cmd("sc", &["start", &service_name]).await?;
+                    (
+                        start_ok,
+                        if start_ok { 0 } else if !stop_ok { stop_code } else { start_code },
+                        format!("[stop exit={}]\n{}\n\n[start exit={}]\n{}", stop_code, stop_out, start_code, start_out),
+                    )
+                }
+                _ => unreachable!(),
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            run_service_cmd("systemctl", &[&action, &service_name]).await?
+        }
+        #[cfg(target_os = "macos")]
+        {
+            match action.as_str() {
+                "status" => run_service_cmd("launchctl", &["list", &service_name]).await?,
+                "start" => run_service_cmd("launchctl", &["start", &service_name]).await?,
+                "stop" => run_service_cmd("launchctl", &["stop", &service_name]).await?,
+                "restart" => {
+                    let _ = run_service_cmd("launchctl", &["stop", &service_name]).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    run_service_cmd("launchctl", &["start", &service_name]).await?
+                }
+                _ => unreachable!(),
+            }
+        }
+    };
+
+    let elevation_hint = if !ok && action != "status" && !is_elevated {
+        Some("当前 mcp-server-box 以标准用户权限运行（is_elevated=false），受保护的系统服务启停通常需要管理员权限（UAC）或预先调整服务 DACL。")
+    } else {
+        None
+    };
+
+    Ok(serde_json::to_string_pretty(&json!({
+        "service_name": service_name,
+        "action": action,
+        "ok": ok,
+        "exit_code": exit_code,
+        "is_elevated": is_elevated,
+        "elevation_hint": elevation_hint,
+        "output": output,
+    }))?)
+}
+
 const BLOCKED_DESKTOP_OPEN_EXTENSIONS: &[&str] = &[
     "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msc",
     "reg", "scr", "com", "pif", "msi", "sh", "bash", "zsh", "command",
@@ -5709,10 +5985,10 @@ async fn tool_fs_quick_outline(state: &Arc<AppState>, args: &JsonObject) -> Resu
 
 async fn tool_fs_apply_edits(
     state: &Arc<AppState>,
-    token_name: &str,
-    policy_id: &str,
+    client: &AuthenticatedClient,
     args: &JsonObject,
 ) -> Result<String> {
+    let token_name = client.token_name.as_str();
     let ws = workspace_arg(args).to_string();
     let dry_run = arg_bool(args, "dry_run").unwrap_or(false);
     let verify_cmd = arg_str(args, "verify_command")
@@ -5898,7 +6174,7 @@ async fn tool_fs_apply_edits(
         let mut v_args = serde_json::Map::new();
         v_args.insert("workspace".to_string(), json!(ws));
         v_args.insert("command".to_string(), json!(cmd_str));
-        let v_res = tool_shell_exec(state, policy_id, &v_args).await;
+        let v_res = tool_shell_exec(state, client, &v_args).await;
         let verify_failed = match &v_res {
             Ok(v_out) => {
                 report.push_str(&format!("\n\n=== verify_command result ===\n{}", v_out));
@@ -7348,5 +7624,14 @@ mod skill_list_tests {
         assert!(err.contains("全权限 · 完整运维"));
         assert!(err.contains("id: 'full'"));
         assert!(err.contains("工具与策略"));
+    }
+
+    #[test]
+    fn test_validate_service_name_rejects_injection() {
+        assert!(validate_service_name("GameViewerService").is_ok());
+        assert!(validate_service_name("nginx.service").is_ok());
+        assert!(validate_service_name("foo; rm -rf /").is_err());
+        assert!(validate_service_name("foo & calc").is_err());
+        assert!(validate_service_name("").is_err());
     }
 }

@@ -849,6 +849,88 @@ pub async fn open_with_default_app(target: &str) -> Result<()> {
     }
 }
 
+/// Launch an explicitly whitelisted host application detached from the MCP server process
+/// so GUI clients stay alive after the tool call returns.
+pub async fn launch_whitelisted_app(path: &str, args: &[String]) -> Result<Option<u32>> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        bail!("INVALID_APP_PATH: path must not be empty or contain control characters");
+    }
+    let target = std::path::PathBuf::from(trimmed);
+    if !target.exists() {
+        bail!("APP_PATH_NOT_FOUND: configured executable '{}' does not exist", trimmed);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if !target.is_file() {
+        bail!("INVALID_APP_PATH: '{}' is not an executable file", trimmed);
+    }
+
+    let args_owned = args.to_vec();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+            let mut cmd = std::process::Command::new(&target);
+            cmd.args(&args_owned)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            if let Some(parent) = target.parent() {
+                if parent.is_dir() {
+                    cmd.current_dir(parent);
+                }
+            }
+            let child = cmd.spawn()?;
+            Ok(Some(child.id()))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if target.extension().and_then(|e| e.to_str()) == Some("app") {
+                let mut cmd = std::process::Command::new("open");
+                cmd.arg("-a").arg(&target);
+                if !args_owned.is_empty() {
+                    cmd.arg("--args").args(&args_owned);
+                }
+                let status = cmd
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()?;
+                if !status.success() {
+                    bail!("open -a exited with {}", status);
+                }
+                return Ok(None);
+            }
+            use std::os::unix::process::CommandExt;
+            let child = std::process::Command::new(&target)
+                .args(&args_owned)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()?;
+            Ok(Some(child.id()))
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            use std::os::unix::process::CommandExt;
+            let child = std::process::Command::new(&target)
+                .args(&args_owned)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()?;
+            Ok(Some(child.id()))
+        }
+    })
+    .await?
+}
+
 /// List currently visible desktop windows (title + process name + pid).
 pub async fn list_desktop_windows() -> Result<String> {
     #[cfg(target_os = "windows")]

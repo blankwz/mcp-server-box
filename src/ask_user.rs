@@ -123,6 +123,56 @@ pub async fn create_question_and_notify(
     })
 }
 
+/// Format a concise IM approval alert card with copyable `/approve` and `/deny` commands.
+pub fn format_im_approval_message(
+    view: &crate::approval::PendingApprovalView,
+    timeout_secs: u64,
+) -> String {
+    format!(
+        "[mcp-server-box 远程一次性审批]\n工具: {}\n来源: {} | 工作区: {}\n原因: {}\n内容: {}\n有效期: {} 秒\n\n批准一次: /approve {}\n拒绝本次: /deny {}",
+        view.tool_name,
+        view.token_name,
+        if view.workspace.is_empty() { "-" } else { &view.workspace },
+        view.reason,
+        view.args_summary,
+        timeout_secs,
+        view.id,
+        view.id
+    )
+}
+
+/// Non-blocking broadcast of a pending approval card to all enabled IM channels with a `default_target`.
+pub fn spawn_approval_im_broadcast(
+    state: Arc<AppState>,
+    view: crate::approval::PendingApprovalView,
+    timeout_secs: u64,
+) {
+    tokio::spawn(async move {
+        if !state.plugins.is_enabled(crate::plugins::BUILTIN_CHANNELS).await {
+            return;
+        }
+        let channels_to_notify: Vec<ChannelConfig> = {
+            let cfg = state.config.read().await;
+            if !cfg.security.approval.notify_im {
+                return;
+            }
+            cfg.channels
+                .items
+                .iter()
+                .filter(|c| c.enabled && !c.default_target.trim().is_empty())
+                .cloned()
+                .collect()
+        };
+        if channels_to_notify.is_empty() {
+            return;
+        }
+        let text = format_im_approval_message(&view, timeout_secs);
+        for ch in channels_to_notify {
+            let _ = crate::channels::send_channel_message(&state, &ch, None, &text).await;
+        }
+    });
+}
+
 /// Parse and execute inbound IM slash commands from verified allowlisted senders:
 /// - `/reply <Q-xxx> <answer...>` (or `/r <Q-xxx> <answer...>`)
 /// - `/approve <approval_id>`

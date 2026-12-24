@@ -233,6 +233,13 @@ export interface UpstreamMcpItem {
   runtime: UpstreamRuntimeStatus;
 }
 
+export interface AllowedAppEntry {
+  alias: string;
+  path: string;
+  args?: string[];
+  description?: string;
+}
+
 export interface PolicyProfile {
   id: string;
   name: string;
@@ -241,6 +248,8 @@ export interface PolicyProfile {
   enabled_tools: Record<string, boolean>;
   shell_whitelist: string[];
   proc_whitelist: string[];
+  allowed_apps?: AllowedAppEntry[];
+  allowed_services?: string[];
   desktop_policy?: DesktopPolicy;
   default_upstream_mode?: UpstreamPolicyMode;
   upstream_rules?: Record<string, UpstreamPolicyRule>;

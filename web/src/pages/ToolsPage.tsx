@@ -118,6 +118,8 @@ export function ToolsPage() {
           enabled_tools: activePolicy.enabled_tools,
           shell_whitelist: activePolicy.shell_whitelist,
           proc_whitelist: activePolicy.proc_whitelist,
+          allowed_apps: activePolicy.allowed_apps || [],
+          allowed_services: activePolicy.allowed_services || [],
           desktop_policy: activePolicy.desktop_policy,
           default_upstream_mode: activePolicy.default_upstream_mode,
           upstream_rules: activePolicy.upstream_rules,

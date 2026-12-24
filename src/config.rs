@@ -1179,6 +1179,16 @@ fn matches_tool_pattern(pattern: &str, tool_name: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AllowedAppEntry {
+    pub alias: String,
+    pub path: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyProfile {
     pub id: String,          // "low" | "medium" | "full" | custom
@@ -1190,6 +1200,12 @@ pub struct PolicyProfile {
     pub shell_whitelist: Vec<String>,
     #[serde(default)]
     pub proc_whitelist: Vec<String>,
+    /// Explicitly whitelisted host applications launchable via `desktop_launch_app`
+    #[serde(default)]
+    pub allowed_apps: Vec<AllowedAppEntry>,
+    /// Explicitly whitelisted OS service names controllable via `sys_service_control`
+    #[serde(default)]
+    pub allowed_services: Vec<String>,
     /// Desktop automation security policy (mode ceiling, app allow/exclude lists, hotkeys, password redaction)
     #[serde(default)]
     pub desktop_policy: DesktopPolicy,
@@ -1637,7 +1653,7 @@ const MEDIUM_TOOLS: [&str; 31] = [
     "gemini_web_keepalive",
 ];
 
-const EXEC_TOOLS: [&str; 12] = [
+const EXEC_TOOLS: [&str; 14] = [
     "shell_exec",
     "proc_start",
     "proc_logs",
@@ -1646,8 +1662,10 @@ const EXEC_TOOLS: [&str; 12] = [
     "term_send",
     "term_close",
     "desktop_open",
+    "desktop_launch_app",
     "desktop_close_window",
     "desktop_input",
+    "sys_service_control",
     "worker_dispatch",
     "device_shutdown",
 ];
@@ -1676,6 +1694,8 @@ pub fn default_policies() -> Vec<PolicyProfile> {
             enabled_tools: build_tool_map(false, false),
             shell_whitelist: vec![],
             proc_whitelist: vec![],
+            allowed_apps: vec![],
+            allowed_services: vec![],
             desktop_policy: DesktopPolicy::for_level("low"),
             default_upstream_mode: UpstreamPolicyMode::DenyAll,
             upstream_rules: BTreeMap::new(),
@@ -1691,6 +1711,8 @@ pub fn default_policies() -> Vec<PolicyProfile> {
                 .map(String::from)
                 .collect(),
             proc_whitelist: vec![],
+            allowed_apps: vec![],
+            allowed_services: vec![],
             desktop_policy: DesktopPolicy::for_level("medium"),
             default_upstream_mode: UpstreamPolicyMode::ReadonlyOnly,
             upstream_rules: BTreeMap::new(),
@@ -1706,6 +1728,8 @@ pub fn default_policies() -> Vec<PolicyProfile> {
                 .into_iter()
                 .map(String::from)
                 .collect(),
+            allowed_apps: vec![],
+            allowed_services: vec![],
             desktop_policy: DesktopPolicy::for_level("full"),
             default_upstream_mode: UpstreamPolicyMode::AllowAll,
             upstream_rules: BTreeMap::new(),

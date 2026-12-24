@@ -1072,6 +1072,10 @@ struct UpdatePolicyReq {
     shell_whitelist: Vec<String>,
     proc_whitelist: Vec<String>,
     #[serde(default)]
+    allowed_apps: Option<Vec<crate::config::AllowedAppEntry>>,
+    #[serde(default)]
+    allowed_services: Option<Vec<String>>,
+    #[serde(default)]
     desktop_policy: Option<DesktopPolicy>,
     #[serde(default)]
     default_upstream_mode: Option<UpstreamPolicyMode>,
@@ -1098,6 +1102,12 @@ async fn update_policy(
         p.enabled_tools = req.enabled_tools;
         p.shell_whitelist = req.shell_whitelist;
         p.proc_whitelist = req.proc_whitelist;
+        if let Some(apps) = req.allowed_apps {
+            p.allowed_apps = apps;
+        }
+        if let Some(svcs) = req.allowed_services {
+            p.allowed_services = svcs;
+        }
         if let Some(dp) = req.desktop_policy {
             p.desktop_policy = dp;
         }
