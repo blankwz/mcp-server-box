@@ -230,9 +230,33 @@ enum ServiceAction {
     Uninstall,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    #[cfg(target_os = "macos")]
+    {
+        let needs_macos_tray = cli.command.is_none()
+            || matches!(cli.command, Some(Commands::Run { tray: true, .. }));
+        if needs_macos_tray {
+            let rx = tray::init_macos_tray_channel();
+            let worker = std::thread::spawn(move || {
+                let res = tokio::runtime::Runtime::new()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|rt| rt.block_on(async_main(cli)));
+                tray::stop_macos_tray_loop();
+                res
+            });
+            tray::run_macos_tray_main_loop(rx);
+            return worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("backend runtime thread panicked"))?;
+        }
+    }
+
+    tokio::runtime::Runtime::new()?.block_on(async_main(cli))
+}
+
+async fn async_main(cli: Cli) -> Result<()> {
     let is_stdio = matches!(
         cli.command,
         Some(Commands::Stdio { .. }) | Some(Commands::Bridge { .. })
@@ -1224,13 +1248,14 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
     // Spawn Telegram long-polling loop for built-in Channels plugin (`builtin:channels`)
     channels::spawn_telegram_poller(Arc::clone(&state));
 
-    let tray_shutdown_rx = if cfg!(target_os = "windows") && enable_tray {
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        tray::spawn_system_tray(ui_url.clone(), config_dir, Arc::clone(&state), tx);
-        Some(rx)
-    } else {
-        None
-    };
+    let tray_shutdown_rx =
+        if (cfg!(target_os = "windows") || cfg!(target_os = "macos")) && enable_tray {
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            tray::spawn_system_tray(ui_url.clone(), config_dir, Arc::clone(&state), tx);
+            Some(rx)
+        } else {
+            None
+        };
     if open_browser {
         tray::open_browser(&ui_url);
     }
