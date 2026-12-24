@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button, Input, InputNumber, Select, Switch, message } from 'antd';
+import { Button, Checkbox, Input, InputNumber, Select, Switch, message } from 'antd';
 import {
   CheckOutlined,
   CopyOutlined,
@@ -51,6 +51,7 @@ export function AdvancedSection({
   onReload,
 }: AdvancedSectionProps) {
   const [revealSecret, setRevealSecret] = useState(false);
+  const [showOAuthCreds, setShowOAuthCreds] = useState(false);
   const [copiedSec, setCopiedSec] = useState(false);
   const [customDays, setCustomDays] = useState<number | null>(30);
   const [savingExpires, setSavingExpires] = useState(false);
@@ -203,35 +204,81 @@ export function AdvancedSection({
     ...(connection.kind === 'oauth'
       ? [
           {
-            key: 'cid',
-            label: 'Client ID',
-            value: <CopyText text={connection.item.client_id} />,
+            key: 'oauth-creds-toggle',
+            label: '手动 OAuth 凭证',
+            value: (
+              <Checkbox
+                checked={showOAuthCreds}
+                onChange={(e) => setShowOAuthCreds(e.target.checked)}
+              >
+                <span className="mb-text-xs">
+                  显示 Client ID 与 Client Secret（默认自动回调，一般无需填写）
+                </span>
+              </Checkbox>
+            ),
           },
+          ...(showOAuthCreds
+            ? [
+                {
+                  key: 'cid',
+                  label: 'Client ID',
+                  value: <CopyText text={connection.item.client_id} />,
+                },
+                {
+                  key: 'secret',
+                  label: 'Client Secret',
+                  value: (
+                    <div className="mb-row">
+                      <code className="mb-mono mb-text-xs">
+                        {revealSecret ? secretText : `${secretText.slice(0, 8)}••••`}
+                      </code>
+                      <Button
+                        size="small"
+                        type="text"
+                        aria-label={revealSecret ? '隐藏 Client Secret' : '显示 Client Secret'}
+                        icon={revealSecret ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                        onClick={() => setRevealSecret((v) => !v)}
+                      />
+                      <Button
+                        size="small"
+                        type="text"
+                        aria-label="复制 Client Secret"
+                        icon={copiedSec ? <CheckOutlined /> : <CopyOutlined />}
+                        onClick={() => void handleCopySecret()}
+                      />
+                    </div>
+                  ),
+                },
+              ]
+            : []),
         ]
-      : []),
-    {
-      key: 'secret',
-      label: '连接密钥',
-      value: (
-        <div className="mb-row">
-          <code className="mb-mono mb-text-xs">
-            {revealSecret ? secretText : `${secretText.slice(0, 8)}••••`}
-          </code>
-          <Button
-            size="small"
-            type="text"
-            icon={revealSecret ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-            onClick={() => setRevealSecret((v) => !v)}
-          />
-          <Button
-            size="small"
-            type="text"
-            icon={copiedSec ? <CheckOutlined /> : <CopyOutlined />}
-            onClick={() => void handleCopySecret()}
-          />
-        </div>
-      ),
-    },
+      : [
+          {
+            key: 'secret',
+            label: '连接密钥',
+            value: (
+              <div className="mb-row">
+                <code className="mb-mono mb-text-xs">
+                  {revealSecret ? secretText : `${secretText.slice(0, 8)}••••`}
+                </code>
+                <Button
+                  size="small"
+                  type="text"
+                  aria-label={revealSecret ? '隐藏连接密钥' : '显示连接密钥'}
+                  icon={revealSecret ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                  onClick={() => setRevealSecret((v) => !v)}
+                />
+                <Button
+                  size="small"
+                  type="text"
+                  aria-label="复制连接密钥"
+                  icon={copiedSec ? <CheckOutlined /> : <CopyOutlined />}
+                  onClick={() => void handleCopySecret()}
+                />
+              </div>
+            ),
+          },
+        ]),
     {
       key: 'created',
       label: '创建时间',
@@ -247,7 +294,6 @@ export function AdvancedSection({
                 <StatusChip tone={primaryLinkedToken.revoked ? 'neutral' : 'success'} dot>
                   {primaryLinkedToken.revoked ? '已停用授权' : '已授权运行中'}
                 </StatusChip>
-                <span className="mb-mono mb-text-xs mb-muted">{primaryLinkedToken.name}</span>
                 {!primaryLinkedToken.revoked && onRevokeToken && (
                   <Button
                     size="small"

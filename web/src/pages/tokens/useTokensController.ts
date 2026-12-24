@@ -121,6 +121,7 @@ export function useTokensController() {
       const wsText = (c.item.allowed_workspaces || []).join(' ').toLowerCase();
       return (
         c.item.name.toLowerCase().includes(kw) ||
+        (c.kind === 'oauth' && `oauth:${c.item.name}`.toLowerCase().includes(kw)) ||
         (c.item.app_name || '').toLowerCase().includes(kw) ||
         (c.item.account || '').toLowerCase().includes(kw) ||
         wsText.includes(kw) ||

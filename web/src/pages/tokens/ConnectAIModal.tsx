@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Collapse, Input, InputNumber, Modal, Segmented, Select, Steps, message } from 'antd';
+import { Button, Checkbox, Collapse, Input, InputNumber, Modal, Segmented, Select, Steps, message } from 'antd';
 import { CheckCircleOutlined, CopyOutlined, StopOutlined } from '@ant-design/icons';
 import { PolicyProfile, WorkspaceItem, apiFetch } from '../../api';
 import { Banner, CodeBlock } from '../../components/ui';
@@ -55,10 +55,21 @@ export function ConnectAIModal({
   const [ipWhitelist, setIpWhitelist] = useState<string[]>([]);
   const [redirectUris, setRedirectUris] = useState<string[]>([]);
   const [advOpen, setAdvOpen] = useState(false);
+  const [manualOAuthCreds, setManualOAuthCreds] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const origin =
+    typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null'
+      ? window.location.origin
+      : 'http://127.0.0.1:8787';
+  const directMcpUrl = status?.tunnel?.public_url
+    ? `${status.tunnel.public_url.replace(/\/+$/, '')}/mcp`
+    : `${origin}/mcp`;
 
   const hasNonDefaultAdv =
     expiresDays != null || ipWhitelist.length > 0 || redirectUris.length > 0;
+
+  const isGeminiDirectCallback = clientKind === 'gemini_web' && !manualOAuthCreds;
 
   const isOAuthFlow =
     clientKind === 'gemini_web' || (clientKind === 'other' && otherAuthMode === 'oauth');
@@ -83,6 +94,7 @@ export function ConnectAIModal({
     setIpWhitelist([]);
     setRedirectUris([]);
     setAdvOpen(false);
+    setManualOAuthCreds(false);
     setCreatedSecret(null);
     onCancel();
   };
@@ -228,42 +240,82 @@ export function ConnectAIModal({
               </div>
             )}
 
-            <div>
-              <div className={styles.fieldLabel}>卡片名称</div>
-              <Input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="例如 Cursor · 我的电脑"
-              />
-              <div className="mb-text-xs mb-tertiary">
-                方便在列表和活动记录里分辨是哪个 AI 连接
-              </div>
-            </div>
+            {clientKind === 'gemini_web' && (
+              <div className="mb-stack-12">
+                <Checkbox
+                  checked={manualOAuthCreds}
+                  onChange={(e) => setManualOAuthCreds(e.target.checked)}
+                >
+                  <span className="mb-text-xs">
+                    手动生成 Client ID 与 Client Secret（勾选后跳过自动回调注册）
+                  </span>
+                </Checkbox>
 
-            <div className={styles.optionGrid2}>
-              <div>
-                <div className={styles.fieldLabel}>App 名称（可选）</div>
-                <Input
-                  value={appName}
-                  onChange={(e) => setAppName(e.target.value)}
-                  placeholder="例如 Cherry Studio / Windsurf / Cursor"
-                />
+                {!manualOAuthCreds && (
+                  <>
+                    <Banner tone="info">
+                      Gemini 网页版支持 OAuth 2.1 自动回调：直接填入下方 MCP 地址即可添加，无需提前创建或填写 Client ID / Client Secret。授权完成后，连接卡片会自动出现在「连接 AI」列表中。
+                    </Banner>
+                    <CodeBlock code={directMcpUrl} language="text" title="直接填入 Gemini 网页版的 MCP 地址" />
+                  </>
+                )}
               </div>
-              <div>
-                <div className={styles.fieldLabel}>账号（可选）</div>
-                <Input
-                  value={account}
-                  onChange={(e) => setAccount(e.target.value)}
-                  placeholder="例如 work@gmail.com 或 个人号"
-                />
-              </div>
-            </div>
+            )}
+
+            {!isGeminiDirectCallback && (
+              <>
+                <div>
+                  <div className={styles.fieldLabel}>卡片名称</div>
+                  <Input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="例如 Cursor · 我的电脑"
+                  />
+                  <div className="mb-text-xs mb-tertiary">
+                    方便在列表和活动记录里分辨是哪个 AI 连接
+                  </div>
+                </div>
+
+                <div className={styles.optionGrid2}>
+                  <div>
+                    <div className={styles.fieldLabel}>App 名称（可选）</div>
+                    <Input
+                      value={appName}
+                      onChange={(e) => setAppName(e.target.value)}
+                      placeholder="例如 Cherry Studio / Windsurf / Cursor"
+                    />
+                  </div>
+                  <div>
+                    <div className={styles.fieldLabel}>账号（可选）</div>
+                    <Input
+                      value={account}
+                      onChange={(e) => setAccount(e.target.value)}
+                      placeholder="例如 work@gmail.com 或 个人号"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className={styles.modalFooter}>
-              <Button onClick={resetAndClose}>取消</Button>
-              <Button type="primary" onClick={() => setStep(1)}>
-                下一步
-              </Button>
+              <Button onClick={resetAndClose}>{isGeminiDirectCallback ? '关闭' : '取消'}</Button>
+              {isGeminiDirectCallback ? (
+                <Button
+                  type="primary"
+                  icon={<CopyOutlined />}
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(directMcpUrl);
+                    message.success('已复制 MCP 地址，请直接在 Gemini 网页版粘贴添加并完成回调授权');
+                    resetAndClose();
+                  }}
+                >
+                  复制 MCP 地址并完成
+                </Button>
+              ) : (
+                <Button type="primary" onClick={() => setStep(1)}>
+                  下一步
+                </Button>
+              )}
             </div>
           </div>
         )}

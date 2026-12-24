@@ -2182,6 +2182,8 @@ async fn update_oauth_client(
         let new_linked_token_name = format!("oauth:{}", client.name);
         let next_app = client.app_name.clone();
         let next_acc = client.account.clone();
+        let next_policy = client.default_policy_id.clone();
+        let next_ws = client.allowed_workspaces.clone();
         let mut count = 0usize;
         for tok in &mut cfg.tokens {
             if tok.name == old_linked_token_name {
@@ -2198,6 +2200,11 @@ async fn update_oauth_client(
             }
         }
         synced_tokens = count;
+        if req.default_policy_id.is_some() || req.allowed_workspaces.is_some() {
+            let _ = state
+                .db
+                .update_oauth_refresh_policy(&client_id, &next_policy, &next_ws);
+        }
     }
     if let Err(e) = state.persist_config().await {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();

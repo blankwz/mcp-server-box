@@ -4509,8 +4509,14 @@ async fn tool_policy_self_inspect(
     let cfg = state.config.read().await;
     let policy = cfg.get_policy(&client.policy_id);
     let is_elevated = is_process_elevated();
+    let is_oauth = client.token_name.starts_with("oauth:");
+    let display_name = client
+        .token_name
+        .strip_prefix("oauth:")
+        .unwrap_or(&client.token_name);
     let info = json!({
-        "token_name": client.token_name,
+        "token_name": display_name,
+        "auth_type": if is_oauth { "oauth" } else { "token" },
         "security_mode": format!("{:?}", cfg.security.mode),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,

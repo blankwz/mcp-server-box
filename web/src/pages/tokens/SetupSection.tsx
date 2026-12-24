@@ -39,6 +39,7 @@ export function SetupSection({ connection, mcpUrl, secretText }: SetupSectionPro
   const [includeCommand, setIncludeCommand] = useState(true);
   const [writing, setWriting] = useState(false);
   const [copiedCfg, setCopiedCfg] = useState(false);
+  const [showOAuthCreds, setShowOAuthCreds] = useState(false);
 
   const activeClient: ClientKind = isOAuth ? 'gemini_web' : clientKind;
   const clientMeta = getClientMeta(activeClient);
@@ -46,11 +47,14 @@ export function SetupSection({ connection, mcpUrl, secretText }: SetupSectionPro
 
   const configSnippet = useMemo(() => {
     if (activeClient === 'gemini_web') {
+      if (!showOAuthCreds) {
+        return `MCP 地址：${mcpUrl}\n\n接入步骤（推荐 · 自动回调模式）：\n1. 在 Gemini 网页版 Custom Connector 中直接填写上方 MCP 地址即可（无需填写 Client ID / Client Secret）。\n2. 保存后浏览器会自动弹出本机授权回调页，输入管理员密码并选择权限方案即可完成关联。\n3. 接入后建议在 Gemini 网页版「自定义 → 关联应用 → 你的应用」中将权限设为「始终允许」。`;
+      }
       const cid = connection.kind === 'oauth' ? connection.item.client_id : '<请创建网页版连接>';
-      return `MCP 地址：${mcpUrl}\nClient ID：${cid}\nClient Secret：${secretText}\n\n提示：\n1. 在 Gemini 网页版 Custom Connector 中填入以上信息（公网访问需将本机服务通过 HTTPS 隧道暴露）。\n2. 接入后建议在 Gemini 网页版关闭重复询问：自定义 → 关联应用 → 点击你的应用 → 将所有权限设置为「始终允许」。`;
+      return `MCP 地址：${mcpUrl}\nClient ID：${cid}\nClient Secret：${secretText}\n\n提示（手动凭证模式）：\n1. 若客户端要求手动填写凭证，可将以上三项填入 Custom Connector（填入后无需自动动态注册）。\n2. 接入后建议在 Gemini 网页版「自定义 → 关联应用 → 你的应用」中将所有权限设置为「始终允许」。`;
     }
     return buildMcpConfigJson(activeClient, mcpUrl, secretText);
-  }, [activeClient, mcpUrl, secretText, connection]);
+  }, [activeClient, mcpUrl, secretText, connection, showOAuthCreds]);
 
   const handleCopyCfg = async () => {
     try {
@@ -193,6 +197,17 @@ export function SetupSection({ connection, mcpUrl, secretText }: SetupSectionPro
               当前地址为本机地址 <code className="mb-mono">{mcpUrl}</code>
               。从另一台电脑远程控制时，请替换为公网 HTTPS 隧道或局域网地址。
             </Banner>
+          )}
+
+          {activeClient === 'gemini_web' && (
+            <Checkbox
+              checked={showOAuthCreds}
+              onChange={(e) => setShowOAuthCreds(e.target.checked)}
+            >
+              <span className="mb-text-xs">
+                显示 Client ID 与 Client Secret（默认直接填地址回调即可，仅手动配置时勾选）
+              </span>
+            </Checkbox>
           )}
 
           <CodeBlock

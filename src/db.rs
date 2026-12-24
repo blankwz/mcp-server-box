@@ -705,7 +705,9 @@ pub struct OAuthRefreshRow {
     #[allow(dead_code)]
     pub token_hash: String,
     pub client_id: String,
+    #[allow(dead_code)]
     pub policy_id: String,
+    #[allow(dead_code)]
     pub allowed_workspaces: Vec<String>,
     pub expires_at: String,
     pub replaced_at: Option<String>,
@@ -1162,6 +1164,21 @@ impl Database {
             params![token_hash],
         )?;
         Ok(())
+    }
+
+    pub fn update_oauth_refresh_policy(
+        &self,
+        client_id: &str,
+        policy_id: &str,
+        allowed_workspaces: &[String],
+    ) -> Result<usize> {
+        let ws_json = serde_json::to_string(allowed_workspaces).unwrap_or_else(|_| "[]".to_string());
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE oauth_refresh_tokens SET policy_id = ?1, allowed_workspaces = ?2 WHERE client_id = ?3",
+            params![policy_id, ws_json, client_id],
+        )?;
+        Ok(n)
     }
 
     #[allow(dead_code)]

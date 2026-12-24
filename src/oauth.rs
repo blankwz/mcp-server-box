@@ -272,24 +272,7 @@ async fn dynamic_client_register(
         Some(generate_secret("mcp_sec_", 20))
     };
 
-    let entry_client_name = client_name.clone();
-    let entry = OAuthClientConfig {
-        client_id: client_id.clone(),
-        name: client_name,
-        app_name: String::new(),
-        account: String::new(),
-        client_secret_hash: plain_secret.as_deref().map(sha256_hex),
-        client_secret_prefix: plain_secret
-            .as_deref()
-            .map(|s| s.chars().take(12).collect()),
-        client_secret: plain_secret.clone(),
-        default_policy_id: "low".to_string(),
-        allowed_workspaces: vec![],
-        redirect_uris: req.redirect_uris.clone(),
-        created_at: Utc::now(),
-    };
-
-    {
+    let unique_client_name = {
         let mut cfg = state.config.write().await;
         if cfg.oauth_clients.len() >= MAX_OAUTH_CLIENTS {
             return (
@@ -301,8 +284,37 @@ async fn dynamic_client_register(
             )
                 .into_response();
         }
+        let mut candidate = client_name.clone();
+        if cfg.oauth_clients.iter().any(|c| c.name == candidate) {
+            let mut idx = 2usize;
+            while cfg
+                .oauth_clients
+                .iter()
+                .any(|c| c.name == format!("{} #{}", client_name, idx))
+            {
+                idx += 1;
+            }
+            candidate = format!("{} #{}", client_name, idx);
+        }
+        let entry = OAuthClientConfig {
+            client_id: client_id.clone(),
+            name: candidate.clone(),
+            app_name: String::new(),
+            account: String::new(),
+            client_secret_hash: plain_secret.as_deref().map(sha256_hex),
+            client_secret_prefix: plain_secret
+                .as_deref()
+                .map(|s| s.chars().take(12).collect()),
+            client_secret: plain_secret.clone(),
+            default_policy_id: "low".to_string(),
+            allowed_workspaces: vec![],
+            redirect_uris: req.redirect_uris.clone(),
+            created_at: Utc::now(),
+        };
         cfg.oauth_clients.push(entry);
-    }
+        candidate
+    };
+    let entry_client_name = unique_client_name;
     if let Err(e) = state.persist_config().await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -628,6 +640,21 @@ async fn authorize_post(
         client.default_policy_id.clone()
     };
 
+    // Keep oauth_client.default_policy_id in sync with the policy chosen on the consent screen
+    if policy_id != client.default_policy_id {
+        {
+            let mut cfg = state.config.write().await;
+            if let Some(c) = cfg
+                .oauth_clients
+                .iter_mut()
+                .find(|c| c.client_id == client.client_id)
+            {
+                c.default_policy_id = policy_id.clone();
+            }
+        }
+        let _ = state.persist_config().await;
+    }
+
     let code = generate_secret("mcp_code_", 24);
     let now = Utc::now();
     {
@@ -691,6 +718,7 @@ fn oauth_token_response(status: StatusCode, body: serde_json::Value) -> Response
 }
 
 fn oauth_token_error(
+    state: &Arc<AppState>,
     status: StatusCode,
     client_id: &str,
     grant_type: &str,
@@ -703,6 +731,21 @@ fn oauth_token_error(
         error = %error,
         description = description.unwrap_or(""),
         "OAuth token error"
+    );
+    let err_msg = format!(
+        "OAUTH_{}: {}",
+        error.to_uppercase(),
+        description.unwrap_or(error)
+    );
+    let args_json = json!({ "grant_type": grant_type, "error": error }).to_string();
+    let _ = state.db.insert_audit(
+        if client_id.is_empty() { "oauth_unknown" } else { client_id },
+        "",
+        "oauth_flow",
+        &args_json,
+        0,
+        "blocked",
+        Some(err_msg.as_str()),
     );
     let body = match description {
         Some(desc) => json!({ "error": error, "error_description": desc }),
@@ -828,6 +871,7 @@ async fn token_endpoint(
 
     let Some(client) = client_opt else {
         return oauth_token_error(
+                    &state,
             StatusCode::UNAUTHORIZED,
             &client_id,
             grant_type,
@@ -844,6 +888,7 @@ async fn token_endpoint(
             .unwrap_or(false);
         if !provided_ok {
             return oauth_token_error(
+                    &state,
                 StatusCode::UNAUTHORIZED,
                 &client.client_id,
                 grant_type,
@@ -863,6 +908,7 @@ async fn token_endpoint(
             let auth_code = state.oauth_codes.write().await.remove(&code);
             let Some(record) = auth_code else {
                 return oauth_token_error(
+                    &state,
                     StatusCode::BAD_REQUEST,
                     &client.client_id,
                     grant_type,
@@ -873,6 +919,7 @@ async fn token_endpoint(
 
             if record.expires_at < Utc::now() {
                 return oauth_token_error(
+                    &state,
                     StatusCode::BAD_REQUEST,
                     &client.client_id,
                     grant_type,
@@ -882,6 +929,7 @@ async fn token_endpoint(
             }
             if record.client_id != client.client_id {
                 return oauth_token_error(
+                    &state,
                     StatusCode::BAD_REQUEST,
                     &client.client_id,
                     grant_type,
@@ -891,6 +939,7 @@ async fn token_endpoint(
             }
             if !record.redirect_uri.is_empty() && record.redirect_uri != redirect_uri {
                 return oauth_token_error(
+                    &state,
                     StatusCode::BAD_REQUEST,
                     &client.client_id,
                     grant_type,
@@ -901,6 +950,7 @@ async fn token_endpoint(
             if let Some(challenge) = &record.code_challenge {
                 if !verify_pkce(&code_verifier, challenge, record.code_challenge_method.as_deref()) {
                     return oauth_token_error(
+                    &state,
                         StatusCode::BAD_REQUEST,
                         &client.client_id,
                         grant_type,
@@ -917,6 +967,7 @@ async fn token_endpoint(
             let rec_opt = state.db.get_oauth_refresh(&rt_hash).ok().flatten();
             let Some(rec) = rec_opt else {
                 return oauth_token_error(
+                    &state,
                     StatusCode::BAD_REQUEST,
                     &client.client_id,
                     grant_type,
@@ -929,6 +980,7 @@ async fn token_endpoint(
                 .unwrap_or_else(|_| Utc::now() - Duration::seconds(1));
             if exp < Utc::now() || rec.client_id != client.client_id {
                 return oauth_token_error(
+                    &state,
                     StatusCode::BAD_REQUEST,
                     &client.client_id,
                     grant_type,
@@ -944,6 +996,7 @@ async fn token_endpoint(
                     .unwrap_or(false);
                 if !within_grace {
                     return oauth_token_error(
+                    &state,
                         StatusCode::BAD_REQUEST,
                         &client.client_id,
                         grant_type,
@@ -953,10 +1006,12 @@ async fn token_endpoint(
                 }
             }
             old_refresh_hash = Some(rt_hash);
-            (rec.policy_id, rec.allowed_workspaces)
+            // Always honor the latest policy/workspaces configured on the merged OAuth client card
+            (client.default_policy_id.clone(), client.allowed_workspaces.clone())
         }
         _ => {
             return oauth_token_error(
+                    &state,
                 StatusCode::BAD_REQUEST,
                 &client.client_id,
                 grant_type,
