@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LoadedPlugin, ServerStatus } from '../../api';
 import { NavParams, PageKey } from '../../utils/navigation';
+import { useMagpieGlobalUx } from '../../utils/magpieUx';
 import { useResponsive } from '../../utils/responsive';
 import { MobileNav } from './MobileNav';
 import { ShellBannerStack } from './ShellBannerStack';
@@ -48,6 +49,7 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const { isMobile, isDesktop } = useResponsive();
+  useMagpieGlobalUx();
   const [collapsed, setCollapsed] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );

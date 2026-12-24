@@ -20,6 +20,7 @@
   transition: width var(--mb-dur-normal) var(--mb-ease);
   overflow: hidden;
   z-index: 25;
+  user-select: none;
 }
 
 .siderCollapsed {
@@ -176,6 +177,25 @@
   line-height: 18px;
   font-weight: 500;
   color: var(--mb-text-tertiary);
+}
+
+.groupToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  width: fit-content;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--mb-text-tertiary);
+  cursor: pointer;
+}
+
+.groupToggle:hover {
+  color: var(--mb-text-secondary);
 }
 
 .groupAction {

@@ -22,6 +22,7 @@ import {
 import { apiFetch } from '../../api';
 import { EmptyState, FilterBar, Section, StatusChip } from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
+import { sliceWithThreshold } from '../../utils/magpieUx';
 import styles from './tools.module.css';
 
 export interface HostSkillItem {
@@ -80,6 +81,7 @@ export function SkillsSection() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [openKeys, setOpenKeys] = useState<string[]>([]);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingReadOnly, setEditingReadOnly] = useState(false);
@@ -244,10 +246,18 @@ export function SkillsSection() {
       g.items.push(item);
       if (item.enabled) g.enabledCount += 1;
     }
-    return Array.from(map.values()).sort((a, b) => {
-      if (a.managed !== b.managed) return a.managed ? -1 : 1;
-      return a.sourceDir.localeCompare(b.sourceDir);
-    });
+    return Array.from(map.values())
+      .map((g) => ({
+        ...g,
+        items: [...g.items].sort((a, b) => {
+          if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        }),
+      }))
+      .sort((a, b) => {
+        if (a.managed !== b.managed) return a.managed ? -1 : 1;
+        return a.sourceDir.localeCompare(b.sourceDir);
+      });
   }, [globalSkills, searchQuery, statusFilter]);
 
   const activeCollapseKeys = useMemo(() => {
@@ -417,58 +427,82 @@ export function SkillsSection() {
                     </Tooltip>
                   </div>
                 ),
-                children: (
-                  <div>
-                    {group.items.map((item) => (
-                      <div
-                        key={item.name}
-                        className={
-                          item.enabled && data.enabled
-                            ? styles.skillRow
-                            : `${styles.skillRow} ${styles.skillRowDim}`
-                        }
-                      >
-                        <span className={styles.skillName} title={item.name}>
-                          {item.name}
-                        </span>
-                        <span className={styles.skillDesc} title={item.description || undefined}>
-                          {item.description || '（无描述）'}
-                        </span>
-                        <div className="mb-row">
-                          {item.files.length > 1 && (
-                            <StatusChip tone="neutral">{item.files.length} 文件</StatusChip>
-                          )}
-                          <Tooltip title={item.managed ? '编辑 SKILL.md' : '查看 SKILL.md'}>
-                            <Button
+                children: (() => {
+                  const isGroupExpanded =
+                    Boolean(searchQuery.trim()) || Boolean(expandedGroups[group.sourceDir]);
+                  const { visible, hiddenCount, isTruncated } = sliceWithThreshold(
+                    group.items,
+                    isGroupExpanded
+                  );
+                  return (
+                    <div>
+                      {visible.map((item) => (
+                        <div
+                          key={item.name}
+                          className={
+                            item.enabled && data.enabled
+                              ? styles.skillRow
+                              : `${styles.skillRow} ${styles.skillRowDim}`
+                          }
+                        >
+                          <span className={styles.skillName} title={item.name}>
+                            {item.name}
+                          </span>
+                          <span className={styles.skillDesc} title={item.description || undefined}>
+                            {item.description || '（无描述）'}
+                          </span>
+                          <div className="mb-row">
+                            {item.files.length > 1 && (
+                              <StatusChip tone="neutral">{item.files.length} 文件</StatusChip>
+                            )}
+                            <Tooltip title={item.managed ? '编辑 SKILL.md' : '查看 SKILL.md'}>
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={item.managed ? <EditOutlined /> : <EyeOutlined />}
+                                onClick={() => void openEditModal(item)}
+                              />
+                            </Tooltip>
+                            {item.managed && (
+                              <Popconfirm
+                                title={`确认删除 Skill「${item.name}」？`}
+                                description="将删除托管目录下该 Skill 的整个文件夹，无法撤销。"
+                                okText="确认删除"
+                                cancelText="取消"
+                                okButtonProps={{ danger: true }}
+                                onConfirm={() => void handleDeleteSkill(item.name)}
+                              >
+                                <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                              </Popconfirm>
+                            )}
+                            <Switch
                               size="small"
-                              type="text"
-                              icon={item.managed ? <EditOutlined /> : <EyeOutlined />}
-                              onClick={() => void openEditModal(item)}
+                              checked={item.enabled}
+                              disabled={!data.enabled || savingCfg}
+                              onChange={(checked) => void toggleSingleSkill(item, checked)}
                             />
-                          </Tooltip>
-                          {item.managed && (
-                            <Popconfirm
-                              title={`确认删除 Skill「${item.name}」？`}
-                              description="将删除托管目录下该 Skill 的整个文件夹，无法撤销。"
-                              okText="确认删除"
-                              cancelText="取消"
-                              okButtonProps={{ danger: true }}
-                              onConfirm={() => void handleDeleteSkill(item.name)}
-                            >
-                              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-                            </Popconfirm>
-                          )}
-                          <Switch
-                            size="small"
-                            checked={item.enabled}
-                            disabled={!data.enabled || savingCfg}
-                            onChange={(checked) => void toggleSingleSkill(item, checked)}
-                          />
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                ),
+                      ))}
+                      {!searchQuery.trim() && group.items.length > 7 && (
+                        <div className="mb-row-wrap">
+                          <Button
+                            size="small"
+                            type="link"
+                            onClick={() =>
+                              setExpandedGroups((prev) => ({
+                                ...prev,
+                                [group.sourceDir]: !prev[group.sourceDir],
+                              }))
+                            }
+                          >
+                            {isTruncated ? `展开其余 ${hiddenCount} 个 Skill` : '收起列表'}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })(),
               };
             })}
           />

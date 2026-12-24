@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Button,
+  Collapse,
   Form,
   Input,
   InputNumber,
@@ -26,6 +27,7 @@ import {
   apiFetch,
 } from '../../api';
 import { EmptyState, Section, StatusChip } from '../../components/ui';
+import { readFoldPref, sliceWithThreshold, writeFoldPref } from '../../utils/magpieUx';
 import styles from './tools.module.css';
 
 export interface UpstreamMcpSectionProps {
@@ -49,8 +51,18 @@ export function UpstreamMcpSection({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UpstreamMcpItem | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [disabledFoldOpen, setDisabledFoldOpen] = useState<boolean>(() =>
+    readFoldPref('upstreams-disabled', false)
+  );
+  const [expandedToolsById, setExpandedToolsById] = useState<Record<string, boolean>>({});
+  const [modalAdvOpen, setModalAdvOpen] = useState(false);
   const [form] = Form.useForm();
   const transportWatch = Form.useWatch('transport', form) || 'http';
+  const timeoutWatch = Form.useWatch('timeout_secs', form);
+  const idWatch = Form.useWatch('id', form);
+  const hasNonDefaultModalAdv =
+    (typeof timeoutWatch === 'number' && timeoutWatch !== 30) ||
+    (!editing && Boolean(idWatch && String(idWatch).trim()));
 
   const loadUpstreams = useCallback(async () => {
     try {
@@ -86,6 +98,7 @@ export function UpstreamMcpSection({
         enabled: true,
       });
     }
+    setModalAdvOpen(false);
     setModalOpen(true);
   };
 
@@ -104,6 +117,7 @@ export function UpstreamMcpSection({
       timeout_secs: u.timeout_secs || 30,
       enabled: u.enabled,
     });
+    setModalAdvOpen((u.timeout_secs || 30) !== 30);
     setModalOpen(true);
   };
 
@@ -146,7 +160,13 @@ export function UpstreamMcpSection({
       setModalOpen(false);
       await loadUpstreams();
     } catch (e: unknown) {
-      if (e && typeof e === 'object' && 'errorFields' in e) return;
+      if (e && typeof e === 'object' && 'errorFields' in e) {
+        const fields = (e as { errorFields?: { name?: (string | number)[] }[] }).errorFields || [];
+        if (fields.some((f) => f.name?.includes('timeout_secs') || f.name?.includes('id'))) {
+          setModalAdvOpen(true);
+        }
+        return;
+      }
       message.error(e instanceof Error ? e.message : '保存失败');
     } finally {
       setSubmitting(false);
@@ -222,6 +242,147 @@ export function UpstreamMcpSection({
     return <StatusChip tone="neutral">未探测</StatusChip>;
   };
 
+  const activeUpstreams = upstreams.filter(
+    (u) => u.enabled || Boolean(u.runtime.last_error) || u.runtime.status === 'error'
+  );
+  const disabledUpstreams = upstreams.filter(
+    (u) => !u.enabled && !u.runtime.last_error && u.runtime.status !== 'error'
+  );
+
+  const renderUpstreamCard = (u: UpstreamMcpItem) => {
+    const rule: UpstreamPolicyRule = rules[u.id] || {
+      mode: defaultMode,
+      allowed_tools: [],
+      denied_tools: [],
+    };
+    const discoveredToolOptions = u.runtime.tools.map((t) => ({
+      label: `${t.name}${t.read_only_hint ? ' [只读]' : ' [可写]'}`,
+      value: t.name,
+    }));
+    const toolsExpanded = Boolean(expandedToolsById[u.id]);
+    const { visible: visibleTools, hiddenCount: hiddenToolsCount, isTruncated: toolsTruncated } =
+      sliceWithThreshold(u.runtime.tools, toolsExpanded);
+
+    return (
+      <div key={u.id} className={styles.upstreamCard}>
+        <div className="mb-row-between">
+          <div className="mb-row-wrap">
+            <span className="mb-text-md mb-fw-600">{u.name}</span>
+            <StatusChip tone="neutral">{u.tool_prefix}__*</StatusChip>
+            <StatusChip tone="accent">{u.transport.toUpperCase()}</StatusChip>
+            {renderStatusChip(u.runtime.status, u.runtime.latency_ms)}
+            <span className="mb-mono mb-text-xs mb-muted">
+              {u.transport === 'http'
+                ? u.url
+                : `${u.command || ''} ${(u.args || []).join(' ')}`.trim()}
+            </span>
+          </div>
+          <div className="mb-row">
+            <Tooltip title="立即探测连接并拉取工具列表">
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={refreshingId === u.id}
+                onClick={() => void handleRefresh(u.id)}
+              >
+                探测
+              </Button>
+            </Tooltip>
+            <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(u)}>
+              编辑
+            </Button>
+            <Popconfirm
+              title={`确认删除上游 MCP「${u.name}」？`}
+              okText="确认删除"
+              okButtonProps={{ danger: true }}
+              cancelText="取消"
+              onConfirm={() => void handleDelete(u.id)}
+            >
+              <Button
+                size="small"
+                danger
+                aria-label={`删除上游 MCP：${u.name}`}
+                icon={<DeleteOutlined />}
+              />
+            </Popconfirm>
+          </div>
+        </div>
+
+        {u.runtime.last_error && (
+          <div className="mb-text-xs mb-danger">最近错误：{u.runtime.last_error}</div>
+        )}
+
+        {u.runtime.tools.length > 0 && (
+          <div className="mb-row-wrap">
+            <span className="mb-text-xs mb-muted">
+              已发现 {u.runtime.tools.length} 个工具：
+            </span>
+            {visibleTools.map((t) => (
+              <Tooltip key={t.name} title={t.description || t.prefixed_name}>
+                <span>
+                  <StatusChip tone={t.read_only_hint ? 'neutral' : 'warning'}>
+                    {t.name}
+                  </StatusChip>
+                </span>
+              </Tooltip>
+            ))}
+            {u.runtime.tools.length > 7 && (
+              <Button
+                size="small"
+                type="link"
+                onClick={() =>
+                  setExpandedToolsById((prev) => ({ ...prev, [u.id]: !prev[u.id] }))
+                }
+              >
+                {toolsTruncated ? `展开其余 ${hiddenToolsCount} 个` : '收起'}
+              </Button>
+            )}
+          </div>
+        )}
+
+        <div className={styles.fieldGrid3}>
+          <div>
+            <div className={styles.fieldLabel}>本方案对该上游的授权模式</div>
+            <Select
+              size="small"
+              className="mb-w-full"
+              value={rule.mode}
+              options={UPSTREAM_MODE_OPTIONS}
+              onChange={(val: UpstreamPolicyMode) =>
+                updateUpstreamRule(u.id, { mode: val })
+              }
+            />
+          </div>
+          <div>
+            <div className={styles.fieldLabel}>白名单工具（仅按白名单放行生效）</div>
+            <Select
+              size="small"
+              mode="tags"
+              className="mb-w-full"
+              disabled={rule.mode !== 'allowlist'}
+              value={rule.allowed_tools}
+              options={discoveredToolOptions}
+              placeholder="选择或输入远端工具名"
+              onChange={(vals) => updateUpstreamRule(u.id, { allowed_tools: vals })}
+            />
+          </div>
+          <div>
+            <div className={styles.fieldLabel}>黑名单工具（最高优先级禁止）</div>
+            <Select
+              size="small"
+              mode="tags"
+              className="mb-w-full"
+              value={rule.denied_tools}
+              options={discoveredToolOptions}
+              placeholder="例如 freefall_act"
+              onChange={(vals) => updateUpstreamRule(u.id, { denied_tools: vals })}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <Section
       title="上游 MCP 聚合代理 & 当前方案授权"
@@ -270,120 +431,30 @@ export function UpstreamMcpSection({
           />
         ) : (
           <div className="mb-stack-12">
-            {upstreams.map((u) => {
-              const rule: UpstreamPolicyRule = rules[u.id] || {
-                mode: defaultMode,
-                allowed_tools: [],
-                denied_tools: [],
-              };
-              const discoveredToolOptions = u.runtime.tools.map((t) => ({
-                label: `${t.name}${t.read_only_hint ? ' [只读]' : ' [可写]'}`,
-                value: t.name,
-              }));
+            {activeUpstreams.map(renderUpstreamCard)}
 
-              return (
-                <div key={u.id} className={styles.upstreamCard}>
-                  <div className="mb-row-between">
-                    <div className="mb-row-wrap">
-                      <span className="mb-text-md mb-fw-600">{u.name}</span>
-                      <StatusChip tone="neutral">{u.tool_prefix}__*</StatusChip>
-                      <StatusChip tone="accent">{u.transport.toUpperCase()}</StatusChip>
-                      {renderStatusChip(u.runtime.status, u.runtime.latency_ms)}
-                      <span className="mb-mono mb-text-xs mb-muted">
-                        {u.transport === 'http'
-                          ? u.url
-                          : `${u.command || ''} ${(u.args || []).join(' ')}`.trim()}
-                      </span>
-                    </div>
-                    <div className="mb-row">
-                      <Tooltip title="立即探测连接并拉取工具列表">
-                        <Button
-                          size="small"
-                          icon={<ReloadOutlined />}
-                          loading={refreshingId === u.id}
-                          onClick={() => void handleRefresh(u.id)}
-                        >
-                          探测
-                        </Button>
-                      </Tooltip>
-                      <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(u)}>
-                        编辑
-                      </Button>
-                      <Popconfirm
-                        title={`确认删除上游 MCP「${u.name}」？`}
-                        okText="确认删除"
-                        okButtonProps={{ danger: true }}
-                        cancelText="取消"
-                        onConfirm={() => void handleDelete(u.id)}
-                      >
-                        <Button size="small" danger icon={<DeleteOutlined />} />
-                      </Popconfirm>
-                    </div>
-                  </div>
-
-                  {u.runtime.last_error && (
-                    <div className="mb-text-xs mb-danger">最近错误：{u.runtime.last_error}</div>
-                  )}
-
-                  {u.runtime.tools.length > 0 && (
-                    <div className="mb-row-wrap">
-                      <span className="mb-text-xs mb-muted">
-                        已发现 {u.runtime.tools.length} 个工具：
-                      </span>
-                      {u.runtime.tools.map((t) => (
-                        <Tooltip key={t.name} title={t.description || t.prefixed_name}>
-                          <span>
-                            <StatusChip tone={t.read_only_hint ? 'neutral' : 'warning'}>
-                              {t.name}
-                            </StatusChip>
-                          </span>
-                        </Tooltip>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className={styles.fieldGrid3}>
-                    <div>
-                      <div className={styles.fieldLabel}>本方案对该上游的授权模式</div>
-                      <Select
-                        size="small"
-                        style={{ width: '100%' }}
-                        value={rule.mode}
-                        options={UPSTREAM_MODE_OPTIONS}
-                        onChange={(val: UpstreamPolicyMode) =>
-                          updateUpstreamRule(u.id, { mode: val })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <div className={styles.fieldLabel}>白名单工具（仅按白名单放行生效）</div>
-                      <Select
-                        size="small"
-                        mode="tags"
-                        style={{ width: '100%' }}
-                        disabled={rule.mode !== 'allowlist'}
-                        value={rule.allowed_tools}
-                        options={discoveredToolOptions}
-                        placeholder="选择或输入远端工具名"
-                        onChange={(vals) => updateUpstreamRule(u.id, { allowed_tools: vals })}
-                      />
-                    </div>
-                    <div>
-                      <div className={styles.fieldLabel}>黑名单工具（最高优先级禁止）</div>
-                      <Select
-                        size="small"
-                        mode="tags"
-                        style={{ width: '100%' }}
-                        value={rule.denied_tools}
-                        options={discoveredToolOptions}
-                        placeholder="例如 freefall_act"
-                        onChange={(vals) => updateUpstreamRule(u.id, { denied_tools: vals })}
-                      />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            {disabledUpstreams.length > 0 && (
+              <Collapse
+                size="small"
+                activeKey={disabledFoldOpen ? ['disabled'] : []}
+                onChange={(keys) => {
+                  const next = Array.isArray(keys) ? keys.includes('disabled') : keys === 'disabled';
+                  setDisabledFoldOpen(next);
+                  writeFoldPref('upstreams-disabled', next);
+                }}
+                items={[
+                  {
+                    key: 'disabled',
+                    label: `已停用上游 (${disabledUpstreams.length})`,
+                    children: (
+                      <div className="mb-stack-12">
+                        {disabledUpstreams.map(renderUpstreamCard)}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            )}
           </div>
         )}
       </div>
@@ -416,13 +487,7 @@ export function UpstreamMcpSection({
             </Form.Item>
           </div>
 
-          {!editing && (
-            <Form.Item name="id" label="唯一 ID（留空自动根据名称生成）">
-              <Input placeholder="例如 freefall" />
-            </Form.Item>
-          )}
-
-          <div className={styles.fieldGrid3}>
+          <div className={styles.fieldGrid2}>
             <Form.Item name="transport" label="传输方式">
               <Select
                 options={[
@@ -430,9 +495,6 @@ export function UpstreamMcpSection({
                   { value: 'stdio', label: '本地 Stdio 子进程' },
                 ]}
               />
-            </Form.Item>
-            <Form.Item name="timeout_secs" label="超时 (秒)">
-              <InputNumber min={5} max={180} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item name="enabled" label="启用" valuePropName="checked">
               <Switch />
@@ -478,6 +540,32 @@ export function UpstreamMcpSection({
               </Form.Item>
             </>
           )}
+
+          <Collapse
+            size="small"
+            activeKey={modalAdvOpen || hasNonDefaultModalAdv ? ['adv'] : []}
+            onChange={(keys) =>
+              setModalAdvOpen(Array.isArray(keys) ? keys.includes('adv') : keys === 'adv')
+            }
+            items={[
+              {
+                key: 'adv',
+                label: '高级选项（唯一 ID 与超时）',
+                children: (
+                  <div className={styles.fieldGrid2}>
+                    {!editing && (
+                      <Form.Item name="id" label="唯一 ID（留空自动根据名称生成）">
+                        <Input placeholder="例如 freefall" />
+                      </Form.Item>
+                    )}
+                    <Form.Item name="timeout_secs" label="超时 (秒)">
+                      <InputNumber min={5} max={180} className="mb-w-full" />
+                    </Form.Item>
+                  </div>
+                ),
+              },
+            ]}
+          />
         </Form>
       </Modal>
     </Section>

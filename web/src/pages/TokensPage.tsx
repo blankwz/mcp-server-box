@@ -23,6 +23,7 @@ import {
   StatusDot,
 } from '../components/ui';
 import { getPolicyDisplayName } from '../utils/terminology';
+import { hasActiveTextSelection } from '../utils/magpieUx';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { ConnectAIModal } from './tokens/ConnectAIModal';
 import { ConnectionDetailDrawer, UnifiedConnection } from './tokens/ConnectionDetailDrawer';
@@ -113,7 +114,14 @@ export function TokensPage() {
       .join(' ');
 
     return (
-      <div key={cardKey} className={cls} onClick={() => ctrl.setSelectedConn(conn)}>
+      <div
+        key={cardKey}
+        className={cls}
+        onClick={() => {
+          if (hasActiveTextSelection()) return;
+          ctrl.setSelectedConn(conn);
+        }}
+      >
         <div className={styles.connHead}>
           <div className={styles.connTitleRow}>
             {isOAuth ? (

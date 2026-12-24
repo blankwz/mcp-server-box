@@ -44,6 +44,7 @@ export function ToolsPage() {
   const [activeId, setActiveId] = useState<string>('low');
   const [activeSection, setActiveSection] = useState<PolicySectionId>('presets');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [limitsOpen, setLimitsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -111,6 +112,9 @@ export function ToolsPage() {
 
   const scrollToSection = (secId: PolicySectionId) => {
     setActiveSection(secId);
+    if (secId === 'limits') {
+      setLimitsOpen(true);
+    }
     const el = document.getElementById(`policy-sec-${secId}`);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -355,6 +359,10 @@ export function ToolsPage() {
       <div id="policy-sec-limits" className={styles.secAnchor}>
       <Collapse
         size="small"
+        activeKey={limitsOpen || overview.shell_timeout_secs !== 30 ? ['advanced'] : []}
+        onChange={(keys) =>
+          setLimitsOpen(Array.isArray(keys) ? keys.includes('advanced') : keys === 'advanced')
+        }
         items={[
           {
             key: 'advanced',

@@ -54,7 +54,11 @@ export function ConnectAIModal({
   const [expiresDays, setExpiresDays] = useState<number | null>(null);
   const [ipWhitelist, setIpWhitelist] = useState<string[]>([]);
   const [redirectUris, setRedirectUris] = useState<string[]>([]);
+  const [advOpen, setAdvOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const hasNonDefaultAdv =
+    expiresDays != null || ipWhitelist.length > 0 || redirectUris.length > 0;
 
   const isOAuthFlow =
     clientKind === 'gemini_web' || (clientKind === 'other' && otherAuthMode === 'oauth');
@@ -78,6 +82,7 @@ export function ConnectAIModal({
     setExpiresDays(null);
     setIpWhitelist([]);
     setRedirectUris([]);
+    setAdvOpen(false);
     setCreatedSecret(null);
     onCancel();
   };
@@ -319,7 +324,10 @@ export function ConnectAIModal({
 
             <Collapse
               size="small"
-              defaultActiveKey={['adv']}
+              activeKey={advOpen || hasNonDefaultAdv ? ['adv'] : []}
+              onChange={(keys) =>
+                setAdvOpen(Array.isArray(keys) ? keys.includes('adv') : keys === 'adv')
+              }
               items={[
                 {
                   key: 'adv',

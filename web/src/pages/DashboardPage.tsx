@@ -37,6 +37,7 @@ import {
   StatusDot,
 } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
+import { hasActiveTextSelection } from '../utils/magpieUx';
 import styles from './DashboardPage.module.css';
 import { FirstTimeWizard } from './home/FirstTimeWizard';
 
@@ -391,7 +392,7 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
         </div>
 
         <Popover
-          trigger="hover"
+          trigger={['hover', 'click']}
           placement="bottomRight"
           content={
             <div className={styles.qrPopover}>
@@ -497,7 +498,10 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
                   <div
                     key={sess.session_key}
                     className={styles.listRow}
-                    onClick={() => navigate('activity')}
+                    onClick={() => {
+                      if (hasActiveTextSelection()) return;
+                      navigate('activity');
+                    }}
                   >
                     <div className={styles.rowMain}>
                       <span className={styles.rowIcon}>
@@ -555,7 +559,10 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
                     <div
                       key={ws.name}
                       className={styles.listRow}
-                      onClick={() => navigate('folders', { folder: ws.name })}
+                      onClick={() => {
+                        if (hasActiveTextSelection()) return;
+                        navigate('folders', { folder: ws.name });
+                      }}
                     >
                       <div className={styles.projectInfo}>
                         <div className={styles.projectTop}>

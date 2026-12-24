@@ -36,6 +36,7 @@ pre,
 kbd,
 samp {
   font-family: var(--mb-font-mono);
+  user-select: text;
 }
 
 /* Unified keyboard focus ring: 2px accent outline + 2px offset */

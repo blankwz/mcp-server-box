@@ -20,6 +20,7 @@ import {
   PolicyProfile,
 } from '../../api';
 import { getToolMeta } from '../../components/ToolNameBadge';
+import { hasActiveTextSelection } from '../../utils/magpieUx';
 import { DirBrowserModal } from '../workspaces/DirBrowserModal';
 import styles from './tools.module.css';
 
@@ -211,7 +212,22 @@ export function PolicyToolGroupsSection({
 
         return (
           <div key={group.id} className={styles.groupCard} data-focus-id={group.focusId}>
-            <div className={styles.groupHeader} onClick={() => onToggleExpand(group.id)}>
+            <div
+              className={styles.groupHeader}
+              role="button"
+              tabIndex={0}
+              aria-expanded={isOpen}
+              onClick={() => {
+                if (hasActiveTextSelection()) return;
+                onToggleExpand(group.id);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onToggleExpand(group.id);
+                }
+              }}
+            >
               <div className="mb-row">
                 {isOpen ? (
                   <DownOutlined className="mb-text-xs mb-tertiary" />

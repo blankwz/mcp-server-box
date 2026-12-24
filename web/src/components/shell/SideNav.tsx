@@ -8,6 +8,7 @@ import {
   HomeOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  RightOutlined,
   SafetyOutlined,
   SearchOutlined,
   SettingOutlined,
@@ -18,6 +19,7 @@ import {
 import { LoadedPlugin, ServerStatus } from '../../api';
 import { renderPluginIcon } from '../../pages/PluginsPage';
 import { NavParams, PageKey } from '../../utils/navigation';
+import { readFoldPref, writeFoldPref } from '../../utils/magpieUx';
 import { ServiceStatusPanel } from './ServiceStatusPanel';
 import styles from './shell.module.css';
 
@@ -54,6 +56,28 @@ export function SideNav({
 }: SideNavProps) {
   const [pluginsExpanded, setPluginsExpanded] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
+  const [accessGroupOpen, setAccessGroupOpen] = useState<boolean>(() =>
+    readFoldPref('sidenav-access', true)
+  );
+  const [pluginsGroupOpen, setPluginsGroupOpen] = useState<boolean>(() =>
+    readFoldPref('sidenav-plugins', true)
+  );
+
+  const toggleAccessGroup = () => {
+    setAccessGroupOpen((prev) => {
+      const next = !prev;
+      writeFoldPref('sidenav-access', next);
+      return next;
+    });
+  };
+
+  const togglePluginsGroup = () => {
+    setPluginsGroupOpen((prev) => {
+      const next = !prev;
+      writeFoldPref('sidenav-plugins', next);
+      return next;
+    });
+  };
 
   const allowWrite = status?.mode === 'readwrite';
   const paused = !!status?.kill_switch;
@@ -165,28 +189,39 @@ export function SideNav({
             <div className={styles.groupDivider} />
           ) : (
             <div className={styles.groupHeader}>
-              <span className={styles.groupTitle}>接入与安全</span>
+              <button
+                type="button"
+                className={styles.groupToggle}
+                aria-expanded={accessGroupOpen}
+                onClick={toggleAccessGroup}
+              >
+                <span>接入与安全</span>
+                {!accessGroupOpen && <RightOutlined />}
+              </button>
             </div>
           )}
-          {renderItem('connections', '连接 AI', <ThunderboltOutlined />, page === 'connections', () =>
-            onNavigate('connections')
-          )}
-          {renderItem('policies', '权限方案', <SafetyOutlined />, page === 'policies', () =>
-            onNavigate('policies')
-          )}
-          {renderItem(
-            'activity',
-            '活动记录',
-            <UnorderedListOutlined />,
-            page === 'activity',
-            () => onNavigate('activity'),
-            recentBlockedCount > 0 ? (
-              <span className={styles.blockedPill} title={`近 1 小时有 ${recentBlockedCount} 次操作被拦下`}>
-                <span className={styles.blockedDot} />
-                <span>{recentBlockedCount}</span>
-              </span>
-            ) : undefined
-          )}
+          {(collapsed || accessGroupOpen || page === 'connections') &&
+            renderItem('connections', '连接 AI', <ThunderboltOutlined />, page === 'connections', () =>
+              onNavigate('connections')
+            )}
+          {(collapsed || accessGroupOpen || page === 'policies') &&
+            renderItem('policies', '权限方案', <SafetyOutlined />, page === 'policies', () =>
+              onNavigate('policies')
+            )}
+          {(collapsed || accessGroupOpen || page === 'activity') &&
+            renderItem(
+              'activity',
+              '活动记录',
+              <UnorderedListOutlined />,
+              page === 'activity',
+              () => onNavigate('activity'),
+              recentBlockedCount > 0 ? (
+                <span className={styles.blockedPill} title={`近 1 小时有 ${recentBlockedCount} 次操作被拦下`}>
+                  <span className={styles.blockedDot} />
+                  <span>{recentBlockedCount}</span>
+                </span>
+              ) : undefined
+            )}
         </div>
 
         <div className={styles.navGroup}>
@@ -199,7 +234,15 @@ export function SideNav({
             </>
           ) : (
             <div className={styles.groupHeader}>
-              <span className={styles.groupTitle}>插件</span>
+              <button
+                type="button"
+                className={styles.groupToggle}
+                aria-expanded={pluginsGroupOpen}
+                onClick={togglePluginsGroup}
+              >
+                <span>插件</span>
+                {!pluginsGroupOpen && <RightOutlined />}
+              </button>
               <button
                 type="button"
                 className={
@@ -214,7 +257,12 @@ export function SideNav({
             </div>
           )}
 
-          {visiblePlugins.map((p) => {
+          {(collapsed || pluginsGroupOpen
+            ? visiblePlugins
+            : visiblePlugins.filter(
+                (p) => page === 'plugin' && (params.id === p.id || params.id === p.spec)
+              )
+          ).map((p) => {
             const label = p.page?.titles?.zh || p.page?.title || p.name;
             const active = page === 'plugin' && (params.id === p.id || params.id === p.spec);
             return renderItem(
@@ -226,7 +274,7 @@ export function SideNav({
             );
           })}
 
-          {!collapsed && hiddenPluginCount > 0 && (
+          {!collapsed && pluginsGroupOpen && hiddenPluginCount > 0 && (
             <button
               type="button"
               className={styles.navItem}

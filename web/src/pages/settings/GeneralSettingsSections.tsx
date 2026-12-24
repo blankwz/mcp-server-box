@@ -1,5 +1,5 @@
-import React from 'react';
-import { Button, Form, FormInstance, Input, InputNumber, Select, Tooltip } from 'antd';
+import React, { useState } from 'react';
+import { Button, Collapse, Form, FormInstance, Input, InputNumber, Select, Tooltip } from 'antd';
 import { CheckCircleFilled, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { SystemSettings } from '../../api';
 import { Banner, Section, StatusChip } from '../../components/ui';
@@ -35,6 +35,11 @@ export function GeneralSettingsSections({
   const previewIconSrc = mcpIconUrl.trim() || DEFAULT_PREVIEW_ICON_URI;
   const isExternalIconUrl =
     mcpIconUrl.trim().startsWith('http://') || mcpIconUrl.trim().startsWith('https://');
+  const [netAdvOpen, setNetAdvOpen] = useState(false);
+  const ipWhitelistWatch = Form.useWatch('ip_whitelist', netForm) as string[] | undefined;
+  const hasIpWhitelist =
+    (Array.isArray(ipWhitelistWatch) && ipWhitelistWatch.length > 0) ||
+    (Array.isArray(settings?.ip_whitelist) && settings.ip_whitelist.length > 0);
 
   const hostOptions = (() => {
     const opts: { value: string; label: string }[] = [
@@ -232,22 +237,39 @@ export function GeneralSettingsSections({
                 ))}
               </div>
 
-              <Form.Item
-                name="ip_whitelist"
-                label="全局 IP 白名单（可选，保存后立即生效）"
-                extra={
-                  <span className="mb-text-xs mb-muted">
-                    填入允许连接 MCP 的客户端 IP（如 192.168.1.50），按回车添加；留空不限制。
-                  </span>
+              <Collapse
+                size="small"
+                activeKey={netAdvOpen || hasIpWhitelist ? ['net-adv'] : []}
+                onChange={(keys) =>
+                  setNetAdvOpen(Array.isArray(keys) ? keys.includes('net-adv') : keys === 'net-adv')
                 }
-              >
-                <Select
-                  mode="tags"
-                  tokenSeparators={[',', ' ', '\n']}
-                  placeholder="输入允许访问的 IP，回车添加（留空表示不限制）"
-                  open={false}
-                />
-              </Form.Item>
+                items={[
+                  {
+                    key: 'net-adv',
+                    label: hasIpWhitelist
+                      ? `高级选项（全局 IP 白名单 · ${(ipWhitelistWatch || settings?.ip_whitelist || []).length} 条）`
+                      : '高级选项（全局 IP 白名单）',
+                    children: (
+                      <Form.Item
+                        name="ip_whitelist"
+                        label="全局 IP 白名单（可选，保存后立即生效）"
+                        extra={
+                          <span className="mb-text-xs mb-muted">
+                            填入允许连接 MCP 的客户端 IP（如 192.168.1.50），按回车添加；留空不限制。
+                          </span>
+                        }
+                      >
+                        <Select
+                          mode="tags"
+                          tokenSeparators={[',', ' ', '\n']}
+                          placeholder="输入允许访问的 IP，回车添加（留空表示不限制）"
+                          open={false}
+                        />
+                      </Form.Item>
+                    ),
+                  },
+                ]}
+              />
             </Form>
           </div>
         </Section>

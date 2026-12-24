@@ -1,4 +1,5 @@
-import { Button, Popconfirm, Segmented, Switch, Tooltip } from 'antd';
+import { useState } from 'react';
+import { Button, Collapse, Popconfirm, Segmented, Switch, Tooltip } from 'antd';
 import {
   AppstoreOutlined,
   BarChartOutlined,
@@ -26,6 +27,7 @@ import {
   Section,
   StatusChip,
 } from '../components/ui';
+import { readFoldPref, writeFoldPref } from '../utils/magpieUx';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { MagpieSandboxFrame } from './plugins/MagpieSandboxFrame';
 import { PluginDetailModals } from './plugins/PluginDetailModals';
@@ -69,9 +71,22 @@ export function renderPluginIcon(icon?: string | null, kind?: string) {
 export function PluginsPage() {
   const ctrl = usePluginsController();
   const visibleDiscover = ctrl.filteredDiscover.slice(0, 60);
+  const [disabledFoldOpen, setDisabledFoldOpen] = useState<boolean>(() =>
+    readFoldPref('plugins-disabled', false)
+  );
+
+  // Magpie UX §3.3: Fold disabled healthy plugins into bottom section unless searching/filtering
+  const shouldFoldDisabled =
+    !ctrl.searchText.trim() && ctrl.installedChip === 'all';
+  const activeInstalled = shouldFoldDisabled
+    ? ctrl.filteredInstalled.filter((p) => p.enabled || Boolean(p.load_error))
+    : ctrl.filteredInstalled;
+  const disabledInstalled = shouldFoldDisabled
+    ? ctrl.filteredInstalled.filter((p) => !p.enabled && !p.load_error)
+    : [];
 
   const installedNav = useListKeyboardNav({
-    items: ctrl.filteredInstalled,
+    items: activeInstalled,
     enabled: ctrl.activeTab === 'installed' && !ctrl.detailTarget,
     onOpen: (p) => {
       void ctrl.openDetailDrawer({
@@ -189,132 +204,262 @@ export function PluginsPage() {
               />
             </div>
           ) : (
-            <div className={styles.pluginGrid}>
-              {ctrl.filteredInstalled.map((p, idx) => {
-                const sourceLabel = p.builtin
-                  ? '内置'
-                  : p.source_type === 'local'
-                    ? '本地开发'
-                    : p.source_type || '外部';
-                const hasPage = Boolean(p.page || p.page_url);
-                const cardCls = [
-                  styles.pluginCard,
-                  !p.enabled ? styles.pluginCardDisabled : '',
-                  idx === installedNav.activeIndex ? 'mb-kbd-active' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ');
-                return (
-                  <div key={p.id} className={cardCls}>
-                    <div className={styles.cardHead}>
-                      <div className={styles.cardHeadLeft}>
-                        <div
-                          className={
-                            p.enabled
-                              ? `${styles.iconBox} ${styles.iconBoxActive}`
-                              : styles.iconBox
-                          }
-                        >
-                          {renderPluginIcon(p.icon, p.kind)}
-                        </div>
-                        <div className={styles.cardTitleBox}>
-                          <div className="mb-row-wrap">
-                            <span className={styles.pluginName} title={p.name}>
-                              {p.name}
-                            </span>
-                            <StatusChip tone={p.builtin ? 'accent' : 'neutral'}>
-                              {sourceLabel}
-                            </StatusChip>
-                            {hasPage && <StatusChip tone="neutral">有页面</StatusChip>}
+            <div className="mb-stack-16">
+              {activeInstalled.length > 0 && (
+                <div className={styles.pluginGrid}>
+                  {activeInstalled.map((p, idx) => {
+                    const sourceLabel = p.builtin
+                      ? '内置'
+                      : p.source_type === 'local'
+                        ? '本地开发'
+                        : p.source_type || '外部';
+                    const hasPage = Boolean(p.page || p.page_url);
+                    const cardCls = [
+                      styles.pluginCard,
+                      !p.enabled ? styles.pluginCardDisabled : '',
+                      idx === installedNav.activeIndex ? 'mb-kbd-active' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
+                    return (
+                      <div key={p.id} className={cardCls}>
+                        <div className={styles.cardHead}>
+                          <div className={styles.cardHeadLeft}>
+                            <div
+                              className={
+                                p.enabled
+                                  ? `${styles.iconBox} ${styles.iconBoxActive}`
+                                  : styles.iconBox
+                              }
+                            >
+                              {renderPluginIcon(p.icon, p.kind)}
+                            </div>
+                            <div className={styles.cardTitleBox}>
+                              <div className="mb-row-wrap">
+                                <span className={styles.pluginName} title={p.name}>
+                                  {p.name}
+                                </span>
+                                <StatusChip tone={p.builtin ? 'accent' : 'neutral'}>
+                                  {sourceLabel}
+                                </StatusChip>
+                                {hasPage && <StatusChip tone="neutral">有页面</StatusChip>}
+                              </div>
+                              <span className={styles.pluginSpec} title={p.spec}>
+                                {p.spec} · v{p.version}
+                              </span>
+                            </div>
                           </div>
-                          <span className={styles.pluginSpec} title={p.spec}>
-                            {p.spec} · v{p.version}
-                          </span>
+
+                          <Switch
+                            size="small"
+                            checked={p.enabled}
+                            loading={ctrl.togglingId === p.id}
+                            onChange={(checked) => void ctrl.handleToggle(p, checked)}
+                          />
+                        </div>
+
+                        <div
+                          className={styles.pluginSummary}
+                          title={p.summary_zh || p.description || undefined}
+                        >
+                          {p.summary_zh || p.description || '暂无简介'}
+                        </div>
+
+                        {p.load_error && <Banner tone="warning">{p.load_error}</Banner>}
+
+                        <div className={styles.cardFoot}>
+                          <div className="mb-row-wrap">
+                            {p.enabled && (
+                              <Button
+                                size="small"
+                                icon={<ExportOutlined />}
+                                onClick={() => ctrl.navigate('plugin', { id: p.id })}
+                              >
+                                {hasPage ? '打开页面' : '工作台'}
+                              </Button>
+                            )}
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<InfoCircleOutlined />}
+                              onClick={() =>
+                                void ctrl.openDetailDrawer({
+                                  spec: p.spec,
+                                  name: p.name,
+                                  kind: p.kind,
+                                  icon: p.icon,
+                                  summary_zh: p.summary_zh,
+                                  description: p.description,
+                                })
+                              }
+                            >
+                              详情
+                            </Button>
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<CodeOutlined />}
+                              onClick={() => {
+                                ctrl.setOptionsPlugin(p);
+                                ctrl.setOptionsDraft(JSON.stringify(p.options || {}, null, 2));
+                              }}
+                            >
+                              选项
+                            </Button>
+                          </div>
+
+                          {!p.builtin && (
+                            <Popconfirm
+                              title={`卸载插件「${p.name}」？`}
+                              description="将从 plugins.json 中移除该插件记录。"
+                              okText="确认卸载"
+                              cancelText="取消"
+                              okButtonProps={{ danger: true }}
+                              onConfirm={() => void ctrl.handleRemove(p)}
+                            >
+                              <Button
+                                size="small"
+                                danger
+                                type="text"
+                                icon={<DeleteOutlined />}
+                                loading={ctrl.removingId === p.id}
+                              >
+                                卸载
+                              </Button>
+                            </Popconfirm>
+                          )}
                         </div>
                       </div>
+                    );
+                  })}
+                </div>
+              )}
 
-                      <Switch
-                        size="small"
-                        checked={p.enabled}
-                        loading={ctrl.togglingId === p.id}
-                        onChange={(checked) => void ctrl.handleToggle(p, checked)}
-                      />
-                    </div>
+              {disabledInstalled.length > 0 && (
+                <Collapse
+                  size="small"
+                  activeKey={disabledFoldOpen ? ['disabled'] : []}
+                  onChange={(keys) => {
+                    const next = Array.isArray(keys) ? keys.includes('disabled') : keys === 'disabled';
+                    setDisabledFoldOpen(next);
+                    writeFoldPref('plugins-disabled', next);
+                  }}
+                  items={[
+                    {
+                      key: 'disabled',
+                      label: `已停用插件 (${disabledInstalled.length})`,
+                      children: (
+                        <div className={styles.pluginGrid}>
+                          {disabledInstalled.map((p) => {
+                            const sourceLabel = p.builtin
+                              ? '内置'
+                              : p.source_type === 'local'
+                                ? '本地开发'
+                                : p.source_type || '外部';
+                            const hasPage = Boolean(p.page || p.page_url);
+                            return (
+                              <div
+                                key={p.id}
+                                className={`${styles.pluginCard} ${styles.pluginCardDisabled}`}
+                              >
+                                <div className={styles.cardHead}>
+                                  <div className={styles.cardHeadLeft}>
+                                    <div className={styles.iconBox}>
+                                      {renderPluginIcon(p.icon, p.kind)}
+                                    </div>
+                                    <div className={styles.cardTitleBox}>
+                                      <div className="mb-row-wrap">
+                                        <span className={styles.pluginName} title={p.name}>
+                                          {p.name}
+                                        </span>
+                                        <StatusChip tone={p.builtin ? 'accent' : 'neutral'}>
+                                          {sourceLabel}
+                                        </StatusChip>
+                                        {hasPage && <StatusChip tone="neutral">有页面</StatusChip>}
+                                      </div>
+                                      <span className={styles.pluginSpec} title={p.spec}>
+                                        {p.spec} · v{p.version}
+                                      </span>
+                                    </div>
+                                  </div>
 
-                    <div
-                      className={styles.pluginSummary}
-                      title={p.summary_zh || p.description || undefined}
-                    >
-                      {p.summary_zh || p.description || '暂无简介'}
-                    </div>
+                                  <Switch
+                                    size="small"
+                                    checked={p.enabled}
+                                    loading={ctrl.togglingId === p.id}
+                                    onChange={(checked) => void ctrl.handleToggle(p, checked)}
+                                  />
+                                </div>
 
-                    {p.load_error && <Banner tone="warning">{p.load_error}</Banner>}
+                                <div
+                                  className={styles.pluginSummary}
+                                  title={p.summary_zh || p.description || undefined}
+                                >
+                                  {p.summary_zh || p.description || '暂无简介'}
+                                </div>
 
-                    <div className={styles.cardFoot}>
-                      <div className="mb-row-wrap">
-                        {p.enabled && (
-                          <Button
-                            size="small"
-                            icon={<ExportOutlined />}
-                            onClick={() => ctrl.navigate('plugin', { id: p.id })}
-                          >
-                            {hasPage ? '打开页面' : '工作台'}
-                          </Button>
-                        )}
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<InfoCircleOutlined />}
-                          onClick={() =>
-                            void ctrl.openDetailDrawer({
-                              spec: p.spec,
-                              name: p.name,
-                              kind: p.kind,
-                              icon: p.icon,
-                              summary_zh: p.summary_zh,
-                              description: p.description,
-                            })
-                          }
-                        >
-                          详情
-                        </Button>
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<CodeOutlined />}
-                          onClick={() => {
-                            ctrl.setOptionsPlugin(p);
-                            ctrl.setOptionsDraft(JSON.stringify(p.options || {}, null, 2));
-                          }}
-                        >
-                          选项
-                        </Button>
-                      </div>
+                                <div className={styles.cardFoot}>
+                                  <div className="mb-row-wrap">
+                                    <Button
+                                      size="small"
+                                      type="text"
+                                      icon={<InfoCircleOutlined />}
+                                      onClick={() =>
+                                        void ctrl.openDetailDrawer({
+                                          spec: p.spec,
+                                          name: p.name,
+                                          kind: p.kind,
+                                          icon: p.icon,
+                                          summary_zh: p.summary_zh,
+                                          description: p.description,
+                                        })
+                                      }
+                                    >
+                                      详情
+                                    </Button>
+                                    <Button
+                                      size="small"
+                                      type="text"
+                                      icon={<CodeOutlined />}
+                                      onClick={() => {
+                                        ctrl.setOptionsPlugin(p);
+                                        ctrl.setOptionsDraft(JSON.stringify(p.options || {}, null, 2));
+                                      }}
+                                    >
+                                      选项
+                                    </Button>
+                                  </div>
 
-                      {!p.builtin && (
-                        <Popconfirm
-                          title={`卸载插件「${p.name}」？`}
-                          description="将从 plugins.json 中移除该插件记录。"
-                          okText="确认卸载"
-                          cancelText="取消"
-                          okButtonProps={{ danger: true }}
-                          onConfirm={() => void ctrl.handleRemove(p)}
-                        >
-                          <Button
-                            size="small"
-                            danger
-                            type="text"
-                            icon={<DeleteOutlined />}
-                            loading={ctrl.removingId === p.id}
-                          >
-                            卸载
-                          </Button>
-                        </Popconfirm>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+                                  {!p.builtin && (
+                                    <Popconfirm
+                                      title={`卸载插件「${p.name}」？`}
+                                      description="将从 plugins.json 中移除该插件记录。"
+                                      okText="确认卸载"
+                                      cancelText="取消"
+                                      okButtonProps={{ danger: true }}
+                                      onConfirm={() => void ctrl.handleRemove(p)}
+                                    >
+                                      <Button
+                                        size="small"
+                                        danger
+                                        type="text"
+                                        icon={<DeleteOutlined />}
+                                        loading={ctrl.removingId === p.id}
+                                      >
+                                        卸载
+                                      </Button>
+                                    </Popconfirm>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ),
+                    },
+                  ]}
+                />
+              )}
             </div>
           )}
 

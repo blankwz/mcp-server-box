@@ -170,48 +170,48 @@ export function SecurityGuardsSection() {
             <div className="mb-text-xs mb-muted">
               在工具、插件和上游 MCP 的结果返回给 AI 前自动打码，防止 .env 密钥、云凭据与私钥泄露。
             </div>
-            <div className="mb-row-wrap">
-              <div className="mb-row">
-                <Switch
-                  size="small"
-                  disabled={!redaction.enabled}
-                  checked={redaction.redact_secrets}
-                  onChange={(v) => setRedaction({ ...redaction, redact_secrets: v })}
-                />
-                <span className="mb-text-sm">掩码密钥/Token/PEM</span>
-              </div>
-              <div className="mb-row">
-                <Switch
-                  size="small"
-                  disabled={!redaction.enabled}
-                  checked={redaction.redact_pii}
-                  onChange={(v) => setRedaction({ ...redaction, redact_pii: v })}
-                />
-                <span className="mb-text-sm">掩码邮箱/手机/银行卡</span>
-              </div>
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>自定义正则规则（命中替换为 [REDACTED:CUSTOM]）</div>
-              <Select
-                mode="tags"
-                className="mb-w-full"
-                disabled={!redaction.enabled}
-                placeholder="输入正则后回车添加"
-                value={redaction.custom_patterns}
-                onChange={(v) => setRedaction({ ...redaction, custom_patterns: v })}
-              />
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>脱敏白名单（包含以下字面值时跳过脱敏）</div>
-              <Select
-                mode="tags"
-                className="mb-w-full"
-                disabled={!redaction.enabled}
-                placeholder="例如 test@example.com"
-                value={redaction.allowlist}
-                onChange={(v) => setRedaction({ ...redaction, allowlist: v })}
-              />
-            </div>
+            {redaction.enabled && (
+              <>
+                <div className="mb-row-wrap">
+                  <div className="mb-row">
+                    <Switch
+                      size="small"
+                      checked={redaction.redact_secrets}
+                      onChange={(v) => setRedaction({ ...redaction, redact_secrets: v })}
+                    />
+                    <span className="mb-text-sm">掩码密钥/Token/PEM</span>
+                  </div>
+                  <div className="mb-row">
+                    <Switch
+                      size="small"
+                      checked={redaction.redact_pii}
+                      onChange={(v) => setRedaction({ ...redaction, redact_pii: v })}
+                    />
+                    <span className="mb-text-sm">掩码邮箱/手机/银行卡</span>
+                  </div>
+                </div>
+                <div>
+                  <div className={styles.fieldLabel}>自定义正则规则（命中替换为 [REDACTED:CUSTOM]）</div>
+                  <Select
+                    mode="tags"
+                    className="mb-w-full"
+                    placeholder="输入正则后回车添加"
+                    value={redaction.custom_patterns}
+                    onChange={(v) => setRedaction({ ...redaction, custom_patterns: v })}
+                  />
+                </div>
+                <div>
+                  <div className={styles.fieldLabel}>脱敏白名单（包含以下字面值时跳过脱敏）</div>
+                  <Select
+                    mode="tags"
+                    className="mb-w-full"
+                    placeholder="例如 test@example.com"
+                    value={redaction.allowlist}
+                    onChange={(v) => setRedaction({ ...redaction, allowlist: v })}
+                  />
+                </div>
+              </>
+            )}
             <div className="mb-row">
               <span className="mb-text-sm">单令牌频率上限（次/分钟，0=不限）：</span>
               <InputNumber
@@ -235,47 +235,56 @@ export function SecurityGuardsSection() {
             <div className="mb-text-xs mb-muted">
               开启后，AI 调用高危工具或命中危险关键词时将挂起等待你在控制台横幅中放行或拒绝。
             </div>
-            <div className="mb-row">
-              <span className="mb-text-sm">审批等待超时（秒）：</span>
-              <InputNumber
-                size="small"
-                min={10}
-                max={300}
-                disabled={!approval.enabled}
-                value={approval.timeout_secs}
-                onChange={(v) => setApproval({ ...approval, timeout_secs: v || 60 })}
-              />
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>必须人工审批的工具</div>
-              <Select
-                mode="tags"
-                className="mb-w-full"
-                disabled={!approval.enabled}
-                value={approval.require_approval_tools}
-                options={SUGGESTED_TOOLS.map((t) => ({ label: t, value: t }))}
-                onChange={(v) => setApproval({ ...approval, require_approval_tools: v })}
-              />
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>触发审批的高危参数关键词</div>
-              <Select
-                mode="tags"
-                className="mb-w-full"
-                disabled={!approval.enabled}
-                value={approval.require_approval_keywords}
-                onChange={(v) => setApproval({ ...approval, require_approval_keywords: v })}
-              />
-            </div>
-            <div className="mb-row">
-              <Switch
-                size="small"
-                disabled={!approval.enabled}
-                checked={approval.desktop_notify}
-                onChange={(v) => setApproval({ ...approval, desktop_notify: v })}
-              />
-              <span className="mb-text-sm">触发审批时弹出桌面通知气泡</span>
-            </div>
+            {approval.enabled && (
+              <>
+                <div className="mb-row">
+                  <span className="mb-text-sm">审批等待超时（秒）：</span>
+                  <InputNumber
+                    size="small"
+                    min={10}
+                    max={300}
+                    value={approval.timeout_secs}
+                    onChange={(v) => setApproval({ ...approval, timeout_secs: v || 60 })}
+                  />
+                </div>
+                <div>
+                  <div className={styles.fieldLabel}>必须人工审批的工具</div>
+                  <Select
+                    mode="tags"
+                    className="mb-w-full"
+                    value={approval.require_approval_tools}
+                    options={SUGGESTED_TOOLS.map((t) => ({ label: t, value: t }))}
+                    onChange={(v) => setApproval({ ...approval, require_approval_tools: v })}
+                  />
+                </div>
+                <div>
+                  <div className={styles.fieldLabel}>触发审批的高危参数关键词</div>
+                  <Select
+                    mode="tags"
+                    className="mb-w-full"
+                    value={approval.require_approval_keywords}
+                    onChange={(v) => setApproval({ ...approval, require_approval_keywords: v })}
+                  />
+                </div>
+                <div className="mb-row">
+                  <Switch
+                    size="small"
+                    checked={approval.desktop_notify}
+                    onChange={(v) => setApproval({ ...approval, desktop_notify: v })}
+                  />
+                  <span className="mb-text-sm">触发审批时弹出桌面通知气泡</span>
+                </div>
+                <div>
+                  <div className={styles.fieldLabel}>远程审批提醒 Webhook（可选）</div>
+                  <Input
+                    size="small"
+                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                    value={approval.webhook_url}
+                    onChange={(e) => setApproval({ ...approval, webhook_url: e.target.value })}
+                  />
+                </div>
+              </>
+            )}
             <div className="mb-row">
               <Switch
                 size="small"
@@ -297,16 +306,6 @@ export function SecurityGuardsSection() {
               <span className="mb-text-sm">
                 允许非高危命令通过 IM 远程一次性放行（不修改静态白名单）
               </span>
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>远程审批提醒 Webhook（可选）</div>
-              <Input
-                size="small"
-                disabled={!approval.enabled}
-                placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
-                value={approval.webhook_url}
-                onChange={(e) => setApproval({ ...approval, webhook_url: e.target.value })}
-              />
             </div>
             {sessionApproved.length > 0 && (
               <div className="mb-row-wrap">
