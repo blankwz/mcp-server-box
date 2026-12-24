@@ -74,6 +74,17 @@ pub const PROTECTED_PROCESS_NAMES: &[&str] = &[
     "fontdrvhost",
     "taskmgr",
     "mcp-server-box",
+    "finder",
+    "dock",
+    "windowserver",
+    "loginwindow",
+    "systemuiserver",
+    "controlcenter",
+    "terminal",
+    "iterm2",
+    "warp",
+    "alacritty",
+    "kitty",
 ];
 
 pub fn normalize_process_name(name: &str) -> String {
@@ -1199,9 +1210,78 @@ Write-Output ("OK:" + $exited.ToString().ToLowerInvariant())
         )
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        const SCRIPT: &str = r#"
+set targetApp to system attribute "MCPBOX_CLOSE_APP"
+set targetTitle to system attribute "MCPBOX_CLOSE_TITLE"
+tell application "System Events"
+    set matchingProcs to (every application process whose name is targetApp)
+    if (count of matchingProcs) is 0 then
+        error "PROCESS_NOT_FOUND"
+    end if
+    set procObj to item 1 of matchingProcs
+    if targetTitle is not "" then
+        set closedAny to false
+        repeat with w in (windows of procObj)
+            try
+                if (name of w) contains targetTitle then
+                    click (first button of w whose subrole is "AXCloseButton")
+                    set closedAny to true
+                    exit repeat
+                end if
+            end try
+        end repeat
+        if not closedAny then
+            tell application targetApp to close (every window whose name contains targetTitle)
+        end if
+    else
+        tell application targetApp to close every window
+    end if
+end tell
+return "ok"
+"#;
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            Command::new("osascript")
+                .args(["-e", SCRIPT])
+                .env("MCPBOX_CLOSE_APP", &target.process)
+                .env("MCPBOX_CLOSE_TITLE", &target.title)
+                .output(),
+        )
+        .await
+        .map_err(|_| anyhow!("WINDOW_CLOSE_TIMEOUT: osascript close window timed out"))??;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            bail!(
+                "WINDOW_CLOSE_FAILED: macOS graceful close failed for '{}' (pid={}): {} (Hint: grant Accessibility permission to MCP Server Box in System Settings -> Privacy & Security -> Accessibility)",
+                target.process,
+                target.pid,
+                stderr
+            );
+        }
+
+        if wait_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        }
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        let exited = sys.process(Pid::from_u32(target.pid)).is_none();
+
+        return Ok(CloseWindowResult {
+            closed: true,
+            window_title: target.title.clone(),
+            pid: target.pid,
+            process: target.process.clone(),
+            wait_ms,
+            exited,
+        });
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = wait_ms;
-        bail!("UNSUPPORTED_OS: desktop_close_window graceful WM_CLOSE is currently implemented for Windows")
+        bail!("UNSUPPORTED_OS: desktop_close_window graceful close is supported on Windows and macOS")
     }
 }

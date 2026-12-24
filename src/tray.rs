@@ -1656,7 +1656,17 @@ pub fn show_first_run_dialog(title: &str, body: &str) {
 pub fn show_error_dialog(title: &str, body: &str) {
     #[cfg(target_os = "windows")]
     win_tray::show_error_box(title, body);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        eprintln!("{}: {}", title, body);
+        const SCRIPT: &str = r#"display dialog (system attribute "MCPBOX_DLG_BODY") with title (system attribute "MCPBOX_DLG_TITLE") with icon stop buttons {"好"} default button 1"#;
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", SCRIPT])
+            .env("MCPBOX_DLG_TITLE", title)
+            .env("MCPBOX_DLG_BODY", body)
+            .status();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         eprintln!("{}: {}", title, body);
     }

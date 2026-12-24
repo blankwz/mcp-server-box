@@ -5653,7 +5653,13 @@ async fn tool_sys_service_control(
     };
 
     let elevation_hint = if !ok && action != "status" && !is_elevated {
-        Some("当前 mcp-server-box 以标准用户权限运行（is_elevated=false），受保护的系统服务启停通常需要管理员权限（UAC）或预先调整服务 DACL。")
+        if cfg!(target_os = "windows") {
+            Some("当前 mcp-server-box 以标准用户权限运行（is_elevated=false），受保护的系统服务启停通常需要管理员权限（UAC）或预先调整服务 DACL。")
+        } else if cfg!(target_os = "macos") {
+            Some("当前 mcp-server-box 以标准用户权限运行（is_elevated=false），系统级 launchd 服务（/Library/LaunchDaemons）启停通常需要 root/sudo 权限，用户级 LaunchAgents 可直接操作。")
+        } else {
+            Some("当前 mcp-server-box 以标准用户权限运行（is_elevated=false），系统级 systemd 服务启停通常需要 sudo 或 polkit 授权。")
+        }
     } else {
         None
     };
