@@ -260,10 +260,10 @@ pub async fn resolve_transfer_base_url(state: &AppState) -> String {
         }
     }
     let bind = state.active_bind.trim();
-    if bind.starts_with("0.0.0.0:") {
-        format!("http://127.0.0.1:{}", &bind["0.0.0.0:".len()..])
-    } else if bind.starts_with("[::]:") {
-        format!("http://[::1]:{}", &bind["[::]:".len()..])
+    if let Some(rest) = bind.strip_prefix("0.0.0.0:") {
+        format!("http://127.0.0.1:{}", rest)
+    } else if let Some(rest) = bind.strip_prefix("[::]:") {
+        format!("http://[::1]:{}", rest)
     } else {
         format!("http://{}", bind)
     }

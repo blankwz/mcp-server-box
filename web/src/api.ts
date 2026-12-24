@@ -23,13 +23,22 @@ export function setAdminToken(token: string | null) {
   }
 }
 
+export const ADMIN_UNAUTHORIZED_EVENT = 'mcp-admin-unauthorized';
+
+export function isSafeHttpUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  return /^https?:\/\//i.test(trimmed);
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   if (isDemoMode()) {
     return resolveDemoApiResponse(path, init?.method || 'GET') as T;
   }
   const token = getAdminToken();
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(init?.headers as Record<string, string> | undefined),
   };
   if (token) {
@@ -38,6 +47,9 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   const resp = await fetch(path, { ...init, headers });
   if (resp.status === 401) {
     setAdminToken(null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(ADMIN_UNAUTHORIZED_EVENT));
+    }
     throw new Error('UNAUTHORIZED');
   }
   const data = await resp.json().catch(() => ({}));

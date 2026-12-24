@@ -466,6 +466,7 @@ impl GeminiWebManager {
 
     /// Direct non-streaming chat completion against Gemini Web with strict metadata validation
     /// and context-overflow normalization.
+    #[allow(clippy::too_many_arguments)]
     pub async fn chat(
         &self,
         cfg: &GeminiWebConfig,
@@ -1179,6 +1180,7 @@ pub fn validate_tool_calls_complete(
 
 /// Validate a buffered OpenAI SSE stream payload: ensures `[DONE]` terminator, metadata match,
 /// and complete JSON tool calls before forwarding to coding-agent clients.
+#[allow(dead_code)]
 pub fn validate_sse_stream_buffer(raw_sse: &str, request: &Value) -> Result<String> {
     let req_model = request.get("model").and_then(Value::as_str).unwrap_or("");
     let req_effort = request.get("reasoning_effort").and_then(Value::as_str);

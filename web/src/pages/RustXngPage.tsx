@@ -27,7 +27,7 @@ import {
   SearchOutlined,
   StopOutlined,
 } from '@ant-design/icons';
-import { apiFetch } from '../api';
+import { apiFetch, isSafeHttpUrl } from '../api';
 import styles from './devPages.module.css';
 
 const { Text, Paragraph } = Typography;
@@ -426,9 +426,13 @@ export function RustXngPage() {
               <List.Item>
                 <div className={styles.fullWidth}>
                   <Space wrap size={6}>
-                    <a href={item.url} target="_blank" rel="noreferrer">
+                    {isSafeHttpUrl(item.url) ? (
+                      <a href={item.url} target="_blank" rel="noopener noreferrer">
+                        <Text strong>{item.title || item.url}</Text>
+                      </a>
+                    ) : (
                       <Text strong>{item.title || item.url}</Text>
-                    </a>
+                    )}
                     {item.engine && <Tag>{item.engine}</Tag>}
                   </Space>
                   <Paragraph

@@ -284,6 +284,7 @@ pub fn build_manifest_zip_bytes(bundle: &ClientManifestBundle) -> Result<Vec<u8>
     Ok(cursor.into_inner())
 }
 
+#[allow(dead_code)]
 pub fn parse_json_check(raw: &str) -> Result<Value> {
     Ok(serde_json::from_str(raw)?)
 }

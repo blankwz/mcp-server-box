@@ -596,7 +596,7 @@ impl UpstreamMcpPool {
             extract_jsonrpc_from_sse(&body)?
         } else {
             serde_json::from_str::<Value>(&body)
-                .with_context(|| format!("invalid JSON-RPC response: {}", &body.chars().take(200).collect::<String>()))?
+                .with_context(|| format!("invalid JSON-RPC response: {}", body.chars().take(200).collect::<String>()))?
         };
 
         if let Some(err) = json_val.get("error") {

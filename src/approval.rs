@@ -200,6 +200,7 @@ impl ApprovalManager {
     }
 
     /// Suspend the calling MCP request until an operator approves/denies or timeout expires.
+    #[allow(clippy::too_many_arguments)]
     pub async fn request_approval(
         &self,
         cfg: &ApprovalConfig,
@@ -225,6 +226,7 @@ impl ApprovalManager {
 
     /// Suspend the calling MCP request until an operator approves/denies or timeout expires,
     /// invoking `on_created(view, timeout_secs)` right after enqueueing (e.g. for IM channel broadcast).
+    #[allow(clippy::too_many_arguments)]
     pub async fn request_approval_with_hook<F>(
         &self,
         cfg: &ApprovalConfig,
@@ -404,10 +406,8 @@ fn spawn_desktop_approval_toast(view: &PendingApprovalView) {
 
 fn spawn_webhook_approval_alert(webhook_url: String, view: PendingApprovalView) {
     tokio::spawn(async move {
-        let Ok(parsed) = url::Url::parse(&webhook_url) else {
-            return;
-        };
-        if !matches!(parsed.scheme(), "http" | "https") {
+        if crate::security::validate_outbound_url(&webhook_url, false).is_err() {
+            tracing::warn!("approval webhook URL blocked by SSRF guard");
             return;
         }
         let text = format!(
@@ -425,6 +425,7 @@ fn spawn_webhook_approval_alert(webhook_url: String, view: PendingApprovalView) 
         if let Ok(client) = reqwest::Client::builder()
             .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
         {
             let _ = client.post(webhook_url).json(&payload).send().await;
@@ -440,9 +441,11 @@ mod tests {
     #[tokio::test]
     async fn approval_flow_approve_once_and_session() {
         let mgr = Arc::new(ApprovalManager::new());
-        let mut cfg = ApprovalConfig::default();
-        cfg.enabled = true;
-        cfg.timeout_secs = 15;
+        let cfg = ApprovalConfig {
+            enabled: true,
+            timeout_secs: 15,
+            ..Default::default()
+        };
 
         assert!(mgr
             .check_requires_approval(&cfg, "tok1", "shell_exec", "cargo test")

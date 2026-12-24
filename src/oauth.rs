@@ -218,8 +218,28 @@ fn is_safe_oauth_redirect_uri(uri: &str) -> bool {
 /// RFC 7591 Dynamic Client Registration
 async fn dynamic_client_register(
     State(state): State<Arc<AppState>>,
+    extensions: http::Extensions,
+    headers: HeaderMap,
     Json(req): Json<DcrRequest>,
 ) -> impl IntoResponse {
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let client_ip = crate::security::extract_client_ip(&headers, &peer_ip);
+    if let Err(retry_secs) = state
+        .rate_limiter
+        .check_token_rpm(&format!("oauth_dcr:{}", client_ip), 10)
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": "too_many_requests",
+                "error_description": format!("Dynamic client registration rate limit exceeded; retry after {}s", retry_secs)
+            })),
+        )
+            .into_response();
+    }
     if req.redirect_uris.len() > 10
         || req.redirect_uris.iter().any(|u| !is_safe_oauth_redirect_uri(u))
     {
@@ -1165,8 +1185,19 @@ async fn device_code_endpoint(
     let expires_at = now + Duration::seconds(300);
 
     {
+        const MAX_PENDING_DEVICE_CODES: usize = 200;
         let mut map = state.oauth_device_codes.write().await;
         map.retain(|_, v| v.expires_at > now);
+        if map.len() >= MAX_PENDING_DEVICE_CODES {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error": "slow_down",
+                    "error_description": "Too many pending device authorization requests; try again later"
+                })),
+            )
+                .into_response();
+        }
         map.insert(
             device_code.clone(),
             crate::state::OAuthDeviceAuth {
@@ -1188,6 +1219,7 @@ async fn device_code_endpoint(
         "expires_in": 300,
         "interval": 5
     }))
+    .into_response()
 }
 
 pub async fn approve_device_by_user_code(
@@ -1218,7 +1250,11 @@ struct DeviceVerifyQuery {
     user_code: Option<String>,
 }
 
-async fn device_verify_get(Query(q): Query<DeviceVerifyQuery>) -> impl IntoResponse {
+async fn device_verify_get(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<DeviceVerifyQuery>,
+) -> impl IntoResponse {
+    let totp_enabled = state.config.read().await.admin.totp_enabled;
     let code = q
         .user_code
         .unwrap_or_default()
@@ -1226,6 +1262,11 @@ async fn device_verify_get(Query(q): Query<DeviceVerifyQuery>) -> impl IntoRespo
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .take(16)
         .collect::<String>();
+    let totp_field = if totp_enabled {
+        r#"<label>6 位 TOTP 双因素验证码</label><input name="totp_code" inputmode="numeric" autocomplete="one-time-code" required />"#
+    } else {
+        ""
+    };
     Html(format!(
         r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>设备配对验证 - mcp-server-box</title>
 <style>body{{font-family:system-ui,-apple-system,sans-serif;background:#f5f7fb;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0}}
@@ -1241,46 +1282,107 @@ button{{flex:1;padding:10px;border:none;border-radius:8px;font-size:14px;font-we
 <form method="post" action="/oauth/device">
 <label>配对码 (User Code)</label><input name="user_code" value="{code}" required />
 <label>管理员密码</label><input name="password" type="password" required />
+{totp_field}
 <div class="row"><button class="ok" type="submit" name="decision" value="approve">批准设备接入</button>
 <button class="no" type="submit" name="decision" value="deny">拒绝</button></div>
 </form></div></body></html>"#,
-        code = code
+        code = html_escape(&code),
+        totp_field = totp_field
     ))
 }
 
 async fn device_verify_post(
     State(state): State<Arc<AppState>>,
+    extensions: http::Extensions,
+    headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let client_ip = crate::security::extract_client_ip(&headers, &peer_ip);
+    if let Err(retry_secs) = state.rate_limiter.check_login_allowed(&client_ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Html(format!(
+                "<h3>验证失败次数过多</h3><p>当前 IP 已被临时锁定，请 {} 秒后重试。</p>",
+                retry_secs
+            )),
+        );
+    }
+
     let params = parse_form_urlencoded(&body);
     let user_code = params.get("user_code").map(String::as_str).unwrap_or("");
-    let password = params.get("password").map(String::as_str).unwrap_or("");
+    let password = params.get("password").cloned().unwrap_or_default();
+    let totp_code = params.get("totp_code").cloned().unwrap_or_default();
     let decision = params.get("decision").map(String::as_str).unwrap_or("deny");
 
-    let (pwd_ok, _) = {
+    let (expected_pw_hash, totp_enabled, totp_secret_enc) = {
         let cfg = state.config.read().await;
-        crate::crypto::verify_password(password, &cfg.admin.password_hash)
+        (
+            cfg.admin.password_hash.clone(),
+            cfg.admin.totp_enabled,
+            cfg.admin.totp_secret.clone(),
+        )
     };
+    let (pwd_ok, needs_upgrade) =
+        crate::crypto::verify_password_async(password.clone(), expected_pw_hash).await;
     if !pwd_ok {
+        state.rate_limiter.record_login_failure(&client_ip);
         return (
             StatusCode::UNAUTHORIZED,
             Html("<h3>管理员密码错误，请返回重试。</h3>".to_string()),
         );
     }
 
+    if totp_enabled {
+        let secret = totp_secret_enc
+            .as_deref()
+            .map(|s| crate::crypto::decrypt_secret(&state.config_path, s))
+            .unwrap_or_default();
+        if secret.is_empty() {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Html("<h3>TOTP 密钥解密失败</h3><p>.master.key 缺失或已损坏，请执行 <code>mcp-server-box reset-password</code> 恢复。</p>".to_string()),
+            );
+        }
+        match crate::crypto::verify_totp_step(&secret, totp_code.trim()) {
+            Some(step) if state.rate_limiter.consume_totp_step(step) => {}
+            _ => {
+                state.rate_limiter.record_login_failure(&client_ip);
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Html("<h3>TOTP 验证码错误或已使用，请返回重试。</h3>".to_string()),
+                );
+            }
+        }
+    }
+
+    state.rate_limiter.record_login_success(&client_ip);
+    if needs_upgrade {
+        let upgraded = crate::crypto::hash_password_async(password).await;
+        {
+            let mut cfg = state.config.write().await;
+            cfg.admin.password_hash = upgraded;
+        }
+        let _ = state.persist_config().await;
+    }
+
     let approve = decision == "approve";
     match approve_device_by_user_code(&state, user_code, approve).await {
         Ok(device_name) => {
+            let safe_name = html_escape(&device_name);
             let msg = if approve {
-                format!("<h3>已批准设备 {} 接入，可关闭此页面。</h3>", device_name)
+                format!("<h3>已批准设备 {} 接入，可关闭此页面。</h3>", safe_name)
             } else {
-                format!("<h3>已拒绝设备 {} 的配对请求。</h3>", device_name)
+                format!("<h3>已拒绝设备 {} 的配对请求。</h3>", safe_name)
             };
             (StatusCode::OK, Html(msg))
         }
         Err(e) => (
             StatusCode::BAD_REQUEST,
-            Html(format!("<h3>操作失败：{}</h3>", e)),
+            Html(format!("<h3>操作失败：{}</h3>", html_escape(&e.to_string()))),
         ),
     }
 }

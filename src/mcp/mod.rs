@@ -1719,99 +1719,95 @@ impl ServerHandler for McpBoxHandler {
         }
 
         // Gate 0b: Builtin plugin gate (gemini-api)
-        if tool_name.starts_with("gemini_api_") {
-            if !self
+        if tool_name.starts_with("gemini_api_")
+            && !self
                 .state
                 .plugins
                 .is_enabled(crate::plugins::BUILTIN_GEMINI_API)
                 .await
-            {
-                let msg = format!(
-                    "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:gemini-api]: tool '{}' requires enabling builtin plugin 'builtin:gemini-api' in Admin UI -> Plugins.",
-                    tool_name
-                );
-                let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = self.state.db.insert_audit_with_context(
-                    &client.token_name,
-                    &client.client_ip,
-                    &audit_workspace,
-                    &route_info.request_host,
-                    &route_info.forward_via,
-                    &tool_name,
-                    &args_summary,
-                    dur,
-                    "blocked",
-                    Some(&msg),
-                ) {
-                    self.state.emit_audit(rec);
-                }
-                return Ok(CallToolResult::error(vec![Content::text(msg)]));
+        {
+            let msg = format!(
+                "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:gemini-api]: tool '{}' requires enabling builtin plugin 'builtin:gemini-api' in Admin UI -> Plugins.",
+                tool_name
+            );
+            let dur = started.elapsed().as_millis() as i64;
+            if let Ok(rec) = self.state.db.insert_audit_with_context(
+                &client.token_name,
+                &client.client_ip,
+                &audit_workspace,
+                &route_info.request_host,
+                &route_info.forward_via,
+                &tool_name,
+                &args_summary,
+                dur,
+                "blocked",
+                Some(&msg),
+            ) {
+                self.state.emit_audit(rec);
             }
+            return Ok(CallToolResult::error(vec![Content::text(msg)]));
         }
 
         // Gate 0c: Builtin plugin gate (gemini-web)
-        if tool_name.starts_with("gemini_web_") {
-            if !self
+        if tool_name.starts_with("gemini_web_")
+            && !self
                 .state
                 .plugins
                 .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
                 .await
-            {
-                let msg = format!(
-                    "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:gemini-web]: tool '{}' requires enabling builtin plugin 'builtin:gemini-web' in Admin UI -> Plugins.",
-                    tool_name
-                );
-                let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = self.state.db.insert_audit_with_context(
-                    &client.token_name,
-                    &client.client_ip,
-                    &audit_workspace,
-                    &route_info.request_host,
-                    &route_info.forward_via,
-                    &tool_name,
-                    &args_summary,
-                    dur,
-                    "blocked",
-                    Some(&msg),
-                ) {
-                    self.state.emit_audit(rec);
-                }
-                return Ok(CallToolResult::error(vec![Content::text(msg)]));
+        {
+            let msg = format!(
+                "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:gemini-web]: tool '{}' requires enabling builtin plugin 'builtin:gemini-web' in Admin UI -> Plugins.",
+                tool_name
+            );
+            let dur = started.elapsed().as_millis() as i64;
+            if let Ok(rec) = self.state.db.insert_audit_with_context(
+                &client.token_name,
+                &client.client_ip,
+                &audit_workspace,
+                &route_info.request_host,
+                &route_info.forward_via,
+                &tool_name,
+                &args_summary,
+                dur,
+                "blocked",
+                Some(&msg),
+            ) {
+                self.state.emit_audit(rec);
             }
+            return Ok(CallToolResult::error(vec![Content::text(msg)]));
         }
 
         // Gate 0: Builtin plugin gate (bot-factory) + per-token Tool Profile gate (runtime enforcement)
-        if tool_name.starts_with("bot_")
+        if (tool_name.starts_with("bot_")
             || tool_name.starts_with("patrol_")
-            || tool_name.starts_with("worker_")
-        {
-            if !self
+            || tool_name.starts_with("worker_"))
+            && !self
                 .state
                 .plugins
                 .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
                 .await
-            {
-                let msg = format!(
-                    "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:bot-factory]: tool '{}' requires enabling builtin plugin 'builtin:bot-factory' in Admin UI -> Plugins.",
-                    tool_name
-                );
-                let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = self.state.db.insert_audit_with_context(
-                    &client.token_name,
-                    &client.client_ip,
-                    &audit_workspace,
-                    &route_info.request_host,
-                    &route_info.forward_via,
-                    &tool_name,
-                    &args_summary,
-                    dur,
-                    "blocked",
-                    Some(&msg),
-                ) {
-                    self.state.emit_audit(rec);
-                }
-                return Ok(CallToolResult::error(vec![Content::text(msg)]));
+        {
+            let msg = format!(
+                "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:bot-factory]: tool '{}' requires enabling builtin plugin 'builtin:bot-factory' in Admin UI -> Plugins.",
+                tool_name
+            );
+            let dur = started.elapsed().as_millis() as i64;
+            if let Ok(rec) = self.state.db.insert_audit_with_context(
+                &client.token_name,
+                &client.client_ip,
+                &audit_workspace,
+                &route_info.request_host,
+                &route_info.forward_via,
+                &tool_name,
+                &args_summary,
+                dur,
+                "blocked",
+                Some(&msg),
+            ) {
+                self.state.emit_audit(rec);
             }
+            return Ok(CallToolResult::error(vec![Content::text(msg)]));
         }
 
         // Gates 1, 3, 4 (Kill Switch, Global Mode, Token-bound Policy & Tool Profile)

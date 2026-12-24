@@ -20,6 +20,7 @@ pub struct SearchMatchItem {
     pub text: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchSessionSummary {
     pub search_id: String,
@@ -48,7 +49,9 @@ pub struct SearchPageResult {
 
 struct SearchSession {
     id: String,
+    #[allow(dead_code)]
     workspace: String,
+    #[allow(dead_code)]
     pattern: String,
     created_at: DateTime<Utc>,
     cancel_flag: Arc<AtomicBool>,
@@ -252,6 +255,7 @@ impl SearchSessionPool {
         }
     }
 
+    #[allow(dead_code)]
     pub async fn list_sessions(&self) -> Vec<SearchSessionSummary> {
         self.reap_expired().await;
         let map = self.sessions.read().await;

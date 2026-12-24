@@ -27,6 +27,7 @@ impl TruncateReason {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize)]
 pub struct FsWalkStats {
     pub truncated: bool,
@@ -128,6 +129,7 @@ impl FsWalkBudget {
         self.scanned_dirs
     }
 
+    #[allow(dead_code)]
     pub fn stats(&self) -> FsWalkStats {
         FsWalkStats {
             truncated: self.reason.is_some(),

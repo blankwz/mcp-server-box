@@ -113,7 +113,7 @@ impl HotReloadManager {
     }
 
     pub fn status(&self) -> HotReloadStatus {
-        let rt = self.runtime.lock().unwrap();
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         HotReloadStatus {
             reload_count: rt.reload_count,
             last_reload_at: rt.last_reload_at,

@@ -579,10 +579,12 @@ async fn proxy_websocket_to_local(mut client_ws: WebSocket, port: u16, path: Str
         }
     });
 
-    let _ = tokio::select! {
-        _ = c2s => {},
-        _ = s2c => {},
-    };
+    let mut c2s = c2s;
+    let mut s2c = s2c;
+    tokio::select! {
+        _ = &mut c2s => { s2c.abort(); }
+        _ = &mut s2c => { c2s.abort(); }
+    }
 }
 
 async fn write_masked_ws_frame<W: AsyncWriteExt + Unpin>(

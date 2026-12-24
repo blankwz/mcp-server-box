@@ -133,7 +133,7 @@ impl FsUndoManager {
             size_before,
             timestamp: Utc::now().to_rfc3339(),
         };
-        let mut queue = self.records.lock().unwrap();
+        let mut queue = self.records.lock().unwrap_or_else(|e| e.into_inner());
         queue.push_back(record);
         while queue.len() > MAX_UNDO_SNAPSHOTS {
             if let Some(old) = queue.pop_front() {
@@ -145,8 +145,9 @@ impl FsUndoManager {
     }
 
     /// List recent undoable edit snapshots (newest first).
+    #[allow(dead_code)]
     pub fn list(&self, workspace_filter: Option<&str>) -> Vec<UndoEditRecord> {
-        let queue = self.records.lock().unwrap();
+        let queue = self.records.lock().unwrap_or_else(|e| e.into_inner());
         queue
             .iter()
             .rev()

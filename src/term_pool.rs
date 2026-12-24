@@ -320,7 +320,7 @@ impl TerminalPool {
             let guard = entry.lock().await;
             out.push(guard.info.clone());
         }
-        out.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        out.sort_by_key(|s| s.created_at);
         out
     }
 

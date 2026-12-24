@@ -59,6 +59,8 @@ pub struct RevokeAllReport {
     pub revoked_oauth_tokens: usize,
 }
 
+type MagpieModelsCacheEntry = (DateTime<Utc>, String, Vec<crate::magpie::MagpieModelInfo>);
+
 pub struct AppState {
     pub config_path: PathBuf,
     pub config: RwLock<AppConfig>,
@@ -87,8 +89,7 @@ pub struct AppState {
     pub read_files: RwLock<HashSet<String>>,
     pub file_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
     pub thread_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    pub magpie_models_cache:
-        AsyncMutex<Option<(DateTime<Utc>, String, Vec<crate::magpie::MagpieModelInfo>)>>,
+    pub magpie_models_cache: AsyncMutex<Option<MagpieModelsCacheEntry>>,
     pub audit_tx: broadcast::Sender<AuditLogRecord>,
     pub magpie_cancel_tx: broadcast::Sender<()>,
     pub admin_sessions: RwLock<HashMap<String, DateTime<Utc>>>,
@@ -169,7 +170,7 @@ impl AppState {
         let key = PathBuf::from(crate::config::normalize_display_path(
             &abs_path.to_string_lossy(),
         ));
-        let mut map = self.file_locks.lock().unwrap();
+        let mut map = self.file_locks.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() > 1024 && !map.contains_key(&key) {
             map.retain(|_, v| Arc::strong_count(v) > 1);
         }
@@ -179,7 +180,7 @@ impl AppState {
     /// Obtain an exclusive per-thread async mutex keyed by `continuation_id` to prevent concurrent
     /// `model_ask` calls on the same worker thread from overwriting each other's message history.
     pub fn thread_lock(&self, thread_id: &str) -> Arc<AsyncMutex<()>> {
-        let mut map = self.thread_locks.lock().unwrap();
+        let mut map = self.thread_locks.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() > 1024 && !map.contains_key(thread_id) {
             map.retain(|_, v| Arc::strong_count(v) > 1);
         }
@@ -232,12 +233,17 @@ impl AppState {
     }
 
     pub async fn mark_file_read(&self, token_name: &str, abs_path: &std::path::Path) {
+        const MAX_READ_FILES: usize = 50_000;
         let key = format!(
             "{}:{}",
             token_name,
             crate::config::normalize_display_path(&abs_path.to_string_lossy())
         );
-        self.read_files.write().await.insert(key);
+        let mut set = self.read_files.write().await;
+        if set.len() >= MAX_READ_FILES && !set.contains(&key) {
+            set.clear();
+        }
+        set.insert(key);
     }
 
     pub async fn has_read_file(&self, token_name: &str, abs_path: &std::path::Path) -> bool {

@@ -115,25 +115,41 @@ impl NodeHub {
         let (tx, rx) = oneshot::channel();
         self.pending_pings
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(ping_id.clone(), (Instant::now(), tx));
 
-        let frame = serde_json::to_string(&NodeFrame::Ping {
+        let frame = match serde_json::to_string(&NodeFrame::Ping {
             ping_id: ping_id.clone(),
-        })?;
-        node.tx
-            .send(Message::Text(frame.into()))
-            .map_err(|_| anyhow!("failed to send ping to device '{}'", node_name))?;
+        }) {
+            Ok(f) => f,
+            Err(e) => {
+                self.pending_pings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&ping_id);
+                return Err(e.into());
+            }
+        };
+        if node.tx.send(Message::Text(frame.into())).is_err() {
+            self.pending_pings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ping_id);
+            bail!("failed to send ping to device '{}'", node_name);
+        }
 
         let rtt = match tokio::time::timeout(Duration::from_secs(timeout_secs.max(1)), rx).await {
             Ok(Ok(ms)) => ms,
             _ => {
-                self.pending_pings.lock().unwrap().remove(&ping_id);
+                self.pending_pings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&ping_id);
                 bail!("ping to device '{}' timed out", node_name);
             }
         };
-        *node.last_rtt_ms.lock().unwrap() = Some(rtt);
-        *node.last_seen_at.lock().unwrap() = Utc::now();
+        *node.last_rtt_ms.lock().unwrap_or_else(|e| e.into_inner()) = Some(rtt);
+        *node.last_seen_at.lock().unwrap_or_else(|e| e.into_inner()) = Utc::now();
         Ok(rtt)
     }
 
@@ -163,10 +179,14 @@ impl NodeHub {
             let _ = node.tx.send(Message::Close(None));
         }
         map.clear();
-        let mut pending = self.pending_calls.lock().unwrap();
+        let mut pending = self.pending_calls.lock().unwrap_or_else(|e| e.into_inner());
         for (_, tx) in pending.drain() {
             let _ = tx.send(Err(anyhow!("Node disconnected due to session revocation")));
         }
+        self.pending_pings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         count
     }
 
@@ -189,23 +209,39 @@ impl NodeHub {
         let (tx, rx) = oneshot::channel();
         self.pending_calls
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(call_id.clone(), tx);
 
-        let frame = serde_json::to_string(&NodeFrame::ToolCall {
+        let frame = match serde_json::to_string(&NodeFrame::ToolCall {
             call_id: call_id.clone(),
             tool: tool.to_string(),
             args,
-        })?;
-        node.tx
-            .send(Message::Text(frame.into()))
-            .map_err(|_| anyhow!("failed to dispatch tool call to '{}'", node_name))?;
+        }) {
+            Ok(f) => f,
+            Err(e) => {
+                self.pending_calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&call_id);
+                return Err(e.into());
+            }
+        };
+        if node.tx.send(Message::Text(frame.into())).is_err() {
+            self.pending_calls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&call_id);
+            bail!("failed to dispatch tool call to '{}'", node_name);
+        }
 
         match tokio::time::timeout(Duration::from_secs(timeout_secs.clamp(5, 180)), rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => bail!("device '{}' disconnected before returning tool result", node_name),
             Err(_) => {
-                self.pending_calls.lock().unwrap().remove(&call_id);
+                self.pending_calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&call_id);
                 bail!("remote tool '{}' on '{}' timed out", tool, node_name);
             }
         }
@@ -292,6 +328,7 @@ async fn handle_node_socket(state: Arc<AppState>, socket: WebSocket, fallback_na
     });
 
     let mut registered_name: Option<String> = None;
+    let mut registered_conn: Option<Arc<NodeConnection>> = None;
 
     while let Some(Ok(msg)) = ws_rx.next().await {
         match msg {
@@ -321,8 +358,14 @@ async fn handle_node_socket(state: Arc<AppState>, socket: WebSocket, fallback_na
                             last_rtt_ms: Mutex::new(None),
                             tx: tx.clone(),
                         });
-                        state.node_hub.nodes.write().await.insert(name.clone(), conn);
+                        state
+                            .node_hub
+                            .nodes
+                            .write()
+                            .await
+                            .insert(name.clone(), Arc::clone(&conn));
                         registered_name = Some(name.clone());
+                        registered_conn = Some(conn);
                         tracing::info!("Remote node connected: {}", name);
                     }
                     NodeFrame::Pong { ping_id } => {
@@ -336,7 +379,8 @@ async fn handle_node_socket(state: Arc<AppState>, socket: WebSocket, fallback_na
                     } => {
                         if let Some(ref name) = registered_name {
                             if let Some(n) = state.node_hub.nodes.read().await.get(name) {
-                                *n.last_seen_at.lock().unwrap() = Utc::now();
+                                *n.last_seen_at.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Utc::now();
                             }
                         }
                         state
@@ -351,9 +395,12 @@ async fn handle_node_socket(state: Arc<AppState>, socket: WebSocket, fallback_na
         }
     }
 
-    if let Some(name) = registered_name {
-        state.node_hub.nodes.write().await.remove(&name);
-        tracing::info!("Remote node disconnected: {}", name);
+    if let (Some(name), Some(my_conn)) = (registered_name, registered_conn) {
+        let mut nodes = state.node_hub.nodes.write().await;
+        if nodes.get(&name).map(|c| Arc::ptr_eq(c, &my_conn)).unwrap_or(false) {
+            nodes.remove(&name);
+            tracing::info!("Remote node disconnected: {}", name);
+        }
     }
     writer.abort();
 }

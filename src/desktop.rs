@@ -172,7 +172,7 @@ pub async fn capture_screenshot_with_options(opts: ScreenshotOptions) -> Result<
             .await;
         }
         let (b64, mime, meta, w, h) = capture_windows_fullscreen(quality, max_width).await?;
-        return Ok(ScreenshotResult {
+        Ok(ScreenshotResult {
             base64: b64,
             mime_type: mime,
             meta,
@@ -180,7 +180,7 @@ pub async fn capture_screenshot_with_options(opts: ScreenshotOptions) -> Result<
             width: w,
             height: h,
             fallback: None,
-        });
+        })
     }
 
     #[cfg(target_os = "macos")]

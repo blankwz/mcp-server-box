@@ -78,6 +78,7 @@ pub fn normalize_tunnel_protocol(raw: &str) -> &'static str {
 }
 
 /// Detect common cloudflared QUIC failure signatures (e.g. TUN/Fake-IP or UDP 7844 blocking).
+#[allow(dead_code)]
 pub fn is_quic_failure_line(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     lower.contains("failed to dial to edge with quic")
@@ -172,8 +173,9 @@ impl TunnelSidecarManager {
             }
         }
 
+        type RankedTunnelCandidate = (Option<(u32, u32, u32)>, TunnelBinaryCandidate);
         let mut seen = std::collections::HashSet::<String>::new();
-        let mut found: Vec<(Option<(u32, u32, u32)>, TunnelBinaryCandidate)> = Vec::new();
+        let mut found: Vec<RankedTunnelCandidate> = Vec::new();
 
         let mut push_path = |p: PathBuf| {
             if !p.is_file() {
@@ -1053,6 +1055,28 @@ impl TunnelSidecarManager {
     }
 }
 
+async fn notify_im_watchdog(state: &std::sync::Arc<crate::state::AppState>, text: &str) {
+    if !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+        .await
+    {
+        return;
+    }
+    let channels: Vec<crate::config::ChannelConfig> = {
+        let cfg = state.config.read().await;
+        cfg.channels
+            .items
+            .iter()
+            .filter(|c| c.enabled && !c.default_target.trim().is_empty())
+            .cloned()
+            .collect()
+    };
+    for ch in channels {
+        let _ = crate::channels::send_channel_message(state, &ch, None, text).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1074,27 +1098,5 @@ mod tests {
         assert_eq!(backoff_delay_secs(4), 30);
         assert_eq!(backoff_delay_secs(5), 60);
         assert_eq!(backoff_delay_secs(10), 60);
-    }
-}
-
-async fn notify_im_watchdog(state: &std::sync::Arc<crate::state::AppState>, text: &str) {
-    if !state
-        .plugins
-        .is_enabled(crate::plugins::BUILTIN_CHANNELS)
-        .await
-    {
-        return;
-    }
-    let channels: Vec<crate::config::ChannelConfig> = {
-        let cfg = state.config.read().await;
-        cfg.channels
-            .items
-            .iter()
-            .filter(|c| c.enabled && !c.default_target.trim().is_empty())
-            .cloned()
-            .collect()
-    };
-    for ch in channels {
-        let _ = crate::channels::send_channel_message(state, &ch, None, text).await;
     }
 }

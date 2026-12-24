@@ -78,7 +78,7 @@ fn render_icon_dib(size: usize) -> Vec<u8> {
     let sub: usize = if size >= 128 { 2 } else { 4 };
     const HEADER_SIZE: usize = 40;
     let xor_size = size * size * 4;
-    let and_stride = ((size + 31) / 32) * 4;
+    let and_stride = size.div_ceil(32) * 4;
     let and_size = size * and_stride;
 
     let mut buf = Vec::with_capacity(HEADER_SIZE + xor_size + and_size);

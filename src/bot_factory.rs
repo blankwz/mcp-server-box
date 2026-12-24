@@ -591,7 +591,7 @@ pub async fn try_handle_bot_command(
         let (kill_switch, mode, ws_found) = {
             let cfg = state.config.read().await;
             let ws = cfg.find_workspace(ws_name).cloned();
-            (cfg.security.kill_switch, cfg.security.mode.clone(), ws)
+            (cfg.security.kill_switch, cfg.security.mode, ws)
         };
         if kill_switch {
             return Some("全局 Kill Switch 已触发，拒绝通过 IM 派发 CLI Worker。".to_string());

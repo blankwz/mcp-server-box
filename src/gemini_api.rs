@@ -238,7 +238,7 @@ pub async fn get_status(state: &AppState) -> GeminiApiStatus {
     }
 }
 
-fn select_release_asset<'a>(assets: &'a [GithubAsset]) -> Option<&'a GithubAsset> {
+fn select_release_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> {
     let os_tokens: &[&str] = if cfg!(target_os = "windows") {
         &["windows", "win"]
     } else if cfg!(target_os = "macos") {

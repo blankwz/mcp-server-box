@@ -719,7 +719,7 @@ $out | ConvertTo-Json -Depth 6 -Compress
 
         let stdout = run_powershell_sta(&script, 25).await?;
         let snap: UiTreeSnapshot = serde_json::from_str(&stdout)
-            .map_err(|e| anyhow!("failed to parse UIA tree JSON: {} (raw: {})", e, &stdout.chars().take(200).collect::<String>()))?;
+            .map_err(|e| anyhow!("failed to parse UIA tree JSON: {} (raw: {})", e, stdout.chars().take(200).collect::<String>()))?;
 
         // Enforce DesktopPolicy app allow/exclude list BEFORE returning to AI
         check_desktop_app_policy(policy, &snap.process, &snap.window_title)?;
@@ -918,6 +918,7 @@ Write-Output "OK"
 
 /// Overlay Set-of-Mark numbered boxes (`#1`, `#2`, ...) and/or opaque privacy masks onto a JPEG screenshot (Windows).
 #[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
 pub async fn postprocess_windows_screenshot(
     base64_jpeg: &str,
     quality: u8,

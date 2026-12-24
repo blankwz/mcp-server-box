@@ -36,7 +36,7 @@ pub fn extract_all_jsonrpc_payloads(raw_body: &str) -> Result<Vec<Value>> {
     if frames.is_empty() {
         bail!(
             "unexpected non-JSON-RPC response body: {}",
-            &trimmed.chars().take(240).collect::<String>()
+            trimmed.chars().take(240).collect::<String>()
         );
     }
     Ok(frames)
@@ -85,7 +85,7 @@ async fn send_mcp_jsonrpc(
             "HTTP {} from {}: {}",
             status,
             mcp_url,
-            &body.chars().take(300).collect::<String>()
+            body.chars().take(300).collect::<String>()
         );
     }
     let json_val = extract_jsonrpc_payload(&body)?;

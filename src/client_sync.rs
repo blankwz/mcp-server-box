@@ -253,10 +253,11 @@ fn sanitize_upstream_id(raw: &str) -> String {
     for ch in raw.trim().chars() {
         if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
             out.push(ch.to_ascii_lowercase());
-        } else if ch.is_whitespace() || ch == '.' || ch == '/' {
-            if !out.ends_with('_') && !out.is_empty() {
-                out.push('_');
-            }
+        } else if (ch.is_whitespace() || ch == '.' || ch == '/')
+            && !out.ends_with('_')
+            && !out.is_empty()
+        {
+            out.push('_');
         }
     }
     let trimmed = out.trim_matches('_').to_string();
@@ -319,7 +320,8 @@ fn parse_entry_to_upstream(
             std::collections::BTreeMap::new(),
             vec![],
         )
-    } else if let Some(cmd) = command {
+    } else {
+        let cmd = command?;
         let args: Vec<String> = obj
             .get("args")
             .and_then(|v| v.as_array())
@@ -348,8 +350,6 @@ fn parse_entry_to_upstream(
             env,
             env_keys,
         )
-    } else {
-        return None;
     };
 
     let cfg = crate::config::UpstreamMcpConfig {

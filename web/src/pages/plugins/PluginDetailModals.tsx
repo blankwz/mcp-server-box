@@ -5,7 +5,7 @@ import {
   FolderOpenOutlined,
   LinkOutlined,
 } from '@ant-design/icons';
-import { LoadedPlugin } from '../../api';
+import { LoadedPlugin, isSafeHttpUrl } from '../../api';
 import {
   Banner,
   DetailDrawer,
@@ -205,20 +205,20 @@ export function PluginDetailModals({
                       detailTarget.description ||
                       '暂无',
                   },
-                  ...(detailData?.homepage || detailData?.repo_url
+                  ...(isSafeHttpUrl(detailData?.homepage) || isSafeHttpUrl(detailData?.repo_url)
                     ? [
                         {
                           key: 'links',
                           label: '外部链接',
                           value: (
                             <div className="mb-row-wrap">
-                              {detailData.homepage && (
-                                <a href={detailData.homepage} target="_blank" rel="noreferrer">
+                              {isSafeHttpUrl(detailData?.homepage) && (
+                                <a href={detailData!.homepage!} target="_blank" rel="noopener noreferrer">
                                   <LinkOutlined /> 官网主页
                                 </a>
                               )}
-                              {detailData.repo_url && (
-                                <a href={detailData.repo_url} target="_blank" rel="noreferrer">
+                              {isSafeHttpUrl(detailData?.repo_url) && (
+                                <a href={detailData!.repo_url!} target="_blank" rel="noopener noreferrer">
                                   <LinkOutlined /> GitHub 源码
                                 </a>
                               )}

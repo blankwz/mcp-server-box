@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Collapse, Input, message } from 'antd';
+import { Button, Collapse, Input, Popconfirm, message } from 'antd';
 import {
   AppstoreOutlined,
   CopyOutlined,
@@ -7,7 +7,7 @@ import {
   PlayCircleOutlined,
   SaveOutlined,
 } from '@ant-design/icons';
-import { LoadedPlugin, apiFetch } from '../../api';
+import { LoadedPlugin, apiFetch, isSafeHttpUrl } from '../../api';
 import { Banner, ListSkeleton, PageHeader, Section, StatusChip } from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
 import { MagpieSandboxFrame } from './MagpieSandboxFrame';
@@ -187,13 +187,13 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
         description={plugin.summary_zh || plugin.description || plugin.spec}
         actions={
           <>
-            {detail?.homepage && (
-              <Button size="small" icon={<LinkOutlined />} href={detail.homepage} target="_blank">
+            {isSafeHttpUrl(detail?.homepage) && (
+              <Button size="small" icon={<LinkOutlined />} href={detail!.homepage!} target="_blank" rel="noopener noreferrer">
                 主页
               </Button>
             )}
-            {detail?.repo_url && (
-              <Button size="small" icon={<LinkOutlined />} href={detail.repo_url} target="_blank">
+            {isSafeHttpUrl(detail?.repo_url) && (
+              <Button size="small" icon={<LinkOutlined />} href={detail!.repo_url!} target="_blank" rel="noopener noreferrer">
                 源码
               </Button>
             )}
@@ -313,9 +313,18 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
               保存凭证
             </Button>
             {authStatus?.configured && (
-              <Button danger loading={savingAuth} onClick={() => void handleDeleteApiKey()}>
-                清除
-              </Button>
+              <Popconfirm
+                title="确认清除该插件的 API Key？"
+                description="清除后该插件依赖此凭证的工具调用将失效。"
+                okText="确认清除"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => void handleDeleteApiKey()}
+              >
+                <Button danger loading={savingAuth}>
+                  清除
+                </Button>
+              </Popconfirm>
             )}
           </div>
         </Section>

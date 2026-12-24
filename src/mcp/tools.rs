@@ -1813,6 +1813,7 @@ pub async fn dispatch_tool(
     Ok(vec![Content::text(truncate_output(raw, max_bytes))])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_skill_list_output(
     enabled: bool,
     skills: Vec<crate::skills::DiscoveredSkill>,
@@ -4622,8 +4623,8 @@ fn tool_sys_processes(args: &JsonObject) -> Result<String> {
         .collect();
 
     match sort_by {
-        "memory" => procs.sort_by(|a, b| b.4.cmp(&a.4)),
-        "pid" => procs.sort_by(|a, b| a.0.cmp(&b.0)),
+        "memory" => procs.sort_by_key(|p| std::cmp::Reverse(p.4)),
+        "pid" => procs.sort_by_key(|p| p.0),
         _ => procs.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal)),
     }
 

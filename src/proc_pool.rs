@@ -251,7 +251,7 @@ impl ProcessPool {
     pub async fn list_processes(&self) -> Vec<ManagedProcessInfo> {
         let map = self.processes.read().await;
         let mut list: Vec<ManagedProcessInfo> = map.values().map(|e| e.info.clone()).collect();
-        list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        list.sort_by_key(|p| std::cmp::Reverse(p.started_at));
         list
     }
 }

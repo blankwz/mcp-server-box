@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Space, message } from 'antd';
 import {
+  ADMIN_UNAUTHORIZED_EVENT,
   AuditRecord,
   LoadedPlugin,
   ServerStatus,
@@ -162,6 +163,15 @@ export function useAppController() {
 
   useEffect(() => {
     void checkAuthStatus();
+  }, [checkAuthStatus]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setAuthed(false);
+      void checkAuthStatus();
+    };
+    window.addEventListener(ADMIN_UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(ADMIN_UNAUTHORIZED_EVENT, onUnauthorized);
   }, [checkAuthStatus]);
 
   useEffect(() => {

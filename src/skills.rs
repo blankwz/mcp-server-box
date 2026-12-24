@@ -160,6 +160,7 @@ fn collect_skill_files_rec(root: &Path, dir: &Path, depth: usize, out: &mut Vec<
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_skills_dir(
     dir: &Path,
     source_label: &str,

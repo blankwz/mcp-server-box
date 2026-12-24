@@ -130,10 +130,8 @@ pub fn normalize_usage(usage: Option<&Value>) -> NormalizedUsage {
     // Anthropic-style `input_tokens` (without `prompt_tokens`) is EXCLUSIVE of cache_read/cache_write.
     let input_tokens = if let Some(prompt_total) = get_u64(u, "prompt_tokens") {
         prompt_total.saturating_sub(cache_read.saturating_add(cache_write))
-    } else if let Some(inp) = get_u64(u, "input_tokens") {
-        inp
     } else {
-        0
+        get_u64(u, "input_tokens").unwrap_or_default()
     };
 
     NormalizedUsage {
@@ -260,6 +258,7 @@ pub struct ChatCallResult {
 
 /// Execute a non-streaming OpenAI-compatible chat completion against Magpie with `X-Magpie-Session`
 /// and Kill-Switch cancellation support.
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_completion(
     cfg: &MagpieConfig,
     model: &str,

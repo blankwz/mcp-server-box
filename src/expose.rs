@@ -106,6 +106,7 @@ impl ExposeManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_fs_share(
         &self,
         mode: ShareMode,
@@ -210,10 +211,10 @@ impl ExposeManager {
 
     pub fn list(&self) -> Vec<ShareEntry> {
         let now = Utc::now();
-        let mut map = self.entries.lock().unwrap();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, e| e.expires_at > now);
         let mut out: Vec<ShareEntry> = map.values().cloned().collect();
-        out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        out.sort_by_key(|e| std::cmp::Reverse(e.created_at));
         out
     }
 
@@ -386,10 +387,8 @@ pub async fn serve_file_with_range(
         Ok(f) => f,
         Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to open file").into_response(),
     };
-    if start > 0 {
-        if file.seek(io::SeekFrom::Start(start)).await.is_err() {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Seek failed").into_response();
-        }
+    if start > 0 && file.seek(io::SeekFrom::Start(start)).await.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Seek failed").into_response();
     }
 
     let body_stream = stream::unfold((file, content_len), |(mut f, mut rem)| async move {
@@ -423,11 +422,22 @@ pub async fn serve_file_with_range(
         );
     }
     if force_download {
-        let fname = path
+        let fname: String = path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("download.bin")
-            .replace('"', "_");
+            .chars()
+            .filter(|c| !c.is_control())
+            .map(|c| match c {
+                '"' | '\\' => '_',
+                _ => c,
+            })
+            .collect();
+        let fname = if fname.is_empty() {
+            "download.bin".to_string()
+        } else {
+            fname
+        };
         resp = resp.header(
             header::CONTENT_DISPOSITION,
             format!("attachment; filename=\"{}\"", fname),
@@ -470,7 +480,7 @@ pub fn stream_directory_as_zip(dir_path: PathBuf, archive_name: &str) -> Respons
                 if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
                     zip_writer
                         .start_file(&rel_str, options)
-                        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+                        .map_err(|e| io::Error::other(e.to_string()))?;
                     if let Ok(mut f) = std::fs::File::open(p) {
                         loop {
                             match f.read(&mut io_buf) {
@@ -484,7 +494,7 @@ pub fn stream_directory_as_zip(dir_path: PathBuf, archive_name: &str) -> Respons
             }
             zip_writer
                 .finish()
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+                .map_err(|e| io::Error::other(e.to_string()))?;
             Ok(())
         })();
 
@@ -538,6 +548,7 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 fn render_file_preview_html(
@@ -624,7 +635,14 @@ fn render_folder_html(token: &str, sub_rel: &str, dir_path: &Path) -> String {
     let prefix = if sub_rel.is_empty() {
         format!("/share/{}/", token)
     } else {
-        format!("/share/{}/{}/", token, sub_rel.trim_matches('/'))
+        let encoded_sub: String = sub_rel
+            .trim_matches('/')
+            .split('/')
+            .filter(|seg| !seg.is_empty())
+            .map(urlencoding_segment)
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("/share/{}/{}/", token, encoded_sub)
     };
     for (name, is_dir, size) in entries {
         let href = format!("{}{}", prefix, urlencoding_segment(&name));

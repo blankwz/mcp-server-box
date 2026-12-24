@@ -275,7 +275,7 @@ fn unquote_yaml(v: &str) -> String {
 }
 
 fn quote_yaml(v: &str) -> String {
-    let clean = v.replace('\r', " ").replace('\n', " ");
+    let clean = v.replace(['\r', '\n'], " ");
     let escaped = clean.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{}\"", escaped)
 }
@@ -1689,7 +1689,7 @@ mod vision_and_status_tests {
         let delivered_updated_at = delivered.updated_at.clone();
 
         // 4. Simulate server restart backfill containing both the pre-existing session and a missing session
-        let records = vec![
+        let records = [
             crate::db::AgentConversationRecord {
                 id: 1,
                 timestamp: "2026-12-21T08:00:00Z".to_string(),

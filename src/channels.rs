@@ -503,6 +503,7 @@ pub async fn send_channel_message(
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
 
     let send_res: Result<()> = match ch.kind {

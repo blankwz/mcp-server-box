@@ -317,9 +317,11 @@ mod tests {
 
     #[test]
     fn respects_allowlist_and_pii_toggle() {
-        let mut cfg = RedactionConfig::default();
-        cfg.redact_pii = true;
-        cfg.allowlist = vec!["test@example.com".to_string()];
+        let cfg = RedactionConfig {
+            redact_pii: true,
+            allowlist: vec!["test@example.com".to_string()],
+            ..Default::default()
+        };
         let sample = "safe=test@example.com real=alice@corp.io";
         let (out, hits) = redact_text(sample, &cfg);
         assert_eq!(hits, 1);

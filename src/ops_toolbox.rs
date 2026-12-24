@@ -753,7 +753,7 @@ pub async fn send_smtp_email(
         smtp.username.trim()
     };
     let recipients: Vec<&str> = to_email
-        .split(|c| c == ',' || c == ';')
+        .split([',', ';'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
@@ -819,9 +819,7 @@ pub async fn send_webhook_report(webhook_url: &str, report: &OpsReportRecord) ->
     let lower = url.to_ascii_lowercase();
     let body = if lower.contains("feishu.cn") || lower.contains("larksuite.com") {
         json!({ "msg_type": "text", "content": { "text": plain } })
-    } else if lower.contains("dingtalk.com") {
-        json!({ "msgtype": "text", "text": { "content": plain } })
-    } else if lower.contains("weixin.qq.com") {
+    } else if lower.contains("dingtalk.com") || lower.contains("weixin.qq.com") {
         json!({ "msgtype": "text", "text": { "content": plain } })
     } else if lower.contains("hooks.slack.com") {
         json!({ "text": plain })
@@ -839,6 +837,7 @@ pub async fn send_webhook_report(webhook_url: &str, report: &OpsReportRecord) ->
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let resp = client.post(url).json(&body).send().await?;
     if !resp.status().is_success() {

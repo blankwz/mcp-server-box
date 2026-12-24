@@ -231,6 +231,7 @@ pub fn expand_phrase_text(raw: &str, append_space_for_mention: bool) -> String {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(clippy::upper_case_acronyms)]
 mod win_tray {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -890,7 +891,7 @@ mod win_tray {
                 ctx.rt.block_on(async { ctx.state.config.read().await.quick_phrases.clone() })
             };
             let mut sorted = qp.items;
-            sorted.sort_by(|a, b| b.pinned.cmp(&a.pinned));
+            sorted.sort_by_key(|item| std::cmp::Reverse(item.pinned));
             let mut st = picker_state().lock().unwrap();
             st.all_items = sorted;
             st.append_space_for_mention = qp.append_space_for_mention;
@@ -1555,7 +1556,7 @@ mod win_tray {
                             k @ 0x31..=0x39 => {
                                 // When search box is empty, pressing 1..9 directly copies item 1..9
                                 if !e_hwnd.is_null() && GetWindowTextLengthW(e_hwnd) == 0 {
-                                    pick_and_copy_index((k - 0x31) as usize);
+                                    pick_and_copy_index(k - 0x31);
                                     continue;
                                 }
                             }

@@ -30,7 +30,7 @@ impl RateLimiter {
 
     /// Enforce single-use TOTP per 30s time-step (prevents replay within the ±30s tolerance window).
     pub fn consume_totp_step(&self, step: u64) -> bool {
-        let mut last = self.last_totp_step.lock().unwrap();
+        let mut last = self.last_totp_step.lock().unwrap_or_else(|e| e.into_inner());
         if step <= *last {
             return false;
         }
@@ -41,7 +41,7 @@ impl RateLimiter {
     /// Check if `ip` is currently locked out from admin login. Returns `Err(retry_after_secs)`.
     pub fn check_login_allowed(&self, ip: &str) -> Result<(), u64> {
         let now = Instant::now();
-        let mut map = self.login_attempts.lock().unwrap();
+        let mut map = self.login_attempts.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = map.get_mut(ip) {
             if let Some(until) = st.locked_until {
                 if until > now {
@@ -57,7 +57,7 @@ impl RateLimiter {
     /// Record a failed admin login attempt for `ip`. Returns `Some(lockout_secs)` if lockout triggered.
     pub fn record_login_failure(&self, ip: &str) -> Option<u64> {
         let now = Instant::now();
-        let mut map = self.login_attempts.lock().unwrap();
+        let mut map = self.login_attempts.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MAX_TRACKED_KEYS && !map.contains_key(ip) {
             map.retain(|_, st| {
                 st.locked_until.map(|u| u > now).unwrap_or(false)
@@ -94,7 +94,10 @@ impl RateLimiter {
 
     /// Clear login failure history on successful authentication.
     pub fn record_login_success(&self, ip: &str) {
-        self.login_attempts.lock().unwrap().remove(ip);
+        self.login_attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(ip);
     }
 
     /// Sliding-window per-token RPM limiter. `limit_rpm == 0` disables rate limiting.
@@ -104,7 +107,7 @@ impl RateLimiter {
         }
         let now = Instant::now();
         let window = Duration::from_secs(60);
-        let mut map = self.token_hits.lock().unwrap();
+        let mut map = self.token_hits.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MAX_TRACKED_KEYS && !map.contains_key(token_name) {
             map.retain(|_, q| {
                 q.back()

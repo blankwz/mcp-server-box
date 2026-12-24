@@ -583,6 +583,7 @@ pub struct TokenTotals {
 }
 
 impl TokenTotals {
+    #[allow(clippy::too_many_arguments)]
     pub fn add_call(
         &mut self,
         input: u64,
@@ -666,7 +667,7 @@ pub fn estimate_text_tokens(text: &str) -> u64 {
             non_ascii += 1;
         }
     }
-    (ascii + 3) / 4 + (non_ascii * 2 + 2) / 3
+    ascii.div_ceil(4) + (non_ascii * 2).div_ceil(3)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

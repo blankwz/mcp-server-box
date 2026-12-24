@@ -908,7 +908,7 @@ pub fn estimate_tokens_from_bytes(bytes: usize) -> usize {
     if bytes == 0 {
         0
     } else {
-        (bytes + 3) / 4
+        bytes.div_ceil(4)
     }
 }
 
@@ -1558,7 +1558,7 @@ async fn execute_sse_tool_call(
         tool_name,
         &args_summary,
     ) {
-        if let Err(msg) = state
+        state
             .approvals
             .request_approval(
                 &approval_cfg,
@@ -1569,10 +1569,7 @@ async fn execute_sse_tool_call(
                 &args_summary,
                 &reason,
             )
-            .await
-        {
-            return Err(msg);
-        }
+            .await?;
     }
 
     let mut contents = tools::dispatch_tool(state, client, tool_name, args)

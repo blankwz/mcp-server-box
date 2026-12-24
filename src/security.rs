@@ -854,7 +854,7 @@ pub fn check_script_file_safety(
                 .collect(),
         ),
         None => {
-            let mut parts = command.trim().split_whitespace();
+            let mut parts = command.split_whitespace();
             let first = match parts.next() {
                 Some(tok) => tok.trim_matches(|c| c == '"' || c == '\'').to_string(),
                 None => return Ok(()),
