@@ -1417,6 +1417,7 @@ pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
         "ops-readonly" => matches!(
             tool_name,
             "workspace_list"
+                | "policy_self_inspect"
                 | "sys_overview"
                 | "sys_processes"
                 | "sys_log_tail"
@@ -1549,8 +1550,9 @@ fn default_policy_id() -> String {
     "low".to_string()
 }
 
-const READONLY_TOOLS: [&str; 49] = [
+const READONLY_TOOLS: [&str; 50] = [
     "workspace_list",
+    "policy_self_inspect",
     "skill_list",
     "skill_read",
     "agent_log",
@@ -1699,13 +1701,7 @@ pub fn default_policies() -> Vec<PolicyProfile> {
             level: "full".to_string(),
             description: "开放全部 46 个内置工具，包含远端对话归档、项目待办任务、Git Worktree 隔离、网络诊断、批处理检索/编辑、持久终端、受控 Shell、后台进程池、原生 UIA 桌面操控与上游 MCP 代理（仍受全局模式、桌面策略与双击 Esc 熔断保护）。".to_string(),
             enabled_tools: build_tool_map(true, true),
-            shell_whitelist: [
-                "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls",
-                "cat", "pwd", "ping", "nslookup",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect(),
+            shell_whitelist: default_full_shell_whitelist(),
             proc_whitelist: ["uvicorn", "npm", "node", "python", "python3", "cargo", "go"]
                 .into_iter()
                 .map(String::from)
@@ -1715,6 +1711,20 @@ pub fn default_policies() -> Vec<PolicyProfile> {
             upstream_rules: BTreeMap::new(),
         },
     ]
+}
+
+pub fn default_full_shell_whitelist() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    let defaults: &[&str] = &[
+        "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "where",
+        "ping", "nslookup",
+    ];
+    #[cfg(not(target_os = "windows"))]
+    let defaults: &[&str] = &[
+        "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "ls", "cat",
+        "pwd", "ping", "nslookup",
+    ];
+    defaults.iter().map(|s| (*s).to_string()).collect()
 }
 
 pub fn sha256_hex(input: &str) -> String {

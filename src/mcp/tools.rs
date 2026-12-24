@@ -2,8 +2,8 @@ use crate::config::SecurityMode;
 use crate::desktop;
 use crate::security::{
     check_dangerous_command, check_workspace_access, format_bounded_output, is_mcpignored,
-    mask_env_value, resolve_workspace_path, strip_ansi_codes, truncate_output,
-    validate_command_with_denylist, validate_local_probe_url, AuthenticatedClient,
+    is_process_elevated, mask_env_value, resolve_workspace_path, strip_ansi_codes,
+    truncate_output, validate_command_with_context, validate_local_probe_url, AuthenticatedClient,
 };
 use crate::state::AppState;
 use crate::term_pool::is_term_builtin_command;
@@ -1173,8 +1173,17 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         // --- System & Processes (Read-Only) ---
         make_tool(
+            "policy_self_inspect",
+            "Inspect the current token's active policy, allowed workspaces, shell/proc whitelists, desktop policy mode, and host elevation status (read-only).",
+            json!({
+                "type": "object",
+                "properties": {}
+            }),
+            ann_readonly(false),
+        ),
+        make_tool(
             "sys_overview",
-            "Get host CPU, memory, swap, uptime, and disk usage overview via sysinfo.",
+            "Get host CPU, memory, swap, uptime, disk usage, and current process elevation status via sysinfo.",
             json!({
                 "type": "object",
                 "properties": {}
@@ -1183,12 +1192,13 @@ pub fn all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "sys_processes",
-            "List running processes via sysinfo, sortable by cpu or memory with optional name filter.",
+            "List running processes via sysinfo (including PPID and executable path), sortable by cpu, memory, or pid with optional name/path filter.",
             json!({
                 "type": "object",
                 "properties": {
                     "sort_by": { "type": "string", "enum": ["cpu", "memory", "pid"], "description": "Sort field (default: cpu)" },
-                    "filter": { "type": "string", "description": "Optional substring filter on process name" },
+                    "filter": { "type": "string", "description": "Optional substring filter matched against process name or executable path" },
+                    "include_path": { "type": "boolean", "description": "Include executable path column (default: true)" },
                     "limit": { "type": "integer", "description": "Max processes to return (default: 30)" }
                 }
             }),
@@ -1738,6 +1748,7 @@ pub async fn dispatch_tool(
         "env_runtime" => tool_env_runtime().await?,
         "env_vars" => tool_env_vars(args)?,
         "env_ports" => tool_env_ports().await?,
+        "policy_self_inspect" => tool_policy_self_inspect(state, client).await?,
         "sys_overview" => tokio::task::spawn_blocking(tool_sys_overview).await??,
         "sys_processes" => {
             let args_owned = args.clone();
@@ -4463,6 +4474,38 @@ async fn tool_env_ports() -> Result<String> {
     }
 }
 
+async fn tool_policy_self_inspect(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+) -> Result<String> {
+    let cfg = state.config.read().await;
+    let policy = cfg.get_policy(&client.policy_id);
+    let is_elevated = is_process_elevated();
+    let info = json!({
+        "token_name": client.token_name,
+        "security_mode": format!("{:?}", cfg.security.mode),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "is_elevated": is_elevated,
+        "elevation_note": if is_elevated {
+            "Current mcp-server-box process is running with elevated administrator/root privileges."
+        } else {
+            "Current mcp-server-box process is running with standard user privileges (recommended default). Operations requiring admin/UAC (such as stopping protected Windows services) will fail unless elevated."
+        },
+        "allowed_workspaces": client.allowed_workspaces,
+        "policy": policy.map(|p| json!({
+            "id": p.id,
+            "name": p.name,
+            "level": p.level,
+            "shell_whitelist": p.shell_whitelist,
+            "proc_whitelist": p.proc_whitelist,
+            "desktop_max_mode": format!("{:?}", p.desktop_policy.max_mode),
+        })),
+        "web_ui_config_hint": "Web UI -> 工具与策略 -> 选择对应策略 -> 修改 Shell 命令白名单 / 后台进程白名单 / 桌面策略",
+    });
+    Ok(serde_json::to_string_pretty(&info)?)
+}
+
 fn tool_sys_overview() -> Result<String> {
     let mut sys = System::new_all();
     sys.refresh_all();
@@ -4484,6 +4527,7 @@ fn tool_sys_overview() -> Result<String> {
         "os": System::long_os_version(),
         "kernel": System::kernel_version(),
         "hostname": System::host_name(),
+        "is_elevated": is_process_elevated(),
         "uptime_secs": System::uptime(),
         "cpu_count": sys.cpus().len(),
         "global_cpu_usage_pct": format!("{:.1}", sys.global_cpu_usage()),
@@ -4499,40 +4543,74 @@ fn tool_sys_overview() -> Result<String> {
 fn tool_sys_processes(args: &JsonObject) -> Result<String> {
     let sort_by = arg_str(args, "sort_by").unwrap_or("cpu");
     let filter = arg_str(args, "filter").map(|s| s.to_ascii_lowercase());
+    let include_path = args
+        .get("include_path")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let limit = arg_u64(args, "limit").unwrap_or(30).clamp(1, 200) as usize;
 
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
 
-    let mut procs: Vec<(u32, String, f32, u64)> = sys
+    let mut procs: Vec<(u32, u32, String, f32, u64, String)> = sys
         .processes()
         .iter()
         .map(|(pid, p)| {
+            let exe_path = p
+                .exe()
+                .map(|path| crate::config::normalize_display_path(&path.to_string_lossy()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "-".to_string());
             (
                 pid.as_u32(),
+                p.parent().map(|pp| pp.as_u32()).unwrap_or(0),
                 p.name().to_string_lossy().to_string(),
                 p.cpu_usage(),
                 p.memory() / 1024, // KB
+                exe_path,
             )
         })
-        .filter(|(_, name, _, _)| {
+        .filter(|(_, _, name, _, _, exe_path)| {
             filter
                 .as_ref()
-                .map(|f| name.to_ascii_lowercase().contains(f))
+                .map(|f| {
+                    name.to_ascii_lowercase().contains(f)
+                        || exe_path.to_ascii_lowercase().contains(f)
+                })
                 .unwrap_or(true)
         })
         .collect();
 
     match sort_by {
-        "memory" => procs.sort_by(|a, b| b.3.cmp(&a.3)),
+        "memory" => procs.sort_by(|a, b| b.4.cmp(&a.4)),
         "pid" => procs.sort_by(|a, b| a.0.cmp(&b.0)),
-        _ => procs.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal)),
+        _ => procs.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal)),
     }
 
     procs.truncate(limit);
-    let mut out = format!("{:>8}  {:>7}  {:>10}  {}\n", "PID", "CPU%", "MEM(KB)", "NAME");
-    for (pid, name, cpu, mem) in procs {
-        out.push_str(&format!("{:>8}  {:>6.1}%  {:>10}  {}\n", pid, cpu, mem, name));
+    let mut out = if include_path {
+        format!(
+            "{:>8}  {:>8}  {:>7}  {:>10}  {:<28}  {}\n",
+            "PID", "PPID", "CPU%", "MEM(KB)", "NAME", "EXE_PATH"
+        )
+    } else {
+        format!(
+            "{:>8}  {:>8}  {:>7}  {:>10}  {}\n",
+            "PID", "PPID", "CPU%", "MEM(KB)", "NAME"
+        )
+    };
+    for (pid, ppid, name, cpu, mem, exe_path) in procs {
+        if include_path {
+            out.push_str(&format!(
+                "{:>8}  {:>8}  {:>6.1}%  {:>10}  {:<28}  {}\n",
+                pid, ppid, cpu, mem, name, exe_path
+            ));
+        } else {
+            out.push_str(&format!(
+                "{:>8}  {:>8}  {:>6.1}%  {:>10}  {}\n",
+                pid, ppid, cpu, mem, name
+            ));
+        }
     }
     Ok(out)
 }
@@ -4771,10 +4849,13 @@ async fn tool_shell_exec(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
         let policy = cfg
             .get_policy(policy_id)
             .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", policy_id))?;
-        validate_command_with_denylist(
+        validate_command_with_context(
             &check_line,
             &policy.shell_whitelist,
             &cfg.security.blocked_command_patterns,
+            Some(&policy.id),
+            Some(&policy.name),
+            "Shell 命令白名单 (shell_whitelist)",
         )?;
         let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
         crate::security::check_script_file_safety(
@@ -4831,10 +4912,13 @@ async fn tool_proc_start(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
         let policy = cfg
             .get_policy(policy_id)
             .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", policy_id))?;
-        validate_command_with_denylist(
+        validate_command_with_context(
             command,
             &policy.proc_whitelist,
             &cfg.security.blocked_command_patterns,
+            Some(&policy.id),
+            Some(&policy.name),
+            "后台进程白名单 (proc_whitelist)",
         )?;
         let resolved = resolve_workspace_path(&cfg, ws, ".", false)?;
         crate::security::check_script_file_safety(&resolved.abs_path, command, None)?;
@@ -4934,10 +5018,13 @@ async fn tool_term_send(
             let policy = cfg
                 .get_policy(&client.policy_id)
                 .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", client.policy_id))?;
-            validate_command_with_denylist(
+            validate_command_with_context(
                 input,
                 &policy.shell_whitelist,
                 &cfg.security.blocked_command_patterns,
+                Some(&policy.id),
+                Some(&policy.name),
+                "Shell 命令白名单 (shell_whitelist)",
             )?;
         }
     }
@@ -5294,9 +5381,30 @@ async fn tool_desktop_open(
     if !resolved.abs_path.exists() {
         bail!("PATH_NOT_FOUND: '{}' does not exist in workspace '{}'", resolved.rel_path, resolved.workspace_name);
     }
+    check_desktop_open_extension(&resolved.abs_path)?;
     let abs_str = crate::config::normalize_display_path(&resolved.abs_path.to_string_lossy());
     desktop::open_with_default_app(&abs_str).await?;
     Ok(format!("Opened '{}' in workspace '{}'", resolved.rel_path, resolved.workspace_name))
+}
+
+const BLOCKED_DESKTOP_OPEN_EXTENSIONS: &[&str] = &[
+    "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msc",
+    "reg", "scr", "com", "pif", "msi", "sh", "bash", "zsh", "command",
+];
+
+/// Block opening executable scripts or installers via `desktop_open` so it cannot be abused
+/// to bypass `shell_whitelist` by writing a temporary `.bat`/`.ps1`/`.sh` file inside a workspace.
+fn check_desktop_open_extension(path: &Path) -> Result<()> {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if BLOCKED_DESKTOP_OPEN_EXTENSIONS.contains(&lower.as_str()) {
+            bail!(
+                "DESKTOP_OPEN_BLOCKED_EXT: opening script/installer '.{}' via desktop_open is blocked to prevent bypassing shell_whitelist. Use shell_exec with a whitelisted command instead.",
+                lower
+            );
+        }
+    }
+    Ok(())
 }
 
 // =========================================================================
@@ -7194,5 +7302,51 @@ mod skill_list_tests {
         assert_eq!(v["count"], 1);
         assert_eq!(v["offset"], 1);
         assert_eq!(v["skills"][0]["name"], "delta");
+    }
+
+    #[test]
+    fn test_desktop_open_blocks_script_extensions() {
+        for blocked in [
+            "_start_uu.bat",
+            "run.CMD",
+            "launch.ps1",
+            "hook.vbs",
+            "script.sh",
+            "setup.msi",
+        ] {
+            let err = check_desktop_open_extension(Path::new(blocked)).unwrap_err();
+            assert!(
+                err.to_string().contains("DESKTOP_OPEN_BLOCKED_EXT"),
+                "expected {} to be blocked, got: {}",
+                blocked,
+                err
+            );
+        }
+        for allowed in ["report.html", "readme.md", "diagram.png", "doc.pdf", "folder_no_ext"] {
+            assert!(
+                check_desktop_open_extension(Path::new(allowed)).is_ok(),
+                "expected {} to be allowed",
+                allowed
+            );
+        }
+    }
+
+    #[test]
+    fn test_validate_command_with_context_includes_policy_and_ui_hint() {
+        let wl = vec!["git".to_string(), "cargo".to_string()];
+        let err = validate_command_with_context(
+            "sc query GameViewerService",
+            &wl,
+            &[],
+            Some("full"),
+            Some("全权限 · 完整运维"),
+            "Shell 命令白名单 (shell_whitelist)",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("COMMAND_NOT_WHITELISTED"));
+        assert!(err.contains("全权限 · 完整运维"));
+        assert!(err.contains("id: 'full'"));
+        assert!(err.contains("工具与策略"));
     }
 }

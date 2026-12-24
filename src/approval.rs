@@ -144,6 +144,7 @@ impl ApprovalManager {
         let is_readonly_builtin = matches!(
             tool_name,
             "workspace_list"
+                | "policy_self_inspect"
                 | "skill_list"
                 | "skill_read"
                 | "model_list"

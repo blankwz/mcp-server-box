@@ -63,7 +63,8 @@ impl ProcessPool {
         program: &str,
         args: &[String],
     ) -> Result<ManagedProcessInfo> {
-        let mut cmd = Command::new(program);
+        let resolved_program = resolve_program_for_spawn(program);
+        let mut cmd = Command::new(&resolved_program);
         cmd.args(args);
         #[cfg(unix)]
         cmd.process_group(0);
@@ -294,5 +295,97 @@ pub fn kill_process_tree(pid: Option<u32>) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+    }
+}
+
+/// Resolve a bare executable name on Windows using PATH + PATHEXT (e.g. `npm` -> `npm.cmd`, `npx` -> `npx.cmd`)
+/// so `Command::new(...)` in direct-argv mode does not fail with `program not found`.
+pub fn resolve_program_for_spawn(program: &str) -> std::ffi::OsString {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(found) = resolve_program_in_path_windows(
+            program,
+            std::env::var_os("PATH").as_deref(),
+            std::env::var_os("PATHEXT").as_deref(),
+        ) {
+            return found;
+        }
+    }
+    std::ffi::OsString::from(program)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn resolve_program_in_path_windows(
+    program: &str,
+    path_env: Option<&std::ffi::OsStr>,
+    pathext_env: Option<&std::ffi::OsStr>,
+) -> Option<std::ffi::OsString> {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Skip if already contains path separator or an explicit extension
+    if trimmed.contains('\\') || trimmed.contains('/') || Path::new(trimmed).extension().is_some() {
+        return None;
+    }
+    let path_env = path_env?;
+    let exts: Vec<String> = pathext_env
+        .and_then(|s| s.to_str())
+        .map(|s| {
+            s.split(';')
+                .map(|e| e.trim().to_string())
+                .filter(|e| !e.is_empty())
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| {
+            vec![
+                ".EXE".to_string(),
+                ".CMD".to_string(),
+                ".BAT".to_string(),
+                ".COM".to_string(),
+            ]
+        });
+
+    for dir in std::env::split_paths(path_env) {
+        for ext in &exts {
+            let clean_ext = ext.to_ascii_lowercase();
+            let suffix = if clean_ext.starts_with('.') {
+                clean_ext
+            } else {
+                format!(".{}", clean_ext)
+            };
+            let candidate = dir.join(format!("{}{}", trimmed, suffix));
+            if candidate.is_file() {
+                return Some(candidate.into_os_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_program_in_path_windows_finds_cmd_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        let npm_cmd = dir.path().join("npm.cmd");
+        std::fs::write(&npm_cmd, "@echo off\r\n").unwrap();
+
+        let path_val = std::env::join_paths([dir.path()]).unwrap();
+        let pathext = std::ffi::OsString::from(".EXE;.CMD;.BAT");
+        let resolved =
+            resolve_program_in_path_windows("npm", Some(&path_val), Some(&pathext)).unwrap();
+        assert_eq!(std::path::PathBuf::from(&resolved), npm_cmd);
+
+        // Already has extension -> skip resolution
+        assert!(resolve_program_in_path_windows("npm.cmd", Some(&path_val), Some(&pathext)).is_none());
+        // Path with separator -> skip resolution
+        assert!(
+            resolve_program_in_path_windows("C:\\tools\\npm", Some(&path_val), Some(&pathext))
+                .is_none()
+        );
     }
 }

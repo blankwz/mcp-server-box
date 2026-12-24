@@ -1708,7 +1708,7 @@ mod tests {
     #[test]
     fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
         let tools = crate::mcp::tools::all_tool_definitions();
-        assert_eq!(tools.len(), 92);
+        assert_eq!(tools.len(), 93);
         let full_policy = crate::config::default_policies()
             .into_iter()
             .find(|p| p.id == "full")

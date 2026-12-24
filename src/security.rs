@@ -702,11 +702,92 @@ pub fn check_dangerous_command(command: &str, custom_blocked: &[String]) -> Resu
     Ok(())
 }
 
+/// Detect whether the current server process is running with elevated OS privileges
+/// (Administrator token on Windows, root EUID 0 on Unix).
+pub fn is_process_elevated() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        const TOKEN_QUERY: u32 = 0x0008;
+        const TOKEN_ELEVATION_CLASS: u32 = 20;
+
+        #[repr(C)]
+        struct TokenElevation {
+            token_is_elevated: u32,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn OpenProcessToken(
+                process_handle: *mut c_void,
+                desired_access: u32,
+                token_handle: *mut *mut c_void,
+            ) -> i32;
+            fn GetTokenInformation(
+                token_handle: *mut c_void,
+                token_information_class: u32,
+                token_information: *mut c_void,
+                token_information_length: u32,
+                return_length: *mut u32,
+            ) -> i32;
+        }
+
+        unsafe {
+            let mut token: *mut c_void = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+                return false;
+            }
+            let mut elevation = TokenElevation {
+                token_is_elevated: 0,
+            };
+            let mut ret_len: u32 = 0;
+            let ok = GetTokenInformation(
+                token,
+                TOKEN_ELEVATION_CLASS,
+                (&mut elevation as *mut TokenElevation).cast::<c_void>(),
+                std::mem::size_of::<TokenElevation>() as u32,
+                &mut ret_len,
+            );
+            CloseHandle(token);
+            ok != 0 && elevation.token_is_elevated != 0
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        false
+    }
+}
+
 /// Validate command against dangerous-command denylist AND policy whitelist.
 pub fn validate_command_with_denylist(
     command: &str,
     whitelist: &[String],
     custom_blocked: &[String],
+) -> Result<()> {
+    validate_command_with_context(command, whitelist, custom_blocked, None, None, "policy command whitelist")
+}
+
+/// Validate command against dangerous-command denylist AND policy whitelist,
+/// attaching actionable policy name and Web UI location hints on rejection.
+pub fn validate_command_with_context(
+    command: &str,
+    whitelist: &[String],
+    custom_blocked: &[String],
+    policy_id: Option<&str>,
+    policy_name: Option<&str>,
+    whitelist_label: &str,
 ) -> Result<()> {
     check_dangerous_command(command, custom_blocked)?;
 
@@ -722,9 +803,23 @@ pub fn validate_command_with_denylist(
         .trim_end_matches(".exe");
 
     if !whitelist.iter().any(|allowed| allowed == exe_name) {
+        if let (Some(pid), Some(pname)) = (policy_id, policy_name) {
+            bail!(
+                "COMMAND_NOT_WHITELISTED: '{}' is not in {} {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 工具与策略 -> select policy '{}' -> {} and add '{}'.",
+                exe_name,
+                whitelist_label,
+                whitelist,
+                pname,
+                pid,
+                pname,
+                whitelist_label,
+                exe_name
+            );
+        }
         bail!(
-            "COMMAND_NOT_WHITELISTED: '{}' is not in policy command whitelist {:?}",
+            "COMMAND_NOT_WHITELISTED: '{}' is not in {} {:?}",
             exe_name,
+            whitelist_label,
             whitelist
         );
     }
