@@ -63,18 +63,6 @@ jobs:
             bin_name: mcp-server-box.exe
             archive_ext: zip
             is_musl: false
-          - name: macos-aarch64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            bin_name: mcp-server-box
-            archive_ext: tar.gz
-            is_musl: false
-          - name: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            bin_name: mcp-server-box
-            archive_ext: tar.gz
-            is_musl: false
 
     steps:
       - uses: actions/checkout@v4
@@ -99,10 +87,6 @@ jobs:
         with:
           key: ${{ matrix.name }}
 
-      - name: Run unit tests (macOS native arch)
-        if: matrix.target == 'aarch64-apple-darwin'
-        run: cargo test
-
       - name: Build release binary
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
@@ -119,16 +103,6 @@ jobs:
           chmod +x "dist_pkg/${{ matrix.bin_name }}"
           tar -czf "mcp-server-box-${{ matrix.name }}.tar.gz" -C dist_pkg .
 
-      - name: Package macOS DMG (.app + Applications symlink)
-        if: startsWith(matrix.name, 'macos-')
-        shell: bash
-        run: |
-          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-          bash scripts/package-macos-dmg.sh \
-            "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" \
-            "${VERSION:-0.0.0}" \
-            "mcp-server-box-${{ matrix.name }}.dmg"
-
       - name: Package archive (Windows)
         if: matrix.archive_ext == 'zip'
         shell: pwsh
@@ -144,9 +118,60 @@ jobs:
           name: mcp-server-box-${{ matrix.name }}
           path: mcp-server-box-${{ matrix.name }}.*
 
+  build-macos:
+    name: Build (macOS aarch64 + x86_64)
+    needs: build-web
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Web UI dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+
+      - name: Run unit tests (macOS native arch)
+        run: cargo test
+
+      - name: Build & Package macOS (aarch64 + x86_64)
+        shell: bash
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          for PAIR in "macos-aarch64:aarch64-apple-darwin" "macos-x86_64:x86_64-apple-darwin"; do
+            NAME="${PAIR%%:*}"
+            TARGET="${PAIR##*:}"
+            echo "=== Building ${NAME} (${TARGET}) ==="
+            cargo build --release --target "${TARGET}"
+            rm -rf dist_pkg
+            mkdir -p dist_pkg
+            cp "target/${TARGET}/release/mcp-server-box" dist_pkg/
+            cp config.example.toml README.md dist_pkg/
+            chmod +x dist_pkg/mcp-server-box
+            tar -czf "mcp-server-box-${NAME}.tar.gz" -C dist_pkg .
+            bash scripts/package-macos-dmg.sh \
+              "target/${TARGET}/release/mcp-server-box" \
+              "${VERSION:-0.0.0}" \
+              "mcp-server-box-${NAME}.dmg"
+          done
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-server-box-macos
+          path: mcp-server-box-macos-*
+
   publish-release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform archives
