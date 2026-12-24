@@ -4535,7 +4535,7 @@ async fn tool_policy_self_inspect(
             "desktop_max_mode": format!("{:?}", p.desktop_policy.max_mode),
         })),
         "remote_oneshot_approval_enabled": cfg.security.approval.allow_oneshot_whitelist_override,
-        "web_ui_config_hint": "Web UI -> 工具与策略 -> 选择对应策略 -> 修改 Shell 命令白名单 / 后台进程白名单 / 受控应用与服务白名单",
+        "web_ui_config_hint": "Web UI -> 权限方案 -> 选择对应策略 -> 运行命令与程序（修改 Shell/后台进程/受控应用与服务白名单）",
     });
     Ok(serde_json::to_string_pretty(&info)?)
 }
@@ -5505,7 +5505,7 @@ async fn tool_desktop_launch_app(
             None => {
                 let aliases: Vec<&str> = policy.allowed_apps.iter().map(|a| a.alias.as_str()).collect();
                 bail!(
-                    "APP_NOT_WHITELISTED: '{}' is not in allowed_apps {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 工具与策略 -> select policy '{}' -> 受控本机应用白名单 and register an alias + executable path.",
+                    "APP_NOT_WHITELISTED: '{}' is not in allowed_apps {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 权限方案 -> select policy '{}' -> 运行命令与程序 -> 受控本机应用白名单 and register an alias + executable path.",
                     app_name,
                     aliases,
                     policy.name,
@@ -5592,7 +5592,7 @@ async fn tool_sys_service_control(
         });
         if !allowed {
             bail!(
-                "SERVICE_NOT_WHITELISTED: service '{}' is not in allowed_services {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 工具与策略 -> select policy '{}' -> 受控本机服务白名单 and add '{}'.",
+                "SERVICE_NOT_WHITELISTED: service '{}' is not in allowed_services {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 权限方案 -> select policy '{}' -> 运行命令与程序 -> 受控本机服务白名单 and add '{}'.",
                 service_name,
                 policy.allowed_services,
                 policy.name,
@@ -7623,7 +7623,7 @@ mod skill_list_tests {
         assert!(err.contains("COMMAND_NOT_WHITELISTED"));
         assert!(err.contains("全权限 · 完整运维"));
         assert!(err.contains("id: 'full'"));
-        assert!(err.contains("工具与策略"));
+        assert!(err.contains("权限方案"));
     }
 
     #[test]

@@ -1,10 +1,12 @@
-import { Button, Input, Popconfirm, Select, Switch, Tooltip } from 'antd';
+import { Button, Input, Popconfirm, Select, Space, Switch, Tooltip } from 'antd';
 import {
   CodeOutlined,
   DesktopOutlined,
   DownOutlined,
   EditOutlined,
   EyeOutlined,
+  FolderOpenOutlined,
+  QuestionCircleOutlined,
   RightOutlined,
   SearchOutlined,
   WarningOutlined,
@@ -18,6 +20,7 @@ import {
   PolicyProfile,
 } from '../../api';
 import { getToolMeta } from '../../components/ToolNameBadge';
+import { DirBrowserModal } from '../workspaces/DirBrowserModal';
 import styles from './tools.module.css';
 
 export interface ToolGroupDef {
@@ -152,6 +155,7 @@ export function PolicyToolGroupsSection({
 }: PolicyToolGroupsSectionProps) {
   const [newAppAlias, setNewAppAlias] = useState('');
   const [newAppPath, setNewAppPath] = useState('');
+  const [browseAppOpen, setBrowseAppOpen] = useState(false);
 
   const addQuickCommand = (cmd: string) => {
     if (activePolicy.shell_whitelist.includes(cmd)) return;
@@ -310,10 +314,15 @@ export function PolicyToolGroupsSection({
                     </div>
 
                     <div>
-                      <div className={styles.fieldLabel}>受控本机服务白名单（sys_service_control）</div>
+                      <div className={`${styles.fieldLabel} ${styles.labelWithTip}`}>
+                        <span>受控本机服务白名单（sys_service_control）</span>
+                        <Tooltip title="控制允许 AI 通过 sys_service_control 执行启动（start）、停止（stop）或重启（restart）的本机系统服务名（如 Windows 服务 GameViewerService 或 Linux systemd 服务）。未加白的服务仅允许只读查询状态，防止误停关键系统服务。">
+                          <QuestionCircleOutlined className={styles.tipIcon} />
+                        </Tooltip>
+                      </div>
                       <Select
                         mode="tags"
-                        className="mb-full-width"
+                        className={styles.fullWidth}
                         value={activePolicy.allowed_services || []}
                         placeholder="输入允许启停的服务名后回车添加，例如 GameViewerService"
                         onChange={(vals) =>
@@ -323,20 +332,33 @@ export function PolicyToolGroupsSection({
                     </div>
 
                     <div>
-                      <div className={styles.fieldLabel}>受控本机应用白名单（desktop_launch_app）</div>
-                      <div className={styles.fieldGrid3}>
+                      <div className={`${styles.fieldLabel} ${styles.labelWithTip}`}>
+                        <span>受控本机应用白名单（desktop_launch_app）</span>
+                        <Tooltip title="预先登记允许 AI 远程启动的本机桌面软件（配置简短别名与可执行文件路径）。AI 只能按别名脱离式拉起已登记程序，无法传入任意路径，既方便远程重启客户端（如网易 UU），又守住安全边界。">
+                          <QuestionCircleOutlined className={styles.tipIcon} />
+                        </Tooltip>
+                      </div>
+                      <div className={styles.appAddRow}>
                         <Input
                           size="small"
+                          className={styles.appAliasInput}
                           value={newAppAlias}
                           placeholder="别名，如 uu"
                           onChange={(e) => setNewAppAlias(e.target.value)}
                         />
-                        <Input
-                          size="small"
-                          value={newAppPath}
-                          placeholder="可执行文件绝对路径，如 d:\Program Files\Netease\GameViewer\GameViewer.exe"
-                          onChange={(e) => setNewAppPath(e.target.value)}
-                        />
+                        <Space.Compact size="small" className={styles.appPathCompact}>
+                          <Input
+                            value={newAppPath}
+                            placeholder="点击右侧「浏览」选择可执行文件，或粘贴绝对路径"
+                            onChange={(e) => setNewAppPath(e.target.value)}
+                          />
+                          <Button
+                            icon={<FolderOpenOutlined />}
+                            onClick={() => setBrowseAppOpen(true)}
+                          >
+                            浏览
+                          </Button>
+                        </Space.Compact>
                         <Button
                           size="small"
                           type="primary"
@@ -347,7 +369,7 @@ export function PolicyToolGroupsSection({
                         </Button>
                       </div>
                       {(activePolicy.allowed_apps || []).length > 0 && (
-                        <div className="mb-stack-8">
+                        <div className={`mb-stack-8 ${styles.appList}`}>
                           {(activePolicy.allowed_apps || []).map((app) => (
                             <div key={app.alias} className="mb-row-between mb-text-xs">
                               <span>
@@ -468,6 +490,21 @@ export function PolicyToolGroupsSection({
           </div>
         );
       })}
+      <DirBrowserModal
+        open={browseAppOpen}
+        mode="file"
+        initialPath={newAppPath.trim() || undefined}
+        onCancel={() => setBrowseAppOpen(false)}
+        onConfirm={(selectedFile) => {
+          setNewAppPath(selectedFile);
+          if (!newAppAlias.trim()) {
+            const base = selectedFile.split(/[\\/]/).pop() || '';
+            const stem = base.replace(/\.[^.]+$/, '');
+            if (stem) setNewAppAlias(stem);
+          }
+          setBrowseAppOpen(false);
+        }}
+      />
     </div>
   );
 }

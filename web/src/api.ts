@@ -115,6 +115,7 @@ export interface BrowseFsEntry {
   name: string;
   path: string;
   has_git: boolean;
+  is_dir?: boolean;
 }
 
 export interface BrowseFsResponse {

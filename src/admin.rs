@@ -1600,6 +1600,7 @@ async fn list_audits(
 #[derive(Deserialize)]
 struct BrowseFsQuery {
     path: Option<String>,
+    include_files: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -1607,10 +1608,12 @@ struct BrowseFsEntry {
     name: String,
     path: String,
     has_git: bool,
+    is_dir: bool,
 }
 
 async fn browse_fs(Query(q): Query<BrowseFsQuery>) -> impl IntoResponse {
     let raw = q.path.unwrap_or_default().trim().to_string();
+    let include_files = q.include_files.unwrap_or(false);
 
     #[cfg(windows)]
     if raw == "__drives__" {
@@ -1623,6 +1626,7 @@ async fn browse_fs(Query(q): Query<BrowseFsQuery>) -> impl IntoResponse {
                     name: root.clone(),
                     path: root,
                     has_git: false,
+                    is_dir: true,
                 });
             }
         }
@@ -1634,11 +1638,16 @@ async fn browse_fs(Query(q): Query<BrowseFsQuery>) -> impl IntoResponse {
         .into_response();
     }
 
-    let target = if raw.is_empty() {
+    let mut target = if raw.is_empty() {
         std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"))
     } else {
         std::path::PathBuf::from(&raw)
     };
+    if target.is_file() {
+        if let Some(parent) = target.parent() {
+            target = parent.to_path_buf();
+        }
+    }
 
     let canonical = dunce::canonicalize(&target)
         .unwrap_or_else(|_| std::path::PathBuf::from(normalize_display_path(&target.to_string_lossy())));
@@ -1655,13 +1664,15 @@ async fn browse_fs(Query(q): Query<BrowseFsQuery>) -> impl IntoResponse {
         Ok(rd) => {
             for ent in rd.flatten() {
                 let path = ent.path();
-                if path.is_dir() {
+                let is_dir = path.is_dir();
+                if is_dir || (include_files && path.is_file()) {
                     let name = ent.file_name().to_string_lossy().to_string();
-                    let has_git = path.join(".git").exists();
+                    let has_git = is_dir && path.join(".git").exists();
                     entries.push(BrowseFsEntry {
                         name,
                         path: normalize_display_path(&path.to_string_lossy()),
                         has_git,
+                        is_dir,
                     });
                 }
             }
@@ -1675,7 +1686,11 @@ async fn browse_fs(Query(q): Query<BrowseFsQuery>) -> impl IntoResponse {
         }
     }
 
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     let parent_path = canonical
         .parent()
         .map(|p| normalize_display_path(&p.to_string_lossy()));

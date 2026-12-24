@@ -189,3 +189,40 @@
 .pinRowTampered {
   border-color: var(--mb-danger);
 }
+
+.fullWidth {
+  width: 100%;
+}
+
+.labelWithTip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tipIcon {
+  color: var(--mb-text-muted);
+  cursor: help;
+}
+
+.appAddRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.appAliasInput {
+  width: 140px;
+  flex-shrink: 0;
+}
+
+.appPathCompact {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+}
+
+.appList {
+  margin-top: 8px;
+}

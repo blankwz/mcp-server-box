@@ -807,7 +807,7 @@ pub fn validate_command_with_context(
     if !whitelist.iter().any(|allowed| allowed == exe_name) {
         if let (Some(pid), Some(pname)) = (policy_id, policy_name) {
             bail!(
-                "COMMAND_NOT_WHITELISTED: '{}' is not in {} {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 工具与策略 -> select policy '{}' -> {} and add '{}'.",
+                "COMMAND_NOT_WHITELISTED: '{}' is not in {} {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 权限方案 -> select policy '{}' -> 运行命令与程序 -> {} and add '{}'.",
                 exe_name,
                 whitelist_label,
                 whitelist,
