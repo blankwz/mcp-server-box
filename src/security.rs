@@ -893,10 +893,13 @@ pub fn check_script_file_safety(
         ("shutil.rmtree", "recursive directory deletion (shutil.rmtree)"),
         (".rmtree(", "recursive directory deletion (.rmtree)"),
         ("fs.rmsync", "recursive/forced file deletion (fs.rmSync)"),
+        (".rmsync(", "recursive/forced file deletion (.rmSync)"),
         ("fs.rmdirsync", "directory deletion (fs.rmdirSync)"),
+        (".rmdirsync(", "directory deletion (.rmdirSync)"),
         ("fs.promises.rm", "file/dir deletion (fs.promises.rm)"),
         ("fs.promises.unlink", "file deletion (fs.promises.unlink)"),
         ("fs.unlinksync", "file deletion (fs.unlinkSync)"),
+        (".unlinksync(", "file deletion (.unlinkSync)"),
         ("rimraf", "recursive deletion (rimraf)"),
         ("os.remove(", "file deletion (os.remove)"),
         ("os.unlink(", "file deletion (os.unlink)"),
@@ -942,19 +945,103 @@ pub fn check_script_file_safety(
         "py", "js", "mjs", "cjs", "ts", "ps1", "sh", "bash", "bat", "cmd",
     ];
 
+    // Extra bypass rules enforced strictly on inline code flags (`python -c`, `node -e`/`--eval`/`-p`, etc.)
+    // so whitelisted interpreters cannot be used to bypass `shell_whitelist` or `desktop_launch_app`.
+    const INLINE_BYPASS_DENY: &[(&str, &str)] = &[
+        (".startfile(", "arbitrary executable launch via os.startfile (use desktop_launch_app instead)"),
+        ("shellexecute", "arbitrary ShellExecute invocation (use desktop_launch_app instead)"),
+        ("win32process.createprocess", "arbitrary Win32 CreateProcess invocation"),
+        ("ctypes.windll.shell32", "direct shell32 FFI invocation"),
+        ("os.system(", "inline shell escape via os.system (use whitelisted shell_exec directly)"),
+        (").system(", "inline shell escape via dynamic os.system (use whitelisted shell_exec directly)"),
+        ("os.popen(", "inline shell escape via os.popen (use whitelisted shell_exec directly)"),
+        (").popen(", "inline shell escape via dynamic os.popen (use whitelisted shell_exec directly)"),
+        ("subprocess.popen(", "inline subprocess launch (use whitelisted shell_exec directly)"),
+        ("subprocess.run(", "inline subprocess launch (use whitelisted shell_exec directly)"),
+        ("subprocess.call(", "inline subprocess launch (use whitelisted shell_exec directly)"),
+        ("subprocess.check_output(", "inline subprocess launch (use whitelisted shell_exec directly)"),
+        ("subprocess.check_call(", "inline subprocess launch (use whitelisted shell_exec directly)"),
+        ("child_process", "inline Node child_process shell escape (use whitelisted shell_exec directly)"),
+        ("start-process", "inline Start-Process launch (use desktop_launch_app instead)"),
+    ];
+
+    let scan_inline_payload = |flag: &str, payload: &str| -> Result<()> {
+        let lower = payload.to_ascii_lowercase();
+        for (pat, reason) in SCRIPT_DIRECT_DENY {
+            if lower.contains(pat) {
+                bail!(
+                    "INLINE_SCRIPT_PRECHECK_BLOCKED: inline code ({} {}) matched static safety rule '{}' ({})",
+                    exe_name,
+                    flag,
+                    pat,
+                    reason
+                );
+            }
+        }
+        for (pat, reason) in INLINE_BYPASS_DENY {
+            if lower.contains(pat) {
+                bail!(
+                    "INLINE_SCRIPT_PRECHECK_BLOCKED: inline code ({} {}) matched bypass safety rule '{}' ({})",
+                    exe_name,
+                    flag,
+                    pat,
+                    reason
+                );
+            }
+        }
+        if SHELL_ESCAPE_PRIMITIVES.iter().any(|prim| lower.contains(prim)) {
+            for kw in DESTRUCTIVE_SHELL_KEYWORDS {
+                if lower.contains(kw) {
+                    bail!(
+                        "INLINE_SCRIPT_PRECHECK_BLOCKED: inline code ({} {}) combines subprocess/shell execution with destructive keyword '{}'",
+                        exe_name,
+                        flag,
+                        kw
+                    );
+                }
+            }
+        }
+        Ok(())
+    };
+
     let mut skip_next = false;
     let mut checked_positional = false;
 
-    for tok in &arg_tokens {
+    for (idx, tok) in arg_tokens.iter().enumerate() {
         if skip_next {
             skip_next = false;
             continue;
         }
         let lower_tok = tok.to_ascii_lowercase();
+        if let Some(rest) = lower_tok
+            .strip_prefix("--eval=")
+            .or_else(|| lower_tok.strip_prefix("-e="))
+            .or_else(|| lower_tok.strip_prefix("--print="))
+            .or_else(|| lower_tok.strip_prefix("-p="))
+        {
+            scan_inline_payload(&lower_tok[..lower_tok.len() - rest.len()], rest)?;
+            continue;
+        }
         if matches!(
             lower_tok.as_str(),
-            "-c" | "-e" | "-m" | "-command" | "/c" | "/k"
+            "-c" | "-e" | "--eval" | "-p" | "--print" | "-command" | "/c" | "/k"
         ) {
+            if explicit_args.is_some() {
+                if let Some(payload) = arg_tokens.get(idx + 1) {
+                    scan_inline_payload(&lower_tok, payload)?;
+                }
+                skip_next = true;
+                continue;
+            } else {
+                // Single command-line string mode: remaining tokens belong to the inline snippet
+                if idx + 1 < arg_tokens.len() {
+                    let joined = arg_tokens[idx + 1..].join(" ");
+                    scan_inline_payload(&lower_tok, &joined)?;
+                }
+                break;
+            }
+        }
+        if lower_tok == "-m" {
             skip_next = true;
             continue;
         }
@@ -1496,5 +1583,78 @@ mod rustxng_hardening_tests {
         // Enable Basic Auth
         cfg.tokens[0].allow_basic_auth = true;
         assert!(verify_mcp_credential(&cfg, Some("mcp_live_tok1"), McpAuthSource::Basic, "127.0.0.1").is_ok());
+    }
+
+    #[test]
+    fn inline_script_precheck_blocks_bypasses_and_allows_benign() {
+        let ws = Path::new(".");
+        // Benign inline snippets remain allowed
+        assert!(check_script_file_safety(
+            ws,
+            "python",
+            Some(&["-c".to_string(), "print(1 + 2)".to_string()])
+        )
+        .is_ok());
+        assert!(check_script_file_safety(
+            ws,
+            "node",
+            Some(&["-e".to_string(), "console.log(process.version)".to_string()])
+        )
+        .is_ok());
+
+        // Blocked: python -c os.startfile / __import__('os').startfile / subprocess / shutil.rmtree
+        for payload in [
+            "__import__('os').startfile(r'd:\\Program Files\\Netease\\GameViewer\\GameViewer.exe')",
+            "import os; os.system('sc stop foo')",
+            "__import__('os').system('whoami')",
+            "import subprocess; subprocess.Popen(['calc.exe'])",
+            "import shutil; shutil.rmtree('tmp')",
+        ] {
+            let err = check_script_file_safety(
+                ws,
+                "python",
+                Some(&["-c".to_string(), payload.to_string()]),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains("INLINE_SCRIPT_PRECHECK_BLOCKED"),
+                "expected blocked for {:?}, got: {}",
+                payload,
+                err
+            );
+        }
+
+        // Blocked: node -e / --eval= child_process or fs.rmSync
+        let err_node = check_script_file_safety(
+            ws,
+            "node",
+            Some(&[
+                "-e".to_string(),
+                "require('child_process').execSync('calc')".to_string(),
+            ]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err_node.contains("INLINE_SCRIPT_PRECHECK_BLOCKED"));
+
+        let err_eval = check_script_file_safety(
+            ws,
+            "node",
+            Some(&["--eval=require('fs').rmSync('x',{recursive:true})".to_string()]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err_eval.contains("INLINE_SCRIPT_PRECHECK_BLOCKED"));
+
+        // Blocked in single command-line string mode too
+        let err_raw = check_script_file_safety(
+            ws,
+            "python -c import os; os.startfile('foo.exe')",
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err_raw.contains("INLINE_SCRIPT_PRECHECK_BLOCKED"));
     }
 }
