@@ -121,7 +121,7 @@ jobs:
   build-macos:
     name: Build (macOS aarch64 + x86_64)
     needs: build-web
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 
