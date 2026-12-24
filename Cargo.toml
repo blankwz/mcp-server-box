@@ -1,6 +1,6 @@
 [package]
 name = "mcp-server-box"
-version = "0.42.2"
+version = "0.42.3"
 edition = "2021"
 description = "Cross-platform single-file HTTP MCP server with embedded Web UI"
 

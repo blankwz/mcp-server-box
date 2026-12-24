@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Collapse, InputNumber, Modal, message } from 'antd';
-import { PoliciesOverview, PolicyProfile, TokenItem, apiFetch } from '../api';
+import { Button, Collapse, InputNumber, Modal, Tooltip, message } from 'antd';
+import { OAuthClientItem, PoliciesOverview, PolicyProfile, TokenItem, apiFetch } from '../api';
 import { SecurityGuardsSection } from '../components/SecurityGuardsSection';
 import { ToolGroupsAndPinsSection } from '../components/ToolGroupsAndPinsSection';
 import {
@@ -28,6 +28,7 @@ export function ToolsPage() {
   const [overview, setOverview] = useState<PoliciesOverview | null>(null);
   const [originalSnapshot, setOriginalSnapshot] = useState<string>('');
   const [tokens, setTokens] = useState<TokenItem[]>([]);
+  const [oauthClients, setOAuthClients] = useState<OAuthClientItem[]>([]);
   const [activeId, setActiveId] = useState<string>('low');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
@@ -38,13 +39,15 @@ export function ToolsPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [polData, tokData] = await Promise.all([
+      const [polData, tokData, oaData] = await Promise.all([
         apiFetch<PoliciesOverview>('/api/admin/policies'),
         apiFetch<TokenItem[]>('/api/admin/tokens'),
+        apiFetch<OAuthClientItem[]>('/api/admin/oauth-clients').catch(() => []),
       ]);
       setOverview(polData);
       setOriginalSnapshot(JSON.stringify(polData));
       setTokens(tokData);
+      setOAuthClients(oaData);
       if (polData.policies.length > 0 && !polData.policies.some((p) => p.id === activeId)) {
         setActiveId(polData.policies[0].id);
       }
@@ -189,10 +192,18 @@ export function ToolsPage() {
           {overview.policies.map((p) => {
             const friendly = getPolicyDisplayName(p.id, p.name);
             const desc = POLICY_FRIENDLY_DESC[p.id] || p.description;
-            const usedBy = tokens.filter((t) => !t.revoked && t.policy_id === p.id).length;
+            const tokenUsed = tokens.filter((t) => !t.revoked && t.policy_id === p.id).length;
+            const oauthUsed = oauthClients.filter((c) => c.default_policy_id === p.id).length;
+            const usedBy = tokenUsed + oauthUsed;
             const enabledCount = Object.values(p.enabled_tools).filter(Boolean).length;
+            const totalToolsCount = Object.keys(p.enabled_tools).length || TOTAL_TOOLS;
             const isSelected = p.id === activePolicy.id;
-            const tone = p.level === 'high' ? 'warning' : p.level === 'medium' ? 'accent' : 'neutral';
+            const tone =
+              p.level === 'full' || p.level === 'high'
+                ? 'warning'
+                : p.level === 'medium'
+                  ? 'accent'
+                  : 'neutral';
             return (
               <div
                 key={p.id}
@@ -205,9 +216,13 @@ export function ToolsPage() {
               >
                 <div className="mb-row-between">
                   <span className="mb-section-title">{friendly}</span>
-                  <StatusChip tone={tone}>
-                    已开 {enabledCount}/{TOTAL_TOOLS}
-                  </StatusChip>
+                  <Tooltip title="该方案已启用的内置工具数 / 全部内置工具总数（包含代码、运维、桌面及内置插件工具）">
+                    <span>
+                      <StatusChip tone={tone}>
+                        已开 {enabledCount}/{totalToolsCount}
+                      </StatusChip>
+                    </span>
+                  </Tooltip>
                 </div>
                 <div className="mb-text-xs mb-muted">{desc}</div>
                 <div>
