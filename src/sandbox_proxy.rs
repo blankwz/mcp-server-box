@@ -55,11 +55,15 @@ impl OutboundProxyManager {
     }
 
     pub fn listen_addr(&self) -> Option<SocketAddr> {
-        self.active.lock().unwrap().as_ref().map(|a| a.listen_addr)
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|a| a.listen_addr)
     }
 
     pub fn recent_events(&self, limit: usize) -> Vec<ProxyViolationEvent> {
-        let guard = self.recent_events.lock().unwrap();
+        let guard = self.recent_events.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .iter()
             .rev()
@@ -72,7 +76,7 @@ impl OutboundProxyManager {
         let mut list: Vec<String> = self
             .session_allowed_domains
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .cloned()
             .collect();
@@ -81,11 +85,14 @@ impl OutboundProxyManager {
     }
 
     pub fn clear_session_domains(&self) {
-        self.session_allowed_domains.lock().unwrap().clear();
+        self.session_allowed_domains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     pub fn record_event(&self, host: &str, port: u16, decision: &str, reason: &str) {
-        let mut guard = self.recent_events.lock().unwrap();
+        let mut guard = self.recent_events.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= MAX_RECENT_EVENTS {
             guard.pop_front();
         }
@@ -100,7 +107,7 @@ impl OutboundProxyManager {
 
     /// Return structured violation lines for any denied events recorded since `since`.
     pub fn format_violations_since(&self, since: DateTime<Utc>) -> Option<String> {
-        let guard = self.recent_events.lock().unwrap();
+        let guard = self.recent_events.lock().unwrap_or_else(|e| e.into_inner());
         let mut lines = Vec::new();
         for ev in guard.iter() {
             if ev.timestamp >= since && (ev.decision == "denied" || ev.decision == "ssrf_blocked") {
@@ -135,7 +142,7 @@ impl OutboundProxyManager {
         }
 
         {
-            let guard = self.active.lock().unwrap();
+            let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(active) = guard.as_ref() {
                 if active.configured_port == cfg.bind_port {
                     return Ok(Some(active.listen_addr));
@@ -154,7 +161,7 @@ impl OutboundProxyManager {
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
 
         {
-            let mut guard = self.active.lock().unwrap();
+            let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
             *guard = Some(ActiveProxy {
                 listen_addr: local_addr,
                 configured_port: cfg.bind_port,
@@ -163,6 +170,7 @@ impl OutboundProxyManager {
         }
 
         let mgr = Arc::clone(self);
+        let conn_semaphore = Arc::new(tokio::sync::Semaphore::new(256));
         tokio::spawn(async move {
             tracing::info!("Sandbox outbound proxy listening on http://{}", local_addr);
             loop {
@@ -174,9 +182,15 @@ impl OutboundProxyManager {
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, _peer)) => {
+                                let Ok(permit) = Arc::clone(&conn_semaphore).try_acquire_owned() else {
+                                    tracing::warn!("sandbox proxy connection limit (256) reached; dropping connection");
+                                    drop(stream);
+                                    continue;
+                                };
                                 let state_c = Arc::clone(&state);
                                 let mgr_c = Arc::clone(&mgr);
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     if let Err(e) = handle_proxy_client(stream, state_c, mgr_c).await {
                                         tracing::debug!("sandbox proxy connection ended: {}", e);
                                     }
@@ -196,7 +210,7 @@ impl OutboundProxyManager {
     }
 
     pub fn shutdown(&self) {
-        let mut guard = self.active.lock().unwrap();
+        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut active) = guard.take() {
             if let Some(tx) = active.shutdown_tx.take() {
                 let _ = tx.send(());
@@ -247,7 +261,7 @@ async fn evaluate_outbound_host(
         return PolicyCheckResult::Allow;
     }
     {
-        let sess = mgr.session_allowed_domains.lock().unwrap();
+        let sess = mgr.session_allowed_domains.lock().unwrap_or_else(|e| e.into_inner());
         if sess.contains(&norm_host) {
             return PolicyCheckResult::Allow;
         }
@@ -284,7 +298,7 @@ async fn evaluate_outbound_host(
             Ok(ApprovalDecision::ApproveSession) => {
                 mgr.session_allowed_domains
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .insert(norm_host.clone());
                 mgr.record_event(
                     &norm_host,
@@ -382,38 +396,69 @@ async fn write_error_response(
     Ok(())
 }
 
+async fn read_line_limited<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+    timeout_secs: u64,
+) -> Result<String> {
+    let mut raw = Vec::with_capacity(256);
+    tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
+        loop {
+            let buf = reader.fill_buf().await?;
+            if buf.is_empty() {
+                break;
+            }
+            if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                if raw.len() + take > max_bytes {
+                    return Err(anyhow!("HTTP header line exceeds {} bytes limit", max_bytes));
+                }
+                raw.extend_from_slice(&buf[..take]);
+                reader.consume(take);
+                break;
+            }
+            let take = buf.len();
+            if raw.len() + take > max_bytes {
+                return Err(anyhow!("HTTP header line exceeds {} bytes limit", max_bytes));
+            }
+            raw.extend_from_slice(buf);
+            reader.consume(take);
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
 async fn handle_proxy_client(
     stream: TcpStream,
     state: Arc<AppState>,
     mgr: Arc<OutboundProxyManager>,
 ) -> Result<()> {
     let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    let n = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        reader.read_line(&mut request_line),
-    )
-    .await??;
-    if n == 0 {
+    let request_line = read_line_limited(&mut reader, 16 * 1024, 15).await?;
+    if request_line.is_empty() {
         return Ok(());
     }
 
-    // Read headers until blank line (bounded to 128 headers to prevent header flood)
+    // Read headers until blank line (bounded to 128 headers & 64 KiB total to prevent header flood/OOM)
     let mut headers: Vec<String> = Vec::new();
+    let mut total_hdr_bytes = request_line.len();
     for _ in 0..128 {
-        let mut line = String::new();
-        let bytes = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            reader.read_line(&mut line),
-        )
-        .await??;
-        if bytes == 0 || line == "\r\n" || line == "\n" {
+        let line = read_line_limited(&mut reader, 16 * 1024, 10).await?;
+        if line.is_empty() || line == "\r\n" || line == "\n" {
             break;
+        }
+        total_hdr_bytes += line.len();
+        if total_hdr_bytes > 64 * 1024 {
+            let mut inner = reader.into_inner();
+            let _ = write_error_response(&mut inner, 431, "Request Header Fields Too Large", "headers exceed 64 KiB limit").await;
+            return Ok(());
         }
         headers.push(line);
     }
 
-    let parts: Vec<&str> = request_line.trim().split_whitespace().collect();
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 3 {
         let mut inner = reader.into_inner();
         let _ = write_error_response(&mut inner, 400, "Bad Request", "malformed HTTP request line").await;

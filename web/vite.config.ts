@@ -23,9 +23,13 @@ export default defineConfig({
       },
     },
   },
+  esbuild: {
+    drop: ['debugger'],
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    sourcemap: false,
     rollupOptions: {
       output: {
         manualChunks(id) {

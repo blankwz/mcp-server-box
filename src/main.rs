@@ -933,6 +933,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             Arc::clone(&state),
             wire_diag_middleware,
         ))
+        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn(add_corp_cross_origin_header))
         .layer(CorsLayer::permissive());
 
@@ -971,16 +972,19 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         .merge(gemini_web::bridge_router(Arc::clone(&state)))
         .merge(
             protocol_bridge::openapi_router(Arc::clone(&state))
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))
                 .layer(middleware::from_fn(add_corp_cross_origin_header))
                 .layer(CorsLayer::permissive()),
         )
         .merge(
             protocol_bridge::sse_router(Arc::clone(&state))
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))
                 .layer(middleware::from_fn(add_corp_cross_origin_header))
                 .layer(CorsLayer::permissive()),
         )
         .merge(
             oauth::oauth_router(Arc::clone(&state))
+                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
                 .layer(middleware::from_fn(add_corp_cross_origin_header))
                 .layer(CorsLayer::permissive()),
         )
@@ -996,24 +1000,6 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .layer(CorsLayer::permissive()),
         )
         .route(
-            "/icon-48.png",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/icon-128.png",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/icon-192.png",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
             "/ws/node",
             axum::routing::get(node_hub::node_ws_handler).with_state(Arc::clone(&state)),
         )
@@ -1023,76 +1009,40 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .layer(local_admin_cors),
         )
         .route(
-            "/favicon.ico",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/favicon.png",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/favicon.svg",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/apple-touch-icon.png",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/apple-touch-icon-precomposed.png",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/mcp-icon",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/mcp-icon.png",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/mcp-icon.svg",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/mcp-icon.webp",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/mcp-icon.jpg",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
-            "/mcp-icon.ico",
-            axum::routing::get(web::mcp_icon_handler)
-                .head(web::mcp_icon_handler)
-                .with_state(Arc::clone(&state)),
-        )
-        .route(
             "/api/channels/webhook/{id}",
-            axum::routing::post(channels::inbound_webhook_handler).with_state(Arc::clone(&state)),
-        )
+            axum::routing::post(channels::inbound_webhook_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
+                .with_state(Arc::clone(&state)),
+        );
+
+    let mut app = app;
+    for icon_path in [
+        "/icon-48.png",
+        "/icon-128.png",
+        "/icon-192.png",
+        "/favicon.ico",
+        "/favicon.png",
+        "/favicon.svg",
+        "/apple-touch-icon.png",
+        "/apple-touch-icon-precomposed.png",
+        "/mcp-icon",
+        "/mcp-icon.png",
+        "/mcp-icon.svg",
+        "/mcp-icon.webp",
+        "/mcp-icon.jpg",
+        "/mcp-icon.ico",
+    ] {
+        app = app.route(
+            icon_path,
+            axum::routing::get(web::mcp_icon_handler)
+                .head(web::mcp_icon_handler)
+                .with_state(Arc::clone(&state)),
+        );
+    }
+
+    let app = app
         .fallback(axum::routing::get(web::static_handler).layer(CompressionLayer::new()))
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(
             TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<_>| {
                 let safe_path = redact_uri_query_secrets(req.uri());
@@ -1144,6 +1094,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             state_reaper.search_pool.reap_expired().await;
             state_reaper.reap_expired_mcp_sessions().await;
             state_reaper.ui_cache.prune_excess(32).await;
+            state_reaper.rate_limiter.prune_expired();
             let now = chrono::Utc::now();
             state_reaper
                 .admin_sessions
@@ -1374,6 +1325,31 @@ fn is_loopback_bind(bind_addr: &str) -> bool {
     lower.starts_with("127.0.0.1:")
         || lower.starts_with("localhost:")
         || lower.starts_with("[::1]:")
+}
+
+/// Append baseline HTTP security headers across all responses without interfering with
+/// route-specific headers (e.g. favicon crawler headers or port preview proxies).
+async fn security_headers_middleware(
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers
+        .entry(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| axum::http::HeaderValue::from_static("nosniff"));
+    headers
+        .entry(axum::http::header::REFERRER_POLICY)
+        .or_insert_with(|| axum::http::HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(axum::http::header::X_FRAME_OPTIONS)
+        .or_insert_with(|| axum::http::HeaderValue::from_static("SAMEORIGIN"));
+    headers
+        .entry(axum::http::header::HeaderName::from_static("permissions-policy"))
+        .or_insert_with(|| {
+            axum::http::HeaderValue::from_static("camera=(), microphone=(), geolocation=()")
+        });
+    resp
 }
 
 /// Append `Cross-Origin-Resource-Policy: cross-origin` so Web MCP hosts (Gemini Web / ChatGPT)

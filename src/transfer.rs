@@ -1119,7 +1119,8 @@ mod tests {
         });
 
         // 1. Tampered signature rejected
-        let bad_sig = format!("0{}", &sig[1..]);
+        let bad_first = if sig.starts_with('0') { '1' } else { '0' };
+        let bad_sig = format!("{}{}", bad_first, &sig[1..]);
         assert!(mgr
             .verify_and_consume(TransferMode::Download, &ticket.nonce, ticket.exp, &bad_sig)
             .is_err());

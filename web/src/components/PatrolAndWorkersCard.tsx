@@ -505,7 +505,7 @@ export function PatrolAndWorkersCard({ onChanged }: { onChanged?: () => void } =
                               icon={<ExportOutlined />}
                               href={w.preview_url}
                               target="_blank"
-                              rel="noreferrer"
+                              rel="noopener noreferrer"
                             >
                               打开预览
                             </Button>

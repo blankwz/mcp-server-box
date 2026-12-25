@@ -198,12 +198,11 @@ pub async fn execute_rest_bridge_tool_detailed(
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|_| anyhow!("invalid HTTP method '{}'", method_str))?;
 
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(cfg.timeout_secs.clamp(3, 120)))
-        .build()?;
+    let client = crate::state::shared_http_client();
 
-    let mut req = client.request(method, &url);
+    let mut req = client
+        .request(method, &url)
+        .timeout(Duration::from_secs(cfg.timeout_secs.clamp(3, 120)));
     let mut has_content_type = false;
     for (k, v) in &cfg.headers {
         let key = k.trim();

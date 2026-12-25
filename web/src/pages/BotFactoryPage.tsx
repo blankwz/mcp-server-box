@@ -1156,6 +1156,7 @@ export function BotFactoryPage() {
                               icon={<ExportOutlined />}
                               href={w.preview_url}
                               target="_blank"
+                              rel="noopener noreferrer"
                             >
                               预览
                             </Button>

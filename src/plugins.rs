@@ -880,17 +880,14 @@ impl PluginManager {
 
         // 2. If README or metadata is missing and it's a remote package, fetch from npm or GitHub
         if readme.is_empty() && !spec.starts_with("builtin:") && !is_local_spec(spec) {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(8))
-                .build()
-                .ok();
-            if let Some(client) = client {
+            let client = crate::state::shared_http_client();
+            {
                 let pkg_name = strip_npm_version(spec);
                 let encoded = pkg_name.replace('/', "%2f");
                 // Try npm registry metadata first
                 if let Ok(resp) = client
                     .get(format!("https://registry.npmjs.org/{}", encoded))
-                    .header("User-Agent", "mcp-server-box/0.14")
+                    .timeout(std::time::Duration::from_secs(8))
                     .send()
                     .await
                 {

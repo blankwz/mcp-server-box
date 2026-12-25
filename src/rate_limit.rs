@@ -138,6 +138,30 @@ impl RateLimiter {
         q.push_back(now);
         Ok(())
     }
+
+    pub fn prune_expired(&self) {
+        let now = Instant::now();
+        {
+            let mut map = self.login_attempts.lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, st| {
+                st.locked_until.map(|u| u > now).unwrap_or(false)
+                    || st
+                        .failures
+                        .back()
+                        .map(|&f| now.duration_since(f) <= LOGIN_WINDOW)
+                        .unwrap_or(false)
+            });
+        }
+        {
+            let window = Duration::from_secs(60);
+            let mut map = self.token_hits.lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, q| {
+                q.back()
+                    .map(|&t| now.duration_since(t) < window)
+                    .unwrap_or(false)
+            });
+        }
+    }
 }
 
 #[cfg(test)]

@@ -495,6 +495,7 @@ fn write_sandbox_artifact(
     Ok(path)
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn expand_tilde_path(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('*') {
@@ -514,6 +515,7 @@ fn expand_tilde_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn escape_seatbelt_str(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -524,6 +526,7 @@ fn escape_seatbelt_str(s: &str) -> String {
 
 /// Generate a macOS Seatbelt (`.sb`) profile string.
 /// Pure function so it can be unit-tested on any OS.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn generate_macos_seatbelt_profile(
     cfg: &SandboxConfig,
     workspace_root: Option<&Path>,
@@ -610,6 +613,7 @@ pub fn generate_macos_seatbelt_profile(
 
 /// Build Linux `bubblewrap` (`bwrap`) argument list for a target command.
 /// Pure function so it can be unit-tested on any OS.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn build_linux_bwrap_args(
     cfg: &SandboxConfig,
     workspace_root: Option<&Path>,

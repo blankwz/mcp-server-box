@@ -395,7 +395,8 @@ pub fn cached_mcpignore(root: &Path) -> std::sync::Arc<Gitignore> {
     use std::time::SystemTime;
 
     type Stamp = Option<(Option<SystemTime>, u64)>;
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Arc<Gitignore>)>>> = OnceLock::new();
+    type IgnoreCache = HashMap<PathBuf, (Stamp, Arc<Gitignore>)>;
+    static CACHE: OnceLock<Mutex<IgnoreCache>> = OnceLock::new();
 
     let mcpignore_path = root.join(".mcpignore");
     let stamp: Stamp = std::fs::metadata(&mcpignore_path)

@@ -86,8 +86,31 @@ fn secret_rules() -> &'static [BuiltinRule] {
             },
             BuiltinRule {
                 tag: "MCP_TOKEN",
-                regex: Regex::new(r"\bmcp_live_[A-Za-z0-9_-]{16,}\b").unwrap(),
+                regex: Regex::new(r"\bmcp_(?:live|sec|oat|rt)_[A-Za-z0-9_-]{12,}\b").unwrap(),
                 keep_group1: false,
+            },
+            BuiltinRule {
+                tag: "JWT_TOKEN",
+                regex: Regex::new(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b").unwrap(),
+                keep_group1: false,
+            },
+            BuiltinRule {
+                tag: "STRIPE_KEY",
+                regex: Regex::new(r"\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b").unwrap(),
+                keep_group1: false,
+            },
+            BuiltinRule {
+                tag: "BEARER_TOKEN",
+                regex: Regex::new(r"(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{20,})()").unwrap(),
+                keep_group1: true,
+            },
+            BuiltinRule {
+                tag: "DB_URI_CRED",
+                regex: Regex::new(
+                    r"(?i)\b((?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://[^:/\s]+:)([^@\s]{4,})(@)",
+                )
+                .unwrap(),
+                keep_group1: true,
             },
             BuiltinRule {
                 tag: "ENV_SECRET",
@@ -138,6 +161,9 @@ fn pii_regex_set() -> &'static RegexSet {
 }
 
 fn cached_custom_regex(pattern: &str) -> Option<Regex> {
+    if pattern.len() > 512 {
+        return None;
+    }
     static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -147,7 +173,11 @@ fn cached_custom_regex(pattern: &str) -> Option<Regex> {
     if map.len() >= 256 {
         map.clear();
     }
-    let compiled = Regex::new(pattern).ok();
+    let compiled = regex::RegexBuilder::new(pattern)
+        .size_limit(2 * 1024 * 1024)
+        .dfa_size_limit(2 * 1024 * 1024)
+        .build()
+        .ok();
     map.insert(pattern.to_string(), compiled.clone());
     compiled
 }
@@ -282,6 +312,9 @@ pub const DEFAULT_AUDIT_TOTAL_MAX_BYTES: usize = 8192;
 
 /// UTF-8 safe string truncation with original char/line count annotation for audit & live event logs.
 pub fn truncate_str_for_audit(raw: &str, max_chars: usize) -> String {
+    if raw.len() <= max_chars {
+        return raw.to_string();
+    }
     let total_chars = raw.chars().count();
     if total_chars <= max_chars {
         return raw.to_string();

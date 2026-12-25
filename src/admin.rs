@@ -2394,7 +2394,8 @@ fn detect_lan_interfaces() -> Vec<LanInterfaceInfo> {
 fn detect_lan_interfaces_cached() -> Vec<LanInterfaceInfo> {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration as StdDuration, Instant};
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<LanInterfaceInfo>)>>> = OnceLock::new();
+    type LanCache = Option<(Instant, Vec<LanInterfaceInfo>)>;
+    static CACHE: OnceLock<Mutex<LanCache>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| Mutex::new(None));
     {
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2944,15 +2945,16 @@ async fn export_agent_bundle(Json(req): Json<ExportAgentBundleReq>) -> impl Into
                         if !existing_val.is_object() {
                             existing_val = json!({});
                         }
-                        let root_obj = existing_val.as_object_mut().unwrap();
-                        if !root_obj.get("mcpServers").map(|v| v.is_object()).unwrap_or(false) {
-                            root_obj.insert("mcpServers".to_string(), json!({}));
+                        if let Some(root_obj) = existing_val.as_object_mut() {
+                            if !root_obj.get("mcpServers").map(|v| v.is_object()).unwrap_or(false) {
+                                root_obj.insert("mcpServers".to_string(), json!({}));
+                            }
+                            if let Some(servers) =
+                                root_obj.get_mut("mcpServers").and_then(|v| v.as_object_mut())
+                            {
+                                servers.insert("mcp-server-box".to_string(), new_entry);
+                            }
                         }
-                        root_obj
-                            .get_mut("mcpServers")
-                            .and_then(|v| v.as_object_mut())
-                            .unwrap()
-                            .insert("mcp-server-box".to_string(), new_entry);
                         Ok(serde_json::to_string_pretty(&existing_val)?)
                     })();
                     let final_text = match merged {

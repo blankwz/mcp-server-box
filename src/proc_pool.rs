@@ -45,6 +45,7 @@ impl ProcessPool {
         map.get(proc_id).map(|e| e.info.workspace.clone())
     }
 
+    #[allow(dead_code)]
     pub async fn start_process(
         self: &Arc<Self>,
         workspace: String,

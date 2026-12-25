@@ -413,6 +413,54 @@ impl AppState {
     }
 }
 
+/// Shared pooled HTTP client for general outbound requests (reuses TLS root certs and TCP keep-alive pool).
+pub fn shared_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
+            .pool_max_idle_per_host(16)
+            .tcp_keepalive(std::time::Duration::from_secs(60))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+/// Shared pooled HTTP client with redirects disabled (for SSRF-sensitive webhooks and diagnostics).
+pub fn shared_no_redirect_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
+            .pool_max_idle_per_host(16)
+            .tcp_keepalive(std::time::Duration::from_secs(60))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+/// Shared loopback-only HTTP client (`no_proxy` + no redirects) for `local_http_probe` and local bridges.
+pub fn shared_loopback_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
+            .no_proxy()
+            .pool_max_idle_per_host(8)
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// Fast, shared CPU + memory snapshot (`<2 ms` on Windows) that reuses a single `sysinfo::System`
 /// instance instead of enumerating all OS processes/WMI twice via `System::new_all()` + `refresh_all()`.
 pub fn refresh_fast_cpu_and_memory() -> (usize, f32, u64, u64, u64, u64) {

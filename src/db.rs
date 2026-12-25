@@ -11,6 +11,8 @@ PRAGMA synchronous = NORMAL;
 PRAGMA busy_timeout = 5000;
 PRAGMA temp_store = MEMORY;
 PRAGMA cache_size = -16000;
+PRAGMA mmap_size = 67108864;
+PRAGMA journal_size_limit = 67108864;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -37,6 +39,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_ws_ts     ON audit_logs(workspace, tim
 CREATE INDEX IF NOT EXISTS idx_audit_logs_ws_id     ON audit_logs(workspace, id DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_status_id ON audit_logs(status, id DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_token_id  ON audit_logs(token_name, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_token_ts  ON audit_logs(token_name, timestamp DESC);
 
 CREATE TABLE IF NOT EXISTS file_snapshots (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -277,6 +280,7 @@ CREATE TABLE IF NOT EXISTS bot_blueprints (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bot_blueprints_status ON bot_blueprints(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_blueprints_owner_status ON bot_blueprints(owner_account, status);
 
 CREATE TABLE IF NOT EXISTS remote_schedules (
     id             TEXT PRIMARY KEY,
@@ -761,7 +765,7 @@ impl Database {
             if let Ok(rconn) = Connection::open_with_flags(path, ro_flags) {
                 rconn.set_prepared_statement_cache_capacity(128);
                 let _ = rconn.execute_batch(
-                    "PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000;",
+                    "PRAGMA query_only = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000; PRAGMA mmap_size = 67108864;",
                 );
                 readers.push(Mutex::new(rconn));
             }
@@ -772,6 +776,10 @@ impl Database {
             readers,
             reader_idx: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    fn write_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn read_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -975,7 +983,7 @@ impl Database {
         today_start_rfc3339: &str,
     ) -> std::collections::HashMap<String, (Option<String>, i64, i64)> {
         let mut out = std::collections::HashMap::new();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let Ok(mut stmt) = conn.prepare(
             "SELECT token_name, MAX(timestamp), SUM(CASE WHEN timestamp >= ?1 THEN 1 ELSE 0 END), COUNT(*) \
              FROM audit_logs WHERE token_name != '' GROUP BY token_name",
@@ -996,6 +1004,7 @@ impl Database {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_audit(
         &self,
         token_name: &str,
@@ -1189,7 +1198,7 @@ impl Database {
         older_than_days: Option<i64>,
         workspace_filter: Option<&str>,
     ) -> Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let ws = workspace_filter.unwrap_or("").trim();
         let deleted = match (older_than_days, ws.is_empty()) {
             (Some(days), true) => {
@@ -1212,7 +1221,7 @@ impl Database {
     }
 
     pub fn purge_snapshots(&self, only_rolled_back: bool) -> Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let deleted = if only_rolled_back {
             conn.execute("DELETE FROM file_snapshots WHERE rolled_back = 1", [])?
         } else {
@@ -1222,7 +1231,7 @@ impl Database {
     }
 
     pub fn vacuum(&self) {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let _ = conn.execute_batch("VACUUM;");
     }
 
@@ -1235,7 +1244,7 @@ impl Database {
         expires_at: &str,
     ) -> Result<()> {
         let ws_json = serde_json::to_string(allowed_workspaces)?;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "INSERT OR REPLACE INTO oauth_refresh_tokens (token_hash, client_id, policy_id, allowed_workspaces, expires_at, replaced_at, replaced_by_hash)
              VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL)",
@@ -1245,8 +1254,8 @@ impl Database {
     }
 
     pub fn get_oauth_refresh(&self, token_hash: &str) -> Result<Option<OAuthRefreshRow>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached(
             "SELECT token_hash, client_id, policy_id, allowed_workspaces, expires_at, replaced_at, replaced_by_hash
              FROM oauth_refresh_tokens WHERE token_hash = ?1",
         )?;
@@ -1277,7 +1286,7 @@ impl Database {
         new_hash: &str,
         replaced_at: &str,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "UPDATE oauth_refresh_tokens SET replaced_at = COALESCE(replaced_at, ?1), replaced_by_hash = ?2 WHERE token_hash = ?3",
             params![replaced_at, new_hash, old_hash],
@@ -1286,7 +1295,7 @@ impl Database {
     }
 
     pub fn delete_oauth_refresh(&self, token_hash: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "DELETE FROM oauth_refresh_tokens WHERE token_hash = ?1",
             params![token_hash],
@@ -1301,7 +1310,7 @@ impl Database {
         allowed_workspaces: &[String],
     ) -> Result<usize> {
         let ws_json = serde_json::to_string(allowed_workspaces).unwrap_or_else(|_| "[]".to_string());
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute(
             "UPDATE oauth_refresh_tokens SET policy_id = ?1, allowed_workspaces = ?2 WHERE client_id = ?3",
             params![policy_id, ws_json, client_id],
@@ -1349,7 +1358,7 @@ impl Database {
         task_id: &str,
     ) -> Result<i64> {
         let timestamp = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "INSERT INTO file_snapshots (batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, original_blob, rolled_back, task_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
@@ -1375,7 +1384,7 @@ impl Database {
         task_id: &str,
         limit: i64,
     ) -> Result<Vec<SnapshotSummary>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let limit = limit.clamp(1, 200);
         let mut stmt = conn.prepare(
             "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, COALESCE(LENGTH(original_blob), 0), rolled_back, task_id
@@ -1415,7 +1424,7 @@ impl Database {
         status: Option<&str>,
         limit: i64,
     ) -> Result<Vec<SnapshotSummary>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let limit = limit.clamp(1, 500);
         let ws_pat = workspace.unwrap_or("").trim().to_string();
         let op_pat = operation.unwrap_or("").trim().to_string();
@@ -1459,7 +1468,7 @@ impl Database {
     }
 
     pub fn list_snapshot_ids_by_batch(&self, batch_id: &str) -> Result<Vec<i64>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut stmt = conn.prepare(
             "SELECT id FROM file_snapshots WHERE batch_id = ?1 ORDER BY id DESC",
         )?;
@@ -1472,7 +1481,7 @@ impl Database {
     }
 
     pub fn get_snapshot(&self, id: i64) -> Result<Option<SnapshotFull>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut stmt = conn.prepare(
             "SELECT id, batch_id, timestamp, token_name, workspace, rel_path, abs_path, operation, existed, original_blob, rolled_back, task_id
              FROM file_snapshots WHERE id = ?1",
@@ -1505,7 +1514,7 @@ impl Database {
     }
 
     pub fn mark_snapshot_rolled_back(&self, id: i64) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "UPDATE file_snapshots SET rolled_back = 1 WHERE id = ?1",
             params![id],
@@ -1551,7 +1560,7 @@ impl Database {
         task_id: &str,
     ) -> Result<AgentConversationRecord> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "INSERT INTO agent_conversations
                 (timestamp, workspace, source_agent, token_name, session_key, direction, summary, content, task_mode, task_id)
@@ -1594,7 +1603,7 @@ impl Database {
         if session_key.trim().is_empty() {
             return Ok(None);
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut stmt = conn.prepare(
             "SELECT task_mode, task_id FROM agent_conversations
              WHERE workspace = ?1 AND session_key = ?2
@@ -1615,7 +1624,7 @@ impl Database {
         keyword: Option<&str>,
         limit: usize,
     ) -> Result<Vec<AgentConversationRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut sql = String::from(
             "SELECT id, timestamp, workspace, source_agent, token_name, session_key, direction, summary, content, task_mode, task_id
              FROM agent_conversations WHERE 1=1",
@@ -1667,13 +1676,13 @@ impl Database {
     }
 
     pub fn delete_agent_conversation(&self, id: i64) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let affected = conn.execute("DELETE FROM agent_conversations WHERE id = ?1", params![id])?;
         Ok(affected > 0)
     }
 
     pub fn upsert_orchestrator_thread(&self, thread: &OrchestratorThreadRecord) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "INSERT INTO orchestrator_threads
                 (id, session_key, magpie_session, workspace, task_id, role, model, title, messages_json, turn_count, created_at, updated_at)
@@ -1703,7 +1712,7 @@ impl Database {
     }
 
     pub fn get_orchestrator_thread(&self, thread_id: &str) -> Result<Option<OrchestratorThreadRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut stmt = conn.prepare(
             "SELECT id, session_key, magpie_session, workspace, task_id, role, model, title, messages_json, turn_count, created_at, updated_at
              FROM orchestrator_threads WHERE id = ?1",
@@ -1729,7 +1738,7 @@ impl Database {
     }
 
     pub fn insert_orchestrator_call(&self, rec: &OrchestratorCallRecord) -> Result<i64> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "INSERT INTO orchestrator_calls
                 (timestamp, session_key, thread_id, magpie_session, workspace, task_id, source_agent, role, model, provider,
@@ -1766,7 +1775,7 @@ impl Database {
     }
 
     pub fn get_session_budget_usage(&self, session_key: &str) -> Result<(u32, u64)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut stmt = conn.prepare(
             "SELECT COUNT(*),
                     COALESCE(SUM(input_tokens + output_tokens + cache_read + cache_write), 0)
@@ -1836,7 +1845,7 @@ impl Database {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<OrchestratorCallRecord>, usize)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut where_sql = String::from(" WHERE 1=1");
         let mut bind_vals: Vec<String> = Vec::new();
         if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2198,7 +2207,7 @@ impl Database {
     pub fn get_mcp_session_detail(&self, session_key: &str) -> Result<Option<McpSessionDetail>> {
         use std::collections::BTreeSet;
 
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut conv_stmt = conn.prepare(
             "SELECT id, timestamp, workspace, source_agent, token_name, session_key, direction, summary, content, task_mode, task_id
              FROM agent_conversations WHERE session_key = ?1 ORDER BY id ASC",
@@ -2445,7 +2454,7 @@ impl Database {
     }
 
     pub fn delete_mcp_session(&self, session_key: &str) -> Result<(usize, usize, usize)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let c1 = conn.execute(
             "DELETE FROM orchestrator_calls WHERE session_key = ?1",
             params![session_key],
@@ -2476,7 +2485,7 @@ impl Database {
 
         // Stream all matching orchestrator_calls without artificial 2000-row truncation
         {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.write_conn();
             let mut sql = String::from(
                 "SELECT timestamp, thread_id, model, provider,
                         input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, reasoning_tokens,
@@ -2592,7 +2601,7 @@ impl Database {
     ) -> Result<OpsReportRecord> {
         let created_at = Utc::now().to_rfc3339();
         let rows_json = serde_json::to_string(rows).unwrap_or_else(|_| "[]".to_string());
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "INSERT INTO ops_reports (created_at, task_id, task_name, task_kind, scope, trigger_source, status, risk_level, summary, rows_json, raw_output, duration_ms, notified_email, notified_webhook)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
@@ -2638,7 +2647,7 @@ impl Database {
         task_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<OpsReportRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut out = Vec::new();
         if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2664,13 +2673,13 @@ impl Database {
     }
 
     pub fn delete_ops_report(&self, id: i64) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute("DELETE FROM ops_reports WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
 
     pub fn insert_channel_message(&self, rec: &ChannelMessageRecord) -> Result<i64> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "INSERT INTO channel_messages (
                 created_at, channel_id, channel_name, channel_kind, direction,
@@ -2697,7 +2706,7 @@ impl Database {
         channel_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ChannelMessageRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let lim = limit.clamp(1, 500) as i64;
         let mut out = Vec::new();
         if let Some(cid) = channel_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2756,7 +2765,7 @@ impl Database {
     }
 
     pub fn clear_channel_messages(&self, channel_id: Option<&str>) -> Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = if let Some(cid) = channel_id.map(str::trim).filter(|s| !s.is_empty()) {
             conn.execute(
                 "DELETE FROM channel_messages WHERE channel_id = ?1",
@@ -2770,7 +2779,7 @@ impl Database {
 
     pub fn expire_overdue_async_questions(&self) -> Result<usize> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute(
             "UPDATE async_questions SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?1",
             params![now],
@@ -2789,7 +2798,7 @@ impl Database {
         options: &[String],
         expires_at: &str,
     ) -> Result<AsyncQuestionRecord> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let next_num: i64 = conn
             .query_row(
                 "SELECT COALESCE(MAX(CAST(SUBSTR(id, 3) AS INTEGER)), 0) + 1 FROM async_questions WHERE id LIKE 'Q-%'",
@@ -2834,7 +2843,7 @@ impl Database {
 
     pub fn get_async_question(&self, id: &str) -> Result<Option<AsyncQuestionRecord>> {
         let _ = self.expire_overdue_async_questions();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut stmt = conn.prepare(
             "SELECT id, workspace, task_id, session_key, source_agent, question, options_json, status, answer, answered_by, created_at, expires_at, answered_at
              FROM async_questions WHERE id = ?1",
@@ -2854,7 +2863,7 @@ impl Database {
         limit: usize,
     ) -> Result<Vec<AsyncQuestionRecord>> {
         let _ = self.expire_overdue_async_questions();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
             "SELECT id, workspace, task_id, session_key, source_agent, question, options_json, status, answer, answered_by, created_at, expires_at, answered_at FROM async_questions WHERE 1=1",
@@ -2890,7 +2899,7 @@ impl Database {
         let _ = self.expire_overdue_async_questions();
         let now = Utc::now().to_rfc3339();
         let changed = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.write_conn();
             conn.execute(
                 "UPDATE async_questions SET status = 'answered', answer = ?1, answered_by = ?2, answered_at = ?3
                  WHERE id = ?4 AND status = 'pending'",
@@ -2904,7 +2913,7 @@ impl Database {
     }
 
     pub fn cancel_async_question(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute(
             "UPDATE async_questions SET status = 'cancelled' WHERE id = ?1 AND status = 'pending'",
             params![id],
@@ -2946,7 +2955,7 @@ impl Database {
         mark_checked: bool,
     ) -> Result<PatrolCardRecord> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let id = match card_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(existing) => existing.to_ascii_uppercase(),
             None => Self::next_seq_id(&conn, "patrol_cards", "P")?,
@@ -3018,7 +3027,7 @@ impl Database {
         workspace: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PatrolCardRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
             "SELECT id, workspace, title, check_prompt, cadence_hint, priority, status, last_checked_at, last_result, created_at, updated_at FROM patrol_cards WHERE 1=1",
@@ -3045,7 +3054,7 @@ impl Database {
     }
 
     pub fn delete_patrol_card(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute("DELETE FROM patrol_cards WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
@@ -3060,7 +3069,7 @@ impl Database {
         reason: &str,
     ) -> Result<ScheduleDirectiveRecord> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         // Deduplicate identical pending directives (same action + target_schedule + cron)
         let existing_pending: Option<String> = conn
             .query_row(
@@ -3112,7 +3121,7 @@ impl Database {
         status: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ScheduleDirectiveRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
             "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at FROM schedule_directives WHERE 1=1",
@@ -3141,7 +3150,7 @@ impl Database {
         ack_note: &str,
     ) -> Result<Option<ScheduleDirectiveRecord>> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute(
             "UPDATE schedule_directives SET status = ?1, ack_note = ?2, acked_at = ?3 WHERE id = ?4",
             params![status, ack_note, now, id],
@@ -3157,7 +3166,7 @@ impl Database {
     }
 
     pub fn delete_schedule_directive(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute("DELETE FROM schedule_directives WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
@@ -3167,7 +3176,7 @@ impl Database {
     pub fn record_bot_heartbeat_meta(&self, peer_client: &str) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let peer = peer_client.trim();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         conn.execute(
             "INSERT INTO bot_heartbeat_meta (id, last_heartbeat_at, last_peer_client, total_heartbeats)
              VALUES (1, ?1, ?2, 1)
@@ -3181,7 +3190,7 @@ impl Database {
     }
 
     pub fn get_bot_heartbeat_meta(&self) -> Result<BotHeartbeatMeta> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let res = conn.query_row(
             "SELECT last_heartbeat_at, last_peer_client, total_heartbeats FROM bot_heartbeat_meta WHERE id = 1",
             [],
@@ -3225,7 +3234,7 @@ impl Database {
             status.trim()
         };
         let nt = notes.trim();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
 
         let existing_id: Option<String> = if !rid.is_empty() {
             conn.query_row(
@@ -3284,7 +3293,7 @@ impl Database {
     }
 
     pub fn list_remote_schedules(&self, limit: usize) -> Result<Vec<RemoteScheduleRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut stmt = conn.prepare(
             "SELECT id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at
@@ -3299,7 +3308,7 @@ impl Database {
     }
 
     pub fn delete_remote_schedule(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute("DELETE FROM remote_schedules WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
@@ -3316,7 +3325,7 @@ impl Database {
         branch: &str,
     ) -> Result<CliWorkerRecord> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let id = Self::next_seq_id(&conn, "cli_workers", "W")?;
         conn.execute(
             "INSERT INTO cli_workers (id, workspace, engine, prompt, task_id, worktree_path, branch, status, created_at)
@@ -3339,7 +3348,7 @@ impl Database {
         preview_url: &str,
     ) -> Result<Option<CliWorkerRecord>> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute(
             "UPDATE cli_workers SET status = ?1, exit_code = ?2, output_tail = ?3, preview_url = ?4, finished_at = ?5 WHERE id = ?6",
             params![status, exit_code, output_tail, preview_url, now, id],
@@ -3355,7 +3364,7 @@ impl Database {
     }
 
     pub fn get_cli_worker(&self, id: &str) -> Result<Option<CliWorkerRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut stmt = conn.prepare(
             "SELECT id, workspace, engine, prompt, task_id, worktree_path, branch, status, exit_code, output_tail, preview_url, created_at, finished_at
              FROM cli_workers WHERE id = ?1",
@@ -3374,7 +3383,7 @@ impl Database {
         status: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CliWorkerRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
             "SELECT id, workspace, engine, prompt, task_id, worktree_path, branch, status, exit_code, output_tail, preview_url, created_at, finished_at FROM cli_workers WHERE 1=1",
@@ -3420,7 +3429,7 @@ impl Database {
         status: &str,
     ) -> Result<BotBlueprintRecord> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let id = match bot_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(existing) => existing.to_ascii_uppercase(),
             None => Self::next_seq_id(&conn, "bot_blueprints", "B")?,
@@ -3503,7 +3512,7 @@ impl Database {
 
     #[allow(dead_code)]
     pub fn get_bot_blueprint(&self, id: &str) -> Result<Option<BotBlueprintRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let mut stmt = conn.prepare(
             "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
              FROM bot_blueprints WHERE id = ?1",
@@ -3522,7 +3531,7 @@ impl Database {
         workspace: Option<&str>,
         limit: usize,
     ) -> Result<Vec<BotBlueprintRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
             "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account FROM bot_blueprints WHERE 1=1",
@@ -3556,7 +3565,7 @@ impl Database {
         memory_notes: Option<&str>,
     ) -> Result<Option<(BotBlueprintRecord, bool)>> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let current: Option<(i64, i64, String)> = conn
             .query_row(
                 "SELECT consecutive_failures, max_failures, status FROM bot_blueprints WHERE id = ?1",
@@ -3589,7 +3598,7 @@ impl Database {
              WHERE id = ?7",
             params![next_fail, next_status, now, outcome, summary, memory_notes, id],
         )?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
              FROM bot_blueprints WHERE id = ?1",
         )?;
@@ -3616,7 +3625,7 @@ impl Database {
             }
         }
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let clamped_win = active_window_hours.map(|h| h.clamp(0, 24 * 365));
         let n = conn.execute(
             "UPDATE bot_blueprints
@@ -3630,7 +3639,7 @@ impl Database {
         if n == 0 {
             return Ok(None);
         }
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
              FROM bot_blueprints WHERE id = ?1",
         )?;
@@ -3639,7 +3648,7 @@ impl Database {
 
     pub fn set_bot_owner_account(&self, id: &str, owner_account: &str) -> Result<Option<BotBlueprintRecord>> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute(
             "UPDATE bot_blueprints SET owner_account = ?1, updated_at = ?2 WHERE id = ?3",
             params![owner_account.trim(), now, id],
@@ -3647,7 +3656,7 @@ impl Database {
         if n == 0 {
             return Ok(None);
         }
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
              FROM bot_blueprints WHERE id = ?1",
         )?;
@@ -3656,7 +3665,7 @@ impl Database {
 
     pub fn set_bot_workspace(&self, id: &str, workspace: &str) -> Result<Option<BotBlueprintRecord>> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute(
             "UPDATE bot_blueprints SET workspace = ?1, updated_at = ?2 WHERE id = ?3",
             params![workspace.trim(), now, id],
@@ -3664,7 +3673,7 @@ impl Database {
         if n == 0 {
             return Ok(None);
         }
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
              FROM bot_blueprints WHERE id = ?1",
         )?;
@@ -3672,7 +3681,7 @@ impl Database {
     }
 
     pub fn delete_bot_blueprint(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.write_conn();
         let n = conn.execute("DELETE FROM bot_blueprints WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }

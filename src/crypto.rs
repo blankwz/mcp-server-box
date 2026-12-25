@@ -11,18 +11,19 @@ const PBKDF2_ITERATIONS: u32 = 10_000;
 const PBKDF2_PREFIX: &str = "$pbkdf2-sha256$";
 
 /// Constant-time byte slice equality to prevent timing side-channel leaks.
+/// Uses `std::hint::black_box` to prevent LLVM from introducing short-circuit branches.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
     let mut diff = 0u8;
     for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+        diff |= std::hint::black_box(x ^ y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
-fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+fn hmac_sha256_init(key: &[u8]) -> (Sha256, Sha256) {
     const BLOCK: usize = 64;
     let mut k_block = [0u8; BLOCK];
     if key.len() > BLOCK {
@@ -39,11 +40,18 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     }
     let mut inner = Sha256::new();
     inner.update(ipad);
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    (inner, outer)
+}
+
+#[inline]
+fn hmac_sha256_with_ctx(inner_init: &Sha256, outer_init: &Sha256, msg: &[u8]) -> [u8; 32] {
+    let mut inner = inner_init.clone();
     inner.update(msg);
     let inner_hash = inner.finalize();
 
-    let mut outer = Sha256::new();
-    outer.update(opad);
+    let mut outer = outer_init.clone();
     outer.update(inner_hash);
     let out = outer.finalize();
     let mut res = [0u8; 32];
@@ -51,14 +59,20 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     res
 }
 
+pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let (inner_init, outer_init) = hmac_sha256_init(key);
+    hmac_sha256_with_ctx(&inner_init, &outer_init, msg)
+}
+
 fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+    let (inner_init, outer_init) = hmac_sha256_init(password);
     let mut first_msg = Vec::with_capacity(salt.len() + 4);
     first_msg.extend_from_slice(salt);
     first_msg.extend_from_slice(&1u32.to_be_bytes());
-    let mut u = hmac_sha256(password, &first_msg);
+    let mut u = hmac_sha256_with_ctx(&inner_init, &outer_init, &first_msg);
     let mut out = u;
     for _ in 1..iterations {
-        u = hmac_sha256(password, &u);
+        u = hmac_sha256_with_ctx(&inner_init, &outer_init, &u);
         for i in 0..32 {
             out[i] ^= u[i];
         }
@@ -132,17 +146,24 @@ pub fn verify_password(password: &str, stored: &str) -> (bool, bool) {
 const ENC_PREFIX: &str = "enc:v1:";
 
 fn load_or_create_master_key(config_path: &Path) -> [u8; 32] {
-    static MASTER_KEY_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    let _guard = MASTER_KEY_LOCK
-        .get_or_init(|| std::sync::Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    static MASTER_KEY_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, [u8; 32]>>,
+    > = std::sync::OnceLock::new();
+    let cache_mutex = MASTER_KEY_CACHE.get_or_init(|| {
+        std::sync::Mutex::new(std::collections::HashMap::new())
+    });
 
     let dir = config_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let key_path = dir.join(".master.key");
+
+    let mut cache = cache_mutex.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&cached) = cache.get(&key_path) {
+        return cached;
+    }
+
     let read_existing = |p: &Path| -> Option<[u8; 32]> {
         let raw = std::fs::read_to_string(p).ok()?;
         let bytes = hex::decode(raw.trim()).ok()?;
@@ -155,13 +176,16 @@ fn load_or_create_master_key(config_path: &Path) -> [u8; 32] {
         }
     };
     if let Some(key) = read_existing(&key_path) {
+        if cache.len() < 64 {
+            cache.insert(key_path, key);
+        }
         return key;
     }
     let mut key = [0u8; 32];
     rand::rng().fill_bytes(&mut key);
     let _ = std::fs::create_dir_all(dir);
     let encoded = hex::encode(key);
-    match std::fs::OpenOptions::new()
+    let final_key = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&key_path)
@@ -174,18 +198,25 @@ fn load_or_create_master_key(config_path: &Path) -> [u8; 32] {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
             }
+            key
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             if let Some(existing) = read_existing(&key_path) {
-                return existing;
+                existing
+            } else {
+                let _ = std::fs::write(&key_path, encoded);
+                key
             }
-            let _ = std::fs::write(&key_path, encoded);
         }
         Err(_) => {
             let _ = std::fs::write(&key_path, encoded);
+            key
         }
+    };
+    if cache.len() < 64 {
+        cache.insert(key_path, final_key);
     }
-    key
+    final_key
 }
 
 fn xor_keystream(enc_key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {

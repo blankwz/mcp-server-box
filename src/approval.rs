@@ -135,7 +135,7 @@ impl ApprovalManager {
             return None;
         }
         {
-            let approved = self.session_approved.lock().unwrap();
+            let approved = self.session_approved.lock().unwrap_or_else(|e| e.into_inner());
             if approved.contains(&(token_name.to_string(), tool_name.to_string())) {
                 return None;
             }
@@ -258,7 +258,7 @@ impl ApprovalManager {
         let view_for_notify = view.clone();
         let (tx, rx) = oneshot::channel();
         {
-            let mut map = self.pending.lock().unwrap();
+            let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             map.insert(id.clone(), PendingEntry { view, tx });
         }
 
@@ -275,14 +275,14 @@ impl ApprovalManager {
             tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await;
 
         // Ensure cleanup regardless of outcome
-        self.pending.lock().unwrap().remove(&id);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
 
         match wait_res {
             Ok(Ok(ApprovalDecision::ApproveOnce)) => Ok(ApprovalDecision::ApproveOnce),
             Ok(Ok(ApprovalDecision::ApproveSession)) => {
                 self.session_approved
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .insert((token_name.to_string(), tool_name.to_string()));
                 Ok(ApprovalDecision::ApproveSession)
             }
@@ -303,7 +303,7 @@ impl ApprovalManager {
 
     pub fn list_pending(&self) -> Vec<PendingApprovalView> {
         let now = Utc::now();
-        let mut map = self.pending.lock().unwrap();
+        let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, e| e.view.expires_at > now);
         let mut list: Vec<PendingApprovalView> = map.values().map(|e| e.view.clone()).collect();
         list.sort_by_key(|v| v.created_at);
@@ -311,21 +311,29 @@ impl ApprovalManager {
     }
 
     pub fn list_session_approved(&self) -> Vec<(String, String)> {
-        let mut items: Vec<(String, String)> =
-            self.session_approved.lock().unwrap().iter().cloned().collect();
+        let mut items: Vec<(String, String)> = self
+            .session_approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
         items.sort();
         items
     }
 
     pub fn clear_session_approved(&self) {
-        self.session_approved.lock().unwrap().clear();
+        self.session_approved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     pub fn decide(&self, id: &str, decision: ApprovalDecision) -> Result<PendingApprovalView, String> {
         let entry = self
             .pending
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .remove(id)
             .ok_or_else(|| format!("审批请求 '{}' 不存在或已超时", id))?;
         let view = entry.view.clone();
@@ -354,7 +362,7 @@ fn spawn_desktop_approval_toast(view: &PendingApprovalView) {
         // Throttle desktop notifications to at most 1 per 3 seconds
         let lock = LAST_TOAST_AT.get_or_init(|| Mutex::new(None));
         {
-            let mut last = lock.lock().unwrap();
+            let mut last = lock.lock().unwrap_or_else(|e| e.into_inner());
             let now = std::time::Instant::now();
             if let Some(prev) = *last {
                 if now.duration_since(prev) < std::time::Duration::from_secs(3) {
@@ -422,14 +430,13 @@ fn spawn_webhook_approval_alert(webhook_url: String, view: PendingApprovalView) 
             "content": { "text": text },
             "approval": view,
         });
-        if let Ok(client) = reqwest::Client::builder()
-            .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
+        let client = crate::state::shared_no_redirect_http_client();
+        let _ = client
+            .post(webhook_url)
             .timeout(std::time::Duration::from_secs(8))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-        {
-            let _ = client.post(webhook_url).json(&payload).send().await;
-        }
+            .json(&payload)
+            .send()
+            .await;
     });
 }
 

@@ -43,7 +43,17 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   if (token) {
     headers['x-admin-token'] = token;
   }
-  const resp = await fetch(path, { ...init, headers });
+  const signal =
+    init?.signal ??
+    (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(30_000)
+      : undefined);
+  const resp = await fetch(path, {
+    ...init,
+    credentials: init?.credentials ?? 'same-origin',
+    signal,
+    headers,
+  });
   if (resp.status === 401) {
     setAdminToken(null);
     if (typeof window !== 'undefined') {

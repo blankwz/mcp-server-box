@@ -4695,12 +4695,11 @@ async fn tool_local_http_probe(args: &JsonObject) -> Result<String> {
         .map_err(|_| anyhow!("invalid HTTP method '{}'", method_str))?;
     let timeout_secs = arg_u64(args, "timeout_secs").unwrap_or(10).clamp(1, 30);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = crate::state::shared_loopback_http_client();
 
-    let mut req = client.request(method, url);
+    let mut req = client
+        .request(method, url)
+        .timeout(Duration::from_secs(timeout_secs));
     match args.get("headers") {
         Some(Value::Object(hdrs)) => {
             for (k, v) in hdrs {

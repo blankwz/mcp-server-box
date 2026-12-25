@@ -356,10 +356,7 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
     // 6. Optional remote public URL OAuth 2.1 & MCP endpoint verification
     if let Some(raw_url) = public_url {
         let base = raw_url.trim().trim_end_matches('/');
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = crate::state::shared_no_redirect_http_client();
 
         // 6a. Protected Resource Metadata
         let prm_url = format!("{}/.well-known/oauth-protected-resource", base);

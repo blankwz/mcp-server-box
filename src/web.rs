@@ -166,11 +166,11 @@ pub async fn mcp_icon_handler(
                     return serve_icon_bytes("image/svg+xml; charset=utf-8", bytes.clone(), &req_headers);
                 }
             }
-            return serve_static_icon_bytes(
+            serve_static_icon_bytes(
                 "image/svg+xml; charset=utf-8",
                 DEFAULT_MCP_ICON_SVG.as_bytes(),
                 &req_headers,
-            );
+            )
         }
         "/favicon.ico" | "/mcp-icon.ico" => {
             if let Some((ref mime, ref bytes)) = custom_decoded {

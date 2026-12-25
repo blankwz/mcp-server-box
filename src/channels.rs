@@ -23,57 +23,11 @@ use base64::Engine;
 use rmcp::model::{Tool, ToolAnnotations};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-// ---------------------------------------------------------------------------
-// RFC 2104 HMAC-SHA256 (zero extra crate dependencies)
-// ---------------------------------------------------------------------------
-
-pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK_SIZE: usize = 64;
-    let mut k_pad = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let mut h = Sha256::new();
-        h.update(key);
-        let digest = h.finalize();
-        k_pad[..32].copy_from_slice(&digest);
-    } else {
-        k_pad[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; BLOCK_SIZE];
-    let mut opad = [0x5cu8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        ipad[i] ^= k_pad[i];
-        opad[i] ^= k_pad[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    let out = outer.finalize();
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(&out);
-    arr
-}
-
-/// Constant-time equality comparison for secrets/tokens to prevent timing side-channels.
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
+pub use crate::crypto::{ct_eq as constant_time_eq, hmac_sha256};
 
 /// Scrub raw secrets (e.g., Telegram Bot Token in URLs) from error strings before logging/persisting.
 pub fn sanitize_secret_error(err: &str, secrets: &[&str]) -> String {
@@ -501,10 +455,7 @@ pub async fn send_channel_message(
     let bot_token = crypto::decrypt_secret(&state.config_path, &ch.bot_token);
     let app_secret = crypto::decrypt_secret(&state.config_path, &ch.app_secret);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = crate::state::shared_no_redirect_http_client();
 
     let send_res: Result<()> = match ch.kind {
         ChannelKind::Telegram => {

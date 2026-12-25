@@ -270,9 +270,27 @@ impl NodeHub {
 
 pub async fn node_ws_handler(
     State(state): State<Arc<AppState>>,
+    extensions: http::Extensions,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let client_ip = crate::security::extract_client_ip(&headers, &peer_ip);
+
+    if let Err(retry_secs) = state
+        .rate_limiter
+        .check_token_rpm(&format!("ws_node:{}", client_ip), 30)
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(json!({ "error": format!("rate limit exceeded; retry after {}s", retry_secs) })),
+        )
+            .into_response();
+    }
+
     // Authenticate Bearer token using existing MCP token verification
     let auth_hdr = headers
         .get(http::header::AUTHORIZATION)
@@ -299,7 +317,7 @@ pub async fn node_ws_handler(
         )
             .into_response();
     }
-    let authed = crate::security::verify_mcp_bearer(&cfg, Some(raw_token), "127.0.0.1");
+    let authed = crate::security::verify_mcp_bearer(&cfg, Some(raw_token), &client_ip);
     drop(cfg);
 
     let Ok(client) = authed else {

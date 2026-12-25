@@ -223,19 +223,19 @@ impl ExposeManager {
     }
 
     pub fn close(&self, id_or_token: &str) -> Option<ShareEntry> {
-        let mut map = self.entries.lock().unwrap();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(removed) = map.remove(id_or_token) {
             return Some(removed);
         }
         let found_key = map
             .iter()
-            .find(|(_, e)| e.token == id_or_token)
+            .find(|(_, e)| ct_eq(e.token.as_bytes(), id_or_token.as_bytes()))
             .map(|(k, _)| k.clone());
         found_key.and_then(|k| map.remove(&k))
     }
 
     pub fn close_all(&self) -> Vec<ShareEntry> {
-        let mut map = self.entries.lock().unwrap();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.drain().map(|(_, v)| v).collect()
     }
 }
@@ -468,10 +468,17 @@ pub fn stream_directory_as_zip(dir_path: PathBuf, archive_name: &str) -> Respons
             let options = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
             let mut walker = ignore::WalkBuilder::new(&dir_path);
-            walker.hidden(false).git_ignore(false);
+            walker.hidden(false).git_ignore(false).follow_links(false);
             let mut io_buf = vec![0u8; STREAM_CHUNK_BYTES];
+            const MAX_ZIP_FILES: usize = 10_000;
+            const MAX_ZIP_TOTAL_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB safety cap
+            let mut file_count = 0usize;
+            let mut total_bytes = 0u64;
 
             for entry in walker.build().flatten() {
+                if entry.path_is_symlink() {
+                    continue;
+                }
                 let p = entry.path();
                 if p == dir_path {
                     continue;
@@ -479,11 +486,23 @@ pub fn stream_directory_as_zip(dir_path: PathBuf, archive_name: &str) -> Respons
                 let Ok(rel) = p.strip_prefix(&dir_path) else {
                     continue;
                 };
+                if rel.components().any(|c| {
+                    matches!(c, Component::Normal(seg) if seg.to_string_lossy().eq_ignore_ascii_case(".git"))
+                }) {
+                    continue;
+                }
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 if rel_str.is_empty() {
                     continue;
                 }
+                if is_mcpignored(&dir_path, p, entry.file_type().map(|t| t.is_dir()).unwrap_or(false)) {
+                    continue;
+                }
                 if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    file_count += 1;
+                    if file_count > MAX_ZIP_FILES {
+                        return Err(io::Error::other("ZIP archive exceeds maximum file count limit (10,000)"));
+                    }
                     zip_writer
                         .start_file(&rel_str, options)
                         .map_err(|e| io::Error::other(e.to_string()))?;
@@ -491,7 +510,13 @@ pub fn stream_directory_as_zip(dir_path: PathBuf, archive_name: &str) -> Respons
                         loop {
                             match f.read(&mut io_buf) {
                                 Ok(0) => break,
-                                Ok(n) => zip_writer.write_all(&io_buf[..n])?,
+                                Ok(n) => {
+                                    total_bytes += n as u64;
+                                    if total_bytes > MAX_ZIP_TOTAL_BYTES {
+                                        return Err(io::Error::other("ZIP archive exceeds maximum 1 GiB size limit"));
+                                    }
+                                    zip_writer.write_all(&io_buf[..n])?;
+                                }
                                 Err(e) => return Err(e),
                             }
                         }
@@ -928,9 +953,20 @@ async fn handle_share_upload(
             return (StatusCode::FORBIDDEN, "Writing into .git is forbidden").into_response();
         }
         let joined = canon_root.join(&clean);
+        // Reject existing or dangling symlinks at target path before resolving ancestors
+        if let Ok(meta) = std::fs::symlink_metadata(&joined) {
+            if meta.file_type().is_symlink() {
+                return (StatusCode::FORBIDDEN, "Symlink upload destination is forbidden").into_response();
+            }
+        }
         // Verify nearest existing ancestor cannot symlink-escape out of canon_root
         let mut ancestor = joined.as_path();
         while !ancestor.exists() {
+            if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
+                if meta.file_type().is_symlink() {
+                    return (StatusCode::FORBIDDEN, "Symlink in upload destination is forbidden").into_response();
+                }
+            }
             match ancestor.parent() {
                 Some(p) => ancestor = p,
                 None => return (StatusCode::FORBIDDEN, "Invalid upload destination").into_response(),

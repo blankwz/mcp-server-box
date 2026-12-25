@@ -834,11 +834,13 @@ pub async fn send_webhook_report(webhook_url: &str, report: &OpsReportRecord) ->
         })
     };
 
-    let client = reqwest::Client::builder()
+    let client = crate::state::shared_no_redirect_http_client();
+    let resp = client
+        .post(url)
         .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let resp = client.post(url).json(&body).send().await?;
+        .json(&body)
+        .send()
+        .await?;
     if !resp.status().is_success() {
         bail!("Webhook returned HTTP {}", resp.status().as_u16());
     }
