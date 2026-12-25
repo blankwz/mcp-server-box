@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { message } from 'antd';
 import { SnapshotDiffResponse, SnapshotItem, WorkspaceItem, apiFetch } from '../../api';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import {
   ProjectTask,
   ProjectTaskSummary,
@@ -12,6 +13,15 @@ import {
   WorktreesResp,
   buildTaskAiPrompt,
 } from './taskTypes';
+
+export type TaskSortBy = 'updated' | 'priority' | 'id';
+
+const PRIORITY_RANK: Record<TaskPriority, number> = {
+  urgent: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
 
 const LAST_TASK_WS_KEY = 'mcp_box_last_task_workspace';
 export const SHOW_DONE_KEY = 'mcp_box_kanban_show_done';
@@ -39,6 +49,7 @@ export function useKanbanTasks({
   const [selectedStatus, setSelectedStatus] = useState<'all' | TaskStatus>('all');
   const [selectedType, setSelectedType] = useState<string>('all');
   const [selectedSource, setSelectedSource] = useState<'all' | 'manual' | 'remote'>('all');
+  const [sortBy, setSortBy] = useState<TaskSortBy>('updated');
   const [keyword, setKeyword] = useState('');
   const [showDone, setShowDone] = useState<boolean>(() => {
     try {
@@ -145,7 +156,7 @@ export function useKanbanTasks({
 
   const filteredTasks = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    return tasks.filter((t) => {
+    const matched = tasks.filter((t) => {
       if (!lockedWorkspace && selectedWs !== 'all' && t.workspace !== selectedWs) return false;
       if (selectedStatus !== 'all' && t.status !== selectedStatus) return false;
       if (selectedType !== 'all' && (t.task_type || 'feature') !== selectedType) return false;
@@ -159,7 +170,16 @@ export function useKanbanTasks({
         (t.source || '').toLowerCase().includes(kw)
       );
     });
-  }, [tasks, lockedWorkspace, selectedWs, selectedStatus, selectedType, selectedSource, keyword]);
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'priority') {
+        const diff = (PRIORITY_RANK[a.priority] ?? 2) - (PRIORITY_RANK[b.priority] ?? 2);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'id') {
+        return b.id.localeCompare(a.id, undefined, { numeric: true });
+      }
+      return (b.updated_at || '').localeCompare(a.updated_at || '');
+    });
+  }, [tasks, lockedWorkspace, selectedWs, selectedStatus, selectedType, selectedSource, keyword, sortBy]);
 
   const statusCounts = useMemo(() => {
     const c: Record<'all' | TaskStatus, number> = {
@@ -391,12 +411,64 @@ export function useKanbanTasks({
     }
   };
 
+  const handleQuickCreate = async (
+    rawTitle: string,
+    status: TaskStatus = 'todo',
+    wsOverride?: string
+  ): Promise<boolean> => {
+    const title = rawTitle.trim();
+    if (!title) return false;
+    const targetWs = wsOverride || defaultCreateWs();
+    if (!targetWs) {
+      message.warning('请先添加至少一个项目文件夹');
+      return false;
+    }
+    setSaving(true);
+    try {
+      const created = await apiFetch<{ task?: ProjectTaskSummary }>(
+        `/api/admin/workspaces/${encodeURIComponent(targetWs)}/tasks`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ title, priority: 'medium', branch: '', body: '' }),
+        }
+      );
+      if (status !== 'todo' && created?.task?.id) {
+        await apiFetch(
+          `/api/admin/workspaces/${encodeURIComponent(targetWs)}/tasks/${encodeURIComponent(created.task.id)}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({ status }),
+          }
+        );
+      }
+      try {
+        localStorage.setItem(LAST_TASK_WS_KEY, targetWs);
+      } catch {
+        // ignore
+      }
+      message.success(`已创建任务${created?.task?.id ? ` ${created.task.id}` : ''}`);
+      await loadAllTasks();
+      onTasksChanged?.();
+      return true;
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '快速创建任务失败');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const copyPrompt = (item: KanbanTaskItem) => {
     const hasWt = Boolean(item.worktree_path || liveWorktrees[`${item.workspace}:${item.id}`]);
-    void navigator.clipboard?.writeText(
-      buildTaskAiPrompt(item.workspace, item.id, item.title, hasWt)
+    void copyTextToClipboard(buildTaskAiPrompt(item.workspace, item.id, item.title, hasWt)).then(
+      (ok) => {
+        if (ok) {
+          message.success(`已复制 ${item.id} 的 AI 执行指令`);
+        } else {
+          message.error('复制失败，请手动复制');
+        }
+      }
     );
-    message.success(`已复制 ${item.id} 的 AI 执行指令`);
   };
 
   return {
@@ -413,6 +485,8 @@ export function useKanbanTasks({
     setSelectedType,
     selectedSource,
     setSelectedSource,
+    sortBy,
+    setSortBy,
     keyword,
     setKeyword,
     showDone,
@@ -450,6 +524,8 @@ export function useKanbanTasks({
     wtBusyId,
     openCreateDrawer,
     openEditDrawer,
+    handleQuickCreate,
+    defaultCreateWs,
     handleSaveTask,
     handleQuickStatus,
     handleDelete,

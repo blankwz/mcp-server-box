@@ -1,13 +1,18 @@
-import { useEffect, useState } from 'react';
-import { Button, Modal, Popconfirm, Segmented, Select, Tag, Tooltip } from 'antd';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Input, Modal, Popconfirm, Segmented, Select, Tooltip } from 'antd';
+import type { InputRef } from 'antd';
 import {
   AppstoreOutlined,
+  ArrowRightOutlined,
   BranchesOutlined,
+  CheckOutlined,
   CopyOutlined,
-  DeleteOutlined,
   DiffOutlined,
+  DownOutlined,
   EditOutlined,
   PlusOutlined,
+  RightOutlined,
+  SearchOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem } from '../../api';
@@ -15,11 +20,11 @@ import {
   ActionMenu,
   CodeBlock,
   EmptyState,
-  FilterBar,
   ListSkeleton,
   RelativeTime,
   StatusChip,
 } from '../../components/ui';
+import { useListKeyboardNav } from '../../utils/useListKeyboardNav';
 import { useResponsive } from '../../utils/responsive';
 import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
 import { TaskEditorDrawer } from './TaskEditorDrawer';
@@ -28,11 +33,55 @@ import {
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
   TASK_TYPE_META,
+  TaskPriority,
   TaskStatus,
   TaskType,
 } from './taskTypes';
-import { KanbanTaskItem, SHOW_DONE_KEY, useKanbanTasks } from './useKanbanTasks';
-import styles from './workspaces.module.css';
+import { KanbanTaskItem, SHOW_DONE_KEY, TaskSortBy, useKanbanTasks } from './useKanbanTasks';
+import styles from './TasksWorkbench.module.css';
+
+const VIEW_MODE_KEY = 'mcp_box_tasks_view_mode';
+
+const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
+  todo: styles.dotTodo,
+  in_progress: styles.dotProgress,
+  in_review: styles.dotReview,
+  blocked: styles.dotBlocked,
+  done: styles.dotDone,
+};
+
+const COL_ACCENT_CLASS: Record<TaskStatus, string> = {
+  todo: styles.colTodo,
+  in_progress: styles.colProgress,
+  in_review: styles.colReview,
+  blocked: styles.colBlocked,
+  done: styles.colDone,
+};
+
+const RING_CLASS: Record<TaskStatus, string> = {
+  todo: styles.ringTodo,
+  in_progress: styles.ringProgress,
+  in_review: styles.ringReview,
+  blocked: styles.ringBlocked,
+  done: styles.ringDone,
+};
+
+const PRIO_CLASS: Record<TaskPriority, string> = {
+  urgent: styles.prioUrgent,
+  high: styles.prioHigh,
+  medium: styles.prioMedium,
+  low: styles.prioLow,
+};
+
+const NEXT_STATUS: Record<TaskStatus, TaskStatus> = {
+  todo: 'in_progress',
+  in_progress: 'in_review',
+  in_review: 'done',
+  blocked: 'in_progress',
+  done: 'todo',
+};
+
+const LIST_STATUS_ORDER: TaskStatus[] = ['in_progress', 'in_review', 'blocked', 'todo', 'done'];
 
 export interface ProjectKanbanBoardProps {
   workspaces: WorkspaceItem[];
@@ -52,20 +101,127 @@ export function ProjectKanbanBoard({
   onOpenWorkspace,
 }: ProjectKanbanBoardProps) {
   const { isMobile } = useResponsive();
-  const [displayMode, setDisplayMode] = useState<'kanban' | 'list'>(defaultDisplayMode);
+  const [displayMode, setDisplayMode] = useState<'kanban' | 'list'>(() => {
+    if (hideModeSwitch) return defaultDisplayMode;
+    try {
+      const saved = localStorage.getItem(VIEW_MODE_KEY);
+      if (saved === 'kanban' || saved === 'list') return saved;
+    } catch {
+      // ignore
+    }
+    return defaultDisplayMode;
+  });
+
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dropCol, setDropCol] = useState<TaskStatus | null>(null);
 
+  const [quickCol, setQuickCol] = useState<TaskStatus | null>(null);
+  const [quickTitle, setQuickTitle] = useState('');
+  const [listQuickTitle, setListQuickTitle] = useState('');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const searchInputRef = useRef<InputRef>(null);
+
   useEffect(() => {
-    setDisplayMode(defaultDisplayMode);
-  }, [defaultDisplayMode]);
+    if (hideModeSwitch) {
+      setDisplayMode(defaultDisplayMode);
+    }
+  }, [defaultDisplayMode, hideModeSwitch]);
 
   const kb = useKanbanTasks({ workspaces, lockedWorkspace, onTasksChanged });
+
+  const effectiveMode = isMobile ? 'list' : displayMode;
+
+  const flatListItems = useMemo(() => {
+    if (effectiveMode !== 'list') return [];
+    const statuses =
+      kb.selectedStatus !== 'all'
+        ? [kb.selectedStatus]
+        : kb.showDone
+          ? LIST_STATUS_ORDER
+          : LIST_STATUS_ORDER.filter((s) => s !== 'done');
+    const out: KanbanTaskItem[] = [];
+    for (const st of statuses) {
+      if (!collapsedGroups[st]) {
+        out.push(...kb.groupedByStatus[st]);
+      }
+    }
+    return out;
+  }, [effectiveMode, kb.selectedStatus, kb.showDone, kb.groupedByStatus, collapsedGroups]);
+
+  const { activeIndex, setActiveIndex } = useListKeyboardNav({
+    items: flatListItems,
+    enabled: effectiveMode === 'list' && !kb.drawerOpen,
+    onOpen: (item) => void kb.openEditDrawer(item),
+  });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const active = document.activeElement;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          (active as HTMLElement).isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('.ant-drawer-open, .ant-modal-wrap:not([style*="display: none"])')) {
+        return;
+      }
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        kb.openCreateDrawer('todo');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [kb]);
+
+  const changeDisplayMode = (next: 'kanban' | 'list') => {
+    setDisplayMode(next);
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleShowDone = () => {
+    const next = !kb.showDone;
+    kb.setShowDone(next);
+    try {
+      localStorage.setItem(SHOW_DONE_KEY, next ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  };
+
+  const submitColumnQuickAdd = async (status: TaskStatus) => {
+    const ok = await kb.handleQuickCreate(quickTitle, status);
+    if (ok) {
+      setQuickTitle('');
+      setQuickCol(null);
+    }
+  };
+
+  const submitListQuickAdd = async () => {
+    const targetStatus: TaskStatus =
+      kb.selectedStatus === 'all' ? 'todo' : kb.selectedStatus;
+    const ok = await kb.handleQuickCreate(listQuickTitle, targetStatus);
+    if (ok) {
+      setListQuickTitle('');
+    }
+  };
 
   const buildRowActions = (item: KanbanTaskItem) => [
     {
       key: 'edit',
-      label: '编辑任务详情',
+      label: '打开详情与编辑',
       icon: <EditOutlined />,
       onClick: () => void kb.openEditDrawer(item),
     },
@@ -80,16 +236,8 @@ export function ProjectKanbanBoard({
       label: `移至「${c.label}」`,
       onClick: () => void kb.handleQuickStatus(item, c.status),
     })),
-    {
-      key: 'delete',
-      label: '删除任务',
-      icon: <DeleteOutlined />,
-      danger: true,
-      onClick: () => void kb.handleDelete(item.workspace, item.id),
-    },
   ];
 
-  const effectiveMode = isMobile ? 'list' : displayMode;
   const visibleColumns =
     kb.selectedStatus !== 'all'
       ? KANBAN_COLUMNS.filter((c) => c.status === kb.selectedStatus)
@@ -97,12 +245,32 @@ export function ProjectKanbanBoard({
         ? KANBAN_COLUMNS
         : KANBAN_COLUMNS.filter((c) => c.status !== 'done');
 
+  const visibleListStatuses =
+    kb.selectedStatus !== 'all'
+      ? [kb.selectedStatus]
+      : kb.showDone
+        ? LIST_STATUS_ORDER
+        : LIST_STATUS_ORDER.filter((s) => s !== 'done');
+
   const hasActiveFilter =
     (!lockedWorkspace && kb.selectedWs !== 'all') ||
     kb.selectedStatus !== 'all' ||
     kb.selectedType !== 'all' ||
     kb.selectedSource !== 'all' ||
     kb.keyword.trim().length > 0;
+
+  const totalCount = kb.statusCounts.all;
+  const doneCount = kb.statusCounts.done;
+  const donePct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
+  const currentEditingItem = useMemo(() => {
+    if (!kb.editingTask) return null;
+    return (
+      kb.tasks.find(
+        (t) => t.workspace === kb.editingTask!.workspace && t.id === kb.editingTask!.id
+      ) || null
+    );
+  }, [kb.editingTask, kb.tasks]);
 
   if (!lockedWorkspace && kb.targetWorkspaces.length === 0) {
     return (
@@ -116,190 +284,361 @@ export function ProjectKanbanBoard({
   }
 
   return (
-    <div className="mb-stack-16">
-      <FilterBar
-        searchValue={kb.keyword}
-        searchPlaceholder="搜索任务标题或编号…"
-        onSearchChange={kb.setKeyword}
-        chips={[
-          { key: 'all', label: '全部', count: kb.statusCounts.all },
-          { key: 'todo', label: '待办', count: kb.statusCounts.todo },
-          { key: 'in_progress', label: '进行中', count: kb.statusCounts.in_progress },
-          { key: 'in_review', label: '待验收', count: kb.statusCounts.in_review },
-          { key: 'blocked', label: '阻塞', count: kb.statusCounts.blocked },
-          ...(effectiveMode === 'list' || kb.showDone
-            ? [{ key: 'done', label: '已完成', count: kb.statusCounts.done }]
-            : []),
-        ]}
-        activeChip={kb.selectedStatus}
-        onChipChange={(k) => kb.setSelectedStatus(k as 'all' | TaskStatus)}
-        filters={
-          <>
-            {!lockedWorkspace && (
-              <Select
-                showSearch
-                allowClear
-                optionFilterProp="label"
-                popupMatchSelectWidth={false}
-                className={styles.filterSelect}
-                placeholder="全部项目"
-                value={kb.selectedWs === 'all' ? undefined : kb.selectedWs}
-                onChange={(v) => kb.setSelectedWs(v || 'all')}
-                options={workspaces.map((w) => ({ value: w.name, label: w.name }))}
-              />
-            )}
-            <Select
+    <div className={styles.root}>
+      {/* 1. Telemetry Overview Strip */}
+      <div className={styles.summaryBar}>
+        <div className={styles.summaryMetrics} role="tablist" aria-label="按任务状态筛选">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={kb.selectedStatus === 'all'}
+            className={
+              kb.selectedStatus === 'all'
+                ? `${styles.summaryPill} ${styles.summaryPillActive}`
+                : styles.summaryPill
+            }
+            onClick={() => kb.setSelectedStatus('all')}
+          >
+            <span>全部</span>
+            <span className={styles.summaryCount}>{kb.statusCounts.all}</span>
+          </button>
+          {KANBAN_COLUMNS.map((col) => {
+            const active = kb.selectedStatus === col.status;
+            return (
+              <button
+                key={col.status}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={
+                  active ? `${styles.summaryPill} ${styles.summaryPillActive}` : styles.summaryPill
+                }
+                onClick={() => kb.setSelectedStatus(active ? 'all' : col.status)}
+              >
+                <span className={`${styles.dot} ${STATUS_DOT_CLASS[col.status]}`} />
+                <span>{col.label}</span>
+                <span className={styles.summaryCount}>{kb.statusCounts[col.status]}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className={styles.progressWrap} aria-label={`任务完成进度 ${donePct}%`}>
+          <div className={styles.progressTrack}>
+            <div className={styles.progressFill} style={{ width: `${donePct}%` }} />
+          </div>
+          <span className={styles.progressLabel}>
+            {doneCount}/{totalCount} · {donePct}%
+          </span>
+        </div>
+      </div>
+
+      {/* 2. Clean Two-Tier Toolbar */}
+      <div className={styles.toolbar}>
+        <div className={styles.toolbarLeft}>
+          <div className={styles.searchInput}>
+            <Input
+              ref={searchInputRef}
               allowClear
-              popupMatchSelectWidth={false}
-              className={styles.filterSelect}
-              placeholder="全部类型"
-              value={kb.selectedType === 'all' ? undefined : kb.selectedType}
-              onChange={(v) => kb.setSelectedType(v || 'all')}
-              options={(Object.keys(TASK_TYPE_META) as TaskType[]).map((k) => ({
-                value: k,
-                label: TASK_TYPE_META[k].label,
-              }))}
+              prefix={<SearchOutlined className="mb-tertiary" />}
+              suffix={!kb.keyword ? <kbd className={styles.kbdHint}>/</kbd> : undefined}
+              placeholder="搜索任务标题、编号或项目…"
+              value={kb.keyword}
+              onChange={(e) => kb.setKeyword(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  if (kb.keyword) {
+                    e.stopPropagation();
+                    kb.setKeyword('');
+                  } else {
+                    searchInputRef.current?.blur();
+                  }
+                }
+              }}
             />
+          </div>
+
+          {!lockedWorkspace && (
             <Select
+              showSearch
               allowClear
+              optionFilterProp="label"
               popupMatchSelectWidth={false}
               className={styles.filterSelect}
-              placeholder="全部来源"
-              value={kb.selectedSource === 'all' ? undefined : kb.selectedSource}
-              onChange={(v) => kb.setSelectedSource((v || 'all') as 'all' | 'manual' | 'remote')}
+              placeholder="全部项目"
+              value={kb.selectedWs === 'all' ? undefined : kb.selectedWs}
+              onChange={(v) => kb.setSelectedWs(v || 'all')}
+              options={workspaces.map((w) => ({ value: w.name, label: w.name }))}
+            />
+          )}
+
+          <Select
+            allowClear
+            popupMatchSelectWidth={false}
+            className={styles.filterSelect}
+            placeholder="全部类型"
+            value={kb.selectedType === 'all' ? undefined : kb.selectedType}
+            onChange={(v) => kb.setSelectedType(v || 'all')}
+            options={(Object.keys(TASK_TYPE_META) as TaskType[]).map((k) => ({
+              value: k,
+              label: TASK_TYPE_META[k].label,
+            }))}
+          />
+
+          <Select
+            allowClear
+            popupMatchSelectWidth={false}
+            className={styles.filterSelect}
+            placeholder="全部来源"
+            value={kb.selectedSource === 'all' ? undefined : kb.selectedSource}
+            onChange={(v) => kb.setSelectedSource((v || 'all') as 'all' | 'manual' | 'remote')}
+            options={[
+              { value: 'manual', label: '本地创建' },
+              { value: 'remote', label: 'AI / 远端' },
+            ]}
+          />
+
+          <Select
+            popupMatchSelectWidth={false}
+            className={styles.filterSelect}
+            value={kb.sortBy}
+            onChange={(v) => kb.setSortBy(v as TaskSortBy)}
+            options={[
+              { value: 'updated', label: '按最近更新' },
+              { value: 'priority', label: '按优先级' },
+              { value: 'id', label: '按编号倒序' },
+            ]}
+          />
+
+          {hasActiveFilter && (
+            <Button
+              type="link"
+              size="small"
+              onClick={() => {
+                if (!lockedWorkspace) kb.setSelectedWs('all');
+                kb.setSelectedStatus('all');
+                kb.setSelectedType('all');
+                kb.setSelectedSource('all');
+                kb.setKeyword('');
+              }}
+            >
+              清空筛选
+            </Button>
+          )}
+        </div>
+
+        <div className={styles.toolbarRight}>
+          {kb.selectedStatus === 'all' && (
+            <Button size="small" type={kb.showDone ? 'default' : 'text'} onClick={toggleShowDone}>
+              {kb.showDone ? '隐藏已完成' : `已完成 (${kb.statusCounts.done})`}
+            </Button>
+          )}
+
+          {!isMobile && !hideModeSwitch && (
+            <Segmented
+              size="small"
+              value={displayMode}
+              onChange={(v) => changeDisplayMode(v as 'kanban' | 'list')}
               options={[
-                { value: 'manual', label: '本地创建' },
-                { value: 'remote', label: 'AI / 远端' },
+                { value: 'kanban', icon: <AppstoreOutlined />, label: '看板' },
+                { value: 'list', icon: <UnorderedListOutlined />, label: '列表' },
               ]}
             />
-          </>
-        }
-        hasActiveFilter={hasActiveFilter}
-        onClear={() => {
-          if (!lockedWorkspace) kb.setSelectedWs('all');
-          kb.setSelectedStatus('all');
-          kb.setSelectedType('all');
-          kb.setSelectedSource('all');
-          kb.setKeyword('');
-        }}
-        resultCount={kb.filteredTasks.length}
-        resultUnit="项任务"
-        extra={
-          <>
-            {effectiveMode === 'kanban' && kb.selectedStatus === 'all' && (
-              <Button
-                size="small"
-                type={kb.showDone ? 'default' : 'text'}
-                onClick={() => {
-                  const next = !kb.showDone;
-                  kb.setShowDone(next);
-                  try {
-                    localStorage.setItem(SHOW_DONE_KEY, next ? 'true' : 'false');
-                  } catch {
-                    // ignore
-                  }
-                }}
-              >
-                {kb.showDone ? '隐藏已完成' : `显示已完成 (${kb.statusCounts.done})`}
-              </Button>
-            )}
-            {!isMobile && !hideModeSwitch && (
-              <Segmented
-                size="small"
-                value={displayMode}
-                onChange={(v) => setDisplayMode(v as 'kanban' | 'list')}
-                options={[
-                  { value: 'kanban', icon: <AppstoreOutlined />, label: '看板' },
-                  { value: 'list', icon: <UnorderedListOutlined />, label: '列表' },
-                ]}
-              />
-            )}
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => kb.openCreateDrawer('todo')}
-            >
-              新建任务
-            </Button>
-          </>
-        }
-      />
+          )}
 
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => kb.openCreateDrawer('todo')}
+          >
+            <span>新建任务</span>
+            {!isMobile && <kbd className={styles.kbdHintOnPrimary}>C</kbd>}
+          </Button>
+        </div>
+      </div>
+
+      {/* 3. Main Workbench Surface */}
       {kb.loading && kb.tasks.length === 0 ? (
         <ListSkeleton rows={4} />
       ) : effectiveMode === 'list' ? (
-        kb.filteredTasks.length === 0 ? (
-          <div className="mb-surface">
-            <EmptyState
-              title="暂无匹配的任务"
-              description="你可以点击右上角新建任务，或让 AI 调用 task_create 自动拆分任务。"
-              action={<Button onClick={() => kb.openCreateDrawer('todo')}>新建任务</Button>}
+        <div className={styles.listGroups}>
+          {/* Inline Quick-Add Bar for List View */}
+          <div className={styles.listQuickBar}>
+            <PlusOutlined className="mb-tertiary" />
+            <Input
+              variant="borderless"
+              placeholder={`快速添加到「${kb.defaultCreateWs() || '当前项目'}」，按 Enter 立即创建…`}
+              value={listQuickTitle}
+              onChange={(e) => setListQuickTitle(e.target.value)}
+              onPressEnter={() => void submitListQuickAdd()}
+              disabled={kb.saving}
             />
+            {listQuickTitle.trim() && (
+              <Button
+                size="small"
+                type="primary"
+                loading={kb.saving}
+                onClick={() => void submitListQuickAdd()}
+              >
+                添加
+              </Button>
+            )}
           </div>
-        ) : (
-          <div className={styles.taskListBox}>
-            {kb.filteredTasks.map((item) => {
-              const cardKey = `${item.workspace}:${item.id}`;
-              const wt = kb.liveWorktrees[cardKey];
-              const hasWt = Boolean(wt || item.worktree_path);
-              const typeLabel =
-                item.task_type && TASK_TYPE_META[item.task_type as TaskType]
-                  ? TASK_TYPE_META[item.task_type as TaskType].label
-                  : item.task_type;
+
+          {kb.filteredTasks.length === 0 ? (
+            <div className="mb-surface">
+              <EmptyState
+                title="暂无匹配的任务"
+                description="你可以直接在上方输入框回车快速创建，或按 C 打开完整编辑器。"
+                action={
+                  <Button type="primary" onClick={() => kb.openCreateDrawer('todo')}>
+                    新建任务
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            visibleListStatuses.map((status) => {
+              const items = kb.groupedByStatus[status];
+              if (items.length === 0 && kb.selectedStatus === 'all') return null;
+              const collapsed = !!collapsedGroups[status];
               return (
-                <div key={cardKey} className={styles.taskListRow}>
-                  <div className={styles.taskRowLeft}>
-                    <span className="mb-mono mb-text-xs mb-tertiary">{item.id}</span>
-                    {typeLabel && <Tag>{typeLabel}</Tag>}
-                    <span
-                      className={
-                        item.status === 'done'
-                          ? `${styles.taskRowTitle} ${styles.kanbanCardTitleDone}`
-                          : styles.taskRowTitle
+                <div key={status} className={styles.listGroup}>
+                  <div className={styles.listGroupHead}>
+                    <button
+                      type="button"
+                      className={styles.listGroupToggle}
+                      onClick={() =>
+                        setCollapsedGroups((prev) => ({ ...prev, [status]: !prev[status] }))
                       }
-                      onClick={() => void kb.openEditDrawer(item)}
+                      aria-expanded={!collapsed}
                     >
-                      {item.title}
-                    </span>
-                    {!lockedWorkspace && <StatusChip tone="neutral">{item.workspace}</StatusChip>}
-                    {(item.checklist_total ?? 0) > 0 && (
-                      <span className="mb-text-xs mb-tertiary mb-tabular">
-                        {item.checklist_done ?? 0}/{item.checklist_total}
-                      </span>
-                    )}
-                    {hasWt && (
-                      <StatusChip tone="accent" icon={<BranchesOutlined />}>
-                        {wt?.branch || item.branch || 'worktree'}
-                      </StatusChip>
-                    )}
+                      {collapsed ? <RightOutlined /> : <DownOutlined />}
+                      <span className={`${styles.dot} ${STATUS_DOT_CLASS[status]}`} />
+                      <span>{TASK_STATUS_LABELS[status]}</span>
+                      <span className={styles.kanbanColCount}>{items.length}</span>
+                    </button>
+                    <Tooltip title={`在「${TASK_STATUS_LABELS[status]}」新建任务`}>
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<PlusOutlined />}
+                        onClick={() => kb.openCreateDrawer(status)}
+                      />
+                    </Tooltip>
                   </div>
 
-                  <div className={styles.taskRowRight}>
-                    <Select
-                      size="small"
-                      className={styles.statusSelect}
-                      value={item.status}
-                      loading={kb.updatingKey === cardKey}
-                      onChange={(val) => void kb.handleQuickStatus(item, val as TaskStatus)}
-                      options={KANBAN_COLUMNS.map((c) => ({ value: c.status, label: c.label }))}
-                    />
-                    {hasWt && lockedWorkspace && (
-                      <Tooltip title="查看 Worktree 变更">
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<DiffOutlined />}
-                          onClick={() => void kb.handleOpenWorktreeDiff(item)}
-                        />
-                      </Tooltip>
-                    )}
-                    <ActionMenu items={buildRowActions(item)} />
-                  </div>
+                  {!collapsed &&
+                    items.map((item) => {
+                      const cardKey = `${item.workspace}:${item.id}`;
+                      const flatIdx = flatListItems.findIndex(
+                        (x) => x.workspace === item.workspace && x.id === item.id
+                      );
+                      const isKbdActive = flatIdx === activeIndex;
+                      const wt = kb.liveWorktrees[cardKey];
+                      const hasWt = Boolean(wt || item.worktree_path);
+                      const nextStatus = NEXT_STATUS[item.status];
+                      const typeLabel =
+                        item.task_type && TASK_TYPE_META[item.task_type as TaskType]
+                          ? TASK_TYPE_META[item.task_type as TaskType].label
+                          : item.task_type;
+                      const wsObj = kb.wsMap[item.workspace];
+
+                      return (
+                        <div
+                          key={cardKey}
+                          className={
+                            isKbdActive ? `${styles.listRow} mb-kbd-active` : styles.listRow
+                          }
+                          onMouseEnter={() => {
+                            if (flatIdx >= 0) setActiveIndex(flatIdx);
+                          }}
+                          onClick={() => void kb.openEditDrawer(item)}
+                        >
+                          <div className={styles.listRowLeft}>
+                            <Tooltip title={`点击推进至「${TASK_STATUS_LABELS[nextStatus]}」`}>
+                              <button
+                                type="button"
+                                className={`${styles.statusRing} ${RING_CLASS[item.status]}`}
+                                aria-label={`推进任务 ${item.id} 至 ${TASK_STATUS_LABELS[nextStatus]}`}
+                                disabled={kb.updatingKey === cardKey}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void kb.handleQuickStatus(item, nextStatus);
+                                }}
+                              >
+                                {item.status === 'done' && <CheckOutlined />}
+                              </button>
+                            </Tooltip>
+
+                            <span className="mb-mono mb-text-xs mb-tertiary mb-nowrap">
+                              {item.id}
+                            </span>
+
+                            <span
+                              className={
+                                item.status === 'done'
+                                  ? `${styles.listRowTitle} ${styles.kanbanCardTitleDone}`
+                                  : styles.listRowTitle
+                              }
+                            >
+                              {item.title}
+                            </span>
+                          </div>
+
+                          <div className={styles.listRowRight} onClick={(e) => e.stopPropagation()}>
+                            {(item.checklist_total ?? 0) > 0 && (
+                              <span className={styles.checklistText}>
+                                {item.checklist_done ?? 0}/{item.checklist_total}
+                              </span>
+                            )}
+                            {hasWt && (
+                              <StatusChip tone="accent" icon={<BranchesOutlined />}>
+                                {wt?.branch || item.branch || 'worktree'}
+                              </StatusChip>
+                            )}
+                            {!lockedWorkspace && (
+                              <button
+                                type="button"
+                                className={styles.wsLinkBtn}
+                                onClick={() => wsObj && onOpenWorkspace?.(wsObj)}
+                              >
+                                {item.workspace}
+                              </button>
+                            )}
+                            <span className={`${styles.prioBadge} ${PRIO_CLASS[item.priority]}`}>
+                              {TASK_PRIORITY_LABELS[item.priority]}优
+                            </span>
+                            {typeLabel && <span className={styles.typePill}>{typeLabel}</span>}
+                            {item.updated_at && <RelativeTime value={item.updated_at} />}
+                            <Tooltip title="复制 AI 执行指令">
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<CopyOutlined />}
+                                onClick={() => kb.copyPrompt(item)}
+                              />
+                            </Tooltip>
+                            {hasWt && lockedWorkspace && (
+                              <Tooltip title="查看 Worktree 变更">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<DiffOutlined />}
+                                  onClick={() => void kb.handleOpenWorktreeDiff(item)}
+                                />
+                              </Tooltip>
+                            )}
+                            <ActionMenu items={buildRowActions(item)} />
+                          </div>
+                        </div>
+                      );
+                    })}
                 </div>
               );
-            })}
-          </div>
-        )
+            })
+          )}
+        </div>
       ) : (
         <div
           className={styles.kanbanGrid}
@@ -308,12 +647,18 @@ export function ProjectKanbanBoard({
           {visibleColumns.map((col) => {
             const colTasks = kb.groupedByStatus[col.status];
             const isOver = dropCol === col.status;
+            const isQuickOpen = quickCol === col.status;
+
             return (
               <div
                 key={col.status}
-                className={
-                  isOver ? `${styles.kanbanCol} ${styles.kanbanColDropOver}` : styles.kanbanCol
-                }
+                className={[
+                  styles.kanbanCol,
+                  COL_ACCENT_CLASS[col.status],
+                  isOver ? styles.kanbanColDropOver : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
                 onDragOver={(e) => {
                   e.preventDefault();
                   if (dropCol !== col.status) setDropCol(col.status);
@@ -335,34 +680,91 @@ export function ProjectKanbanBoard({
               >
                 <div className={styles.kanbanColHead}>
                   <span className={styles.kanbanColTitle}>
+                    <span className={`${styles.dot} ${STATUS_DOT_CLASS[col.status]}`} />
                     <span>{col.label}</span>
                     <span className={styles.kanbanColCount}>{colTasks.length}</span>
                   </span>
-                  <Tooltip title={`在「${col.label}」新建任务`}>
+                  <Tooltip title={`在「${col.label}」快速添加任务`}>
                     <Button
                       size="small"
                       type="text"
                       icon={<PlusOutlined />}
-                      onClick={() => kb.openCreateDrawer(col.status)}
+                      onClick={() => {
+                        setQuickCol(col.status);
+                        setQuickTitle('');
+                      }}
                     />
                   </Tooltip>
                 </div>
 
                 <div className={styles.kanbanColBody}>
                   {isOver && (
-                    <div className={styles.kanbanDropPlaceholder}>松开移至「{col.label}」</div>
+                    <div className={styles.kanbanDropHint}>松开移至「{col.label}」</div>
                   )}
-                  {colTasks.length === 0 ? (
+
+                  {isQuickOpen && (
+                    <div className={styles.quickAddCard}>
+                      <Input
+                        size="small"
+                        autoFocus
+                        placeholder="输入任务标题，按 Enter 创建…"
+                        value={quickTitle}
+                        onChange={(e) => setQuickTitle(e.target.value)}
+                        onPressEnter={() => void submitColumnQuickAdd(col.status)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setQuickCol(null);
+                            setQuickTitle('');
+                          }
+                        }}
+                      />
+                      <div className={styles.quickAddFooter}>
+                        <span className="mb-text-xs mb-tertiary">
+                          {kb.defaultCreateWs() || '默认项目'}
+                        </span>
+                        <div className="mb-row">
+                          <Button
+                            size="small"
+                            type="text"
+                            onClick={() => {
+                              setQuickCol(null);
+                              setQuickTitle('');
+                            }}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            size="small"
+                            type="primary"
+                            loading={kb.saving}
+                            onClick={() => void submitColumnQuickAdd(col.status)}
+                          >
+                            创建
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {colTasks.length === 0 && !isQuickOpen ? (
                     <div className={styles.kanbanEmpty}>暂无任务</div>
                   ) : (
                     colTasks.map((item) => {
                       const cardKey = `${item.workspace}:${item.id}`;
                       const isDone = item.status === 'done';
+                      const isDragging = draggingKey === cardKey;
+                      const nextStatus = NEXT_STATUS[item.status];
                       const typeLabel =
                         item.task_type && TASK_TYPE_META[item.task_type as TaskType]
                           ? TASK_TYPE_META[item.task_type as TaskType].label
                           : item.task_type;
                       const wsObj = kb.wsMap[item.workspace];
+                      const ckTotal = item.checklist_total ?? 0;
+                      const ckDone = item.checklist_done ?? 0;
+                      const ckPct = ckTotal > 0 ? Math.round((ckDone / ckTotal) * 100) : 0;
+                      const wt = kb.liveWorktrees[cardKey];
+                      const hasWt = Boolean(wt || item.worktree_path);
+
                       return (
                         <div
                           key={cardKey}
@@ -375,21 +777,37 @@ export function ProjectKanbanBoard({
                             setDraggingKey(null);
                             setDropCol(null);
                           }}
-                          className={
-                            isDone
-                              ? `${styles.kanbanCard} ${styles.kanbanCardDone}`
-                              : styles.kanbanCard
-                          }
+                          onClick={() => void kb.openEditDrawer(item)}
+                          className={[
+                            styles.kanbanCard,
+                            isDone ? styles.kanbanCardDone : '',
+                            isDragging ? styles.kanbanCardDragging : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
                         >
                           <div className={styles.kanbanCardTop}>
                             <div className="mb-row">
                               <span className="mb-mono mb-text-xs mb-tertiary">{item.id}</span>
-                              {typeLabel && <Tag>{typeLabel}</Tag>}
+                              <span className={`${styles.prioBadge} ${PRIO_CLASS[item.priority]}`}>
+                                {TASK_PRIORITY_LABELS[item.priority]}
+                              </span>
+                              {typeLabel && <span className={styles.typePill}>{typeLabel}</span>}
                             </div>
+
                             <div
                               className={styles.kanbanHoverActions}
                               onClick={(e) => e.stopPropagation()}
                             >
+                              <Tooltip title={`推进至「${TASK_STATUS_LABELS[nextStatus]}」`}>
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<ArrowRightOutlined />}
+                                  loading={kb.updatingKey === cardKey}
+                                  onClick={() => void kb.handleQuickStatus(item, nextStatus)}
+                                />
+                              </Tooltip>
                               <Tooltip title="复制 AI 执行指令">
                                 <Button
                                   size="small"
@@ -408,35 +826,64 @@ export function ProjectKanbanBoard({
                                 ? `${styles.kanbanCardTitle} ${styles.kanbanCardTitleDone}`
                                 : styles.kanbanCardTitle
                             }
-                            onClick={() => void kb.openEditDrawer(item)}
                           >
                             {item.title}
                           </div>
 
-                          <div className={styles.kanbanMetaRow}>
+                          {ckTotal > 0 && (
+                            <div className={styles.checklistRow}>
+                              <div className={styles.checklistTrack}>
+                                <div
+                                  className={
+                                    ckDone >= ckTotal
+                                      ? `${styles.checklistFill} ${styles.checklistFillDone}`
+                                      : styles.checklistFill
+                                  }
+                                  style={{ width: `${ckPct}%` }}
+                                />
+                              </div>
+                              <span className={styles.checklistText}>
+                                {ckDone}/{ckTotal}
+                              </span>
+                            </div>
+                          )}
+
+                          <div className={styles.kanbanMetaRow} onClick={(e) => e.stopPropagation()}>
                             <div className="mb-row">
                               {!lockedWorkspace && (
                                 <button
                                   type="button"
-                                  className={styles.kanbanWsLink}
+                                  className={styles.wsLinkBtn}
                                   onClick={() => wsObj && onOpenWorkspace?.(wsObj)}
                                 >
                                   {item.workspace}
                                 </button>
                               )}
-                              <span>{TASK_PRIORITY_LABELS[item.priority]}优</span>
-                              {(item.checklist_total ?? 0) > 0 && (
-                                <span className="mb-tabular">
-                                  · {item.checklist_done ?? 0}/{item.checklist_total}
-                                </span>
+                              {hasWt && (
+                                <StatusChip tone="accent" icon={<BranchesOutlined />}>
+                                  {wt?.branch || item.branch || 'wt'}
+                                </StatusChip>
                               )}
-                              {item.source && <span>· {item.source}</span>}
                             </div>
                             {item.updated_at && <RelativeTime value={item.updated_at} />}
                           </div>
                         </div>
                       );
                     })
+                  )}
+
+                  {!isQuickOpen && (
+                    <button
+                      type="button"
+                      className={styles.quickAddTrigger}
+                      onClick={() => {
+                        setQuickCol(col.status);
+                        setQuickTitle('');
+                      }}
+                    >
+                      <PlusOutlined />
+                      <span>快速添加</span>
+                    </button>
                   )}
                 </div>
               </div>
@@ -467,6 +914,7 @@ export function ProjectKanbanBoard({
         onFormNoteChange={kb.setFormNote}
         saving={kb.saving}
         onSave={() => void kb.handleSaveTask()}
+        onCopyPrompt={currentEditingItem ? () => kb.copyPrompt(currentEditingItem) : undefined}
         onDelete={
           kb.editingTask
             ? () => void kb.handleDelete(kb.editingTask!.workspace, kb.editingTask!.id)
