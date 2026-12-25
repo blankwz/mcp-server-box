@@ -46,6 +46,60 @@ export interface CommandPaletteProps {
   onClose: () => void;
 }
 
+const RECENT_CMD_KEY = 'mcp_cmd_recent_v1';
+const MAX_RECENT_CMDS = 5;
+
+function readRecentCmdIds(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_CMD_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentCmdId(id: string): string[] {
+  const next = [id, ...readRecentCmdIds().filter((x) => x !== id)].slice(0, MAX_RECENT_CMDS);
+  try {
+    localStorage.setItem(RECENT_CMD_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+  return next;
+}
+
+function subsequenceMatch(haystack: string, needle: string): boolean {
+  let hi = 0;
+  for (let ni = 0; ni < needle.length; ni++) {
+    const found = haystack.indexOf(needle[ni], hi);
+    if (found === -1) return false;
+    hi = found + 1;
+  }
+  return true;
+}
+
+function scoreCommand(it: CommandItem, tokens: string[]): number {
+  const label = it.label.toLowerCase();
+  const hay = `${label} ${(it.hint || '').toLowerCase()} ${(it.group || '').toLowerCase()} ${(it.keywords || '').toLowerCase()}`;
+  let score = 0;
+  for (const tok of tokens) {
+    if (label.startsWith(tok)) {
+      score += 100;
+    } else if (label.includes(tok)) {
+      score += 60;
+    } else if (hay.includes(tok)) {
+      score += 35;
+    } else if (tok.length >= 2 && subsequenceMatch(hay, tok)) {
+      score += 15;
+    } else {
+      return 0;
+    }
+  }
+  return score;
+}
+
 export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const {
     navigate,
@@ -59,6 +113,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
+  const [recentIds, setRecentIds] = useState<string[]>(() => readRecentCmdIds());
   const inputRef = useRef<InputRef>(null);
 
   useEffect(() => {
@@ -250,15 +305,31 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
 
   const filtered = useMemo(() => {
     const kw = query.trim().toLowerCase();
-    if (!kw) return items;
-    return items.filter(
-      (it) =>
-        it.label.toLowerCase().includes(kw) ||
-        (it.hint || '').toLowerCase().includes(kw) ||
-        (it.group || '').toLowerCase().includes(kw) ||
-        (it.keywords || '').toLowerCase().includes(kw)
-    );
-  }, [items, query]);
+    if (!kw) {
+      if (recentIds.length === 0) return items;
+      const byId = new Map(items.map((it) => [it.id, it]));
+      const recents: CommandItem[] = [];
+      for (const id of recentIds) {
+        const hit = byId.get(id);
+        if (hit) {
+          recents.push({ ...hit, id: `recent:${hit.id}`, group: '最近使用' });
+        }
+      }
+      return recents.length > 0 ? [...recents, ...items] : items;
+    }
+    const tokens = kw.split(/\s+/).filter(Boolean);
+    return items
+      .map((it) => ({ it, score: scoreCommand(it, tokens) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.it);
+  }, [items, query, recentIds]);
+
+  const executeItem = (item: CommandItem) => {
+    const canonicalId = item.id.startsWith('recent:') ? item.id.slice(7) : item.id;
+    setRecentIds(recordRecentCmdId(canonicalId));
+    item.action();
+  };
 
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -283,7 +354,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       setActiveIdx((idx) => (filtered.length ? (idx - 1 + filtered.length) % filtered.length : 0));
     } else if (e.key === 'Enter' && filtered[activeIdx]) {
       e.preventDefault();
-      filtered[activeIdx].action();
+      executeItem(filtered[activeIdx]);
     }
   };
 
@@ -332,7 +403,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
                   aria-selected={active}
                   className={active ? `${styles.item} ${styles.itemActive}` : styles.item}
                   onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={item.action}
+                  onClick={() => executeItem(item)}
                 >
                   <span className={styles.itemIcon}>{item.icon}</span>
                   <span className={styles.itemLabel}>{item.label}</span>
@@ -354,7 +425,10 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           <kbd className={styles.kbd}>Enter</kbd> 执行
         </span>
         <span className={styles.footerHint}>
-          <kbd className={styles.kbd}>Esc</kbd> 关闭
+          <kbd className={styles.kbd}>g+h/f/t/c/a/s</kbd> 快捷跳转
+        </span>
+        <span className={styles.footerHint}>
+          <kbd className={styles.kbd}>[</kbd> 侧栏
         </span>
       </div>
     </Modal>

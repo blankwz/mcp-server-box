@@ -36,4 +36,5 @@ export { RelativeTime, formatRelativeTime } from './RelativeTime';
 export type { RelativeTimeProps } from './RelativeTime';
 export { EffectiveAccess } from './EffectiveAccess';
 export type { EffectiveAccessProps } from './EffectiveAccess';
+export { ErrorBoundary } from './ErrorBoundary';
 export { PageHelp } from './PageHelp';

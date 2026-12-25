@@ -20,6 +20,7 @@ import { LoadedPlugin, ServerStatus } from '../../api';
 import { renderPluginIcon } from '../../utils/pluginIcons';
 import { NavParams, PageKey } from '../../utils/navigation';
 import { readFoldPref, writeFoldPref } from '../../utils/magpieUx';
+import { prefetchPage } from '../../utils/pagePrefetch';
 import { ServiceStatusPanel } from './ServiceStatusPanel';
 import styles from './shell.module.css';
 
@@ -116,6 +117,7 @@ export function SideNav({
     onClick: () => void,
     trailing?: React.ReactNode
   ) => {
+    const prefetchKey = key.startsWith('plugin:') ? 'plugin' : key;
     const btn = (
       <button
         key={key}
@@ -128,6 +130,8 @@ export function SideNav({
           .filter(Boolean)
           .join(' ')}
         onClick={onClick}
+        onMouseEnter={() => prefetchPage(prefetchKey)}
+        onFocus={() => prefetchPage(prefetchKey)}
         aria-current={active ? 'page' : undefined}
         aria-label={collapsed ? label : undefined}
       >
@@ -166,6 +170,8 @@ export function SideNav({
             type="button"
             className={collapsed ? `${styles.searchBtn} ${styles.searchBtnCollapsed}` : styles.searchBtn}
             onClick={onOpenSearch}
+            onMouseEnter={() => prefetchPage('cmd')}
+            onFocus={() => prefetchPage('cmd')}
             aria-label="搜索或跳转 (Ctrl+K)"
           >
             <span className={styles.searchLeft}>

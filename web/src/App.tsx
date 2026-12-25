@@ -2,7 +2,7 @@ import { Suspense, lazy } from 'react';
 import { AuthScreen } from './components/AuthScreen';
 import { AppShell } from './components/shell';
 import { useAppController } from './components/shell/useAppController';
-import { ConfirmDanger, ListSkeleton } from './components/ui';
+import { ConfirmDanger, ErrorBoundary, ListSkeleton } from './components/ui';
 import { NavigationContext } from './utils/navigation';
 
 const CommandPalette = lazy(() =>
@@ -108,26 +108,31 @@ export default function App() {
         onResumeClick={() => void executePauseAll(false)}
         onLogout={handleLogout}
       >
-        <Suspense fallback={<ListSkeleton rows={6} />}>
-          {(page === 'home' || (page === '__ui' && !status?.dev_mode)) && (
-            <DashboardPage
-              status={status}
-              onRefreshStatus={loadStatus}
-              onNavigate={(target) => navigate(target)}
-            />
-          )}
-          {page === '__ui' && status?.dev_mode && <UiShowcasePage />}
-          {page === 'tasks' && <TasksPage />}
-          {page === 'folders' && <WorkspacesPage />}
-          {page === 'policies' && <ToolsPage />}
-          {page === 'connections' && <TokensPage />}
-          {page === 'activity' && <AuditPage />}
-          {page === 'plugins' && <PluginsPage />}
-          {page === 'plugin' && <PluginFramePage pluginId={params.id || ''} />}
-          {page === 'settings' && (
-            <SettingsPage onRefreshStatus={loadStatus} onRequireRelogin={handleLogout} />
-          )}
-        </Suspense>
+        <ErrorBoundary
+          resetKey={`${page}:${params.folder || ''}:${params.id || ''}`}
+          onGoHome={() => navigate('home')}
+        >
+          <Suspense fallback={<ListSkeleton rows={6} />}>
+            {(page === 'home' || (page === '__ui' && !status?.dev_mode)) && (
+              <DashboardPage
+                status={status}
+                onRefreshStatus={loadStatus}
+                onNavigate={(target) => navigate(target)}
+              />
+            )}
+            {page === '__ui' && status?.dev_mode && <UiShowcasePage />}
+            {page === 'tasks' && <TasksPage />}
+            {page === 'folders' && <WorkspacesPage />}
+            {page === 'policies' && <ToolsPage />}
+            {page === 'connections' && <TokensPage />}
+            {page === 'activity' && <AuditPage />}
+            {page === 'plugins' && <PluginsPage />}
+            {page === 'plugin' && <PluginFramePage pluginId={params.id || ''} />}
+            {page === 'settings' && (
+              <SettingsPage onRefreshStatus={loadStatus} onRequireRelogin={handleLogout} />
+            )}
+          </Suspense>
+        </ErrorBoundary>
       </AppShell>
 
       {cmdOpen && (

@@ -110,12 +110,20 @@
   gap: 8px;
   font-size: 13px;
   cursor: pointer;
-  transition: border-color var(--mb-dur-fast) var(--mb-ease), color var(--mb-dur-fast) var(--mb-ease);
+  transition:
+    border-color var(--mb-dur-fast) var(--mb-ease),
+    color var(--mb-dur-fast) var(--mb-ease),
+    transform var(--mb-dur-fast) var(--mb-ease),
+    background-color var(--mb-dur-fast) var(--mb-ease);
 }
 
 .searchBtn:hover {
   border-color: var(--mb-border-strong);
   color: var(--mb-text-secondary);
+}
+
+.searchBtn:active {
+  transform: scale(0.985);
 }
 
 .searchBtnCollapsed {
@@ -244,12 +252,19 @@
   font-weight: 400;
   cursor: pointer;
   text-align: left;
-  transition: background-color var(--mb-dur-fast) var(--mb-ease), color var(--mb-dur-fast) var(--mb-ease);
+  transition:
+    background-color var(--mb-dur-fast) var(--mb-ease),
+    color var(--mb-dur-fast) var(--mb-ease),
+    transform var(--mb-dur-fast) var(--mb-ease);
 }
 
 .navItem:hover {
   background: var(--mb-bg-subtle);
   color: var(--mb-text);
+}
+
+.navItem:active {
+  transform: scale(0.98);
 }
 
 .navItemActive {
@@ -351,6 +366,7 @@
 
 .statusDotOk {
   background: var(--mb-success);
+  animation: mbLivePulse 2.4s var(--mb-ease) infinite;
 }
 
 .statusDotDanger {
@@ -432,7 +448,9 @@
 .topBar {
   height: 48px;
   padding: 0 20px;
-  background: var(--mb-bg-app);
+  background: color-mix(in srgb, var(--mb-bg-app) 88%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--mb-border);
   display: flex;
   align-items: center;

@@ -1,13 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { message } from 'antd';
 import { LoadedPlugin, ServerStatus } from '../../api';
 import { NavParams, PageKey } from '../../utils/navigation';
 import { useMagpieGlobalUx } from '../../utils/magpieUx';
 import { useResponsive } from '../../utils/responsive';
+import { Banner } from '../ui';
 import { MobileNav } from './MobileNav';
 import { ShellBannerStack } from './ShellBannerStack';
 import { SideNav } from './SideNav';
 import { TopBar } from './TopBar';
 import styles from './shell.module.css';
+
+const NAV_CHORD_MAP: Record<string, string> = {
+  h: 'home',
+  f: 'folders',
+  t: 'tasks',
+  c: 'connections',
+  p: 'policies',
+  a: 'activity',
+  x: 'plugins',
+  s: 'settings',
+};
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  return !!target.closest('.ant-modal, .ant-drawer');
+}
 
 export interface AppShellProps {
   page: PageKey;
@@ -56,11 +77,62 @@ export function AppShell({
   const manualCollapseRef = useRef<boolean | null>(null);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [mobileStatusOpen, setMobileStatusOpen] = useState(false);
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const chordPrefixRef = useRef<{ key: string; at: number } | null>(null);
 
   useEffect(() => {
     if (manualCollapseRef.current !== null) return;
     setCollapsed(!isDesktop);
   }, [isDesktop]);
+
+  useEffect(() => {
+    const onOffline = () => setIsOffline(true);
+    const onOnline = () => {
+      setIsOffline(false);
+      message.success('网络连接已恢复');
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      const now = Date.now();
+      if (chordPrefixRef.current && chordPrefixRef.current.key === 'g' && now - chordPrefixRef.current.at <= 900) {
+        chordPrefixRef.current = null;
+        const target = NAV_CHORD_MAP[key];
+        if (target) {
+          e.preventDefault();
+          onNavigate(target);
+        }
+        return;
+      }
+      if (key === 'g') {
+        chordPrefixRef.current = { key: 'g', at: now };
+        return;
+      }
+      if (key === '[' && !isMobile) {
+        e.preventDefault();
+        setCollapsed((prev) => {
+          const next = !prev;
+          manualCollapseRef.current = next;
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMobile, onNavigate]);
 
   const handleToggleCollapse = () => {
     setCollapsed((prev) => {
@@ -82,8 +154,13 @@ export function AppShell({
         ? styles.contentFull
         : styles.contentConstrained;
 
+  const transitionKey = `${page}:${params.folder || ''}:${params.id || ''}`;
+
   return (
     <div className={styles.shell}>
+      <a href="#mb-main-content" className="mb-skip-link">
+        跳至主内容
+      </a>
       {!isMobile && (
         <SideNav
           page={page}
@@ -117,6 +194,12 @@ export function AppShell({
           onOpenMobileStatus={() => setMobileStatusOpen(true)}
         />
 
+        {isOffline && (
+          <Banner tone="warning" flush>
+            当前网络已离线，部分实时状态与操作将暂停，恢复连接后自动同步。
+          </Banner>
+        )}
+
         <ShellBannerStack
           status={status}
           restartRequiredBind={restartRequiredBind}
@@ -125,8 +208,10 @@ export function AppShell({
           onOpenNetworkSettings={() => onNavigate('settings', { tab: 'network' })}
         />
 
-        <main className={styles.contentArea}>
-          <div className={contentInnerClass}>{children}</div>
+        <main id="mb-main-content" className={styles.contentArea} tabIndex={-1}>
+          <div key={transitionKey} className={`${contentInnerClass} mb-page-enter`}>
+            {children}
+          </div>
         </main>
       </div>
 

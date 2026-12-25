@@ -237,7 +237,11 @@
   flex-direction: column;
   gap: 4px;
   text-align: left;
-  transition: border-color var(--mb-dur-fast) var(--mb-ease), background-color var(--mb-dur-fast) var(--mb-ease);
+  transition:
+    border-color var(--mb-dur-fast) var(--mb-ease),
+    background-color var(--mb-dur-fast) var(--mb-ease),
+    transform var(--mb-dur-fast) var(--mb-ease),
+    box-shadow var(--mb-dur-fast) var(--mb-ease);
 }
 
 .metricClickable {
@@ -247,6 +251,12 @@
 .metricClickable:hover {
   border-color: var(--mb-accent);
   background: var(--mb-bg-subtle);
+  transform: translateY(-1px);
+  box-shadow: var(--mb-shadow-float);
+}
+
+.metricClickable:active {
+  transform: translateY(0) scale(0.99);
 }
 
 .metricHead {
@@ -332,6 +342,10 @@
 .filterChip:hover {
   border-color: var(--mb-border-strong);
   color: var(--mb-text);
+}
+
+.filterChip:active {
+  transform: scale(0.97);
 }
 
 .filterChipActive {
@@ -569,14 +583,28 @@
   margin-top: 24px;
   padding: 12px 16px;
   border-radius: var(--mb-radius-surface);
-  background: var(--mb-bg-surface);
-  border: 1px solid var(--mb-border);
+  background: color-mix(in srgb, var(--mb-bg-surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--mb-border-strong);
   box-shadow: var(--mb-shadow-float);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
+  animation: mbPageEnter 180ms var(--mb-ease) both;
+}
+
+.saveBarKbd {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: var(--mb-radius-chip);
+  background: color-mix(in srgb, var(--mb-on-accent) 18%, transparent);
+  font-family: var(--mb-font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  opacity: 0.9;
 }
 
 @media (max-width: 767px) {
@@ -734,6 +762,71 @@
   padding: 0;
   color: var(--mb-text-tertiary);
   cursor: pointer;
+}
+
+/* CopyText tactile enhancements */
+.copyValueClickable {
+  cursor: pointer;
+  border-radius: var(--mb-radius-chip);
+  transition: color var(--mb-dur-fast) var(--mb-ease), background-color var(--mb-dur-fast) var(--mb-ease);
+}
+
+.copyValueClickable:hover {
+  color: var(--mb-accent);
+}
+
+.copyCheckPop {
+  animation: mbPopIn 220ms var(--mb-ease) both;
+}
+
+/* ErrorBoundary recovery surface */
+.errorBoundaryCard {
+  margin: 48px auto;
+  max-width: 440px;
+  padding: 28px 24px;
+  border-radius: var(--mb-radius-surface);
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.errorBoundaryIcon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--mb-warning-subtle);
+  color: var(--mb-warning-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+
+.errorBoundaryTitle {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--mb-text);
+}
+
+.errorBoundaryDesc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--mb-text-secondary);
+  word-break: break-word;
+}
+
+.errorBoundaryActions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 @media (max-width: 767px) {

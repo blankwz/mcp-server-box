@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Tooltip, message } from 'antd';
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
 import { copyTextToClipboard } from '../../utils/clipboard';
@@ -24,24 +24,58 @@ export function CopyText({
   middleTruncate,
 }: CopyTextProps) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
 
   const rawShown = displayText ?? text;
   const shown = middleTruncate ? truncateMiddle(rawShown, middleTruncate) : rawShown;
 
-  const handleCopy = async (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const triggerCopy = async () => {
     const ok = await copyTextToClipboard(text);
     if (ok) {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 1500);
     } else {
       message.error('复制失败，请手动选中复制');
     }
   };
 
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    await triggerCopy();
+  };
+
+  const handleValueClick = async (e: React.MouseEvent) => {
+    if (typeof window !== 'undefined' && window.getSelection()?.toString()) {
+      return;
+    }
+    e.stopPropagation();
+    await triggerCopy();
+  };
+
   return (
-    <span className={styles.copyWrap} title={text}>
-      <span className={mono ? `${styles.copyValue} ${styles.copyMono}` : styles.copyValue}>
+    <span className={styles.copyWrap} title={copied ? '已复制到剪贴板' : `点击复制：${text}`}>
+      <span
+        className={
+          mono
+            ? `${styles.copyValue} ${styles.copyMono} ${styles.copyValueClickable}`
+            : `${styles.copyValue} ${styles.copyValueClickable}`
+        }
+        onClick={handleValueClick}
+      >
         {shown}
       </span>
       <Tooltip title={copied ? '已复制' : '复制'}>
@@ -51,7 +85,7 @@ export function CopyText({
           onClick={handleCopy}
           aria-label={copied ? '已复制' : '复制文本'}
         >
-          {copied ? <CheckOutlined /> : <CopyOutlined />}
+          {copied ? <CheckOutlined className={styles.copyCheckPop} /> : <CopyOutlined />}
         </button>
       </Tooltip>
     </span>

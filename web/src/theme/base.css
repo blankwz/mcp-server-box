@@ -101,6 +101,83 @@ textarea:not(.ant-input):focus-visible,
   border-radius: var(--mb-radius-control);
 }
 
+/* Crisp GPU-composited page transition */
+@keyframes mbPageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mb-page-enter {
+  animation: mbPageEnter 180ms var(--mb-ease) both;
+}
+
+/* Subtle live service heartbeat pulse */
+@keyframes mbLivePulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+/* Tactile pop for checkmark / copy feedback */
+@keyframes mbPopIn {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.4;
+  }
+  60% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+/* Slide-up entrance for floating StickySaveBar */
+@keyframes mbSlideUp {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 14px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* Keyboard-only skip link */
+.mb-skip-link {
+  position: fixed;
+  top: -48px;
+  left: 12px;
+  z-index: 1000;
+  padding: 6px 12px;
+  border-radius: var(--mb-radius-control);
+  background: var(--mb-accent-solid);
+  color: var(--mb-on-accent);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: top var(--mb-dur-fast) var(--mb-ease);
+}
+
+.mb-skip-link:focus {
+  top: 10px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
