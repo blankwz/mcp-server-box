@@ -60,6 +60,7 @@ export function useKanbanTasks({
   });
 
   const [updatingKey, setUpdatingKey] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<{ workspace: string; id: string } | null>(null);
@@ -354,6 +355,127 @@ export function useKanbanTasks({
     }
   };
 
+  const runBatchRequests = async <T,>(
+    items: T[],
+    worker: (item: T) => Promise<void>,
+    concurrency = 6
+  ): Promise<{ ok: number; failed: number }> => {
+    let ok = 0;
+    let failed = 0;
+    let idx = 0;
+    const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (idx < items.length) {
+        const current = items[idx++];
+        try {
+          await worker(current);
+          ok += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+    });
+    await Promise.all(workers);
+    return { ok, failed };
+  };
+
+  const handleBatchStatus = async (
+    items: KanbanTaskItem[],
+    nextStatus: TaskStatus,
+    actionLabel = '更新状态'
+  ): Promise<{ ok: number; failed: number }> => {
+    const targets = items.filter((item) => item.status !== nextStatus);
+    if (targets.length === 0) {
+      message.info('所选任务均已处于目标状态');
+      return { ok: 0, failed: 0 };
+    }
+    setBulkBusy(true);
+    try {
+      const res = await runBatchRequests(targets, async (item) => {
+        await apiFetch(
+          `/api/admin/workspaces/${encodeURIComponent(item.workspace)}/tasks/${encodeURIComponent(item.id)}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({ status: nextStatus }),
+          }
+        );
+      });
+      await loadAllTasks();
+      onTasksChanged?.();
+      if (res.failed === 0) {
+        message.success(`已${actionLabel} ${res.ok} 个任务`);
+      } else if (res.ok > 0) {
+        message.warning(`已${actionLabel} ${res.ok} 个任务，${res.failed} 个失败`);
+      } else {
+        message.error(`批量${actionLabel}失败（${res.failed} 个任务）`);
+      }
+      return res;
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBatchPriority = async (
+    items: KanbanTaskItem[],
+    nextPriority: TaskPriority
+  ): Promise<{ ok: number; failed: number }> => {
+    const targets = items.filter((item) => item.priority !== nextPriority);
+    if (targets.length === 0) {
+      message.info('所选任务均已处于该优先级');
+      return { ok: 0, failed: 0 };
+    }
+    setBulkBusy(true);
+    try {
+      const res = await runBatchRequests(targets, async (item) => {
+        await apiFetch(
+          `/api/admin/workspaces/${encodeURIComponent(item.workspace)}/tasks/${encodeURIComponent(item.id)}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({ priority: nextPriority }),
+          }
+        );
+      });
+      await loadAllTasks();
+      onTasksChanged?.();
+      if (res.failed === 0) {
+        message.success(`已调整 ${res.ok} 个任务的优先级`);
+      } else if (res.ok > 0) {
+        message.warning(`已调整 ${res.ok} 个任务的优先级，${res.failed} 个失败`);
+      } else {
+        message.error(`批量调整优先级失败（${res.failed} 个任务）`);
+      }
+      return res;
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBatchDelete = async (
+    items: KanbanTaskItem[]
+  ): Promise<{ ok: number; failed: number }> => {
+    if (items.length === 0) return { ok: 0, failed: 0 };
+    setBulkBusy(true);
+    try {
+      const res = await runBatchRequests(items, async (item) => {
+        await apiFetch(
+          `/api/admin/workspaces/${encodeURIComponent(item.workspace)}/tasks/${encodeURIComponent(item.id)}`,
+          { method: 'DELETE' }
+        );
+      });
+      await loadAllTasks();
+      onTasksChanged?.();
+      if (res.failed === 0) {
+        message.success(`已删除 ${res.ok} 个任务`);
+      } else if (res.ok > 0) {
+        message.warning(`已删除 ${res.ok} 个任务，${res.failed} 个失败`);
+      } else {
+        message.error(`批量删除失败（${res.failed} 个任务）`);
+      }
+      return res;
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const handleDelete = async (workspace: string, taskId: string) => {
     try {
       await apiFetch(
@@ -492,6 +614,7 @@ export function useKanbanTasks({
     showDone,
     setShowDone,
     updatingKey,
+    bulkBusy,
     filteredTasks,
     statusCounts,
     groupedByStatus,
@@ -528,6 +651,9 @@ export function useKanbanTasks({
     defaultCreateWs,
     handleSaveTask,
     handleQuickStatus,
+    handleBatchStatus,
+    handleBatchPriority,
+    handleBatchDelete,
     handleDelete,
     handleOpenSnapshotDiff,
     handleOpenWorktreeDiff,

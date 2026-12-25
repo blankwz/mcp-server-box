@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Modal, Popconfirm, Segmented, Select, Tooltip } from 'antd';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Checkbox, Input, Modal, Popconfirm, Segmented, Select, Tooltip } from 'antd';
 import type { InputRef } from 'antd';
 import {
   AppstoreOutlined,
   ArrowRightOutlined,
   BranchesOutlined,
+  CheckCircleOutlined,
   CheckOutlined,
+  CloseOutlined,
   CopyOutlined,
+  DeleteOutlined,
   DiffOutlined,
   DownOutlined,
   EditOutlined,
@@ -119,6 +122,8 @@ export function ProjectKanbanBoard({
   const [quickTitle, setQuickTitle] = useState('');
   const [listQuickTitle, setListQuickTitle] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const lastSelectedKeyRef = useRef<string | null>(null);
   const searchInputRef = useRef<InputRef>(null);
 
   useEffect(() => {
@@ -154,6 +159,89 @@ export function ProjectKanbanBoard({
     onOpen: (item) => void kb.openEditDrawer(item),
   });
 
+  const visibleTaskKeys = useMemo(
+    () => new Set(kb.filteredTasks.map((t) => `${t.workspace}:${t.id}`)),
+    [kb.filteredTasks]
+  );
+
+  useEffect(() => {
+    setSelectedKeys((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (visibleTaskKeys.has(k)) {
+          next.add(k);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [visibleTaskKeys]);
+
+  const selectedItems = useMemo(
+    () => kb.filteredTasks.filter((t) => selectedKeys.has(`${t.workspace}:${t.id}`)),
+    [kb.filteredTasks, selectedKeys]
+  );
+
+  const selectedPendingAcceptCount = useMemo(
+    () => selectedItems.filter((t) => t.status !== 'done').length,
+    [selectedItems]
+  );
+
+  const clearSelection = useCallback(() => {
+    setSelectedKeys(new Set());
+    lastSelectedKeyRef.current = null;
+  }, []);
+
+  const toggleSelectOne = useCallback(
+    (key: string, orderedItems: KanbanTaskItem[], shiftKey = false) => {
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastSelectedKeyRef.current) {
+          const keys = orderedItems.map((t) => `${t.workspace}:${t.id}`);
+          const start = keys.indexOf(lastSelectedKeyRef.current);
+          const end = keys.indexOf(key);
+          if (start >= 0 && end >= 0) {
+            const [lo, hi] = start <= end ? [start, end] : [end, start];
+            const shouldSelect = !prev.has(key);
+            for (let i = lo; i <= hi; i++) {
+              if (shouldSelect) next.add(keys[i]);
+              else next.delete(keys[i]);
+            }
+            return next;
+          }
+        }
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+      lastSelectedKeyRef.current = key;
+    },
+    []
+  );
+
+  const toggleSelectGroup = useCallback((items: KanbanTaskItem[]) => {
+    if (items.length === 0) return;
+    const keys = items.map((t) => `${t.workspace}:${t.id}`);
+    setSelectedKeys((prev) => {
+      const allSelected = keys.every((k) => prev.has(k));
+      const next = new Set(prev);
+      for (const k of keys) {
+        if (allSelected) next.delete(k);
+        else next.add(k);
+      }
+      return next;
+    });
+  }, []);
+
+  const selectAllReviewTasks = useCallback(() => {
+    const reviewItems = kb.groupedByStatus.in_review;
+    if (reviewItems.length === 0) return;
+    setSelectedKeys(new Set(reviewItems.map((t) => `${t.workspace}:${t.id}`)));
+  }, [kb.groupedByStatus.in_review]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -170,7 +258,16 @@ export function ProjectKanbanBoard({
       if (document.querySelector('.ant-drawer-open, .ant-modal-wrap:not([style*="display: none"])')) {
         return;
       }
-      if (e.key === '/') {
+      if (e.key === 'Escape' && selectedKeys.size > 0) {
+        e.preventDefault();
+        clearSelection();
+      } else if (e.key.toLowerCase() === 'x' && effectiveMode === 'list' && activeIndex >= 0) {
+        const target = flatListItems[activeIndex];
+        if (target) {
+          e.preventDefault();
+          toggleSelectOne(`${target.workspace}:${target.id}`, flatListItems, e.shiftKey);
+        }
+      } else if (e.key === '/') {
         e.preventDefault();
         searchInputRef.current?.focus();
       } else if (e.key.toLowerCase() === 'c') {
@@ -180,7 +277,7 @@ export function ProjectKanbanBoard({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [kb]);
+  }, [kb, selectedKeys.size, clearSelection, effectiveMode, activeIndex, flatListItems, toggleSelectOne]);
 
   const changeDisplayMode = (next: 'kanban' | 'list') => {
     setDisplayMode(next);
@@ -284,7 +381,11 @@ export function ProjectKanbanBoard({
   }
 
   return (
-    <div className={styles.root}>
+    <div
+      className={
+        selectedItems.length > 0 ? `${styles.root} ${styles.rootWithSelection}` : styles.root
+      }
+    >
       {/* 1. Telemetry Overview Strip */}
       <div className={styles.summaryBar}>
         <div className={styles.summaryMetrics} role="tablist" aria-label="按任务状态筛选">
@@ -428,6 +529,18 @@ export function ProjectKanbanBoard({
         </div>
 
         <div className={styles.toolbarRight}>
+          {kb.groupedByStatus.in_review.length > 0 && selectedItems.length === 0 && (
+            <Tooltip title="选中全部待验收任务并打开批量验收条">
+              <Button
+                size="small"
+                icon={<CheckCircleOutlined />}
+                onClick={selectAllReviewTasks}
+              >
+                批量验收 ({kb.groupedByStatus.in_review.length})
+              </Button>
+            </Tooltip>
+          )}
+
           {kb.selectedStatus === 'all' && (
             <Button size="small" type={kb.showDone ? 'default' : 'text'} onClick={toggleShowDone}>
               {kb.showDone ? '隐藏已完成' : `已完成 (${kb.statusCounts.done})`}
@@ -502,35 +615,83 @@ export function ProjectKanbanBoard({
               const items = kb.groupedByStatus[status];
               if (items.length === 0 && kb.selectedStatus === 'all') return null;
               const collapsed = !!collapsedGroups[status];
+              const selectedInGroup = items.filter((t) =>
+                selectedKeys.has(`${t.workspace}:${t.id}`)
+              ).length;
+              const allGroupSelected = items.length > 0 && selectedInGroup === items.length;
+              const someGroupSelected = selectedInGroup > 0 && selectedInGroup < items.length;
               return (
                 <div key={status} className={styles.listGroup}>
                   <div className={styles.listGroupHead}>
-                    <button
-                      type="button"
-                      className={styles.listGroupToggle}
-                      onClick={() =>
-                        setCollapsedGroups((prev) => ({ ...prev, [status]: !prev[status] }))
-                      }
-                      aria-expanded={!collapsed}
-                    >
-                      {collapsed ? <RightOutlined /> : <DownOutlined />}
-                      <span className={`${styles.dot} ${STATUS_DOT_CLASS[status]}`} />
-                      <span>{TASK_STATUS_LABELS[status]}</span>
-                      <span className={styles.kanbanColCount}>{items.length}</span>
-                    </button>
-                    <Tooltip title={`在「${TASK_STATUS_LABELS[status]}」新建任务`}>
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<PlusOutlined />}
-                        onClick={() => kb.openCreateDrawer(status)}
-                      />
-                    </Tooltip>
+                    <div className={styles.groupHeadLeft}>
+                      {items.length > 0 && (
+                        <span
+                          className={
+                            selectedKeys.size > 0 || allGroupSelected || someGroupSelected
+                              ? `${styles.selectBoxWrap} ${styles.selectBoxVisible}`
+                              : styles.selectBoxWrap
+                          }
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Checkbox
+                            checked={allGroupSelected}
+                            indeterminate={someGroupSelected}
+                            aria-label={`全选「${TASK_STATUS_LABELS[status]}」分组任务`}
+                            onChange={() => toggleSelectGroup(items)}
+                          />
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className={styles.listGroupToggle}
+                        onClick={() =>
+                          setCollapsedGroups((prev) => ({ ...prev, [status]: !prev[status] }))
+                        }
+                        aria-expanded={!collapsed}
+                      >
+                        {collapsed ? <RightOutlined /> : <DownOutlined />}
+                        <span className={`${styles.dot} ${STATUS_DOT_CLASS[status]}`} />
+                        <span>{TASK_STATUS_LABELS[status]}</span>
+                        <span className={styles.kanbanColCount}>{items.length}</span>
+                      </button>
+                    </div>
+                    <div className={styles.groupHeadActions}>
+                      {status === 'in_review' && items.length > 0 && (
+                        <Popconfirm
+                          title={`将当前「待验收」的 ${items.length} 个任务全部验收通过？`}
+                          okText="全部通过"
+                          cancelText="取消"
+                          onConfirm={() => {
+                            void kb.handleBatchStatus(items, 'done', '验收通过').then(() => {
+                              clearSelection();
+                            });
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className={styles.acceptAllBtn}
+                            disabled={kb.bulkBusy}
+                          >
+                            <CheckCircleOutlined />
+                            <span>全部验收</span>
+                          </button>
+                        </Popconfirm>
+                      )}
+                      <Tooltip title={`在「${TASK_STATUS_LABELS[status]}」新建任务`}>
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<PlusOutlined />}
+                          onClick={() => kb.openCreateDrawer(status)}
+                        />
+                      </Tooltip>
+                    </div>
                   </div>
 
                   {!collapsed &&
                     items.map((item) => {
                       const cardKey = `${item.workspace}:${item.id}`;
+                      const isSelected = selectedKeys.has(cardKey);
                       const flatIdx = flatListItems.findIndex(
                         (x) => x.workspace === item.workspace && x.id === item.id
                       );
@@ -547,15 +708,40 @@ export function ProjectKanbanBoard({
                       return (
                         <div
                           key={cardKey}
-                          className={
-                            isKbdActive ? `${styles.listRow} mb-kbd-active` : styles.listRow
-                          }
+                          className={[
+                            styles.listRow,
+                            isKbdActive ? 'mb-kbd-active' : '',
+                            isSelected ? styles.listRowSelected : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
                           onMouseEnter={() => {
                             if (flatIdx >= 0) setActiveIndex(flatIdx);
                           }}
                           onClick={() => void kb.openEditDrawer(item)}
                         >
                           <div className={styles.listRowLeft}>
+                            <span
+                              className={
+                                isSelected || selectedKeys.size > 0
+                                  ? `${styles.selectBoxWrap} ${styles.selectBoxVisible}`
+                                  : styles.selectBoxWrap
+                              }
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <Checkbox
+                                checked={isSelected}
+                                aria-label={`选择任务 ${item.id}`}
+                                onChange={(e) =>
+                                  toggleSelectOne(
+                                    cardKey,
+                                    flatListItems,
+                                    Boolean((e.nativeEvent as MouseEvent | undefined)?.shiftKey)
+                                  )
+                                }
+                              />
+                            </span>
+
                             <Tooltip title={`点击推进至「${TASK_STATUS_LABELS[nextStatus]}」`}>
                               <button
                                 type="button"
@@ -648,6 +834,11 @@ export function ProjectKanbanBoard({
             const colTasks = kb.groupedByStatus[col.status];
             const isOver = dropCol === col.status;
             const isQuickOpen = quickCol === col.status;
+            const selectedInCol = colTasks.filter((t) =>
+              selectedKeys.has(`${t.workspace}:${t.id}`)
+            ).length;
+            const allColSelected = colTasks.length > 0 && selectedInCol === colTasks.length;
+            const someColSelected = selectedInCol > 0 && selectedInCol < colTasks.length;
 
             return (
               <div
@@ -680,21 +871,65 @@ export function ProjectKanbanBoard({
               >
                 <div className={styles.kanbanColHead}>
                   <span className={styles.kanbanColTitle}>
+                    {colTasks.length > 0 && (
+                      <span
+                        className={[
+                          styles.selectBoxWrap,
+                          styles.colSelectWrap,
+                          selectedKeys.size > 0 || allColSelected || someColSelected
+                            ? styles.selectBoxVisible
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <Checkbox
+                          checked={allColSelected}
+                          indeterminate={someColSelected}
+                          aria-label={`全选「${col.label}」列任务`}
+                          onChange={() => toggleSelectGroup(colTasks)}
+                        />
+                      </span>
+                    )}
                     <span className={`${styles.dot} ${STATUS_DOT_CLASS[col.status]}`} />
                     <span>{col.label}</span>
                     <span className={styles.kanbanColCount}>{colTasks.length}</span>
                   </span>
-                  <Tooltip title={`在「${col.label}」快速添加任务`}>
-                    <Button
-                      size="small"
-                      type="text"
-                      icon={<PlusOutlined />}
-                      onClick={() => {
-                        setQuickCol(col.status);
-                        setQuickTitle('');
-                      }}
-                    />
-                  </Tooltip>
+                  <div className={styles.colHeadActions}>
+                    {col.status === 'in_review' && colTasks.length > 0 && (
+                      <Popconfirm
+                        title={`将当前「待验收」列的 ${colTasks.length} 个任务全部验收通过？`}
+                        okText="全部通过"
+                        cancelText="取消"
+                        onConfirm={() => {
+                          void kb.handleBatchStatus(colTasks, 'done', '验收通过').then(() => {
+                            clearSelection();
+                          });
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className={styles.acceptAllBtn}
+                          disabled={kb.bulkBusy}
+                        >
+                          <CheckCircleOutlined />
+                          <span>全部验收</span>
+                        </button>
+                      </Popconfirm>
+                    )}
+                    <Tooltip title={`在「${col.label}」快速添加任务`}>
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<PlusOutlined />}
+                        onClick={() => {
+                          setQuickCol(col.status);
+                          setQuickTitle('');
+                        }}
+                      />
+                    </Tooltip>
+                  </div>
                 </div>
 
                 <div className={styles.kanbanColBody}>
@@ -751,6 +986,7 @@ export function ProjectKanbanBoard({
                   ) : (
                     colTasks.map((item) => {
                       const cardKey = `${item.workspace}:${item.id}`;
+                      const isSelected = selectedKeys.has(cardKey);
                       const isDone = item.status === 'done';
                       const isDragging = draggingKey === cardKey;
                       const nextStatus = NEXT_STATUS[item.status];
@@ -782,12 +1018,33 @@ export function ProjectKanbanBoard({
                             styles.kanbanCard,
                             isDone ? styles.kanbanCardDone : '',
                             isDragging ? styles.kanbanCardDragging : '',
+                            isSelected ? styles.kanbanCardSelected : '',
                           ]
                             .filter(Boolean)
                             .join(' ')}
                         >
                           <div className={styles.kanbanCardTop}>
                             <div className="mb-row">
+                              <span
+                                className={
+                                  isSelected || selectedKeys.size > 0
+                                    ? `${styles.selectBoxWrap} ${styles.selectBoxVisible}`
+                                    : styles.selectBoxWrap
+                                }
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <Checkbox
+                                  checked={isSelected}
+                                  aria-label={`选择任务 ${item.id}`}
+                                  onChange={(e) =>
+                                    toggleSelectOne(
+                                      cardKey,
+                                      colTasks,
+                                      Boolean((e.nativeEvent as MouseEvent | undefined)?.shiftKey)
+                                    )
+                                  }
+                                />
+                              </span>
                               <span className="mb-mono mb-text-xs mb-tertiary">{item.id}</span>
                               <span className={`${styles.prioBadge} ${PRIO_CLASS[item.priority]}`}>
                                 {TASK_PRIORITY_LABELS[item.priority]}
@@ -889,6 +1146,117 @@ export function ProjectKanbanBoard({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* 4. Floating Bulk Action Bar */}
+      {selectedItems.length > 0 && (
+        <div className={styles.bulkBar} role="region" aria-label="批量任务操作栏">
+          <div className={styles.bulkBarInfo}>
+            <span className={styles.bulkCountBadge}>{selectedItems.length}</span>
+            <span className="mb-text-sm mb-semibold">已选任务</span>
+            {selectedItems.length < kb.filteredTasks.length && (
+              <Button
+                size="small"
+                type="link"
+                disabled={kb.bulkBusy}
+                onClick={() =>
+                  setSelectedKeys(new Set(kb.filteredTasks.map((t) => `${t.workspace}:${t.id}`)))
+                }
+              >
+                全选当前 ({kb.filteredTasks.length})
+              </Button>
+            )}
+          </div>
+
+          <span className={styles.bulkDivider} />
+
+          <div className={styles.bulkBarActions}>
+            {selectedPendingAcceptCount > 0 && (
+              <Button
+                size="small"
+                type="primary"
+                icon={<CheckCircleOutlined />}
+                loading={kb.bulkBusy}
+                onClick={() => {
+                  void kb.handleBatchStatus(selectedItems, 'done', '验收通过').then(() => {
+                    clearSelection();
+                  });
+                }}
+              >
+                批量验收通过 ({selectedPendingAcceptCount})
+              </Button>
+            )}
+
+            <Select
+              size="small"
+              className={styles.bulkSelect}
+              placeholder="移至状态"
+              value={undefined}
+              disabled={kb.bulkBusy}
+              popupMatchSelectWidth={false}
+              onChange={(nextStatus: TaskStatus) => {
+                void kb
+                  .handleBatchStatus(
+                    selectedItems,
+                    nextStatus,
+                    `移至「${TASK_STATUS_LABELS[nextStatus]}」`
+                  )
+                  .then(() => {
+                    clearSelection();
+                  });
+              }}
+              options={KANBAN_COLUMNS.map((c) => ({
+                value: c.status,
+                label: `移至「${c.label}」`,
+              }))}
+            />
+
+            <Select
+              size="small"
+              className={styles.bulkSelect}
+              placeholder="设优先级"
+              value={undefined}
+              disabled={kb.bulkBusy}
+              popupMatchSelectWidth={false}
+              onChange={(nextPrio: TaskPriority) => {
+                void kb.handleBatchPriority(selectedItems, nextPrio).then(() => {
+                  clearSelection();
+                });
+              }}
+              options={(['urgent', 'high', 'medium', 'low'] as TaskPriority[]).map((p) => ({
+                value: p,
+                label: `优先级：${TASK_PRIORITY_LABELS[p]}`,
+              }))}
+            />
+
+            <Popconfirm
+              title={`确定永久删除选中的 ${selectedItems.length} 个任务？`}
+              description="此操作将删除对应的任务文件，且无法撤销。"
+              okText="确认删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => {
+                void kb.handleBatchDelete(selectedItems).then(() => {
+                  clearSelection();
+                });
+              }}
+            >
+              <Button size="small" danger icon={<DeleteOutlined />} loading={kb.bulkBusy}>
+                删除
+              </Button>
+            </Popconfirm>
+
+            <Tooltip title="清空选择 (Esc)">
+              <Button
+                size="small"
+                type="text"
+                icon={<CloseOutlined />}
+                disabled={kb.bulkBusy}
+                onClick={clearSelection}
+              />
+            </Tooltip>
+          </div>
         </div>
       )}
 

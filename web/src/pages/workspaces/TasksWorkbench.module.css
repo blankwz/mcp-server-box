@@ -653,6 +653,155 @@
   color: var(--mb-accent);
 }
 
+/* 8. Multi-Select & Batch Review Workbench */
+.rootWithSelection {
+  padding-bottom: 76px;
+}
+
+.colHeadActions,
+.groupHeadActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.groupHeadLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.acceptAllBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--mb-radius-chip);
+  border: 1px solid var(--mb-success);
+  background: var(--mb-success-subtle);
+  color: var(--mb-success);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--mb-dur-fast) var(--mb-ease), color var(--mb-dur-fast) var(--mb-ease), opacity var(--mb-dur-fast) var(--mb-ease);
+}
+
+.acceptAllBtn:hover:not(:disabled) {
+  background: var(--mb-success);
+  color: var(--mb-on-accent);
+}
+
+.acceptAllBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.selectBoxWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity var(--mb-dur-fast) var(--mb-ease);
+}
+
+.selectBoxVisible,
+.kanbanCol:hover .colSelectWrap,
+.kanbanCard:hover .selectBoxWrap,
+.listRow:hover .selectBoxWrap,
+.listGroupHead:hover .selectBoxWrap {
+  opacity: 1;
+}
+
+.kanbanCardSelected {
+  border-color: var(--mb-accent);
+  background: var(--mb-accent-subtle);
+  box-shadow: 0 0 0 1px var(--mb-accent);
+}
+
+.listRowSelected {
+  background: var(--mb-accent-subtle);
+  box-shadow: inset 3px 0 0 var(--mb-accent);
+}
+
+.listRowSelected:hover {
+  background: var(--mb-accent-subtle);
+}
+
+@keyframes bulkBarSlideUp {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 16px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.bulkBar {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 14px;
+  border-radius: var(--mb-radius-surface);
+  border: 1px solid var(--mb-border-strong);
+  background: var(--mb-bg-surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(12px);
+  animation: bulkBarSlideUp var(--mb-dur-normal) var(--mb-ease) both;
+}
+
+.bulkBarInfo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.bulkCountBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--mb-radius-chip);
+  background: var(--mb-accent);
+  color: var(--mb-on-accent);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.bulkDivider {
+  width: 1px;
+  height: 20px;
+  background: var(--mb-border);
+  flex-shrink: 0;
+}
+
+.bulkBarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bulkSelect {
+  min-width: 112px;
+}
+
 @media (max-width: 1024px) {
   .kanbanGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -666,7 +815,8 @@
   .searchInput {
     width: 100%;
   }
-  .kanbanHoverActions {
+  .kanbanHoverActions,
+  .selectBoxWrap {
     opacity: 1;
     pointer-events: auto;
   }
@@ -677,5 +827,17 @@
   .listRowRight {
     width: 100%;
     justify-content: flex-end;
+  }
+  .bulkBar {
+    left: 12px;
+    right: 12px;
+    bottom: 68px;
+    transform: none;
+    max-width: none;
+    flex-wrap: wrap;
+    animation: none;
+  }
+  .bulkDivider {
+    display: none;
   }
 }
