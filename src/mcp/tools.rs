@@ -911,7 +911,8 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional workspace filter" },
                     "limit": { "type": "integer", "description": "Max bots to inspect (1-100, default: 50)" },
-                    "peer_client": { "type": "string", "description": "Optional name of the calling Web AI scheduler (e.g. 'Gemini', 'ChatGPT', 'Claude')" }
+                    "peer_client": { "type": "string", "description": "Optional name of the calling Web AI scheduler (e.g. 'Gemini', 'ChatGPT', 'Claude')" },
+                    "owner_account": { "type": "string", "description": "Optional bound AI authorization account key (e.g. 'oauth:mcp_cid_...'), returning bots owned by this account plus unbound global bots" }
                 }
             }),
             ann_readonly(false),
@@ -7188,7 +7189,16 @@ async fn tool_bot_heartbeat(
     let peer_client = arg_str(args, "peer_client")
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let payload = crate::bot_factory::build_bot_heartbeat(state, workspace, limit, peer_client)?;
+    let owner_account = arg_str(args, "owner_account")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let payload = crate::bot_factory::build_bot_heartbeat(
+        state,
+        workspace,
+        limit,
+        peer_client,
+        owner_account,
+    )?;
     Ok(serde_json::to_string_pretty(&payload)?)
 }
 

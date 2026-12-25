@@ -172,6 +172,8 @@ pub fn validate_remote_schedule_status(raw: &str) -> Result<String> {
 pub fn compute_recommended_cadence(min_cooldown_mins: Option<i64>) -> (&'static str, &'static str) {
     match min_cooldown_mins {
         None => ("0 9 * * *", "已暂停（当前无运行中 Bot）"),
+        Some(m) if m <= 15 => ("*/10 * * * *", "每 10 分钟一次"),
+        Some(m) if m <= 45 => ("*/30 * * * *", "每 30 分钟一次"),
         Some(m) if m <= 90 => ("0 * * * *", "每小时一次（适配高频 Bot）"),
         Some(m) if m <= 240 => ("0 */4 * * *", "每 4 小时一次"),
         Some(_) => ("0 9 * * *", "每天一次（早 9 点）"),
@@ -362,13 +364,23 @@ pub fn build_bot_heartbeat(
     workspace: Option<&str>,
     limit: usize,
     peer_client: Option<&str>,
+    owner_account: Option<&str>,
 ) -> Result<BotHeartbeatPayload> {
     let now = Utc::now();
     let _ = state
         .db
         .record_bot_heartbeat_meta(peer_client.unwrap_or(""));
     // Fetch full pool (up to 200) BEFORE FIFO sorting so SQL `ORDER BY updated_at DESC` never starves older bots
-    let all_bots = state.db.list_bot_blueprints(None, workspace, 200)?;
+    let owner_filter = owner_account.map(str::trim).filter(|s| !s.is_empty());
+    let all_bots: Vec<BotBlueprintRecord> = state
+        .db
+        .list_bot_blueprints(None, workspace, 200)?
+        .into_iter()
+        .filter(|b| match owner_filter {
+            Some(owner) => b.owner_account.trim().is_empty() || b.owner_account.trim() == owner,
+            None => true,
+        })
+        .collect();
     let (due_bots, staged_publish_bots, cooling_down_count, tripped_bots) =
         partition_heartbeat_bots(all_bots, now, limit);
 
@@ -823,9 +835,49 @@ mod tests {
         assert!(db.delete_schedule_directive(&d1.id).unwrap());
         assert!(db.list_schedule_directives(None, 10).unwrap().is_empty());
 
+        assert_eq!(compute_recommended_cadence(Some(10)).0, "*/10 * * * *");
+        assert_eq!(compute_recommended_cadence(Some(30)).0, "*/30 * * * *");
         assert_eq!(compute_recommended_cadence(Some(60)).0, "0 * * * *");
         assert_eq!(compute_recommended_cadence(Some(180)).0, "0 */4 * * *");
         assert_eq!(compute_recommended_cadence(Some(360)).0, "0 9 * * *");
         assert_eq!(compute_recommended_cadence(None).0, "0 9 * * *");
+    }
+
+    #[test]
+    fn bot_owner_account_isolation_and_clear_workspace_work() {
+        let dir = std::env::temp_dir().join(format!("mcp_bot_owner_{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg = crate::config::AppConfig::new_default("admin", "tok", &dir);
+        let db = Arc::new(crate::db::Database::open_in_memory().unwrap());
+        let state = AppState::new(dir.join("config.toml"), cfg, Arc::clone(&db));
+
+        let b_gem = db
+            .upsert_bot_blueprint(None, "Gem Bot", "sre_watchdog", "proj_a", "ops-readonly", "L1", "p1", "", "10m", Some(10), None, Some(3), "active")
+            .unwrap();
+        let b_gem = db.set_bot_owner_account(&b_gem.id, "oauth:cid_gem").unwrap().unwrap();
+        assert_eq!(b_gem.owner_account, "oauth:cid_gem");
+        let cleared = db.set_bot_workspace(&b_gem.id, "").unwrap().unwrap();
+        assert_eq!(cleared.workspace, "");
+
+        let b_claude = db
+            .upsert_bot_blueprint(None, "Claude Bot", "pm_guardian", "", "patrol-only", "L1", "p2", "", "1h", Some(60), None, Some(3), "active")
+            .unwrap();
+        db.set_bot_owner_account(&b_claude.id, "oauth:cid_claude").unwrap();
+
+        let _b_global = db
+            .upsert_bot_blueprint(None, "Global Bot", "custom", "", "patrol-only", "L1", "p3", "", "1h", Some(60), None, Some(3), "active")
+            .unwrap();
+
+        let hb_gem = build_bot_heartbeat(&state, None, 20, Some("Gemini"), Some("oauth:cid_gem")).unwrap();
+        let gem_names: Vec<&str> = hb_gem.due_bots.iter().map(|b| b.name.as_str()).collect();
+        assert!(gem_names.contains(&"Gem Bot"));
+        assert!(gem_names.contains(&"Global Bot"));
+        assert!(!gem_names.contains(&"Claude Bot"));
+
+        let hb_claude = build_bot_heartbeat(&state, None, 20, Some("Claude"), Some("oauth:cid_claude")).unwrap();
+        let claude_names: Vec<&str> = hb_claude.due_bots.iter().map(|b| b.name.as_str()).collect();
+        assert!(claude_names.contains(&"Claude Bot"));
+        assert!(claude_names.contains(&"Global Bot"));
+        assert!(!claude_names.contains(&"Gem Bot"));
     }
 }

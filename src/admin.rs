@@ -8951,6 +8951,13 @@ async fn upsert_bot_api(
         &status,
     ) {
         Ok(mut bot) => {
+            if let Some(ws) = req.workspace.as_deref() {
+                if ws.trim().is_empty() && bot_id.is_some() {
+                    if let Ok(Some(updated)) = state.db.set_bot_workspace(&bot.id, "") {
+                        bot = updated;
+                    }
+                }
+            }
             if let Some(owner) = req.owner_account.as_deref() {
                 if let Ok(Some(updated)) = state.db.set_bot_owner_account(&bot.id, owner) {
                     bot = updated;

@@ -242,7 +242,8 @@ export function BotFactoryPage() {
   );
 
   const botsForAccount = useCallback(
-    (accKey: string) => {
+    (accKey?: string) => {
+      if (!accKey) return [];
       if (accKey === '__legacy__') {
         return bots.filter((b) => !(b.owner_account || '').trim());
       }
@@ -252,7 +253,7 @@ export function BotFactoryPage() {
   );
 
   const currentAccountBots = useMemo(
-    () => (selectedAccount ? botsForAccount(selectedAccount.key) : []),
+    () => botsForAccount(selectedAccount?.key),
     [selectedAccount, botsForAccount]
   );
 
@@ -261,15 +262,107 @@ export function BotFactoryPage() {
     [currentAccountBots]
   );
 
-  const customAccountBots = useMemo(() => {
-    const presetRoles = new Set(templates.map((t) => t.role));
-    return currentAccountBots.filter((b) => !presetRoles.has(b.role));
+  const primaryTemplateBots = useMemo(() => {
+    const map = new Map<string, BotBlueprintItem>();
+    for (const tpl of templates) {
+      const found = currentAccountBots.find((b) => b.role === tpl.role);
+      if (found) map.set(tpl.id, found);
+    }
+    return map;
   }, [currentAccountBots, templates]);
+
+  const extraAccountBots = useMemo(() => {
+    const matchedIds = new Set(Array.from(primaryTemplateBots.values()).map((b) => b.id));
+    return currentAccountBots.filter((b) => !matchedIds.has(b.id));
+  }, [currentAccountBots, primaryTemplateBots]);
+
+  const accountRemoteSchedules = useMemo(() => {
+    const all = syncState?.remote_schedules || [];
+    if (!selectedAccount || selectedAccount.key === '__legacy__') return all;
+    return all.filter(
+      (rs) =>
+        rs.peer_client === selectedAccount.name ||
+        rs.name.includes(selectedAccount.name)
+    );
+  }, [syncState, selectedAccount]);
+
+  const accountPendingDirectives = useMemo(() => {
+    const all = syncState?.pending_directives || [];
+    if (!selectedAccount || selectedAccount.key === '__legacy__') return all;
+    return all.filter(
+      (d) =>
+        !d.target_schedule ||
+        d.target_schedule.includes(selectedAccount.name)
+    );
+  }, [syncState, selectedAccount]);
+
+  // Auto-sync cadence selector with the selected account's active Bots
+  useEffect(() => {
+    if (!selectedAccountKey) return;
+    const active = botsForAccount(selectedAccountKey).filter((b) => b.status === 'active');
+    if (active.length === 0) return;
+    const minMins = Math.min(...active.map((b) => Math.max(1, b.cooldown_mins || 60)));
+    const nextKey: CadenceKey =
+      minMins <= 15
+        ? '10m'
+        : minMins <= 45
+          ? '30m'
+          : minMins <= 90
+            ? '1h'
+            : minMins <= 300
+              ? '4h'
+              : 'daily';
+    setCadenceKey(nextKey);
+  }, [selectedAccountKey, botsForAccount]);
 
   const cadenceInfo = useMemo(
     () => CADENCE_OPTIONS.find((c) => c.value === cadenceKey) || CADENCE_OPTIONS[0],
     [cadenceKey]
   );
+
+  const handleChangeCadence = async (nextKey: CadenceKey) => {
+    setCadenceKey(nextKey);
+    const info = CADENCE_OPTIONS.find((c) => c.value === nextKey);
+    if (!info || activeAccountBots.length === 0) return;
+    try {
+      await Promise.all(
+        activeAccountBots.map((b) =>
+          apiFetch('/api/admin/bots', {
+            method: 'POST',
+            body: JSON.stringify({
+              bot_id: b.id,
+              cooldown_mins: info.mins,
+              cadence_hint: info.label,
+            }),
+          })
+        )
+      );
+      await load();
+    } catch {
+      // ignore transient sync errors
+    }
+  };
+
+  const maybeAutoPauseRemoteIfNoneActive = async (remainingActive: number) => {
+    if (!selectedAccount || remainingActive > 0) return;
+    const hasActiveRemote = accountRemoteSchedules.some((rs) => rs.status === 'active');
+    if (!hasActiveRemote) return;
+    try {
+      await apiFetch('/api/admin/patrol/directives', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'pause_schedule',
+          target_schedule: `McpHome 自动巡检（${selectedAccount.name}）`,
+          cron: '',
+          trigger_description: '',
+          reason: '该账号下所有 Bot 均已关闭，自动通知远端暂停定时',
+        }),
+      });
+      message.info('该账号已无开启的 Bot，已自动通知远端下次巡检时暂停定时');
+    } catch {
+      // ignore
+    }
+  };
 
   const handleToggleTemplate = async (tpl: BotTemplateItem, checked: boolean) => {
     if (!selectedAccount) return;
@@ -307,6 +400,8 @@ export function BotFactoryPage() {
           }),
         });
         message.success(`已关闭「${SIMPLE_TEMPLATE_COPY[tpl.id]?.title || tpl.name}」`);
+        const remainingActive = activeAccountBots.filter((b) => b.id !== existing.id).length;
+        await maybeAutoPauseRemoteIfNoneActive(remainingActive);
       }
       await load();
     } catch (e: unknown) {
@@ -327,6 +422,10 @@ export function BotFactoryPage() {
         }),
       });
       message.success(checked ? `已开启「${bot.name}」` : `已关闭「${bot.name}」`);
+      if (!checked) {
+        const remainingActive = activeAccountBots.filter((b) => b.id !== bot.id).length;
+        await maybeAutoPauseRemoteIfNoneActive(remainingActive);
+      }
       await load();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '切换失败');
@@ -391,6 +490,7 @@ export function BotFactoryPage() {
           cooldown_mins: editingBot.cooldown_mins,
           notify_condition: editingBot.notify_condition,
           prompt: editingBot.prompt,
+          owner_account: editingBot.owner_account ?? '',
         }),
       });
       message.success(`已保存「${editingBot.name}」设置`);
@@ -412,11 +512,16 @@ export function BotFactoryPage() {
         ? activeAccountBots.map((b) => `「${b.name}」`).join('、')
         : '当前已开启的 Bot';
 
+    const ownerArg =
+      selectedAccount && selectedAccount.key !== '__legacy__'
+        ? `, owner_account="${selectedAccount.key}"`
+        : '';
+
     return [
       `${mention} 请为我创建（或更新）1 个后台定时任务「${scheduleTitle}」：`,
       `- 定时频率：${cadenceInfo.label}（参考 cron：${cadenceInfo.cron}，如平台不支持该间隔则取最接近的频率）`,
       `- 本次启用的 Bot：${activeNames}`,
-      `- 每次定时触发时：调用 bot_heartbeat(peer_client="${peerName}")；若有待同步指令先执行并回执；只执行已到点的 Bot，没事就回复 1 行静默确认，有异常再详细提醒我。`,
+      `- 每次定时触发时：调用 bot_heartbeat(peer_client="${peerName}"${ownerArg})；若有待同步指令先执行并回执；只执行已到点的 Bot，没事就回复 1 行静默确认，有异常再详细提醒我。`,
       `- 建好定时后，请立即调用 bot_schedule_sync(peer_client="${peerName}", name="${scheduleTitle}", cadence="${cadenceInfo.cron}", status="active") 同步状态回本机，最后只回复 1 句确认即可。`,
     ].join('\n');
   };
@@ -618,7 +723,20 @@ export function BotFactoryPage() {
   }
 
   // ==================== Level 2: Inside Selected AI Account ====================
-  const health = syncState?.loop_health || 'unbound';
+  const hasActiveRemoteForAcc = accountRemoteSchedules.some((rs) => rs.status === 'active');
+  const hasPausedRemoteForAcc =
+    !hasActiveRemoteForAcc && accountRemoteSchedules.some((rs) => rs.status === 'paused');
+  const lastPeerMatched =
+    selectedAccount.key === '__legacy__' ||
+    syncState?.heartbeat_meta?.last_peer_client === selectedAccount.name;
+  const accountLastHeartbeat = lastPeerMatched ? syncState?.heartbeat_meta?.last_heartbeat_at : null;
+  const health = hasPausedRemoteForAcc
+    ? 'paused'
+    : hasActiveRemoteForAcc || (lastPeerMatched && syncState?.loop_health === 'active')
+      ? 'active'
+      : lastPeerMatched && syncState?.loop_health === 'stale'
+        ? 'stale'
+        : 'unbound';
   const healthTone = health === 'active' ? 'success' : health === 'paused' ? 'warning' : 'neutral';
   const healthLabel =
     health === 'active'
@@ -649,9 +767,9 @@ export function BotFactoryPage() {
               </StatusChip>
             </div>
             <div className={styles.accountSub}>
-              {syncState?.heartbeat_meta?.last_heartbeat_at ? (
+              {accountLastHeartbeat ? (
                 <>
-                  最近一次自动巡检：<RelativeTime value={syncState.heartbeat_meta.last_heartbeat_at} />
+                  最近一次自动巡检：<RelativeTime value={accountLastHeartbeat} />
                 </>
               ) : (
                 '打开下方 Bot 开关并复制提示词发给远端 AI 后，这里会自动显示连通状态'
@@ -684,7 +802,7 @@ export function BotFactoryPage() {
         <div className={styles.iosGroup}>
           {templates.map((tpl) => {
             const copy = SIMPLE_TEMPLATE_COPY[tpl.id] || { title: tpl.name, desc: tpl.summary };
-            const existing = currentAccountBots.find((b) => b.role === tpl.role);
+            const existing = primaryTemplateBots.get(tpl.id);
             const isOn = existing?.status === 'active';
             const isTripped = existing?.status === 'tripped';
             return (
@@ -721,7 +839,7 @@ export function BotFactoryPage() {
             );
           })}
 
-          {customAccountBots.map((bot) => {
+          {extraAccountBots.map((bot) => {
             const isOn = bot.status === 'active';
             return (
               <div key={bot.id} className={styles.iosRow}>
@@ -772,7 +890,7 @@ export function BotFactoryPage() {
               <Segmented
                 block
                 value={cadenceKey}
-                onChange={(v) => setCadenceKey(v as CadenceKey)}
+                onChange={(v) => void handleChangeCadence(v as CadenceKey)}
                 options={CADENCE_OPTIONS.map((c) => ({ label: c.label, value: c.value }))}
               />
             </div>
@@ -825,7 +943,14 @@ export function BotFactoryPage() {
               <div className="mb-stack-16">
                 {/* 1. One-click remote timer sync */}
                 <div className="mb-stack-8">
-                  <div className={styles.iosTitle}>远端定时快捷控制</div>
+                  <div className={styles.iosTitleLine}>
+                    <span className={styles.iosTitle}>远端定时快捷控制</span>
+                    {accountPendingDirectives.length > 0 && (
+                      <StatusChip tone="accent">
+                        有 {accountPendingDirectives.length} 条同步指令等待远端下次巡检自动执行
+                      </StatusChip>
+                    )}
+                  </div>
                   <div className={styles.iosDesc}>
                     平时完全自动运行。只有在你想改频率、暂时停掉、或想核对远端定时状态时点下面对应按钮即可。
                   </div>
@@ -894,9 +1019,9 @@ export function BotFactoryPage() {
                     </div>
                   </div>
 
-                  {(syncState?.remote_schedules || []).length > 0 && (
+                  {accountRemoteSchedules.length > 0 && (
                     <div className={styles.iosGroup}>
-                      {(syncState?.remote_schedules || []).map((rs) => (
+                      {accountRemoteSchedules.map((rs) => (
                         <div key={rs.id} className={styles.iosRow}>
                           <div className={styles.iosMain}>
                             <div className={styles.iosTitleLine}>
@@ -1078,6 +1203,20 @@ export function BotFactoryPage() {
                 className="mb-w-full"
                 value={editingBot.name}
                 onChange={(e) => setEditingBot({ ...editingBot, name: e.target.value })}
+              />
+            </div>
+            <div>
+              <div className={styles.fieldLabel}>归属 AI 账号（留空表示所有 AI 通用）</div>
+              <Select
+                className="mb-w-full"
+                allowClear
+                popupMatchSelectWidth={false}
+                value={editingBot.owner_account || undefined}
+                onChange={(v) => setEditingBot({ ...editingBot, owner_account: v || '' })}
+                placeholder="不限账号（通用）"
+                options={accounts
+                  .filter((a) => a.kind !== 'legacy')
+                  .map((a) => ({ label: a.name, value: a.key }))}
               />
             </div>
             <div>

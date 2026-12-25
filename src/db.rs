@@ -3654,6 +3654,23 @@ impl Database {
         Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
     }
 
+    pub fn set_bot_workspace(&self, id: &str, workspace: &str) -> Result<Option<BotBlueprintRecord>> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE bot_blueprints SET workspace = ?1, updated_at = ?2 WHERE id = ?3",
+            params![workspace.trim(), now, id],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
+             FROM bot_blueprints WHERE id = ?1",
+        )?;
+        Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
+    }
+
     pub fn delete_bot_blueprint(&self, id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute("DELETE FROM bot_blueprints WHERE id = ?1", params![id])?;
