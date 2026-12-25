@@ -147,14 +147,9 @@ export async function processUploadedIconFile(file: File): Promise<string> {
     if (!text.includes('<svg')) {
       throw new Error('无效的 SVG 文件');
     }
-    const uri = svgToDataUri(text);
-    if (uri.length > MAX_DATA_URI_CHARS) {
-      throw new Error('编码后的图标数据超过大小限制');
-    }
-    return uri;
-  }
-
-  if (!file.type.startsWith('image/') && !lowerName.endsWith('.ico')) {
+    // Rasterize uploaded SVGs through the 128x128 canvas pipeline below to eliminate
+    // any active script / foreignObject / event-handler payloads before same-origin storage.
+  } else if (!file.type.startsWith('image/') && !lowerName.endsWith('.ico')) {
     throw new Error('仅支持 PNG、JPEG、WebP、SVG 或 ICO 图片');
   }
 

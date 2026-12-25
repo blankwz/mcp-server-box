@@ -25,6 +25,7 @@ import {
 import { getPolicyDisplayName } from '../utils/terminology';
 import { hasActiveTextSelection } from '../utils/magpieUx';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { ConnectAIModal } from './tokens/ConnectAIModal';
 import { ConnectionDetailDrawer, UnifiedConnection } from './tokens/ConnectionDetailDrawer';
 import { buildMcpConfigJson } from './tokens/exportHelpers';
@@ -69,15 +70,17 @@ export function TokensPage() {
         key: 'copy',
         icon: <CopyOutlined />,
         label: '复制配置',
-        onClick: () => {
-          if (conn.kind === 'oauth') {
-            const text = `MCP 地址：${ctrl.mcpUrl}\nClient ID：${conn.item.client_id}\nClient Secret：${conn.item.client_secret || ''}`;
-            void navigator.clipboard?.writeText(text);
+        onClick: async () => {
+          const text =
+            conn.kind === 'oauth'
+              ? `MCP 地址：${ctrl.mcpUrl}\nClient ID：${conn.item.client_id}\nClient Secret：${conn.item.client_secret || ''}`
+              : buildMcpConfigJson('cursor', ctrl.mcpUrl, conn.item.token || '<YOUR_KEY>');
+          const ok = await copyTextToClipboard(text);
+          if (ok) {
+            message.success('已复制接入配置');
           } else {
-            const secret = conn.item.token || '<YOUR_KEY>';
-            void navigator.clipboard?.writeText(buildMcpConfigJson('cursor', ctrl.mcpUrl, secret));
+            message.error('复制失败，请手动选中复制');
           }
-          message.success('已复制接入配置');
         },
       },
       ...(runtimeToken && !runtimeToken.revoked

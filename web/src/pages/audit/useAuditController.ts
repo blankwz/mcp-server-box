@@ -165,32 +165,62 @@ export function useAuditController() {
   useEffect(() => {
     void loadAll();
     if (isDemoMode()) return;
-    const token = getAdminToken();
-    const host = window.location.host;
-    if (!token || !host) return;
-    try {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${host}/api/admin/ws?token=${encodeURIComponent(token)}`);
-      wsRef.current = ws;
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => setWsConnected(false);
-      ws.onerror = () => setWsConnected(false);
-      ws.onmessage = (evt) => {
-        try {
-          const rec: AuditRecord = JSON.parse(evt.data);
-          if (pageRef.current > 1) {
-            setPendingLiveAudits((prev) => [rec, ...prev].slice(0, 100));
-          } else {
-            setAudits((prev) => [rec, ...prev].slice(0, 500));
+    let disposed = false;
+    let reconnectTimer: number | undefined;
+    let retryDelay = 1500;
+
+    const connect = () => {
+      if (disposed) return;
+      const token = getAdminToken();
+      const host = window.location.host;
+      if (!token || !host) return;
+      try {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const ws = new WebSocket(`${proto}//${host}/api/admin/ws?token=${encodeURIComponent(token)}`);
+        wsRef.current = ws;
+        ws.onopen = () => {
+          if (disposed) {
+            ws.close();
+            return;
           }
-        } catch {
-          // ignore
-        }
-      };
-      return () => ws.close();
-    } catch {
-      setWsConnected(false);
-    }
+          retryDelay = 1500;
+          setWsConnected(true);
+        };
+        ws.onclose = () => {
+          setWsConnected(false);
+          if (!disposed) {
+            reconnectTimer = window.setTimeout(() => {
+              retryDelay = Math.min(retryDelay * 2, 30000);
+              connect();
+            }, retryDelay);
+          }
+        };
+        ws.onerror = () => {
+          setWsConnected(false);
+        };
+        ws.onmessage = (evt) => {
+          try {
+            const rec: AuditRecord = JSON.parse(evt.data);
+            if (pageRef.current > 1) {
+              setPendingLiveAudits((prev) => [rec, ...prev].slice(0, 100));
+            } else {
+              setAudits((prev) => [rec, ...prev].slice(0, 500));
+            }
+          } catch {
+            // ignore
+          }
+        };
+      } catch {
+        setWsConnected(false);
+      }
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+    };
   }, [loadAll]);
 
   const connections = useMemo(

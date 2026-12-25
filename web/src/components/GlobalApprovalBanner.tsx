@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, message } from 'antd';
 import { CheckOutlined, CloseOutlined, ExclamationCircleOutlined } from '@ant-design/icons';
-import { apiFetch } from '../api';
+import { apiFetch, isDemoMode } from '../api';
 import type { PendingApprovalItem } from './SecurityGuardsSection';
 import styles from './shell/shell.module.css';
 
@@ -13,24 +13,41 @@ interface ApprovalsListResponse {
 export function usePendingApprovals(enabled = true) {
   const [pending, setPending] = useState<PendingApprovalItem[]>([]);
   const [decidingId, setDecidingId] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+  const serverEnabledRef = useRef(true);
 
   const poll = useCallback(async () => {
+    if (isDemoMode() || inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const res = await apiFetch<ApprovalsListResponse>('/api/admin/approvals');
+      serverEnabledRef.current = res.enabled !== false;
       setPending(res.pending || []);
     } catch {
       // ignore background polling errors
+    } finally {
+      inFlightRef.current = false;
     }
   }, []);
 
   useEffect(() => {
-    if (!enabled) return;
-    void poll();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) {
-        void poll();
-      }
-    }, 2500);
+    if (!enabled || isDemoMode()) return;
+    let cancelled = false;
+    let timerId: number | undefined;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delayMs = serverEnabledRef.current ? 3000 : 30000;
+      timerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        if (!document.hidden) {
+          await poll();
+        }
+        scheduleNext();
+      }, delayMs);
+    };
+
+    void poll().then(scheduleNext);
     const onVisibility = () => {
       if (!document.hidden) {
         void poll();
@@ -38,7 +55,8 @@ export function usePendingApprovals(enabled = true) {
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.clearInterval(timer);
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [enabled, poll]);

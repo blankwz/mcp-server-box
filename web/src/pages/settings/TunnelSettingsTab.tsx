@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Collapse, Input, Select, Switch, Tooltip, message } from 'antd';
 import {
   CopyOutlined,
@@ -9,7 +9,7 @@ import {
   SaveOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { apiFetch } from '../../api';
+import { apiFetch, isSafeHttpUrl } from '../../api';
 import { ExposeSharesCard } from '../../components/ExposeSharesCard';
 import { PortPreviewsCard } from '../../components/PortPreviewsCard';
 import { Banner, CopyText, EmptyState, ListSkeleton, StatusChip, StatusDot } from '../../components/ui';
@@ -91,12 +91,15 @@ export function TunnelSettingsTab() {
     }
   }, [formDirty]);
 
+  const tunnelIframeRef = useRef<HTMLIFrameElement | null>(null);
+
   useEffect(() => {
     void loadStatus(true);
   }, [loadStatus]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
+      if (!tunnelIframeRef.current || e.source !== tunnelIframeRef.current.contentWindow) return;
       const payload = e.data;
       if (!payload || typeof payload !== 'object' || payload.source !== 'tunnel-gui') return;
       const { event, data } = payload as {
@@ -112,10 +115,14 @@ export function TunnelSettingsTab() {
               : typeof data?.url === 'string'
                 ? data.url
                 : '';
-        setLivePublicUrl(url);
+        if (!url || isSafeHttpUrl(url)) {
+          setLivePublicUrl(url);
+        }
       } else if (event === 'tunnel:status' && typeof data === 'object' && data) {
         if (typeof data.state === 'string') setLiveTunnelState(data.state);
-        if (typeof data.publicUrl === 'string') setLivePublicUrl(data.publicUrl);
+        if (typeof data.publicUrl === 'string' && (!data.publicUrl || isSafeHttpUrl(data.publicUrl))) {
+          setLivePublicUrl(data.publicUrl);
+        }
       } else if (event === 'config:updated') {
         void loadStatus(false);
       }
@@ -155,6 +162,8 @@ export function TunnelSettingsTab() {
       await apiFetch<TunnelStatusSnapshot>('/api/admin/tunnel/config', {
         method: 'PUT',
         body: JSON.stringify({
+          mode,
+          external_public_url: externalPublicUrl.trim(),
           bin_path: binPath,
           data_dir: dataDir,
           allow_origin: allowOrigin || '*',
@@ -416,7 +425,10 @@ export function TunnelSettingsTab() {
                   <div className={styles.fieldLabel}>独立配置数据目录（--data-dir）</div>
                   <Input
                     value={dataDir}
-                    onChange={(e) => setDataDir(e.target.value)}
+                    onChange={(e) => {
+                      setDataDir(e.target.value);
+                      setFormDirty(true);
+                    }}
                     placeholder="./tunnel-data"
                   />
                 </div>
@@ -424,7 +436,10 @@ export function TunnelSettingsTab() {
                   <div className={styles.fieldLabel}>允许 iframe 嵌套的宿主来源（--allow-origin）</div>
                   <Input
                     value={allowOrigin}
-                    onChange={(e) => setAllowOrigin(e.target.value)}
+                    onChange={(e) => {
+                      setAllowOrigin(e.target.value);
+                      setFormDirty(true);
+                    }}
                     placeholder="默认 *"
                   />
                 </div>
@@ -436,7 +451,10 @@ export function TunnelSettingsTab() {
                     <Select
                       size="small"
                       value={protocol}
-                      onChange={(val) => setProtocol(val)}
+                      onChange={(val) => {
+                        setProtocol(val);
+                        setFormDirty(true);
+                      }}
                       options={[
                         { value: 'auto', label: '自动（QUIC 失败自动回退 HTTP2）' },
                         { value: 'http2', label: '强制 HTTP2（防 UDP 阻断）' },
@@ -453,7 +471,14 @@ export function TunnelSettingsTab() {
                 </div>
                 <div className="mb-row-between">
                   <div className="mb-row">
-                    <Switch checked={autoStart} onChange={setAutoStart} size="small" />
+                    <Switch
+                      checked={autoStart}
+                      onChange={(val) => {
+                        setAutoStart(val);
+                        setFormDirty(true);
+                      }}
+                      size="small"
+                    />
                     <span className="mb-text-sm">随 MCP Box 启动时自动拉起穿透边车</span>
                   </div>
                   <Button
@@ -474,9 +499,11 @@ export function TunnelSettingsTab() {
       {status?.running && status.embed_url ? (
         <div className={styles.tunnelFrameBox}>
           <iframe
+            ref={tunnelIframeRef}
             title="Tunnel GUI 内网穿透设置"
             src={status.embed_url}
             allow="clipboard-write"
+            referrerPolicy="no-referrer"
             className={styles.tunnelIframe}
           />
         </div>

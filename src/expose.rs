@@ -1,9 +1,11 @@
-use crate::security::{check_allowed_host, check_kill_switch, extract_trusted_request_host};
+use crate::config::SecurityMode;
+use crate::crypto::ct_eq;
+use crate::security::{check_allowed_host, check_kill_switch, extract_trusted_request_host, is_mcpignored};
 use crate::state::AppState;
 use crate::transfer::resolve_transfer_base_url;
 use anyhow::{anyhow, bail, Result};
 use axum::body::{Body, Bytes};
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -204,9 +206,11 @@ impl ExposeManager {
 
     pub fn get_by_token(&self, token: &str) -> Option<ShareEntry> {
         let now = Utc::now();
-        let mut map = self.entries.lock().unwrap();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, e| e.expires_at > now);
-        map.values().find(|e| e.token == token).cloned()
+        map.values()
+            .find(|e| ct_eq(e.token.as_bytes(), token.as_bytes()))
+            .cloned()
     }
 
     pub fn list(&self) -> Vec<ShareEntry> {
@@ -414,6 +418,8 @@ pub async fn serve_file_with_range(
         .header(header::CONTENT_TYPE, mime.as_ref())
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, content_len.to_string())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
         .header("Cross-Origin-Resource-Policy", "cross-origin");
     if status == StatusCode::PARTIAL_CONTENT {
         resp = resp.header(
@@ -871,6 +877,13 @@ async fn handle_share_upload(
         if check_kill_switch(&cfg).is_err() {
             return (StatusCode::SERVICE_UNAVAILABLE, "Kill switch active").into_response();
         }
+        if cfg.security.mode == SecurityMode::Readonly {
+            return (
+                StatusCode::FORBIDDEN,
+                "Upload blocked while server is in global readonly mode",
+            )
+                .into_response();
+        }
         let host = extract_trusted_request_host(&headers, "127.0.0.1");
         if check_allowed_host(&cfg.server.allowed_hosts, &host).is_err() {
             return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
@@ -888,7 +901,11 @@ async fn handle_share_upload(
     let Some(root) = entry.abs_path.as_ref() else {
         return (StatusCode::BAD_REQUEST, "Not a filesystem share").into_response();
     };
-    let target_path = if root.is_dir() {
+    let canon_root = match dunce::canonicalize(root) {
+        Ok(p) => p,
+        Err(_) => return (StatusCode::NOT_FOUND, "Share target missing").into_response(),
+    };
+    let target_path = if canon_root.is_dir() {
         let raw_name = q
             .filename
             .as_deref()
@@ -898,13 +915,37 @@ async fn handle_share_upload(
                     .and_then(|v| v.to_str().ok())
             })
             .unwrap_or("uploaded.bin");
+        if raw_name.contains('\0') || raw_name.contains(':') {
+            return (StatusCode::BAD_REQUEST, "Invalid filename").into_response();
+        }
         let clean = match sanitize_subpath(raw_name) {
             Ok(p) if !p.as_os_str().is_empty() => p,
             _ => return (StatusCode::BAD_REQUEST, "Invalid filename").into_response(),
         };
-        root.join(clean)
+        if clean.components().any(|c| {
+            matches!(c, Component::Normal(seg) if seg.to_string_lossy().eq_ignore_ascii_case(".git"))
+        }) {
+            return (StatusCode::FORBIDDEN, "Writing into .git is forbidden").into_response();
+        }
+        let joined = canon_root.join(&clean);
+        // Verify nearest existing ancestor cannot symlink-escape out of canon_root
+        let mut ancestor = joined.as_path();
+        while !ancestor.exists() {
+            match ancestor.parent() {
+                Some(p) => ancestor = p,
+                None => return (StatusCode::FORBIDDEN, "Invalid upload destination").into_response(),
+            }
+        }
+        match dunce::canonicalize(ancestor) {
+            Ok(canon_anc) if canon_anc.starts_with(&canon_root) => {}
+            _ => return (StatusCode::FORBIDDEN, "Path escapes share root").into_response(),
+        }
+        if is_mcpignored(&canon_root, &joined, false) {
+            return (StatusCode::FORBIDDEN, "Target path excluded by .mcpignore").into_response();
+        }
+        joined
     } else {
-        root.clone()
+        canon_root.clone()
     };
     if let Some(parent) = target_path.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
@@ -936,7 +977,10 @@ pub fn expose_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/share/{token}", get(handle_share_root))
         .route("/share/{token}/", get(handle_share_root))
-        .route("/share/{token}/upload", post(handle_share_upload))
+        .route(
+            "/share/{token}/upload",
+            post(handle_share_upload).layer(DefaultBodyLimit::max(MAX_OUT_OF_BAND_UPLOAD_BYTES)),
+        )
         .route("/share/{token}/{*subpath}", get(handle_share_subpath))
         .with_state(state)
 }

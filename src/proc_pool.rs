@@ -10,6 +10,7 @@ use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex, RwLock};
 
 const MAX_LOG_LINES: usize = 2000;
+const MAX_FINISHED_PROCESSES: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagedProcessInfo {
@@ -152,7 +153,7 @@ impl ProcessPool {
         tokio::spawn(async move {
             let (status, exit_code) = tokio::select! {
                 _ = &mut kill_rx => {
-                    kill_process_tree(pid);
+                    let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
                     let _ = child.kill().await;
                     let _ = child.wait().await;
                     ("killed".to_string(), None)
@@ -170,6 +171,7 @@ impl ProcessPool {
                 entry.info.exit_code = exit_code;
                 entry.kill_tx = None;
             }
+            evict_excess_finished_processes(&mut map);
         });
 
         Ok(info)
@@ -220,29 +222,49 @@ impl ProcessPool {
     }
 
     pub async fn stop_process(&self, id: &str) -> Result<ManagedProcessInfo> {
-        let mut map = self.processes.write().await;
-        let entry = map
-            .get_mut(id)
-            .ok_or_else(|| anyhow!("process '{}' not found", id))?;
-        if let Some(tx) = entry.kill_tx.take() {
-            kill_process_tree(entry.info.pid);
+        let (info, to_kill) = {
+            let mut map = self.processes.write().await;
+            let entry = map
+                .get_mut(id)
+                .ok_or_else(|| anyhow!("process '{}' not found", id))?;
+            let kill_item = entry.kill_tx.take().map(|tx| {
+                entry.info.status = "killed".to_string();
+                (entry.info.pid, tx)
+            });
+            let info = entry.info.clone();
+            evict_excess_finished_processes(&mut map);
+            (info, kill_item)
+        };
+        if let Some((pid, tx)) = to_kill {
+            let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
             let _ = tx.send(());
-            entry.info.status = "killed".to_string();
         }
-        Ok(entry.info.clone())
+        Ok(info)
     }
 
     pub async fn kill_all(&self) -> usize {
-        let mut count = 0usize;
+        let mut to_kill = Vec::new();
         {
             let mut map = self.processes.write().await;
             for entry in map.values_mut() {
                 if let Some(tx) = entry.kill_tx.take() {
-                    kill_process_tree(entry.info.pid);
-                    let _ = tx.send(());
                     entry.info.status = "killed".to_string();
-                    count += 1;
+                    to_kill.push((entry.info.pid, tx));
                 }
+            }
+            evict_excess_finished_processes(&mut map);
+        }
+        let count = to_kill.len();
+        if !to_kill.is_empty() {
+            let pids: Vec<Option<u32>> = to_kill.iter().map(|(pid, _)| *pid).collect();
+            let _ = tokio::task::spawn_blocking(move || {
+                for pid in pids {
+                    kill_process_tree(pid);
+                }
+            })
+            .await;
+            for (_, tx) in to_kill {
+                let _ = tx.send(());
             }
         }
         count
@@ -253,6 +275,24 @@ impl ProcessPool {
         let mut list: Vec<ManagedProcessInfo> = map.values().map(|e| e.info.clone()).collect();
         list.sort_by_key(|p| std::cmp::Reverse(p.started_at));
         list
+    }
+}
+
+/// Evict oldest exited/killed processes once finished count exceeds `MAX_FINISHED_PROCESSES`
+/// so 2,000-line log buffers never accumulate unboundedly over long server uptimes.
+fn evict_excess_finished_processes(map: &mut HashMap<String, ManagedProcessEntry>) {
+    let mut finished: Vec<(String, DateTime<Utc>)> = map
+        .iter()
+        .filter(|(_, e)| e.info.status != "running")
+        .map(|(k, e)| (k.clone(), e.info.started_at))
+        .collect();
+    if finished.len() <= MAX_FINISHED_PROCESSES {
+        return;
+    }
+    finished.sort_by_key(|(_, started)| *started);
+    let remove_count = finished.len() - MAX_FINISHED_PROCESSES;
+    for (key, _) in finished.into_iter().take(remove_count) {
+        map.remove(&key);
     }
 }
 

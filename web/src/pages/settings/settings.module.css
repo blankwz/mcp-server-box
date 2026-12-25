@@ -10,6 +10,10 @@
     grid-template-columns: 1fr;
     gap: 16px;
   }
+
+  .sideNav {
+    position: static;
+  }
 }
 
 .sideNav {
@@ -53,7 +57,7 @@
 }
 
 .navItem:hover {
-  background: var(--mb-bg-hover);
+  background: var(--mb-bg-subtle);
   color: var(--mb-text);
 }
 

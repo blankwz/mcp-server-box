@@ -1,5 +1,7 @@
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -129,11 +131,11 @@ pub async fn mcp_icon_handler(
                     return serve_icon_bytes("image/svg+xml; charset=utf-8", bytes.clone(), &req_headers);
                 }
             }
-            serve_icon_bytes(
+            return serve_static_icon_bytes(
                 "image/svg+xml; charset=utf-8",
-                DEFAULT_MCP_ICON_SVG.as_bytes().to_vec(),
+                DEFAULT_MCP_ICON_SVG.as_bytes(),
                 &req_headers,
-            )
+            );
         }
         "/favicon.ico" | "/mcp-icon.ico" => {
             if let Some((ref mime, ref bytes)) = custom_decoded {
@@ -145,9 +147,13 @@ pub async fn mcp_icon_handler(
                 }
             }
             if let Some(file) = WebAssets::get("favicon.ico") {
-                return serve_icon_bytes("image/x-icon", file.data.into_owned(), &req_headers);
+                return serve_embedded_icon("image/x-icon", file, &req_headers);
             }
-            serve_icon_bytes("image/x-icon", wrap_png_as_ico(DEFAULT_MCP_ICON_PNG), &req_headers)
+            static DEFAULT_ICO: OnceLock<Bytes> = OnceLock::new();
+            let ico_bytes = DEFAULT_ICO
+                .get_or_init(|| Bytes::from(wrap_png_as_ico(DEFAULT_MCP_ICON_PNG)))
+                .clone();
+            serve_bytes_with_etag("image/x-icon", ico_bytes, None, &req_headers)
         }
         "/favicon.png"
         | "/apple-touch-icon.png"
@@ -161,7 +167,7 @@ pub async fn mcp_icon_handler(
                     return serve_icon_bytes(mime, bytes.clone(), &req_headers);
                 }
             }
-            serve_icon_bytes("image/png", DEFAULT_MCP_ICON_PNG.to_vec(), &req_headers)
+            serve_static_icon_bytes("image/png", DEFAULT_MCP_ICON_PNG, &req_headers)
         }
         _ => {
             if let Some((mime, bytes)) = custom_decoded {
@@ -172,7 +178,7 @@ pub async fn mcp_icon_handler(
                 };
                 return serve_icon_bytes(ct, bytes, &req_headers);
             }
-            serve_icon_bytes("image/png", DEFAULT_MCP_ICON_PNG.to_vec(), &req_headers)
+            serve_static_icon_bytes("image/png", DEFAULT_MCP_ICON_PNG, &req_headers)
         }
     }
 }
@@ -192,10 +198,38 @@ fn etag_matches(if_none_match: &str, etag: &str) -> bool {
     })
 }
 
+fn serve_static_icon_bytes(mime: &str, bytes: &'static [u8], req_headers: &HeaderMap) -> Response {
+    serve_bytes_with_etag(mime, Bytes::from_static(bytes), None, req_headers)
+}
+
+fn serve_embedded_icon(
+    mime: &str,
+    file: rust_embed::EmbeddedFile,
+    req_headers: &HeaderMap,
+) -> Response {
+    let etag = format!("\"{}\"", hex::encode(&file.metadata.sha256_hash()[..8]));
+    let body_bytes = match file.data {
+        Cow::Borrowed(b) => Bytes::from_static(b),
+        Cow::Owned(v) => Bytes::from(v),
+    };
+    serve_bytes_with_etag(mime, body_bytes, Some(etag), req_headers)
+}
+
 fn serve_icon_bytes(mime: &str, bytes: Vec<u8>, req_headers: &HeaderMap) -> Response {
+    serve_bytes_with_etag(mime, Bytes::from(bytes), None, req_headers)
+}
+
+fn serve_bytes_with_etag(
+    mime: &str,
+    bytes: Bytes,
+    precomputed_etag: Option<String>,
+    req_headers: &HeaderMap,
+) -> Response {
     use sha2::{Digest, Sha256};
-    let digest = hex::encode(Sha256::digest(&bytes));
-    let etag = format!("\"{}\"", &digest[..16]);
+    let etag = precomputed_etag.unwrap_or_else(|| {
+        let digest = hex::encode(Sha256::digest(&bytes));
+        format!("\"{}\"", &digest[..16])
+    });
 
     let not_modified = req_headers
         .get(header::IF_NONE_MATCH)
@@ -203,10 +237,9 @@ fn serve_icon_bytes(mime: &str, bytes: Vec<u8>, req_headers: &HeaderMap) -> Resp
         .map(|inm| etag_matches(inm, &etag))
         .unwrap_or(false);
 
-    if not_modified {
-        let mut res = StatusCode::NOT_MODIFIED.into_response();
-        let headers = res.headers_mut();
-        if let Ok(et) = HeaderValue::from_str(&etag) {
+    let is_svg = mime.starts_with("image/svg");
+    let insert_icon_security_headers = |headers: &mut HeaderMap, etag_str: &str| {
+        if let Ok(et) = HeaderValue::from_str(etag_str) {
             headers.insert(header::ETAG, et);
         }
         headers.insert(
@@ -221,10 +254,21 @@ fn serve_icon_bytes(mime: &str, bytes: Vec<u8>, req_headers: &HeaderMap) -> Resp
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
+        if is_svg {
+            headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
+            );
+        }
         headers.insert(
             header::HeaderName::from_static("cross-origin-resource-policy"),
             HeaderValue::from_static("cross-origin"),
         );
+    };
+
+    if not_modified {
+        let mut res = StatusCode::NOT_MODIFIED.into_response();
+        insert_icon_security_headers(res.headers_mut(), &etag);
         return res;
     }
 
@@ -237,26 +281,16 @@ fn serve_icon_bytes(mime: &str, bytes: Vec<u8>, req_headers: &HeaderMap) -> Resp
     if let Ok(cl) = HeaderValue::from_str(&content_len.to_string()) {
         headers.insert(header::CONTENT_LENGTH, cl);
     }
-    if let Ok(et) = HeaderValue::from_str(&etag) {
-        headers.insert(header::ETAG, et);
-    }
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=3600, stale-while-revalidate=86400"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static("cross-origin"),
-    );
+    insert_icon_security_headers(headers, &etag);
     res
+}
+
+pub(crate) fn is_valid_host_authority(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 255
+        && h.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
+        })
 }
 
 /// Serve `/.well-known/mcp.json` with compact same-origin HTTPS icon URLs for public hosts
@@ -266,24 +300,11 @@ pub async fn well_known_mcp_handler(
     headers: HeaderMap,
 ) -> Response {
     let bind = state.config.read().await.server.bind.clone();
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("http");
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(header::HOST))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&bind);
-    let is_public_https = proto.eq_ignore_ascii_case("https")
-        && !host.starts_with("localhost")
-        && !host.starts_with("127.0.0.1");
+    let origin = crate::oauth::infer_origin(&headers, &bind);
+    let is_public_https = origin.starts_with("https://")
+        && !origin.starts_with("https://localhost")
+        && !origin.starts_with("https://127.0.0.1");
 
-    let origin = format!("{}://{}", proto, host);
     let icons = if is_public_https {
         serde_json::json!([
             { "src": format!("{}/icon-128.png", origin), "mimeType": "image/png", "sizes": ["128x128"] },
@@ -304,41 +325,153 @@ pub async fn well_known_mcp_handler(
     });
     let mut resp = axum::Json(payload).into_response();
     resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp.headers_mut().insert(
         header::HeaderName::from_static("cross-origin-resource-policy"),
         HeaderValue::from_static("cross-origin"),
     );
     resp
 }
 
-pub async fn static_handler(uri: Uri) -> Response {
+pub async fn static_handler(uri: Uri, req_headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let target = if path.is_empty() { "index.html" } else { path };
 
     if let Some(file) = WebAssets::get(target) {
-        return serve_file(target, file.data.into_owned());
+        return serve_embedded_file(target, file, &req_headers);
     }
 
     // SPA fallback to index.html for client-side routes (skip /api/*, /mcp*, and /.well-known/*)
-    if !target.starts_with("api/") && !target.starts_with("mcp") && !target.starts_with(".well-known/") {
+    if !target.starts_with("api/")
+        && !target.starts_with("mcp")
+        && !target.starts_with(".well-known/")
+    {
         if let Some(index) = WebAssets::get("index.html") {
-            return serve_file("index.html", index.data.into_owned());
+            return serve_embedded_file("index.html", index, &req_headers);
         }
     }
 
     (StatusCode::NOT_FOUND, "Not Found").into_response()
 }
 
-fn serve_file(path: &str, bytes: Vec<u8>) -> Response {
+fn serve_embedded_file(
+    path: &str,
+    file: rust_embed::EmbeddedFile,
+    req_headers: &HeaderMap,
+) -> Response {
+    let etag = format!("\"{}\"", hex::encode(&file.metadata.sha256_hash()[..8]));
+    let is_immutable_asset = path.starts_with("assets/");
+    let cache_control = if is_immutable_asset {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+
+    let not_modified = req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|inm| etag_matches(inm, &etag))
+        .unwrap_or(false);
+
+    if not_modified {
+        let mut res = StatusCode::NOT_MODIFIED.into_response();
+        let headers = res.headers_mut();
+        if let Ok(et) = HeaderValue::from_str(&etag) {
+            headers.insert(header::ETAG, et);
+        }
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+        return res;
+    }
+
     let mime = mime_guess::from_path(path).first_or_octet_stream();
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, mime.as_ref().to_string()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            (header::X_FRAME_OPTIONS, "DENY".to_string()),
-            (header::REFERRER_POLICY, "no-referrer".to_string()),
-        ],
-        bytes,
-    )
-        .into_response()
+    let body = match file.data {
+        Cow::Borrowed(b) => Body::from(Bytes::from_static(b)),
+        Cow::Owned(v) => Body::from(v),
+    };
+    let mut res = Response::new(body);
+    *res.status_mut() = StatusCode::OK;
+    let headers = res.headers_mut();
+    if let Ok(ct) = HeaderValue::from_str(mime.as_ref()) {
+        headers.insert(header::CONTENT_TYPE, ct);
+    }
+    if let Ok(et) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, et);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    if path.ends_with(".html") {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+            ),
+        );
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_host_authority_against_header_injection() {
+        assert!(is_valid_host_authority("example.com"));
+        assert!(is_valid_host_authority("sub.example.com:8787"));
+        assert!(is_valid_host_authority("[::1]:8787"));
+        assert!(!is_valid_host_authority(""));
+        assert!(!is_valid_host_authority("evil.com/path"));
+        assert!(!is_valid_host_authority("user@evil.com"));
+        assert!(!is_valid_host_authority("evil.com\r\nX-Injected: 1"));
+    }
+
+    #[tokio::test]
+    async fn static_handler_emits_etag_304_and_security_headers() {
+        let uri: Uri = "/".parse().unwrap();
+        let resp = static_handler(uri.clone(), HeaderMap::new()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let etag = resp
+            .headers()
+            .get(header::ETAG)
+            .expect("ETag missing")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache"
+        );
+        assert_eq!(resp.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert!(resp.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+
+        let mut cond_headers = HeaderMap::new();
+        cond_headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());
+        let resp_304 = static_handler(uri, cond_headers).await;
+        assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
+    }
 }

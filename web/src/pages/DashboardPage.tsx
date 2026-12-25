@@ -37,6 +37,7 @@ import {
   StatusDot,
 } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { hasActiveTextSelection } from '../utils/magpieUx';
 import styles from './DashboardPage.module.css';
 import { FirstTimeWizard } from './home/FirstTimeWizard';
@@ -287,13 +288,13 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
   }, [sysSettings, status, addrScope]);
 
   const handleCopyAddress = async (key: string, text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       setCopiedAddrKey(key);
       message.success(`已复制${label}`);
       window.setTimeout(() => setCopiedAddrKey((cur) => (cur === key ? null : cur)), 1500);
-    } catch {
-      message.error('复制失败');
+    } else {
+      message.error('复制失败，请手动选中复制');
     }
   };
 

@@ -916,6 +916,7 @@ pub async fn launch_whitelisted_app(path: &str, args: &[String]) -> Result<Optio
                 }
                 return Ok(None);
             }
+            #[cfg(target_family = "unix")]
             use std::os::unix::process::CommandExt;
             let child = std::process::Command::new(&target)
                 .args(&args_owned)
@@ -928,6 +929,7 @@ pub async fn launch_whitelisted_app(path: &str, args: &[String]) -> Result<Optio
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
+            #[cfg(target_family = "unix")]
             use std::os::unix::process::CommandExt;
             let child = std::process::Command::new(&target)
                 .args(&args_owned)
@@ -1265,9 +1267,10 @@ return "ok"
         if wait_ms > 0 {
             tokio::time::sleep(Duration::from_millis(wait_ms)).await;
         }
+        let target_pid = Pid::from_u32(target.pid);
         let mut sys = System::new();
-        sys.refresh_processes(ProcessesToUpdate::All, true);
-        let exited = sys.process(Pid::from_u32(target.pid)).is_none();
+        sys.refresh_processes(ProcessesToUpdate::Some(&[target_pid]), true);
+        let exited = sys.process(target_pid).is_none();
 
         return Ok(CloseWindowResult {
             closed: true,

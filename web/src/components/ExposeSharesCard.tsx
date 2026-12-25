@@ -7,6 +7,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../api';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { Section, StatusChip } from './ui';
 
 export interface ExposeShareItem {
@@ -128,9 +129,10 @@ export function ExposeSharesCard() {
                 <Button
                   size="small"
                   icon={<CopyOutlined />}
-                  onClick={() => {
-                    void navigator.clipboard.writeText(item.share_url);
-                    message.success('已复制分享链接');
+                  onClick={async () => {
+                    const ok = await copyTextToClipboard(item.share_url);
+                    if (ok) message.success('已复制分享链接');
+                    else message.error('复制失败，请手动选中复制');
                   }}
                 >
                   复制链接
@@ -140,7 +142,7 @@ export function ExposeSharesCard() {
                   icon={<ExportOutlined />}
                   href={item.share_url}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                 >
                   打开
                 </Button>

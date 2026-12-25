@@ -1,7 +1,9 @@
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use rmcp::model::{Content, RawContent};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 fn default_true() -> bool {
     true
@@ -123,6 +125,33 @@ fn pii_rules() -> &'static [BuiltinRule] {
     })
 }
 
+fn secret_regex_set() -> &'static RegexSet {
+    static SET: OnceLock<RegexSet> = OnceLock::new();
+    SET.get_or_init(|| {
+        RegexSet::new(secret_rules().iter().map(|r| r.regex.as_str())).unwrap()
+    })
+}
+
+fn pii_regex_set() -> &'static RegexSet {
+    static SET: OnceLock<RegexSet> = OnceLock::new();
+    SET.get_or_init(|| RegexSet::new(pii_rules().iter().map(|r| r.regex.as_str())).unwrap())
+}
+
+fn cached_custom_regex(pattern: &str) -> Option<Regex> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = map.get(pattern) {
+        return cached.clone();
+    }
+    if map.len() >= 256 {
+        map.clear();
+    }
+    let compiled = Regex::new(pattern).ok();
+    map.insert(pattern.to_string(), compiled.clone());
+    compiled
+}
+
 fn is_allowlisted(matched: &str, allowlist: &[String]) -> bool {
     if matched.contains("[REDACTED:") {
         return true;
@@ -134,7 +163,7 @@ fn is_allowlisted(matched: &str, allowlist: &[String]) -> bool {
         .any(|allow| matched.contains(allow))
 }
 
-fn apply_rule(input: &str, rule: &BuiltinRule, allowlist: &[String]) -> (String, usize) {
+fn apply_rule<'a>(input: &'a str, rule: &BuiltinRule, allowlist: &[String]) -> (Cow<'a, str>, usize) {
     let mut hits = 0usize;
     let out = rule.regex.replace_all(input, |caps: &regex::Captures| {
         if rule.keep_group1 {
@@ -155,32 +184,47 @@ fn apply_rule(input: &str, rule: &BuiltinRule, allowlist: &[String]) -> (String,
             format!("[REDACTED:{}]", rule.tag)
         }
     });
-    (out.into_owned(), hits)
+    if hits == 0 {
+        (Cow::Borrowed(input), 0)
+    } else {
+        (out, hits)
+    }
 }
 
-/// Redact sensitive secrets / PII from outbound text according to `RedactionConfig`.
-/// Returns `(redacted_text, hit_count)`.
-pub fn redact_text(input: &str, cfg: &RedactionConfig) -> (String, usize) {
+/// Zero-copy fast redaction returning `Cow<'a, str>` so clean outputs allocate 0 bytes.
+pub fn redact_text_cow<'a>(input: &'a str, cfg: &RedactionConfig) -> (Cow<'a, str>, usize) {
     if !cfg.enabled || input.is_empty() {
-        return (input.to_string(), 0);
+        return (Cow::Borrowed(input), 0);
     }
 
-    let mut current = input.to_string();
+    let mut current: Cow<'a, str> = Cow::Borrowed(input);
     let mut total_hits = 0usize;
 
     if cfg.redact_secrets {
-        for rule in secret_rules() {
-            let (next, hits) = apply_rule(&current, rule, &cfg.allowlist);
-            current = next;
-            total_hits += hits;
+        let matches = secret_regex_set().matches(&current);
+        if matches.matched_any() {
+            let rules = secret_rules();
+            for idx in matches.iter() {
+                let (next, hits) = apply_rule(&current, &rules[idx], &cfg.allowlist);
+                if hits > 0 {
+                    current = Cow::Owned(next.into_owned());
+                    total_hits += hits;
+                }
+            }
         }
     }
 
     if cfg.redact_pii {
-        for rule in pii_rules() {
-            let (next, hits) = apply_rule(&current, rule, &cfg.allowlist);
-            current = next;
-            total_hits += hits;
+        let matches = pii_regex_set().matches(&current);
+        if matches.matched_any() {
+            let rules = pii_rules();
+            for idx in matches.iter() {
+                let (next, hits) = apply_rule(&current, &rules[idx], &cfg.allowlist);
+                if hits > 0 {
+                    current = Cow::Owned(next.into_owned());
+                    total_hits += hits;
+                }
+            }
         }
     }
 
@@ -189,19 +233,30 @@ pub fn redact_text(input: &str, cfg: &RedactionConfig) -> (String, usize) {
         if trimmed.is_empty() {
             continue;
         }
-        if let Ok(re) = Regex::new(trimmed) {
-            let custom = BuiltinRule {
-                tag: "CUSTOM",
-                regex: re,
-                keep_group1: false,
-            };
-            let (next, hits) = apply_rule(&current, &custom, &cfg.allowlist);
-            current = next;
-            total_hits += hits;
+        if let Some(re) = cached_custom_regex(trimmed) {
+            if re.is_match(&current) {
+                let custom = BuiltinRule {
+                    tag: "CUSTOM",
+                    regex: re,
+                    keep_group1: false,
+                };
+                let (next, hits) = apply_rule(&current, &custom, &cfg.allowlist);
+                if hits > 0 {
+                    current = Cow::Owned(next.into_owned());
+                    total_hits += hits;
+                }
+            }
         }
     }
 
     (current, total_hits)
+}
+
+/// Redact sensitive secrets / PII from outbound text according to `RedactionConfig`.
+/// Returns `(redacted_text, hit_count)`.
+pub fn redact_text(input: &str, cfg: &RedactionConfig) -> (String, usize) {
+    let (cow, hits) = redact_text_cow(input, cfg);
+    (cow.into_owned(), hits)
 }
 
 /// Redact all text items in an MCP `Content` slice in-place. Returns total redacted matches.
@@ -212,9 +267,9 @@ pub fn redact_contents(contents: &mut [Content], cfg: &RedactionConfig) -> usize
     let mut total = 0usize;
     for item in contents.iter_mut() {
         if let RawContent::Text(ref mut txt) = item.raw {
-            let (redacted, hits) = redact_text(&txt.text, cfg);
+            let (redacted, hits) = redact_text_cow(&txt.text, cfg);
             if hits > 0 {
-                txt.text = redacted;
+                txt.text = redacted.into_owned();
                 total += hits;
             }
         }
@@ -348,5 +403,14 @@ mod tests {
         let summary = truncate_args_summary(&raw_json);
         assert!(summary.len() <= DEFAULT_AUDIT_TOTAL_MAX_BYTES);
         assert!(summary.contains("[truncated:"));
+    }
+
+    #[test]
+    fn clean_text_uses_zero_copy_borrowed_cow() {
+        let cfg = RedactionConfig::default();
+        let clean = "normal build output without any credentials or secrets";
+        let (cow, hits) = redact_text_cow(clean, &cfg);
+        assert_eq!(hits, 0);
+        assert!(matches!(cow, Cow::Borrowed(_)));
     }
 }

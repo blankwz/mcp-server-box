@@ -23,9 +23,10 @@ use crate::tunnel::TunnelSidecarManager;
 use crate::upstream_mcp::UpstreamMcpPool;
 use crate::wire_diag::WireDiagnosticSentinel;
 use chrono::{DateTime, Utc};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock};
 
 #[derive(Debug, Clone)]
@@ -86,7 +87,8 @@ pub struct AppState {
     pub cooldowns: Arc<CooldownTracker>,
     pub wire_diag: Arc<WireDiagnosticSentinel>,
     pub ui_cache: Arc<UiElementCache>,
-    pub read_files: RwLock<HashSet<String>>,
+    pub read_files: RwLock<HashMap<String, u64>>,
+    pub read_files_seq: AtomicU64,
     pub file_locks: StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
     pub thread_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     pub magpie_models_cache: AsyncMutex<Option<MagpieModelsCacheEntry>>,
@@ -148,7 +150,8 @@ impl AppState {
             cooldowns: Arc::new(CooldownTracker::new()),
             wire_diag: Arc::new(WireDiagnosticSentinel::new()),
             ui_cache: Arc::new(UiElementCache::new()),
-            read_files: RwLock::new(HashSet::new()),
+            read_files: RwLock::new(HashMap::new()),
+            read_files_seq: AtomicU64::new(1),
             file_locks: StdMutex::new(HashMap::new()),
             thread_locks: StdMutex::new(HashMap::new()),
             magpie_models_cache: AsyncMutex::new(None),
@@ -239,11 +242,18 @@ impl AppState {
             token_name,
             crate::config::normalize_display_path(&abs_path.to_string_lossy())
         );
-        let mut set = self.read_files.write().await;
-        if set.len() >= MAX_READ_FILES && !set.contains(&key) {
-            set.clear();
+        let seq = self.read_files_seq.fetch_add(1, AtomicOrdering::Relaxed);
+        let mut map = self.read_files.write().await;
+        if map.len() >= MAX_READ_FILES && !map.contains_key(&key) {
+            // Evict oldest 20% entries instead of wiping all active sessions' read history
+            let mut entries: Vec<(String, u64)> =
+                map.iter().map(|(k, &v)| (k.clone(), v)).collect();
+            entries.sort_unstable_by_key(|(_, s)| *s);
+            for (old_key, _) in entries.into_iter().take(MAX_READ_FILES / 5) {
+                map.remove(&old_key);
+            }
         }
-        set.insert(key);
+        map.insert(key, seq);
     }
 
     pub async fn has_read_file(&self, token_name: &str, abs_path: &std::path::Path) -> bool {
@@ -252,7 +262,7 @@ impl AppState {
             token_name,
             crate::config::normalize_display_path(&abs_path.to_string_lossy())
         );
-        self.read_files.read().await.contains(&key)
+        self.read_files.read().await.contains_key(&key)
     }
 
     /// Touch an MCP session ID (sliding TTL) or auto-renew/create it if missing or expired.
@@ -260,7 +270,19 @@ impl AppState {
     pub async fn touch_or_renew_mcp_session(&self, session_id: &str, ttl_secs: u64) -> bool {
         const MAX_MCP_SESSIONS: usize = 10_000;
         let now = Utc::now();
-        let ttl = chrono::Duration::seconds(ttl_secs.max(60) as i64);
+        let effective_ttl_secs = ttl_secs.max(60) as i64;
+        // Fast path under shared read lock: skip exclusive write lock if expiry was refreshed < 30s ago
+        let skip_threshold = now + chrono::Duration::seconds((effective_ttl_secs - 30).max(30));
+        {
+            let sessions = self.mcp_sessions.read().await;
+            if let Some(exp) = sessions.get(session_id) {
+                if *exp > skip_threshold {
+                    return false;
+                }
+            }
+        }
+
+        let ttl = chrono::Duration::seconds(effective_ttl_secs);
         let mut sessions = self.mcp_sessions.write().await;
         let was_missing_or_expired = match sessions.get(session_id) {
             Some(exp) => *exp <= now,
@@ -363,4 +385,27 @@ impl AppState {
     pub fn emit_audit(&self, rec: AuditLogRecord) {
         let _ = self.audit_tx.send(rec);
     }
+}
+
+/// Fast, shared CPU + memory snapshot (`<2 ms` on Windows) that reuses a single `sysinfo::System`
+/// instance instead of enumerating all OS processes/WMI twice via `System::new_all()` + `refresh_all()`.
+pub fn refresh_fast_cpu_and_memory() -> (usize, f32, u64, u64, u64, u64) {
+    static SYS: OnceLock<StdMutex<sysinfo::System>> = OnceLock::new();
+    let mutex = SYS.get_or_init(|| {
+        let mut s = sysinfo::System::new();
+        s.refresh_cpu_usage();
+        s.refresh_memory();
+        StdMutex::new(s)
+    });
+    let mut sys = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+    (
+        sys.cpus().len(),
+        sys.global_cpu_usage(),
+        sys.total_memory(),
+        sys.used_memory(),
+        sys.total_swap(),
+        sys.used_swap(),
+    )
 }

@@ -16,7 +16,7 @@ import {
   UnorderedListOutlined,
 } from '@ant-design/icons';
 import { LoadedPlugin, ServerStatus } from '../../api';
-import { renderPluginIcon } from '../../pages/PluginsPage';
+import { renderPluginIcon } from '../../utils/pluginIcons';
 import { useThemeMode } from '../../theme/ThemeContext';
 import type { ThemeMode } from '../../theme/tokens';
 import { NavParams, PageKey } from '../../utils/navigation';

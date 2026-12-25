@@ -216,6 +216,7 @@ export function MagpieSandboxFrame({
       title={title || plugin.name}
       src={src}
       sandbox="allow-scripts"
+      referrerPolicy="no-referrer"
       className={isPanel ? styles.panelIframe : styles.pageIframe}
       style={isPanel ? { height: panelHeight } : undefined}
     />

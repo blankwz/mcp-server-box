@@ -34,7 +34,7 @@
 }
 
 .listRowClickable:hover {
-  background: var(--mb-bg-hover);
+  background: var(--mb-bg-subtle);
 }
 
 .listRowSelected {

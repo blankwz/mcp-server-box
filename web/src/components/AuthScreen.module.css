@@ -160,8 +160,25 @@
   gap: 8px;
 }
 
+.mobileBrand {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.mobileBrandName {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--mb-text);
+}
+
 @media (max-width: 900px) {
   .brandPane {
     display: none;
+  }
+
+  .mobileBrand {
+    display: flex;
   }
 }

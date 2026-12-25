@@ -90,11 +90,12 @@ export function useMagpieGlobalUx(): void {
     const handleMouseOver = (e: MouseEvent) => {
       const target = e.target;
       if (!(target instanceof HTMLElement)) return;
+      // Fast-bail on non-leaf containers to avoid forcing synchronous layout reflow on every hover
+      if (target.childElementCount > 0) return;
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return;
       if (target.hasAttribute('title') && !target.dataset.mbAutoTip) return;
       if (target.closest('[aria-describedby]')) return;
 
-      // Only inspect leaf-ish text containers that may be truncated
       if (target.scrollWidth <= target.clientWidth + 1) return;
       const cs = window.getComputedStyle(target);
       if (cs.textOverflow !== 'ellipsis') return;

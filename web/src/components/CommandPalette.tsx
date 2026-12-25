@@ -260,9 +260,19 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
     );
   }, [items, query]);
 
+  const listRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     setActiveIdx(0);
   }, [query]);
+
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const activeEl = listRef.current.querySelector('[aria-selected="true"]');
+    if (activeEl instanceof HTMLElement) {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIdx, open]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
@@ -306,7 +316,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         />
         <kbd className={styles.kbd}>Esc</kbd>
       </div>
-      <div className={styles.list} role="listbox" aria-label="搜索与跳转结果">
+      <div ref={listRef} className={styles.list} role="listbox" aria-label="搜索与跳转结果">
         {filtered.length === 0 ? (
           <div className={styles.empty}>未找到匹配「{query}」的条目</div>
         ) : (

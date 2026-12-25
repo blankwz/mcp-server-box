@@ -1,19 +1,43 @@
+import { Suspense, lazy } from 'react';
 import { AuthScreen } from './components/AuthScreen';
-import { CommandPalette } from './components/CommandPalette';
 import { AppShell } from './components/shell';
 import { useAppController } from './components/shell/useAppController';
-import { ConfirmDanger } from './components/ui';
-import { AuditPage } from './pages/AuditPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { PluginFramePage } from './pages/PluginFramePage';
-import { PluginsPage } from './pages/PluginsPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { TasksPage } from './pages/TasksPage';
-import { TokensPage } from './pages/TokensPage';
-import { ToolsPage } from './pages/ToolsPage';
-import { WorkspacesPage } from './pages/WorkspacesPage';
-import { UiShowcasePage } from './pages/__ui/UiShowcasePage';
+import { ConfirmDanger, ListSkeleton } from './components/ui';
 import { NavigationContext } from './utils/navigation';
+
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const AuditPage = lazy(() =>
+  import('./pages/AuditPage').then((m) => ({ default: m.AuditPage }))
+);
+const DashboardPage = lazy(() =>
+  import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
+);
+const PluginFramePage = lazy(() =>
+  import('./pages/PluginFramePage').then((m) => ({ default: m.PluginFramePage }))
+);
+const PluginsPage = lazy(() =>
+  import('./pages/PluginsPage').then((m) => ({ default: m.PluginsPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const TasksPage = lazy(() =>
+  import('./pages/TasksPage').then((m) => ({ default: m.TasksPage }))
+);
+const TokensPage = lazy(() =>
+  import('./pages/TokensPage').then((m) => ({ default: m.TokensPage }))
+);
+const ToolsPage = lazy(() =>
+  import('./pages/ToolsPage').then((m) => ({ default: m.ToolsPage }))
+);
+const WorkspacesPage = lazy(() =>
+  import('./pages/WorkspacesPage').then((m) => ({ default: m.WorkspacesPage }))
+);
+const UiShowcasePage = lazy(() =>
+  import('./pages/__ui/UiShowcasePage').then((m) => ({ default: m.UiShowcasePage }))
+);
 
 export default function App() {
   const {
@@ -29,6 +53,8 @@ export default function App() {
     recentBlockedCount,
     restartRequiredBind,
     loginLoading,
+    loginError,
+    lockoutUntil,
     pauseModalOpen,
     setPauseModalOpen,
     pauseSubmitting,
@@ -54,6 +80,8 @@ export default function App() {
         defaultUsername={defaultUsername}
         version={serverVersion || status?.version}
         loading={loginLoading}
+        errorMessage={loginError}
+        lockoutUntil={lockoutUntil}
         onSetup={handleInitialSetup}
         onLogin={handleLogin}
       />
@@ -80,27 +108,33 @@ export default function App() {
         onResumeClick={() => void executePauseAll(false)}
         onLogout={handleLogout}
       >
-        {(page === 'home' || (page === '__ui' && !status?.dev_mode)) && (
-          <DashboardPage
-            status={status}
-            onRefreshStatus={loadStatus}
-            onNavigate={(target) => navigate(target)}
-          />
-        )}
-        {page === '__ui' && status?.dev_mode && <UiShowcasePage />}
-        {page === 'tasks' && <TasksPage />}
-        {page === 'folders' && <WorkspacesPage />}
-        {page === 'policies' && <ToolsPage />}
-        {page === 'connections' && <TokensPage />}
-        {page === 'activity' && <AuditPage />}
-        {page === 'plugins' && <PluginsPage />}
-        {page === 'plugin' && <PluginFramePage pluginId={params.id || ''} />}
-        {page === 'settings' && (
-          <SettingsPage onRefreshStatus={loadStatus} onRequireRelogin={handleLogout} />
-        )}
+        <Suspense fallback={<ListSkeleton rows={6} />}>
+          {(page === 'home' || (page === '__ui' && !status?.dev_mode)) && (
+            <DashboardPage
+              status={status}
+              onRefreshStatus={loadStatus}
+              onNavigate={(target) => navigate(target)}
+            />
+          )}
+          {page === '__ui' && status?.dev_mode && <UiShowcasePage />}
+          {page === 'tasks' && <TasksPage />}
+          {page === 'folders' && <WorkspacesPage />}
+          {page === 'policies' && <ToolsPage />}
+          {page === 'connections' && <TokensPage />}
+          {page === 'activity' && <AuditPage />}
+          {page === 'plugins' && <PluginsPage />}
+          {page === 'plugin' && <PluginFramePage pluginId={params.id || ''} />}
+          {page === 'settings' && (
+            <SettingsPage onRefreshStatus={loadStatus} onRequireRelogin={handleLogout} />
+          )}
+        </Suspense>
       </AppShell>
 
-      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
+      {cmdOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
+        </Suspense>
+      )}
 
       <ConfirmDanger
         open={pauseModalOpen}

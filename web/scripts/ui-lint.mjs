@@ -51,10 +51,23 @@ for (const file of tsxFiles) {
 
 let cssHex = 0;
 let antOverrides = 0;
+const tokensV3Src = fs.readFileSync(path.join(SRC_DIR, 'theme', 'tokens.v3.ts'), 'utf8');
+const definedMbVars = new Set(
+  (tokensV3Src.match(/--mb-[a-z0-9-]+/g) || []).concat(['--mb-font-sans', '--mb-font-mono'])
+);
+const undefinedMbVarRefs = [];
+const MB_VAR_USE_RE = /var\(\s*(--mb-[a-z0-9-]+)\s*(?:,|\))/g;
+
 for (const file of cssFiles) {
   const rel = path.relative(WEB_ROOT, file).replace(/\\/g, '/');
   const content = fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   cssHex += (content.match(HEX_RE) || []).length;
+  for (const m of content.matchAll(MB_VAR_USE_RE)) {
+    const varName = m[1];
+    if (!definedMbVars.has(varName)) {
+      undefinedMbVarRefs.push(`${rel}: ${varName}`);
+    }
+  }
   if (rel.startsWith('src/theme/')) {
     const ruleHeaders = content.split('}').map((chunk) => chunk.split('{')[0] || '');
     for (const header of ruleHeaders) {
@@ -64,6 +77,13 @@ for (const file of cssFiles) {
       ANT_OVERRIDE_RE.lastIndex = 0;
     }
   }
+}
+
+if (undefinedMbVarRefs.length > 0) {
+  console.error(
+    `[ui-lint] FAIL: Found undefined --mb-* CSS variable reference(s):\n  - ${undefinedMbVarRefs.join('\n  - ')}`
+  );
+  process.exit(1);
 }
 
 const current = {

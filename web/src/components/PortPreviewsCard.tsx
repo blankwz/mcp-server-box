@@ -8,6 +8,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { PortPreviewItem, apiFetch } from '../api';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { Section, StatusChip } from './ui';
 
 function formatRemaining(secs: number): string {
@@ -128,9 +129,10 @@ export function PortPreviewsCard() {
                   <Button
                     size="small"
                     icon={<CopyOutlined />}
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(item.preview_url);
-                      message.success('已复制预览链接');
+                    onClick={async () => {
+                      const ok = await copyTextToClipboard(item.preview_url);
+                      if (ok) message.success('已复制预览链接');
+                      else message.error('复制失败，请手动选中复制');
                     }}
                   >
                     复制链接
@@ -140,7 +142,7 @@ export function PortPreviewsCard() {
                     icon={<ExportOutlined />}
                     href={item.preview_url}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                   >
                     打开
                   </Button>

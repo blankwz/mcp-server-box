@@ -1,4 +1,4 @@
-import { createElement, useCallback, useEffect, useMemo, useState } from 'react';
+import { createElement, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Button, Space, message } from 'antd';
 import {
   AuditRecord,
@@ -111,8 +111,10 @@ export function useTokensController() {
     return [...mergedOAuth, ...standaloneTokens];
   }, [tokens, oauthClients]);
 
+  const deferredSearchKw = useDeferredValue(searchKw);
+
   const allConnections = useMemo<UnifiedConnection[]>(() => {
-    const kw = searchKw.trim().toLowerCase();
+    const kw = deferredSearchKw.trim().toLowerCase();
     return rawConnections.filter((c) => {
       if (kindFilter !== 'all' && c.kind !== kindFilter) return false;
       const pid = c.kind === 'token' ? c.item.policy_id : c.item.default_policy_id;
@@ -128,7 +130,7 @@ export function useTokensController() {
         getPolicyDisplayName(pid).toLowerCase().includes(kw)
       );
     });
-  }, [rawConnections, kindFilter, policyFilter, searchKw]);
+  }, [rawConnections, kindFilter, policyFilter, deferredSearchKw]);
 
   const hasActiveFilters =
     Boolean(searchKw.trim()) || kindFilter !== 'all' || Boolean(policyFilter);

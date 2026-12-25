@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { message } from 'antd';
 import { DiscoverPluginItem, LoadedPlugin, apiFetch } from '../../api';
 import { useNavigation } from '../../utils/navigation';
@@ -283,8 +283,10 @@ export function usePluginsController() {
     [plugins]
   );
 
+  const deferredSearchText = useDeferredValue(searchText);
+
   const filteredInstalled = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
+    const q = deferredSearchText.trim().toLowerCase();
     return plugins.filter((p) => {
       if (installedChip === 'enabled' && !p.enabled) return false;
       if (installedChip === 'has_page' && !p.page && !p.page_url) return false;
@@ -297,10 +299,10 @@ export function usePluginsController() {
         p.description.toLowerCase().includes(q)
       );
     });
-  }, [plugins, installedChip, searchText]);
+  }, [plugins, installedChip, deferredSearchText]);
 
   const filteredDiscover = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
+    const q = deferredSearchText.trim().toLowerCase();
     return discoverItems.filter((item) => {
       if (onlyCompatible && item.kind !== 'page' && item.kind !== 'tools') return false;
       if (discoverChip !== 'all' && item.kind !== discoverChip) return false;
@@ -312,7 +314,7 @@ export function usePluginsController() {
         item.description.toLowerCase().includes(q)
       );
     });
-  }, [discoverItems, discoverChip, onlyCompatible, searchText]);
+  }, [discoverItems, discoverChip, onlyCompatible, deferredSearchText]);
 
   const pluginPanels = useMemo(
     () =>

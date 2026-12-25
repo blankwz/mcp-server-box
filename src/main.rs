@@ -61,6 +61,7 @@ use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
@@ -1009,7 +1010,11 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             "/ws/node",
             axum::routing::get(node_hub::node_ws_handler).with_state(Arc::clone(&state)),
         )
-        .merge(admin::admin_router(Arc::clone(&state)).layer(local_admin_cors))
+        .merge(
+            admin::admin_router(Arc::clone(&state))
+                .layer(CompressionLayer::new())
+                .layer(local_admin_cors),
+        )
         .route(
             "/favicon.ico",
             axum::routing::get(web::mcp_icon_handler)
@@ -1080,8 +1085,17 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
             "/api/channels/webhook/{id}",
             axum::routing::post(channels::inbound_webhook_handler).with_state(Arc::clone(&state)),
         )
-        .fallback(web::static_handler)
-        .layer(TraceLayer::new_for_http());
+        .fallback(axum::routing::get(web::static_handler).layer(CompressionLayer::new()))
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<_>| {
+                let safe_path = redact_uri_query_secrets(req.uri());
+                tracing::info_span!(
+                    "http_request",
+                    method = %req.method(),
+                    uri = %safe_path,
+                )
+            }),
+        );
 
     let tcp_keepalive_secs = state.config.read().await.server.tcp_keepalive_secs.clamp(10, 300);
     let listener = bind_keepalive_tcp_listener(&bind_addr, tcp_keepalive_secs)
@@ -1120,7 +1134,9 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .term_pool
                 .reap_idle(term_pool::DEFAULT_IDLE_REAP_SECS)
                 .await;
+            state_reaper.search_pool.reap_expired().await;
             state_reaper.reap_expired_mcp_sessions().await;
+            state_reaper.ui_cache.prune_excess(32).await;
             let now = chrono::Utc::now();
             state_reaper
                 .admin_sessions
@@ -1132,6 +1148,16 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .write()
                 .await
                 .retain(|_, c| c.expires_at > now);
+            state_reaper
+                .oauth_device_codes
+                .write()
+                .await
+                .retain(|_, d| d.expires_at > now);
+            let db_reap = Arc::clone(&state_reaper.db);
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = db_reap.prune_expired_oauth_refresh_tokens();
+            })
+            .await;
         }
     });
 
@@ -1423,6 +1449,31 @@ async fn healthz_handler(
     }))
 }
 
+/// Redact secret query parameters (`token`, `sig`, `code`, `key`, `secret`) before logging URIs.
+fn redact_uri_query_secrets(uri: &axum::http::Uri) -> String {
+    let Some(q) = uri.query() else {
+        return uri.path().to_string();
+    };
+    if q.is_empty() {
+        return uri.path().to_string();
+    }
+    let redacted_pairs: Vec<String> = q
+        .split('&')
+        .map(|pair| {
+            if let Some((k, _)) = pair.split_once('=') {
+                if matches!(
+                    k.to_ascii_lowercase().as_str(),
+                    "token" | "sig" | "code" | "key" | "secret" | "access_token"
+                ) {
+                    return format!("{}=[REDACTED]", k);
+                }
+            }
+            pair.to_string()
+        })
+        .collect();
+    format!("{}?{}", uri.path(), redacted_pairs.join("&"))
+}
+
 /// Standard readiness probe (`GET /readyz`). Returns 503 if Kill Switch is active or SQLite is unreachable.
 async fn readyz_handler(
     axum::extract::State(state): axum::extract::State<Arc<state::AppState>>,
@@ -1432,7 +1483,10 @@ async fn readyz_handler(
     let workspaces = cfg.workspaces.len();
     drop(cfg);
 
-    let db_ok = state.db.query_audits(None, None, None, None, 1).is_ok();
+    let db = Arc::clone(&state.db);
+    let db_ok = tokio::task::spawn_blocking(move || db.ping().is_ok())
+        .await
+        .unwrap_or(false);
     let ready = db_ok && !kill_switch;
     let code = if ready {
         axum::http::StatusCode::OK

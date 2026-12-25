@@ -5,12 +5,37 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_FIND_LIMIT: usize = 100;
 pub const MAX_FIND_LIMIT: usize = 500;
-const INDEX_PROBE_TIMEOUT_MS: u64 = 600;
+const INDEX_PROBE_TIMEOUT_MS: u64 = 350;
 const INDEX_CMD_TIMEOUT_SECS: u64 = 3;
+const EVERYTHING_HTTP_BACKOFF_SECS: u64 = 60;
+
+static EVERYTHING_HTTP_DEAD_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn shared_everything_http_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_millis(INDEX_PROBE_TIMEOUT_MS))
+                .no_proxy()
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
 
 #[derive(Debug, Clone)]
 pub struct FastFindOptions {
@@ -224,6 +249,10 @@ async fn try_everything_http(
     if !(base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost")) {
         return None;
     }
+    let now_secs = unix_now_secs();
+    if now_secs < EVERYTHING_HTTP_DEAD_UNTIL.load(Ordering::Relaxed) {
+        return None;
+    }
     let safe_tokens = sanitize_everything_query_tokens(query)?;
     let mut search_expr = format!("path:\"{}\"", canon_dir.display());
     for tok in &safe_tokens {
@@ -245,44 +274,59 @@ async fn try_everything_http(
         .append_pair("size_column", "1")
         .append_pair("count", &fetch_count.to_string());
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(INDEX_PROBE_TIMEOUT_MS))
-        .no_proxy()
-        .build()
-        .ok()?;
-    let resp = client.get(req_url).send().await.ok()?;
+    let client = shared_everything_http_client()?;
+    let resp = match client.get(req_url).send().await {
+        Ok(r) => r,
+        Err(_) => {
+            EVERYTHING_HTTP_DEAD_UNTIL
+                .store(now_secs + EVERYTHING_HTTP_BACKOFF_SECS, Ordering::Relaxed);
+            return None;
+        }
+    };
     if !resp.status().is_success() {
         return None;
     }
     let parsed: EverythingHttpResponse = resp.json().await.ok()?;
 
-    let mut entries = Vec::new();
-    let mut seen = HashSet::new();
-    let mut truncated = false;
-    for item in parsed.results {
-        if item.name.is_empty() {
-            continue;
-        }
-        let full = if item.path.is_empty() {
-            PathBuf::from(&item.name)
-        } else {
-            PathBuf::from(&item.path).join(&item.name)
-        };
-        let known_is_dir = Some(item.kind.eq_ignore_ascii_case("folder"));
-        let known_size = item.size.as_deref().and_then(|s| s.parse::<u64>().ok());
-        if let Some(entry) =
-            filter_and_normalize_candidate(canon_ws, canon_dir, &full, known_is_dir, known_size, exts)
-        {
-            if seen.insert(entry.path.clone()) {
-                if entries.len() >= limit {
-                    truncated = true;
-                    break;
+    let canon_ws_owned = canon_ws.to_path_buf();
+    let canon_dir_owned = canon_dir.to_path_buf();
+    let exts_owned = exts.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        let mut truncated = false;
+        for item in parsed.results {
+            if item.name.is_empty() {
+                continue;
+            }
+            let full = if item.path.is_empty() {
+                PathBuf::from(&item.name)
+            } else {
+                PathBuf::from(&item.path).join(&item.name)
+            };
+            let known_is_dir = Some(item.kind.eq_ignore_ascii_case("folder"));
+            let known_size = item.size.as_deref().and_then(|s| s.parse::<u64>().ok());
+            if let Some(entry) = filter_and_normalize_candidate(
+                &canon_ws_owned,
+                &canon_dir_owned,
+                &full,
+                known_is_dir,
+                known_size,
+                &exts_owned,
+            ) {
+                if seen.insert(entry.path.clone()) {
+                    if entries.len() >= limit {
+                        truncated = true;
+                        break;
+                    }
+                    entries.push(entry);
                 }
-                entries.push(entry);
             }
         }
-    }
-    Some((entries, truncated))
+        (entries, truncated)
+    })
+    .await
+    .ok()
 }
 
 #[cfg(target_os = "windows")]
@@ -317,33 +361,41 @@ async fn try_everything_cli(
         return None;
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut entries = Vec::new();
-    let mut seen = HashSet::new();
-    let mut truncated = false;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(entry) = filter_and_normalize_candidate(
-            canon_ws,
-            canon_dir,
-            Path::new(trimmed),
-            None,
-            None,
-            exts,
-        ) {
-            if seen.insert(entry.path.clone()) {
-                if entries.len() >= limit {
-                    truncated = true;
-                    break;
+    let stdout_bytes = output.stdout;
+    let canon_ws_owned = canon_ws.to_path_buf();
+    let canon_dir_owned = canon_dir.to_path_buf();
+    let exts_owned = exts.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let stdout = String::from_utf8_lossy(&stdout_bytes);
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        let mut truncated = false;
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(entry) = filter_and_normalize_candidate(
+                &canon_ws_owned,
+                &canon_dir_owned,
+                Path::new(trimmed),
+                None,
+                None,
+                &exts_owned,
+            ) {
+                if seen.insert(entry.path.clone()) {
+                    if entries.len() >= limit {
+                        truncated = true;
+                        break;
+                    }
+                    entries.push(entry);
                 }
-                entries.push(entry);
             }
         }
-    }
-    Some((entries, truncated))
+        (entries, truncated)
+    })
+    .await
+    .ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -374,33 +426,41 @@ async fn try_spotlight(
         return None;
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut entries = Vec::new();
-    let mut seen = HashSet::new();
-    let mut truncated = false;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(entry) = filter_and_normalize_candidate(
-            canon_ws,
-            canon_dir,
-            Path::new(trimmed),
-            None,
-            None,
-            exts,
-        ) {
-            if seen.insert(entry.path.clone()) {
-                if entries.len() >= limit {
-                    truncated = true;
-                    break;
+    let stdout_bytes = output.stdout;
+    let canon_ws_owned = canon_ws.to_path_buf();
+    let canon_dir_owned = canon_dir.to_path_buf();
+    let exts_owned = exts.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let stdout = String::from_utf8_lossy(&stdout_bytes);
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        let mut truncated = false;
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(entry) = filter_and_normalize_candidate(
+                &canon_ws_owned,
+                &canon_dir_owned,
+                Path::new(trimmed),
+                None,
+                None,
+                &exts_owned,
+            ) {
+                if seen.insert(entry.path.clone()) {
+                    if entries.len() >= limit {
+                        truncated = true;
+                        break;
+                    }
+                    entries.push(entry);
                 }
-                entries.push(entry);
             }
         }
-    }
-    Some((entries, truncated))
+        (entries, truncated)
+    })
+    .await
+    .ok()
 }
 
 fn run_walk_fallback(
@@ -442,17 +502,23 @@ fn run_walk_fallback(
         if !exts.is_empty() && (is_dir || !matches_ext(p, exts)) {
             continue;
         }
-        let canon = match dunce::canonicalize(p) {
-            Ok(c) => c,
-            Err(_) => continue,
+        let resolved_buf;
+        let resolved_path: &Path = if res.path_is_symlink() {
+            resolved_buf = match dunce::canonicalize(p) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            if !resolved_buf.starts_with(canon_ws) || !resolved_buf.starts_with(canon_dir) {
+                continue;
+            }
+            &resolved_buf
+        } else {
+            p
         };
-        if !canon.starts_with(canon_ws) || !canon.starts_with(canon_dir) {
+        if is_mcpignored(canon_ws, resolved_path, is_dir) {
             continue;
         }
-        if is_mcpignored(canon_ws, &canon, is_dir) {
-            continue;
-        }
-        let rel = match canon.strip_prefix(canon_ws) {
+        let rel = match resolved_path.strip_prefix(canon_ws) {
             Ok(r) => normalize_rel_path(r),
             Err(_) => continue,
         };

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Button, Form, Input } from 'antd';
 import {
   CheckCircleOutlined,
@@ -5,7 +6,7 @@ import {
   SafetyCertificateOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { CopyText, StatusChip } from './ui';
+import { Banner, CopyText, StatusChip } from './ui';
 import styles from './AuthScreen.module.css';
 
 export interface AuthScreenProps {
@@ -13,6 +14,8 @@ export interface AuthScreenProps {
   defaultUsername: string;
   version?: string;
   loading: boolean;
+  errorMessage?: string | null;
+  lockoutUntil?: number | null;
   onSetup: (vals: { username: string; password: string; confirm_password: string }) => void;
   onLogin: (vals: { username?: string; password: string; totp_code?: string }) => void;
 }
@@ -30,9 +33,34 @@ export function AuthScreen({
   defaultUsername,
   version,
   loading,
+  errorMessage,
+  lockoutUntil,
   onSetup,
   onLogin,
 }: AuthScreenProps) {
+  const [capsLockOn, setCapsLockOn] = useState(false);
+  const [remainingSecs, setRemainingSecs] = useState(0);
+
+  useEffect(() => {
+    if (!lockoutUntil) {
+      setRemainingSecs(0);
+      return;
+    }
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((lockoutUntil - Date.now()) / 1000));
+      setRemainingSecs(rem);
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [lockoutUntil]);
+
+  const handlePasswordKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (typeof e.getModifierState === 'function') {
+      setCapsLockOn(e.getModifierState('CapsLock'));
+    }
+  };
+
   return (
     <div className={styles.shell}>
       <div className={styles.brandPane}>
@@ -68,6 +96,26 @@ export function AuthScreen({
 
       <div className={styles.formPane}>
         <div className={styles.formBox}>
+          <div className={styles.mobileBrand}>
+            <span className={styles.brandLogo}>◆</span>
+            <span className={styles.mobileBrandName}>MCP Box</span>
+            {version && <StatusChip tone="neutral">v{version}</StatusChip>}
+          </div>
+
+          {remainingSecs > 0 ? (
+            <Banner tone="danger">
+              {`登录失败次数过多，IP 已临时锁定，请 ${remainingSecs} 秒后重试。`}
+            </Banner>
+          ) : errorMessage ? (
+            <Banner tone="danger">{errorMessage}</Banner>
+          ) : null}
+
+          {capsLockOn && (
+            <Banner tone="warning">
+              检测到 Caps Lock（大写锁定）已开启，请注意密码大小写。
+            </Banner>
+          )}
+
           {mode === 'setup' ? (
             <>
               <div className={styles.formHead}>
@@ -94,6 +142,7 @@ export function AuthScreen({
                   <Input
                     prefix={<UserOutlined className="mb-tertiary" />}
                     placeholder="例如 admin"
+                    autoComplete="username"
                     size="large"
                   />
                 </Form.Item>
@@ -109,19 +158,36 @@ export function AuthScreen({
                   <Input.Password
                     prefix={<LockOutlined className="mb-tertiary" />}
                     placeholder="输入新密码"
+                    autoComplete="new-password"
                     size="large"
                     autoFocus
+                    onKeyUp={handlePasswordKey}
+                    onKeyDown={handlePasswordKey}
                   />
                 </Form.Item>
                 <Form.Item
                   name="confirm_password"
                   label="确认密码"
-                  rules={[{ required: true, message: '请再次输入密码确认' }]}
+                  dependencies={['password']}
+                  rules={[
+                    { required: true, message: '请再次输入密码确认' },
+                    ({ getFieldValue }) => ({
+                      validator(_, value) {
+                        if (!value || getFieldValue('password') === value) {
+                          return Promise.resolve();
+                        }
+                        return Promise.reject(new Error('两次输入的密码不一致'));
+                      },
+                    }),
+                  ]}
                 >
                   <Input.Password
                     prefix={<LockOutlined className="mb-tertiary" />}
                     placeholder="再次输入新密码"
+                    autoComplete="new-password"
                     size="large"
+                    onKeyUp={handlePasswordKey}
+                    onKeyDown={handlePasswordKey}
                   />
                 </Form.Item>
                 <Button type="primary" htmlType="submit" size="large" block loading={loading}>
@@ -149,6 +215,7 @@ export function AuthScreen({
                   <Input
                     prefix={<UserOutlined className="mb-tertiary" />}
                     placeholder="输入管理员账号"
+                    autoComplete="username"
                     size="large"
                   />
                 </Form.Item>
@@ -160,20 +227,32 @@ export function AuthScreen({
                   <Input.Password
                     prefix={<LockOutlined className="mb-tertiary" />}
                     placeholder="输入管理员密码"
+                    autoComplete="current-password"
                     size="large"
                     autoFocus
+                    onKeyUp={handlePasswordKey}
+                    onKeyDown={handlePasswordKey}
                   />
                 </Form.Item>
                 <Form.Item name="totp_code" label="两步验证码（如已开启）">
                   <Input
                     prefix={<SafetyCertificateOutlined className="mb-tertiary" />}
                     placeholder="未开启可留空；开启后填 6 位验证码"
+                    autoComplete="one-time-code"
+                    inputMode="numeric"
                     size="large"
                     maxLength={8}
                   />
                 </Form.Item>
-                <Button type="primary" htmlType="submit" size="large" block loading={loading}>
-                  登录控制台
+                <Button
+                  type="primary"
+                  htmlType="submit"
+                  size="large"
+                  block
+                  loading={loading}
+                  disabled={remainingSecs > 0}
+                >
+                  {remainingSecs > 0 ? `请等待 ${remainingSecs} 秒后重试` : '登录控制台'}
                 </Button>
               </Form>
 

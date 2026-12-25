@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sysinfo::{Disks, System};
+use sysinfo::Disks;
 use tokio::process::Command;
 
 const MAX_CONTEXT_BYTES: usize = 16 * 1024;
@@ -233,11 +233,10 @@ async fn collect_scope_context(state: &Arc<AppState>, scope: &str) -> String {
     // 2. Host overview & recent global audits when global or supplementary
     if sections.is_empty() {
         let host_info = tokio::task::spawn_blocking(|| {
-            let mut sys = System::new_all();
-            sys.refresh_all();
-            let total_mem_gb = sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
-            let used_mem_gb = sys.used_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
-            let cpu_usage = sys.global_cpu_usage();
+            let (_cpu_cnt, cpu_usage, total_mem, used_mem, _total_swap, _used_swap) =
+                crate::state::refresh_fast_cpu_and_memory();
+            let total_mem_gb = total_mem as f64 / (1024.0 * 1024.0 * 1024.0);
+            let used_mem_gb = used_mem as f64 / (1024.0 * 1024.0 * 1024.0);
             let disks = Disks::new_with_refreshed_list();
             let disk_lines: Vec<String> = disks
                 .iter()

@@ -2591,19 +2591,27 @@ pub async fn mcp_auth_middleware(
                 );
             }
 
-            if let Ok(rec) = state.db.insert_audit_with_context(
-                "unauthenticated",
-                &client_ip,
-                "",
-                &route_info.request_host,
-                &route_info.forward_via,
-                "mcp_http_auth",
-                &diag_json,
-                0,
-                audit_status,
-                Some(&msg),
-            ) {
-                state.emit_audit(rec);
+            // Throttle unauthenticated 401 audit writes per IP (30/min) so scanner traffic
+            // over Cloudflare Tunnel cannot saturate SQLite writes or bloat audit_logs.
+            if state
+                .rate_limiter
+                .check_token_rpm(&format!("unauth_audit:{}", client_ip), 30)
+                .is_ok()
+            {
+                if let Ok(rec) = state.db.insert_audit_with_context(
+                    "unauthenticated",
+                    &client_ip,
+                    "",
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    "mcp_http_auth",
+                    &diag_json,
+                    0,
+                    audit_status,
+                    Some(&msg),
+                ) {
+                    state.emit_audit(rec);
+                }
             }
             let mut resp = (code, axum::Json(serde_json::json!({ "error": msg }))).into_response();
             if let Some(www) = www_auth {

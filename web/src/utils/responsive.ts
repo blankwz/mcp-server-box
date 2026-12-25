@@ -7,23 +7,37 @@ export interface ResponsiveState {
   isDesktop: boolean;
 }
 
-const readWidth = () => (typeof window !== 'undefined' ? window.innerWidth : 1280);
+const getBreakpointState = (): ResponsiveState => {
+  if (typeof window === 'undefined') {
+    return { width: 1280, isMobile: false, isTablet: false, isDesktop: true };
+  }
+  const isMobile = window.matchMedia('(max-width: 767px)').matches;
+  const isDesktop = window.matchMedia('(min-width: 1024px)').matches;
+  return {
+    width: window.innerWidth,
+    isMobile,
+    isTablet: !isMobile && !isDesktop,
+    isDesktop,
+  };
+};
 
 export function useResponsive(): ResponsiveState {
-  const [width, setWidth] = useState<number>(readWidth);
+  const [state, setState] = useState<ResponsiveState>(getBreakpointState);
 
   useEffect(() => {
-    const onResize = () => setWidth(window.innerWidth);
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mqMobile = window.matchMedia('(max-width: 767px)');
+    const mqDesktop = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => setState(getBreakpointState());
+    mqMobile.addEventListener('change', onChange);
+    mqDesktop.addEventListener('change', onChange);
+    return () => {
+      mqMobile.removeEventListener('change', onChange);
+      mqDesktop.removeEventListener('change', onChange);
+    };
   }, []);
 
-  return {
-    width,
-    isMobile: width < 768,
-    isTablet: width >= 768 && width < 1024,
-    isDesktop: width >= 1024,
-  };
+  return state;
 }
 
 const MOBILE_ADV_NAV_KEY = 'mcp_box_mobile_show_advanced_nav';

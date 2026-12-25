@@ -189,7 +189,11 @@ pub fn extract_client_ip(headers: &http::HeaderMap, peer_ip: &str) -> String {
         })
         .unwrap_or(normalized_peer);
 
-    raw.strip_prefix("::ffff:").unwrap_or(raw).to_string()
+    let candidate = raw.strip_prefix("::ffff:").unwrap_or(raw).trim();
+    if let Ok(ip) = candidate.parse::<std::net::IpAddr>() {
+        return ip.to_string();
+    }
+    normalized_peer.to_string()
 }
 
 /// Gate 1: Global Kill Switch
@@ -383,12 +387,46 @@ pub fn build_mcpignore(root: &Path) -> Gitignore {
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
+/// Return a cached `Arc<Gitignore>` keyed by `(workspace_root, .mcpignore mtime + len)` so
+/// directory walks and batch searches never re-read or recompile `.mcpignore` on every file.
+pub fn cached_mcpignore(root: &Path) -> std::sync::Arc<Gitignore> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::SystemTime;
+
+    type Stamp = Option<(Option<SystemTime>, u64)>;
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Arc<Gitignore>)>>> = OnceLock::new();
+
+    let mcpignore_path = root.join(".mcpignore");
+    let stamp: Stamp = std::fs::metadata(&mcpignore_path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_stamp, gi)) = map.get(root) {
+            if *cached_stamp == stamp {
+                return Arc::clone(gi);
+            }
+        }
+    }
+
+    let built = Arc::new(build_mcpignore(root));
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= 128 && !map.contains_key(root) {
+        map.clear();
+    }
+    map.insert(root.to_path_buf(), (stamp, Arc::clone(&built)));
+    built
+}
+
 pub fn is_mcpignored(root: &Path, abs_path: &Path, is_dir: bool) -> bool {
-    let gi = build_mcpignore(root);
     if let Ok(rel) = abs_path.strip_prefix(root) {
         if rel.as_os_str().is_empty() {
             return false;
         }
+        let gi = cached_mcpignore(root);
         return gi.matched_path_or_any_parents(rel, is_dir).is_ignore();
     }
     false

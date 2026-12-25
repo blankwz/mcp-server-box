@@ -407,34 +407,38 @@ pub async fn run_agent_cli(
 async fn execute_local_agent_tool(tool: &str, args: &Value) -> (bool, Value, Option<String>) {
     match tool {
         "sys_overview" => {
-            let mut sys = sysinfo::System::new_all();
-            sys.refresh_all();
-            (
-                true,
-                json!({
-                    "os": std::env::consts::OS,
-                    "arch": std::env::consts::ARCH,
-                    "total_memory_mb": sys.total_memory() / (1024 * 1024),
-                    "used_memory_mb": sys.used_memory() / (1024 * 1024),
-                    "cpu_count": sys.cpus().len(),
-                }),
-                None,
-            )
+            match tokio::task::spawn_blocking(crate::state::refresh_fast_cpu_and_memory).await {
+                Ok((cpu_count, _cpu_usage, total_mem, used_mem, _, _)) => (
+                    true,
+                    json!({
+                        "os": std::env::consts::OS,
+                        "arch": std::env::consts::ARCH,
+                        "total_memory_mb": total_mem / (1024 * 1024),
+                        "used_memory_mb": used_mem / (1024 * 1024),
+                        "cpu_count": cpu_count,
+                    }),
+                    None,
+                ),
+                Err(e) => (false, Value::Null, Some(e.to_string())),
+            }
         }
         "fs_read" => {
             let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
                 return (false, Value::Null, Some("missing path".to_string()));
             };
-            match std::fs::read_to_string(path) {
-                Ok(content) => {
+            let path_owned = path.to_string();
+            match tokio::task::spawn_blocking(move || std::fs::read_to_string(&path_owned)).await {
+                Ok(Ok(content)) => {
                     let lines: Vec<&str> = content.lines().collect();
-                    let preview: String = lines.iter().take(200).copied().collect::<Vec<_>>().join("\n");
+                    let preview: String =
+                        lines.iter().take(200).copied().collect::<Vec<_>>().join("\n");
                     (
                         true,
                         json!({ "path": path, "total_lines": lines.len(), "content": preview }),
                         None,
                     )
                 }
+                Ok(Err(e)) => (false, Value::Null, Some(e.to_string())),
                 Err(e) => (false, Value::Null, Some(e.to_string())),
             }
         }

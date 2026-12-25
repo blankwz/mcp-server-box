@@ -174,6 +174,11 @@ pub fn validate_gemini_schema(tool_name: &str, schema: &JsonObject) -> Result<()
 }
 
 pub fn all_tool_definitions() -> Vec<Tool> {
+    static CACHED_TOOLS: std::sync::OnceLock<Vec<Tool>> = std::sync::OnceLock::new();
+    CACHED_TOOLS.get_or_init(build_all_tool_definitions).clone()
+}
+
+fn build_all_tool_definitions() -> Vec<Tool> {
     vec![
         // --- Workspace Discovery (Read-Only) ---
         make_tool(
@@ -4548,8 +4553,8 @@ async fn tool_policy_self_inspect(
 }
 
 fn tool_sys_overview() -> Result<String> {
-    let mut sys = System::new_all();
-    sys.refresh_all();
+    let (cpu_count, cpu_usage, total_mem, used_mem, total_swap, used_swap) =
+        crate::state::refresh_fast_cpu_and_memory();
     let disks = Disks::new_with_refreshed_list();
     let disk_list: Vec<Value> = disks
         .list()
@@ -4570,12 +4575,12 @@ fn tool_sys_overview() -> Result<String> {
         "hostname": System::host_name(),
         "is_elevated": is_process_elevated(),
         "uptime_secs": System::uptime(),
-        "cpu_count": sys.cpus().len(),
-        "global_cpu_usage_pct": format!("{:.1}", sys.global_cpu_usage()),
-        "memory_total_mb": sys.total_memory() / (1024 * 1024),
-        "memory_used_mb": sys.used_memory() / (1024 * 1024),
-        "swap_total_mb": sys.total_swap() / (1024 * 1024),
-        "swap_used_mb": sys.used_swap() / (1024 * 1024),
+        "cpu_count": cpu_count,
+        "global_cpu_usage_pct": format!("{:.1}", cpu_usage),
+        "memory_total_mb": total_mem / (1024 * 1024),
+        "memory_used_mb": used_mem / (1024 * 1024),
+        "swap_total_mb": total_swap / (1024 * 1024),
+        "swap_used_mb": used_swap / (1024 * 1024),
         "disks": disk_list,
     });
     Ok(serde_json::to_string_pretty(&overview)?)
@@ -5925,12 +5930,30 @@ async fn tool_fs_quick_outline(state: &Arc<AppState>, args: &JsonObject) -> Resu
     }
 
     let out = tokio::task::spawn_blocking(move || -> String {
-        let rust_re = Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod|const|type)\s+[A-Za-z_][A-Za-z0-9_<>:]*").unwrap();
-        let ts_re = Regex::new(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:async\s*)?\()").unwrap();
-        let py_re = Regex::new(r"^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_][A-Za-z0-9_]*").unwrap();
-        let go_re = Regex::new(r"^\s*(?:func\s+(?:\([^)]+\)\s*)?[A-Za-z_][A-Za-z0-9_]*|type\s+[A-Za-z_][A-Za-z0-9_]*\s+(?:struct|interface))").unwrap();
-        let java_re = Regex::new(r"^\s*(?:public|private|protected)?\s*(?:static\s+)?(?:final\s+)?(?:abstract\s+)?(?:class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*").unwrap();
-        let md_re = Regex::new(r"^#{1,6}\s+.+").unwrap();
+        use std::sync::OnceLock;
+        static RUST_RE: OnceLock<Regex> = OnceLock::new();
+        static TS_RE: OnceLock<Regex> = OnceLock::new();
+        static PY_RE: OnceLock<Regex> = OnceLock::new();
+        static GO_RE: OnceLock<Regex> = OnceLock::new();
+        static JAVA_RE: OnceLock<Regex> = OnceLock::new();
+        static MD_RE: OnceLock<Regex> = OnceLock::new();
+
+        let rust_re = RUST_RE.get_or_init(|| {
+            Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod|const|type)\s+[A-Za-z_][A-Za-z0-9_<>:]*").unwrap()
+        });
+        let ts_re = TS_RE.get_or_init(|| {
+            Regex::new(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:async\s*)?\()").unwrap()
+        });
+        let py_re = PY_RE.get_or_init(|| {
+            Regex::new(r"^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_][A-Za-z0-9_]*").unwrap()
+        });
+        let go_re = GO_RE.get_or_init(|| {
+            Regex::new(r"^\s*(?:func\s+(?:\([^)]+\)\s*)?[A-Za-z_][A-Za-z0-9_]*|type\s+[A-Za-z_][A-Za-z0-9_]*\s+(?:struct|interface))").unwrap()
+        });
+        let java_re = JAVA_RE.get_or_init(|| {
+            Regex::new(r"^\s*(?:public|private|protected)?\s*(?:static\s+)?(?:final\s+)?(?:abstract\s+)?(?:class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*").unwrap()
+        });
+        let md_re = MD_RE.get_or_init(|| Regex::new(r"^#{1,6}\s+.+").unwrap());
 
         let mut buf = String::new();
         for (rel_raw, res) in resolved_list {

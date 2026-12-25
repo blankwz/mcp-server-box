@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Tooltip } from 'antd';
+import { Tooltip, message } from 'antd';
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import styles from './ui.module.css';
 
 export interface CopyTextProps {
@@ -29,12 +30,12 @@ export function CopyText({
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // silent
+    } else {
+      message.error('复制失败，请手动选中复制');
     }
   };
 

@@ -1,4 +1,4 @@
-import { createElement, useCallback, useEffect, useMemo, useState } from 'react';
+import { createElement, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Button, Form, Space, message } from 'antd';
 import {
   AuditRecord,
@@ -307,8 +307,10 @@ export function useWorkspacesController() {
     [tokens]
   );
 
+  const deferredSearchKw = useDeferredValue(searchKw);
+
   const filteredList = useMemo(() => {
-    const kw = searchKw.trim().toLowerCase();
+    const kw = deferredSearchKw.trim().toLowerCase();
     return list.filter((w) => {
       if (permFilter !== 'all' && w.permission !== permFilter) return false;
       if (!kw) return true;
@@ -319,7 +321,7 @@ export function useWorkspacesController() {
         (w.aliases || []).some((a) => a.toLowerCase().includes(kw))
       );
     });
-  }, [list, permFilter, searchKw]);
+  }, [list, permFilter, deferredSearchKw]);
 
   return {
     navigate,

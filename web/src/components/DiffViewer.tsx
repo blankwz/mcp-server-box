@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { Button } from 'antd';
 import { SnapshotDiffResponse } from '../api';
 import { EmptyState, StatusChip } from './ui';
 
@@ -5,7 +7,15 @@ export interface DiffViewerProps {
   data: SnapshotDiffResponse;
 }
 
+const INITIAL_DIFF_LINES = 500;
+
 export function DiffViewer({ data }: DiffViewerProps) {
+  const [showAll, setShowAll] = useState(false);
+
+  useEffect(() => {
+    setShowAll(false);
+  }, [data]);
+
   if (data.is_binary) {
     return (
       <EmptyState
@@ -23,6 +33,13 @@ export function DiffViewer({ data }: DiffViewerProps) {
     );
   }
 
+  const totalLines = data.diff_lines.length;
+  const visibleLines =
+    showAll || totalLines <= INITIAL_DIFF_LINES
+      ? data.diff_lines
+      : data.diff_lines.slice(0, INITIAL_DIFF_LINES);
+  const hiddenCount = totalLines - visibleLines.length;
+
   return (
     <div className="mb-stack-12">
       <div className="mb-row-wrap">
@@ -33,7 +50,7 @@ export function DiffViewer({ data }: DiffViewerProps) {
         </StatusChip>
       </div>
       <div className="diff-container">
-        {data.diff_lines.map((line, idx) => {
+        {visibleLines.map((line, idx) => {
           const kindClass =
             line.kind === 'add'
               ? 'diff-line-add'
@@ -51,6 +68,11 @@ export function DiffViewer({ data }: DiffViewerProps) {
           );
         })}
       </div>
+      {hiddenCount > 0 && (
+        <Button size="small" block onClick={() => setShowAll(true)}>
+          展开剩余 {hiddenCount} 行差异（共 {totalLines} 行）
+        </Button>
+      )}
     </div>
   );
 }

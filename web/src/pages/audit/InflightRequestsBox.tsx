@@ -22,8 +22,12 @@ export function InflightRequestsBox() {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [closingTermId, setClosingTermId] = useState<string | null>(null);
   const batchTimerRef = useRef<number | null>(null);
+  const inFlightRef = useRef(false);
+  const unmountedRef = useRef(false);
 
   const load = async () => {
+    if (inFlightRef.current || unmountedRef.current) return;
+    inFlightRef.current = true;
     try {
       const [res, termRes] = await Promise.all([
         apiFetch<InflightResponse>('/api/admin/inflight'),
@@ -31,11 +35,13 @@ export function InflightRequestsBox() {
           sessions: [],
         })),
       ]);
+      if (unmountedRef.current) return;
       // 150ms batched UI commit to prevent high-frequency live updates from causing table jank
       if (batchTimerRef.current !== null) {
         window.clearTimeout(batchTimerRef.current);
       }
       batchTimerRef.current = window.setTimeout(() => {
+        if (unmountedRef.current) return;
         setItems(res.items ?? []);
         setCooldowns(res.cooldowns ?? []);
         setTerminals(termRes.sessions ?? []);
@@ -43,16 +49,27 @@ export function InflightRequestsBox() {
       }, 150);
     } catch {
       // Ignore transient polling errors
+    } finally {
+      inFlightRef.current = false;
     }
   };
 
   useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) {
-        void load();
-      }
-    }, 2000);
+    unmountedRef.current = false;
+    let timerId: number | undefined;
+
+    const scheduleNext = () => {
+      if (unmountedRef.current) return;
+      timerId = window.setTimeout(async () => {
+        if (unmountedRef.current) return;
+        if (!document.hidden) {
+          await load();
+        }
+        scheduleNext();
+      }, 2500);
+    };
+
+    void load().then(scheduleNext);
     const onVis = () => {
       if (!document.hidden) {
         void load();
@@ -60,7 +77,8 @@ export function InflightRequestsBox() {
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {
-      window.clearInterval(timer);
+      unmountedRef.current = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
       if (batchTimerRef.current !== null) {
         window.clearTimeout(batchTimerRef.current);
       }

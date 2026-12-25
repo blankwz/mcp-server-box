@@ -59,10 +59,25 @@ impl UiElementCache {
     }
 
     pub async fn store(&self, token_name: &str, snap: UiTreeSnapshot) {
-        self.by_token
-            .write()
-            .await
-            .insert(token_name.to_string(), snap);
+        const MAX_CACHED_TOKENS: usize = 64;
+        let mut map = self.by_token.write().await;
+        if map.len() >= MAX_CACHED_TOKENS && !map.contains_key(token_name) {
+            if let Some(evict_key) = map.keys().next().cloned() {
+                map.remove(&evict_key);
+            }
+        }
+        map.insert(token_name.to_string(), snap);
+    }
+
+    pub async fn prune_excess(&self, max_entries: usize) {
+        let mut map = self.by_token.write().await;
+        while map.len() > max_entries {
+            if let Some(k) = map.keys().next().cloned() {
+                map.remove(&k);
+            } else {
+                break;
+            }
+        }
     }
 
     pub async fn resolve_element(

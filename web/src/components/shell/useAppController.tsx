@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Space, message } from 'antd';
 import {
   ADMIN_UNAUTHORIZED_EVENT,
-  AuditRecord,
   LoadedPlugin,
   ServerStatus,
-  SystemSettings,
   apiFetch,
   getAdminToken,
   isDemoMode,
@@ -39,10 +37,13 @@ export function useAppController() {
   const [recentBlockedCount, setRecentBlockedCount] = useState<number>(0);
   const [restartRequiredBind, setRestartRequiredBind] = useState<string | null>(null);
   const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [lockoutUntil, setLockoutUntil] = useState<number | null>(null);
   const [pauseModalOpen, setPauseModalOpen] = useState(false);
   const [pauseSubmitting, setPauseSubmitting] = useState(false);
   const [modeSwitching, setModeSwitching] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const statusInFlightRef = useRef(false);
 
   const navigate = useCallback((target: string, nextParams?: NavParams) => {
     if (target === 'settings' && nextParams?.tab) {
@@ -123,32 +124,42 @@ export function useAppController() {
   }, []);
 
   const loadStatus = useCallback(async () => {
+    if (statusInFlightRef.current) return;
+    statusInFlightRef.current = true;
     try {
-      const [s, audits, settings] = await Promise.all([
-        apiFetch<ServerStatus>('/api/admin/status'),
-        apiFetch<AuditRecord[]>('/api/admin/audits?limit=60').catch(() => [] as AuditRecord[]),
-        apiFetch<SystemSettings>('/api/admin/settings').catch(() => null),
-      ]);
-      setStatus(s);
-      setRestartRequiredBind(settings?.restart_required ? settings.bind : null);
-      const oneHourAgo = Date.now() - 3600 * 1000;
-      const blocked = audits.filter((a) => {
-        if (a.status !== 'blocked') return false;
+      const s = await apiFetch<ServerStatus>('/api/admin/status');
+      setStatus((prev) => {
         if (
-          a.tool_name === 'mcp_http_auth' &&
-          (a.error_message || '').includes('missing Bearer token')
+          prev &&
+          prev.version === s.version &&
+          prev.bind === s.bind &&
+          prev.mode === s.mode &&
+          prev.kill_switch === s.kill_switch &&
+          prev.workspace_count === s.workspace_count &&
+          prev.active_token_count === s.active_token_count &&
+          prev.running_processes === s.running_processes &&
+          prev.plugin_count === s.plugin_count &&
+          prev.restart_required === s.restart_required &&
+          prev.tunnel?.running === s.tunnel?.running &&
+          prev.tunnel?.public_url === s.tunnel?.public_url &&
+          prev.tunnel?.tunnel_state === s.tunnel?.tunnel_state &&
+          (prev.enabled_plugins || []).join(',') === (s.enabled_plugins || []).join(',')
         ) {
-          return false;
+          return prev;
         }
-        const ts = new Date(a.timestamp).getTime();
-        return !Number.isNaN(ts) && ts >= oneHourAgo;
-      }).length;
-      setRecentBlockedCount(blocked);
+        return s;
+      });
+      setRestartRequiredBind(s.restart_required ? s.bind : null);
+      if (typeof s.recent_blocked_count === 'number') {
+        setRecentBlockedCount(s.recent_blocked_count);
+      }
     } catch (e: unknown) {
       if (e instanceof Error && e.message === 'UNAUTHORIZED') {
         setAuthed(false);
         void checkAuthStatus();
       }
+    } finally {
+      statusInFlightRef.current = false;
     }
   }, [checkAuthStatus]);
 
@@ -176,13 +187,23 @@ export function useAppController() {
 
   useEffect(() => {
     if (!authed) return;
-    void loadStatus();
+    let cancelled = false;
+    let timerId: number | undefined;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        if (document.visibilityState === 'visible') {
+          await loadStatus();
+        }
+        scheduleNext();
+      }, 10000);
+    };
+
+    void loadStatus().then(scheduleNext);
     void loadPlugins();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void loadStatus();
-      }
-    }, 10000);
+
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         void loadStatus();
@@ -190,7 +211,8 @@ export function useAppController() {
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
-      window.clearInterval(timer);
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [authed, loadStatus, loadPlugins]);
@@ -201,10 +223,11 @@ export function useAppController() {
     confirm_password: string;
   }) => {
     if (vals.password !== vals.confirm_password) {
-      message.error('两次输入的密码不一致');
+      setLoginError('两次输入的密码不一致');
       return;
     }
     setLoginLoading(true);
+    setLoginError(null);
     try {
       const res = await fetch('/api/admin/setup', {
         method: 'POST',
@@ -219,10 +242,14 @@ export function useAppController() {
       setNeedsSetup(false);
       setDefaultUsername(data.username || vals.username);
       setAuthed(true);
+      setLoginError(null);
+      setLockoutUntil(null);
       navigate('home', { wizard: '1' });
       message.success('管理员账号已创建');
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '初始化失败');
+      const msg = e instanceof Error ? e.message : '初始化失败';
+      setLoginError(msg);
+      message.error(msg);
     } finally {
       setLoginLoading(false);
     }
@@ -230,6 +257,7 @@ export function useAppController() {
 
   const handleLogin = async (vals: { username?: string; password: string; totp_code?: string }) => {
     setLoginLoading(true);
+    setLoginError(null);
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
@@ -242,13 +270,20 @@ export function useAppController() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429 && typeof data.retry_after_secs === 'number') {
+          setLockoutUntil(Date.now() + data.retry_after_secs * 1000);
+        }
         throw new Error(data.error || `无法连接后端服务（HTTP ${res.status}）`);
       }
       setAdminToken(data.token);
       if (vals.username) setDefaultUsername(vals.username);
+      setLoginError(null);
+      setLockoutUntil(null);
       setAuthed(true);
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '登录失败');
+      const msg = e instanceof Error ? e.message : '登录失败';
+      setLoginError(msg);
+      message.error(msg);
     } finally {
       setLoginLoading(false);
     }
@@ -329,6 +364,13 @@ export function useAppController() {
   );
 
   const handleLogout = useCallback(() => {
+    const token = getAdminToken();
+    if (token && !isDemoMode()) {
+      void fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { 'x-admin-token': token },
+      }).catch(() => {});
+    }
     setAdminToken(null);
     setAuthed(false);
   }, []);
@@ -374,6 +416,8 @@ export function useAppController() {
     recentBlockedCount,
     restartRequiredBind,
     loginLoading,
+    loginError,
+    lockoutUntil,
     pauseModalOpen,
     setPauseModalOpen,
     pauseSubmitting,

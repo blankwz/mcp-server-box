@@ -8,6 +8,10 @@ use std::sync::Mutex;
 pub const SCHEMA_SQL: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -16000;
+PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS audit_logs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -29,6 +33,10 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_tool_name ON audit_logs(tool_name);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_workspace ON audit_logs(workspace);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_ws_ts     ON audit_logs(workspace, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_ws_id     ON audit_logs(workspace, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_status_id ON audit_logs(status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_token_id  ON audit_logs(token_name, id DESC);
 
 CREATE TABLE IF NOT EXISTS file_snapshots (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,9 +53,11 @@ CREATE TABLE IF NOT EXISTS file_snapshots (
     task_id       TEXT    NOT NULL DEFAULT ''
 );
 
-CREATE INDEX IF NOT EXISTS idx_file_snapshots_timestamp ON file_snapshots(timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_file_snapshots_batch_id  ON file_snapshots(batch_id);
-CREATE INDEX IF NOT EXISTS idx_file_snapshots_task_id   ON file_snapshots(task_id);
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_timestamp  ON file_snapshots(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_batch_id   ON file_snapshots(batch_id);
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_task_id    ON file_snapshots(task_id);
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_ws_task_id ON file_snapshots(workspace, task_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_file_snapshots_rb_id      ON file_snapshots(rolled_back, id DESC);
 
 CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
     token_hash         TEXT PRIMARY KEY,
@@ -58,6 +68,9 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
     replaced_at        TEXT,
     replaced_by_hash   TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_oauth_refresh_client  ON oauth_refresh_tokens(client_id);
+CREATE INDEX IF NOT EXISTS idx_oauth_refresh_expires ON oauth_refresh_tokens(expires_at);
 
 CREATE TABLE IF NOT EXISTS agent_conversations (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,9 +86,10 @@ CREATE TABLE IF NOT EXISTS agent_conversations (
     task_id      TEXT    NOT NULL DEFAULT ''
 );
 
-CREATE INDEX IF NOT EXISTS idx_agent_conv_timestamp ON agent_conversations(timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_agent_conv_workspace ON agent_conversations(workspace);
-CREATE INDEX IF NOT EXISTS idx_agent_conv_session   ON agent_conversations(session_key);
+CREATE INDEX IF NOT EXISTS idx_agent_conv_timestamp     ON agent_conversations(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_conv_workspace     ON agent_conversations(workspace);
+CREATE INDEX IF NOT EXISTS idx_agent_conv_session       ON agent_conversations(session_key);
+CREATE INDEX IF NOT EXISTS idx_agent_conv_ws_session_id ON agent_conversations(workspace, session_key, id DESC);
 
 CREATE TABLE IF NOT EXISTS orchestrator_threads (
     id             TEXT PRIMARY KEY,
@@ -128,6 +142,7 @@ CREATE INDEX IF NOT EXISTS idx_orch_calls_session   ON orchestrator_calls(sessio
 CREATE INDEX IF NOT EXISTS idx_orch_calls_thread    ON orchestrator_calls(thread_id);
 CREATE INDEX IF NOT EXISTS idx_orch_calls_workspace ON orchestrator_calls(workspace);
 CREATE INDEX IF NOT EXISTS idx_orch_calls_model     ON orchestrator_calls(model);
+CREATE INDEX IF NOT EXISTS idx_orch_calls_ws_ts     ON orchestrator_calls(workspace, timestamp DESC);
 
 CREATE TABLE IF NOT EXISTS ops_reports (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -718,6 +733,8 @@ pub struct OAuthRefreshRow {
 
 pub struct Database {
     conn: Mutex<Connection>,
+    readers: Vec<Mutex<Connection>>,
+    reader_idx: std::sync::atomic::AtomicUsize,
 }
 
 impl Database {
@@ -729,12 +746,42 @@ impl Database {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open SQLite database at {}", path.display()))?;
+        conn.set_prepared_statement_cache_capacity(128);
         Self::migrate_schema(&conn)?;
         conn.execute_batch(SCHEMA_SQL)
             .context("failed to initialize SQLite schema")?;
+
+        let mut readers = Vec::with_capacity(4);
+        let ro_flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        for _ in 0..4 {
+            if let Ok(rconn) = Connection::open_with_flags(path, ro_flags) {
+                rconn.set_prepared_statement_cache_capacity(128);
+                let _ = rconn.execute_batch(
+                    "PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000;",
+                );
+                readers.push(Mutex::new(rconn));
+            }
+        }
+
         Ok(Self {
             conn: Mutex::new(conn),
+            readers,
+            reader_idx: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    fn read_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        if !self.readers.is_empty() {
+            let idx = self
+                .reader_idx
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                % self.readers.len();
+            return self.readers[idx]
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn migrate_schema(conn: &Connection) -> Result<()> {
@@ -867,10 +914,49 @@ impl Database {
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
+        conn.set_prepared_statement_cache_capacity(128);
         conn.execute_batch(SCHEMA_SQL)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            readers: Vec::new(),
+            reader_idx: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    /// Lightweight O(1) readiness probe without scanning tables.
+    pub fn ping(&self) -> Result<()> {
+        let conn = self.read_conn();
+        let one: i64 = conn.query_row("SELECT 1", [], |r| r.get(0))?;
+        if one == 1 {
+            Ok(())
+        } else {
+            anyhow::bail!("unexpected SELECT 1 result")
+        }
+    }
+
+    /// Count real blocked audit events since `since_rfc3339` (excluding unauthenticated 401 probes)
+    /// via indexed SQL so `/api/admin/status` doesn't need to fetch 60 full audit rows every 10s.
+    pub fn count_recent_blocked_audits(&self, since_rfc3339: &str) -> Result<u64> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT COUNT(*) FROM audit_logs
+             WHERE status = 'blocked'
+               AND timestamp >= ?1
+               AND NOT (tool_name = 'mcp_http_auth' AND COALESCE(error_message, '') LIKE '%missing Bearer token%')",
+        )?;
+        let cnt: i64 = stmt.query_row(params![since_rfc3339], |r| r.get(0))?;
+        Ok(cnt.max(0) as u64)
+    }
+
+    /// Delete expired `oauth_refresh_tokens` rows past the 300s rotation grace window.
+    pub fn prune_expired_oauth_refresh_tokens(&self) -> Result<usize> {
+        let cutoff = (Utc::now() - chrono::Duration::seconds(600)).to_rfc3339();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let deleted = conn.execute(
+            "DELETE FROM oauth_refresh_tokens WHERE expires_at < ?1",
+            params![cutoff],
+        )?;
+        Ok(deleted)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -970,26 +1056,26 @@ impl Database {
     ) -> Result<AuditLogRecord> {
         let timestamp = Utc::now().to_rfc3339();
         let bounded_args = crate::redaction::truncate_args_summary(args_summary);
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO audit_logs (timestamp, token_name, client_ip, workspace, request_host, forward_via, tool_name, args_summary, duration_ms, status, error_message, req_bytes, resp_bytes)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                timestamp,
-                token_name,
-                client_ip,
-                workspace,
-                request_host,
-                forward_via,
-                tool_name,
-                bounded_args,
-                duration_ms,
-                status,
-                error_message,
-                req_bytes as i64,
-                resp_bytes as i64,
-            ],
         )?;
+        stmt.execute(params![
+            timestamp,
+            token_name,
+            client_ip,
+            workspace,
+            request_host,
+            forward_via,
+            tool_name,
+            bounded_args,
+            duration_ms,
+            status,
+            error_message,
+            req_bytes as i64,
+            resp_bytes as i64,
+        ])?;
         let id = conn.last_insert_rowid();
         Ok(AuditLogRecord {
             id,
@@ -1015,20 +1101,25 @@ impl Database {
         keyword: Option<&str>,
         limit: i64,
     ) -> Result<Vec<AuditLogRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn();
         let limit = limit.clamp(1, 500);
         let tool_pat = tool_filter.unwrap_or("").trim().to_string();
         let status_pat = status_filter.unwrap_or("").trim().to_string();
         let ws_pat = workspace_filter.unwrap_or("").trim().to_string();
-        let kw_pat = format!("%{}%", keyword.unwrap_or("").trim());
+        let kw_trimmed = keyword.unwrap_or("").trim();
+        let kw_pat = if kw_trimmed.is_empty() {
+            String::new()
+        } else {
+            format!("%{}%", kw_trimmed)
+        };
 
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, timestamp, token_name, client_ip, workspace, request_host, forward_via, tool_name, args_summary, duration_ms, status, error_message
              FROM audit_logs
              WHERE (?1 = '' OR tool_name = ?1)
                AND (?2 = '' OR status = ?2)
                AND (?3 = '' OR workspace = ?3)
-               AND (args_summary LIKE ?4 OR token_name LIKE ?4 OR tool_name LIKE ?4 OR workspace LIKE ?4 OR request_host LIKE ?4 OR forward_via LIKE ?4 OR COALESCE(error_message, '') LIKE ?4)
+               AND (?4 = '' OR args_summary LIKE ?4 OR token_name LIKE ?4 OR tool_name LIKE ?4 OR workspace LIKE ?4 OR request_host LIKE ?4 OR forward_via LIKE ?4 OR COALESCE(error_message, '') LIKE ?4)
              ORDER BY id DESC
              LIMIT ?5",
         )?;
@@ -1764,9 +1855,11 @@ impl Database {
     ) -> Result<Vec<McpSessionSummary>> {
         use std::collections::{BTreeMap, BTreeSet};
 
-        let conn = self.conn.lock().unwrap();
+        let conn = self.read_conn();
         let ws_filter = workspace.map(str::trim).filter(|s| !s.is_empty());
         let since_filter = since_iso.map(str::trim).filter(|s| !s.is_empty());
+        let ws_param = ws_filter.unwrap_or("");
+        let since_param = since_filter.unwrap_or("");
 
         struct Acc {
             title: String,
@@ -1826,13 +1919,17 @@ impl Database {
 
         // 1. Fold orchestrator_calls (Magpie worker calls initiated via MCP)
         {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT session_key, thread_id, timestamp, workspace, task_id, source_agent, model,
                         input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, reasoning_tokens,
                         cache_unknown, cost_usd, status, prompt_preview
-                 FROM orchestrator_calls ORDER BY id ASC",
+                 FROM orchestrator_calls
+                 WHERE session_key != ''
+                   AND (?1 = '' OR workspace = ?1)
+                   AND (?2 = '' OR timestamp >= ?2)
+                 ORDER BY id ASC",
             )?;
-            let rows = stmt.query_map([], |r| {
+            let rows = stmt.query_map(params![ws_param, since_param], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -1894,13 +1991,15 @@ impl Database {
 
         // 2. Fold agent_conversations (remote MCP commander turns)
         {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT session_key, timestamp, workspace, task_id, source_agent, direction, summary, content
                  FROM agent_conversations
                  WHERE session_key != ''
+                   AND (?1 = '' OR workspace = ?1)
+                   AND (?2 = '' OR timestamp >= ?2)
                  ORDER BY id ASC",
             )?;
-            let rows = stmt.query_map([], |r| {
+            let rows = stmt.query_map(params![ws_param, since_param], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -1934,7 +2033,8 @@ impl Database {
         }
 
         let kw = keyword.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-        let mut out: Vec<McpSessionSummary> = map
+        let needs_metrics_for_sort = sort_by == "tokens";
+        let mut out: Vec<(McpSessionSummary, u64)> = map
             .into_iter()
             .filter_map(|(sk, acc)| {
                 let title = if !acc.title.is_empty() {
@@ -1958,42 +2058,49 @@ impl Database {
                         return None;
                     }
                 }
-                let (mcp_tool_calls, mcp_tool_duration_ms, mcp_payload_bytes, fallback_bytes) =
-                    Self::query_session_audit_metrics(&conn, &acc.workspace, &acc.first_at, &acc.last_at);
-                let eff_payload = if mcp_payload_bytes > 0 {
-                    mcp_payload_bytes
-                } else {
-                    fallback_bytes
-                };
-                let est_mcp_tokens = acc
-                    .est_conv_tokens
-                    .saturating_add((eff_payload.saturating_add(3)) / 4);
-                Some(McpSessionSummary {
-                    session_key: sk,
-                    title,
-                    workspace: acc.workspace,
-                    task_id: acc.task_id,
-                    source_agent: if acc.source_agent.is_empty() {
-                        "MCP".to_string()
+                let (mcp_tool_calls, mcp_tool_duration_ms, eff_payload, est_mcp_tokens) =
+                    if needs_metrics_for_sort && acc.totals.calls == 0 {
+                        let (calls, dur, payload, fallback) = Self::query_session_audit_metrics(
+                            &conn,
+                            &acc.workspace,
+                            &acc.first_at,
+                            &acc.last_at,
+                        );
+                        let eff = if payload > 0 { payload } else { fallback };
+                        let est = acc.est_conv_tokens.saturating_add(eff.div_ceil(4));
+                        (calls, dur, eff, est)
                     } else {
-                        acc.source_agent
+                        (0, 0, 0, acc.est_conv_tokens)
+                    };
+                Some((
+                    McpSessionSummary {
+                        session_key: sk,
+                        title,
+                        workspace: acc.workspace,
+                        task_id: acc.task_id,
+                        source_agent: if acc.source_agent.is_empty() {
+                            "MCP".to_string()
+                        } else {
+                            acc.source_agent
+                        },
+                        thread_count: acc.thread_ids.len() as u64,
+                        conversation_count: acc.conversation_count,
+                        models: acc.models.into_iter().collect(),
+                        totals: acc.totals,
+                        mcp_tool_calls,
+                        mcp_tool_duration_ms,
+                        mcp_payload_bytes: eff_payload,
+                        est_mcp_tokens,
+                        first_at: acc.first_at,
+                        last_at: acc.last_at,
                     },
-                    thread_count: acc.thread_ids.len() as u64,
-                    conversation_count: acc.conversation_count,
-                    models: acc.models.into_iter().collect(),
-                    totals: acc.totals,
-                    mcp_tool_calls,
-                    mcp_tool_duration_ms,
-                    mcp_payload_bytes: eff_payload,
-                    est_mcp_tokens,
-                    first_at: acc.first_at,
-                    last_at: acc.last_at,
-                })
+                    acc.est_conv_tokens,
+                ))
             })
             .collect();
 
         match sort_by {
-            "tokens" => out.sort_by(|a, b| {
+            "tokens" => out.sort_by(|(a, _), (b, _)| {
                 let ta = if a.totals.calls > 0 {
                     if with_cache {
                         a.totals.all_tokens
@@ -2014,25 +2121,42 @@ impl Database {
                 };
                 tb.cmp(&ta).then_with(|| b.last_at.cmp(&a.last_at))
             }),
-            "cost" => out.sort_by(|a, b| {
+            "cost" => out.sort_by(|(a, _), (b, _)| {
                 b.totals
                     .cost_usd
                     .partial_cmp(&a.totals.cost_usd)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| b.last_at.cmp(&a.last_at))
             }),
-            "hit_rate" => out.sort_by(|a, b| {
+            "hit_rate" => out.sort_by(|(a, _), (b, _)| {
                 let ha = a.totals.hit_rate.unwrap_or(-1.0);
                 let hb = b.totals.hit_rate.unwrap_or(-1.0);
                 hb.partial_cmp(&ha)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| b.last_at.cmp(&a.last_at))
             }),
-            _ => out.sort_by(|a, b| b.last_at.cmp(&a.last_at)),
+            _ => out.sort_by(|(a, _), (b, _)| b.last_at.cmp(&a.last_at)),
         }
 
         out.truncate(limit.clamp(1, 500));
-        Ok(out)
+        let mut final_out = Vec::with_capacity(out.len());
+        for (mut item, est_conv_tokens) in out {
+            if !(needs_metrics_for_sort && item.totals.calls == 0) {
+                let (calls, dur, payload, fallback) = Self::query_session_audit_metrics(
+                    &conn,
+                    &item.workspace,
+                    &item.first_at,
+                    &item.last_at,
+                );
+                let eff = if payload > 0 { payload } else { fallback };
+                item.mcp_tool_calls = calls;
+                item.mcp_tool_duration_ms = dur;
+                item.mcp_payload_bytes = eff;
+                item.est_mcp_tokens = est_conv_tokens.saturating_add(eff.div_ceil(4));
+            }
+            final_out.push(item);
+        }
+        Ok(final_out)
     }
 
     pub fn get_mcp_session_detail(&self, session_key: &str) -> Result<Option<McpSessionDetail>> {

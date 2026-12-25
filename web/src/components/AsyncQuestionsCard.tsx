@@ -78,7 +78,14 @@ export function AsyncQuestionsCard() {
         </span>
       }
       actions={
-        <Button size="small" type="text" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()} />
+        <Button
+          size="small"
+          type="text"
+          icon={<ReloadOutlined />}
+          aria-label="刷新待答复提问"
+          loading={loading}
+          onClick={() => void load()}
+        />
       }
     >
       <div className="mb-stack-8">

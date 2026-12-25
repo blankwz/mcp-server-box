@@ -2,21 +2,13 @@ import { useState } from 'react';
 import { Button, Collapse, Popconfirm, Segmented, Switch, Tooltip } from 'antd';
 import {
   AppstoreOutlined,
-  BarChartOutlined,
   CloudDownloadOutlined,
-  CloudServerOutlined,
   CodeOutlined,
-  CopyOutlined,
   DeleteOutlined,
   ExportOutlined,
-  GlobalOutlined,
   InfoCircleOutlined,
-  MessageOutlined,
   PlusOutlined,
   ReloadOutlined,
-  RobotOutlined,
-  SearchOutlined,
-  ToolOutlined,
 } from '@ant-design/icons';
 import {
   Banner,
@@ -28,6 +20,7 @@ import {
   StatusChip,
 } from '../components/ui';
 import { readFoldPref, writeFoldPref } from '../utils/magpieUx';
+import { renderPluginIcon } from '../utils/pluginIcons';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { MagpieSandboxFrame } from './plugins/MagpieSandboxFrame';
 import { PluginDetailModals } from './plugins/PluginDetailModals';
@@ -38,35 +31,7 @@ import {
 } from './plugins/usePluginsController';
 import styles from './plugins/plugins.module.css';
 
-export function renderPluginIcon(icon?: string | null, kind?: string) {
-  if (
-    icon &&
-    (icon.startsWith('https://') || icon.startsWith('http://') || icon.startsWith('data:image/'))
-  ) {
-    return <img src={icon} alt="" className={styles.iconImg} />;
-  }
-  switch (icon) {
-    case 'robot':
-      return <RobotOutlined />;
-    case 'bar-chart':
-      return <BarChartOutlined />;
-    case 'cloud-server':
-      return <CloudServerOutlined />;
-    case 'copy':
-      return <CopyOutlined />;
-    case 'global':
-      return <GlobalOutlined />;
-    case 'search':
-      return <SearchOutlined />;
-    case 'tool':
-      return <ToolOutlined />;
-    case 'message':
-      return <MessageOutlined />;
-    default:
-      if (kind === 'tools') return <ToolOutlined />;
-      return <AppstoreOutlined />;
-  }
-}
+export { renderPluginIcon };
 
 export function PluginsPage() {
   const ctrl = usePluginsController();

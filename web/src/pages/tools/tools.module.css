@@ -49,7 +49,7 @@
 }
 
 .groupHeader:hover {
-  background: var(--mb-bg-hover);
+  background: var(--mb-bg-subtle);
 }
 
 .groupBody {
@@ -201,7 +201,7 @@
 }
 
 .tipIcon {
-  color: var(--mb-text-muted);
+  color: var(--mb-text-secondary);
   cursor: help;
 }
 
@@ -255,14 +255,14 @@
   line-height: 20px;
   font-weight: 500;
   padding: 4px 10px;
-  border-radius: var(--mb-radius-pill);
+  border-radius: var(--mb-radius-control);
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
 .navPill:hover {
-  background: var(--mb-bg-hover);
+  background: var(--mb-bg-subtle);
   color: var(--mb-text);
 }
 
@@ -288,7 +288,7 @@
   line-height: 20px;
   font-weight: 500;
   padding: 4px 10px;
-  border-radius: var(--mb-radius-pill);
+  border-radius: var(--mb-radius-control);
   cursor: pointer;
   flex-shrink: 0;
   transition: border-color 140ms ease, color 140ms ease;

@@ -17,7 +17,7 @@ import {
   UpOutlined,
 } from '@ant-design/icons';
 import { LoadedPlugin, ServerStatus } from '../../api';
-import { renderPluginIcon } from '../../pages/PluginsPage';
+import { renderPluginIcon } from '../../utils/pluginIcons';
 import { NavParams, PageKey } from '../../utils/navigation';
 import { readFoldPref, writeFoldPref } from '../../utils/magpieUx';
 import { ServiceStatusPanel } from './ServiceStatusPanel';

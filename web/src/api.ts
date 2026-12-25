@@ -1,5 +1,3 @@
-import { resolveDemoApiResponse } from './demoData';
-
 const TOKEN_KEY = 'mcp_admin_session_token';
 
 /**
@@ -33,6 +31,7 @@ export function isSafeHttpUrl(raw?: string | null): boolean {
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   if (isDemoMode()) {
+    const { resolveDemoApiResponse } = await import('./demoData');
     return resolveDemoApiResponse(path, init?.method || 'GET') as T;
   }
   const token = getAdminToken();
@@ -63,6 +62,8 @@ export interface ServerStatus {
   version: string;
   dev_mode?: boolean;
   bind: string;
+  active_bind?: string;
+  restart_required?: boolean;
   started_at: string;
   uptime_secs: number;
   mode: 'readonly' | 'readwrite';
@@ -70,6 +71,7 @@ export interface ServerStatus {
   workspace_count: number;
   active_token_count: number;
   running_processes: number;
+  recent_blocked_count?: number;
   enabled_plugins?: string[];
   plugin_count?: number;
   tunnel?: {

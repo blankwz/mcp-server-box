@@ -472,17 +472,16 @@ async fn handle_preview_request(
         }
     }
 
-    let resp_bytes = match upstream_resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("Failed reading response from local port {}: {}", entry.port, e),
-            )
-                .into_response()
-        }
-    };
-    let mut response = Response::new(Body::from(resp_bytes));
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp_headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+
+    let mut response = Response::new(Body::from_stream(upstream_resp.bytes_stream()));
     *response.status_mut() = status;
     *response.headers_mut() = resp_headers;
     response

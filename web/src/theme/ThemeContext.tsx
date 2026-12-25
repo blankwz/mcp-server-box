@@ -62,6 +62,12 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     document.documentElement.setAttribute('data-theme', resolved);
     document.documentElement.style.colorScheme = resolved;
     applyCssVariables(resolved, document.documentElement);
+    const bgApp = getMbCssVariables(resolved)['--mb-bg-app'];
+    if (bgApp) {
+      document.documentElement.style.backgroundColor = bgApp;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', bgApp);
+    }
   }, [resolved]);
 
   const setMode = (next: ThemeMode) => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Input, Modal, message } from 'antd';
+import { Button, Input, Modal, QRCode, message } from 'antd';
 import { LockOutlined } from '@ant-design/icons';
 import { apiFetch } from '../api';
 import { CopyText, KeyValueList, StatusChip } from './ui';
@@ -134,8 +134,13 @@ export function TotpSecurityCard() {
       >
         <div className="mb-stack-12">
           <div className="mb-text-xs mb-muted">
-            在 Google Authenticator / 1Password / Microsoft Authenticator 中选择「输入设置密钥」，填入下方 Base32 密钥：
+            使用 Google Authenticator / 1Password / Microsoft Authenticator 扫描下方二维码，或手动填入 Base32 密钥：
           </div>
+          {otpUri && (
+            <div className="mb-row">
+              <QRCode value={otpUri} size={160} />
+            </div>
+          )}
           <div className="mb-stack-4">
             <div className="mb-text-xs mb-muted">Base32 密钥：</div>
             <CopyText text={secret} />
@@ -147,6 +152,8 @@ export function TotpSecurityCard() {
           <Input
             prefix={<LockOutlined />}
             placeholder="输入 App 显示的 6 位动态验证码"
+            autoComplete="one-time-code"
+            inputMode="numeric"
             value={verifyCode}
             onChange={(e) => setVerifyCode(e.target.value)}
             maxLength={8}

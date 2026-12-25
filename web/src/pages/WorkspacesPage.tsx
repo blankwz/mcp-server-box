@@ -22,6 +22,7 @@ import {
 } from '../components/ui';
 import { useResponsive } from '../utils/responsive';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { ProjectDetailView } from './workspaces/ProjectDetailView';
 import { WorkspaceModals } from './workspaces/WorkspaceModals';
 import { LIST_LAYOUT_KEY, useWorkspacesController } from './workspaces/useWorkspacesController';
@@ -53,12 +54,16 @@ export function WorkspacesPage() {
       key: 'prompt',
       label: '复制给 AI 的提示语',
       icon: <CopyOutlined />,
-      onClick: () => {
+      onClick: async () => {
         const aliasText = rec.aliases?.length ? `（别名：${rec.aliases.join(' / ')}）` : '';
-        void navigator.clipboard?.writeText(
+        const ok = await copyTextToClipboard(
           `请在项目文件夹「${rec.name}」${aliasText}中帮我处理以下任务：`
         );
-        message.success('已复制提示语');
+        if (ok) {
+          message.success('已复制提示语');
+        } else {
+          message.error('复制失败，请手动选中复制');
+        }
       },
     },
     {
@@ -133,11 +138,15 @@ export function WorkspacesPage() {
     );
   }
 
-  const copyProjectRef = (rec: WorkspaceItem, e?: React.MouseEvent) => {
+  const copyProjectRef = async (rec: WorkspaceItem, e?: React.MouseEvent) => {
     e?.stopPropagation();
     const target = rec.aliases?.[0] || rec.name;
-    void navigator.clipboard?.writeText(target);
-    message.success(`已复制「${target}」`);
+    const ok = await copyTextToClipboard(target);
+    if (ok) {
+      message.success(`已复制「${target}」`);
+    } else {
+      message.error('复制失败，请手动选中复制');
+    }
   };
 
   const columns: ColumnsType<WorkspaceItem> = [

@@ -550,6 +550,17 @@
   flex-shrink: 0;
 }
 
+.searchHintKbd {
+  font-family: var(--mb-font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  padding: 0 4px;
+  border-radius: var(--mb-radius-chip);
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-subtle);
+  color: var(--mb-text-tertiary);
+}
+
 /* StickySaveBar */
 .saveBar {
   position: sticky;
@@ -566,6 +577,12 @@
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
+}
+
+@media (max-width: 767px) {
+  .saveBar {
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .saveBarText {

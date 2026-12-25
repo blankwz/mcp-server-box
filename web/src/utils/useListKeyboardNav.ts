@@ -87,5 +87,13 @@ export function useListKeyboardNav<T>({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [enabled]);
 
+  useEffect(() => {
+    if (activeIndex < 0) return;
+    const el = document.querySelector('.mb-kbd-active');
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex]);
+
   return { activeIndex, setActiveIndex };
 }

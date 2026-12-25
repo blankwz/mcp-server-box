@@ -1,24 +1,31 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import { Button } from 'antd';
 import { AppstoreOutlined, ReloadOutlined, SafetyOutlined, SettingOutlined } from '@ant-design/icons';
 import { LoadedPlugin } from '../api';
-import { EmptyState, StatusChip } from '../components/ui';
+import { EmptyState, ListSkeleton, StatusChip } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
-import { ChannelsPage } from './ChannelsPage';
-import { ChatPage } from './ChatPage';
-import { OpsToolboxPage } from './OpsToolboxPage';
-import { BotFactoryPage } from './BotFactoryPage';
-import { GeminiApiPage } from './GeminiApiPage';
-import { GeminiWebPage } from './GeminiWebPage';
-import { ProtocolBridgePage } from './ProtocolBridgePage';
-import { RustXngPage } from './RustXngPage';
-import { SessionsPage } from './SessionsPage';
 import { ExternalPluginWorkbench } from './plugins/ExternalPluginWorkbench';
 import { MagpieSandboxFrame, type MagpieSandboxFrameProps } from './plugins/MagpieSandboxFrame';
 import styles from './plugins/plugins.module.css';
-import { MagpieSettingsTab } from './settings/MagpieSettingsTab';
-import { QuickPhrasesSettingsTab } from './settings/QuickPhrasesSettingsTab';
-import { TunnelSettingsTab } from './settings/TunnelSettingsTab';
+
+const ChannelsPage = lazy(() => import('./ChannelsPage').then((m) => ({ default: m.ChannelsPage })));
+const ChatPage = lazy(() => import('./ChatPage').then((m) => ({ default: m.ChatPage })));
+const OpsToolboxPage = lazy(() => import('./OpsToolboxPage').then((m) => ({ default: m.OpsToolboxPage })));
+const BotFactoryPage = lazy(() => import('./BotFactoryPage').then((m) => ({ default: m.BotFactoryPage })));
+const GeminiApiPage = lazy(() => import('./GeminiApiPage').then((m) => ({ default: m.GeminiApiPage })));
+const GeminiWebPage = lazy(() => import('./GeminiWebPage').then((m) => ({ default: m.GeminiWebPage })));
+const ProtocolBridgePage = lazy(() => import('./ProtocolBridgePage').then((m) => ({ default: m.ProtocolBridgePage })));
+const RustXngPage = lazy(() => import('./RustXngPage').then((m) => ({ default: m.RustXngPage })));
+const SessionsPage = lazy(() => import('./SessionsPage').then((m) => ({ default: m.SessionsPage })));
+const MagpieSettingsTab = lazy(() =>
+  import('./settings/MagpieSettingsTab').then((m) => ({ default: m.MagpieSettingsTab }))
+);
+const QuickPhrasesSettingsTab = lazy(() =>
+  import('./settings/QuickPhrasesSettingsTab').then((m) => ({ default: m.QuickPhrasesSettingsTab }))
+);
+const TunnelSettingsTab = lazy(() =>
+  import('./settings/TunnelSettingsTab').then((m) => ({ default: m.TunnelSettingsTab }))
+);
 
 export { MagpieSandboxFrame };
 export type { MagpieSandboxFrameProps };
@@ -67,8 +74,20 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
   }
 
   if (plugin.builtin) {
-    if (plugin.id === 'ai-chat') return <ChatPage />;
-    if (plugin.id === 'sessions-usage') return <SessionsPage />;
+    if (plugin.id === 'ai-chat') {
+      return (
+        <Suspense fallback={<ListSkeleton rows={6} />}>
+          <ChatPage />
+        </Suspense>
+      );
+    }
+    if (plugin.id === 'sessions-usage') {
+      return (
+        <Suspense fallback={<ListSkeleton rows={6} />}>
+          <SessionsPage />
+        </Suspense>
+      );
+    }
 
     const renderBuiltinWrap = (badgeLabel: string, extraText: string | null, body: React.ReactNode) => (
       <div className={styles.builtinContainer}>
@@ -81,7 +100,7 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
             管理插件
           </Button>
         </div>
-        {body}
+        <Suspense fallback={<ListSkeleton rows={5} />}>{body}</Suspense>
       </div>
     );
 

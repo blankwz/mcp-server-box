@@ -5,7 +5,7 @@ use crate::config::{
 };
 use crate::state::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -42,6 +42,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .with_state(Arc::clone(&state));
 
     let protected = Router::new()
+        .route("/api/admin/logout", post(admin_logout))
         .route("/api/admin/status", get(get_status))
         .route("/api/admin/config/reload", post(reload_config_api))
         .route("/api/admin/config/reload-status", get(get_reload_status_api))
@@ -371,7 +372,48 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
 
     public
         .merge(protected)
+        .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(middleware::from_fn(admin_origin_guard_middleware))
+}
+
+const MAX_ADMIN_SESSIONS: usize = 256;
+
+async fn insert_admin_session(
+    state: &AppState,
+    session_token: String,
+    expires_at: chrono::DateTime<Utc>,
+) {
+    let now = Utc::now();
+    let mut sessions = state.admin_sessions.write().await;
+    sessions.retain(|_, exp| *exp > now);
+    while sessions.len() >= MAX_ADMIN_SESSIONS {
+        if let Some(oldest_key) = sessions
+            .iter()
+            .min_by_key(|(_, exp)| *exp)
+            .map(|(k, _)| k.clone())
+        {
+            sessions.remove(&oldest_key);
+        } else {
+            break;
+        }
+    }
+    sessions.insert(session_token, expires_at);
+}
+
+async fn admin_logout(State(state): State<Arc<AppState>>, headers: http::HeaderMap) -> impl IntoResponse {
+    let token = headers
+        .get("x-admin-token")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| {
+            headers
+                .get(http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Admin "))
+        });
+    if let Some(t) = token {
+        state.admin_sessions.write().await.remove(t);
+    }
+    Json(json!({ "ok": true }))
 }
 
 async fn validate_admin_session(state: &AppState, token: &str) -> bool {
@@ -558,11 +600,7 @@ async fn admin_initial_setup(
     let session_token = generate_secret("adm_", 24);
     let now = Utc::now();
     let expires_at = now + Duration::hours(ttl_hours as i64);
-    {
-        let mut sessions = state.admin_sessions.write().await;
-        sessions.retain(|_, exp| *exp > now);
-        sessions.insert(session_token.clone(), expires_at);
-    }
+    insert_admin_session(&state, session_token.clone(), expires_at).await;
 
     (
         StatusCode::OK,
@@ -623,19 +661,13 @@ async fn admin_login(
         )
             .into_response();
     }
-    if let Some(u) = req.username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if u != expected_user {
-            state.rate_limiter.record_login_failure(&client_ip);
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "invalid admin username or password" })),
-            )
-                .into_response();
-        }
-    }
+    let username_ok = match req.username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) => crate::crypto::ct_eq(u.as_bytes(), expected_user.as_bytes()),
+        None => true,
+    };
     let (pw_ok, needs_upgrade) =
         crate::crypto::verify_password_async(req.password.clone(), expected_hash.clone()).await;
-    if !pw_ok {
+    if !username_ok || !pw_ok {
         let locked = state.rate_limiter.record_login_failure(&client_ip);
         let msg = if let Some(secs) = locked {
             format!("密码错误次数过多，已锁定 {} 秒", secs)
@@ -712,11 +744,7 @@ async fn admin_login(
     let session_token = generate_secret("adm_", 24);
     let now = Utc::now();
     let expires_at = now + Duration::hours(ttl_hours as i64);
-    {
-        let mut sessions = state.admin_sessions.write().await;
-        sessions.retain(|_, exp| *exp > now);
-        sessions.insert(session_token.clone(), expires_at);
-    }
+    insert_admin_session(&state, session_token.clone(), expires_at).await;
 
     (
         StatusCode::OK,
@@ -736,9 +764,22 @@ struct WsQuery {
 
 async fn admin_ws_handler(
     State(state): State<Arc<AppState>>,
+    headers: http::HeaderMap,
     Query(q): Query<WsQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let origin_hdr = headers
+        .get(http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    let host_hdr = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(http::header::HOST))
+        .and_then(|v| v.to_str().ok());
+    if let Err(reason) =
+        validate_admin_write_origin_headers(&http::Method::POST, origin_hdr, host_hdr)
+    {
+        return (StatusCode::FORBIDDEN, reason).into_response();
+    }
     let token = match q.token.as_deref() {
         Some(t) if validate_admin_session(&state, t).await => t.to_string(),
         _ => return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
@@ -786,7 +827,17 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<AppState>, session_token: S
 }
 
 async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await;
+    let (bind, mode, kill_switch, workspace_count, active_token_count, tunnel_auto_start) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.server.bind.clone(),
+            cfg.security.mode,
+            cfg.security.kill_switch,
+            cfg.workspaces.len(),
+            cfg.tokens.iter().filter(|t| !t.revoked).count(),
+            cfg.tunnel.auto_start,
+        )
+    };
     let procs = state.proc_pool.list_processes().await;
     let running_procs = procs.iter().filter(|p| p.status == "running").count();
     let (tunnel_running, tunnel_public_url, tunnel_state) = state.tunnel.try_cached_tray_info();
@@ -796,22 +847,33 @@ async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         .filter(|p| p.enabled)
         .map(|p| p.id.clone())
         .collect();
+    let one_hour_ago = (Utc::now() - Duration::hours(1)).to_rfc3339();
+    let db = Arc::clone(&state.db);
+    let recent_blocked_count = tokio::task::spawn_blocking(move || {
+        db.count_recent_blocked_audits(&one_hour_ago).unwrap_or(0)
+    })
+    .await
+    .unwrap_or(0);
+    let restart_required = bind != state.active_bind;
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "dev_mode": crate::is_dev_mode(),
-        "bind": cfg.server.bind,
+        "bind": bind,
+        "active_bind": state.active_bind,
+        "restart_required": restart_required,
         "started_at": state.started_at.to_rfc3339(),
         "uptime_secs": (Utc::now() - state.started_at).num_seconds(),
-        "mode": cfg.security.mode,
-        "kill_switch": cfg.security.kill_switch,
-        "workspace_count": cfg.workspaces.len(),
-        "active_token_count": cfg.tokens.iter().filter(|t| !t.revoked).count(),
+        "mode": mode,
+        "kill_switch": kill_switch,
+        "workspace_count": workspace_count,
+        "active_token_count": active_token_count,
         "running_processes": running_procs,
+        "recent_blocked_count": recent_blocked_count,
         "enabled_plugins": enabled_plugins,
         "plugin_count": plugins_list.len(),
         "tunnel": {
             "running": tunnel_running,
-            "auto_start": cfg.tunnel.auto_start,
+            "auto_start": tunnel_auto_start,
             "public_url": tunnel_public_url,
             "tunnel_state": tunnel_state,
         }
@@ -1739,104 +1801,43 @@ struct DiffLine {
 }
 
 fn compute_line_diff(old_text: &str, new_text: &str) -> (Vec<DiffLine>, usize, usize) {
-    let old_lines: Vec<&str> = if old_text.is_empty() {
-        vec![]
-    } else {
-        old_text.lines().collect()
-    };
-    let new_lines: Vec<&str> = if new_text.is_empty() {
-        vec![]
-    } else {
-        new_text.lines().collect()
-    };
-
-    // Guard against huge O(N*M) DP matrices
-    if old_lines.len() * new_lines.len() > 250_000 {
-        let mut out = Vec::new();
-        for (i, l) in old_lines.iter().take(400).enumerate() {
-            out.push(DiffLine {
-                kind: "del",
-                old_line: Some(i + 1),
-                new_line: None,
-                text: (*l).to_string(),
-            });
-        }
-        for (i, l) in new_lines.iter().take(400).enumerate() {
-            out.push(DiffLine {
-                kind: "add",
-                old_line: None,
-                new_line: Some(i + 1),
-                text: (*l).to_string(),
-            });
-        }
-        return (out, new_lines.len(), old_lines.len());
-    }
-
-    let n = old_lines.len();
-    let m = new_lines.len();
-    let mut dp = vec![vec![0u32; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            if old_lines[i] == new_lines[j] {
-                dp[i][j] = dp[i + 1][j + 1] + 1;
-            } else {
-                dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old_text, new_text);
+    let mut out = Vec::new();
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for change in diff.iter_all_changes() {
+        let text = change
+            .value()
+            .trim_end_matches('\n')
+            .trim_end_matches('\r')
+            .to_string();
+        match change.tag() {
+            ChangeTag::Equal => out.push(DiffLine {
+                kind: "same",
+                old_line: change.old_index().map(|i| i + 1),
+                new_line: change.new_index().map(|i| i + 1),
+                text,
+            }),
+            ChangeTag::Delete => {
+                removed += 1;
+                out.push(DiffLine {
+                    kind: "del",
+                    old_line: change.old_index().map(|i| i + 1),
+                    new_line: None,
+                    text,
+                });
+            }
+            ChangeTag::Insert => {
+                added += 1;
+                out.push(DiffLine {
+                    kind: "add",
+                    old_line: None,
+                    new_line: change.new_index().map(|i| i + 1),
+                    text,
+                });
             }
         }
-    }
-
-    let mut out = Vec::new();
-    let (mut i, mut j) = (0usize, 0usize);
-    let (mut added, mut removed) = (0usize, 0usize);
-    while i < n && j < m {
-        if old_lines[i] == new_lines[j] {
-            out.push(DiffLine {
-                kind: "same",
-                old_line: Some(i + 1),
-                new_line: Some(j + 1),
-                text: old_lines[i].to_string(),
-            });
-            i += 1;
-            j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
-            out.push(DiffLine {
-                kind: "del",
-                old_line: Some(i + 1),
-                new_line: None,
-                text: old_lines[i].to_string(),
-            });
-            removed += 1;
-            i += 1;
-        } else {
-            out.push(DiffLine {
-                kind: "add",
-                old_line: None,
-                new_line: Some(j + 1),
-                text: new_lines[j].to_string(),
-            });
-            added += 1;
-            j += 1;
-        }
-    }
-    while i < n {
-        out.push(DiffLine {
-            kind: "del",
-            old_line: Some(i + 1),
-            new_line: None,
-            text: old_lines[i].to_string(),
-        });
-        removed += 1;
-        i += 1;
-    }
-    while j < m {
-        out.push(DiffLine {
-            kind: "add",
-            old_line: None,
-            new_line: Some(j + 1),
-            text: new_lines[j].to_string(),
-        });
-        added += 1;
-        j += 1;
     }
     (out, added, removed)
 }
@@ -1845,57 +1846,74 @@ async fn snapshot_diff(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
-    let snap = match state.db.get_snapshot(id) {
-        Ok(Some(s)) => s,
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({ "error": "snapshot not found" }))).into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
-    };
+    let db = Arc::clone(&state.db);
+    let computed = tokio::task::spawn_blocking(move || -> Result<Option<serde_json::Value>, String> {
+        let Some(snap) = db.get_snapshot(id).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let target = std::path::Path::new(&snap.summary.abs_path);
+        let current_exists = target.exists();
+        let current_bytes = if current_exists {
+            std::fs::read(target).ok()
+        } else {
+            None
+        };
 
-    let target = std::path::Path::new(&snap.summary.abs_path);
-    let current_exists = target.exists();
-    let current_bytes = if current_exists {
-        std::fs::read(target).ok()
-    } else {
-        None
-    };
+        let orig_bytes = snap.original_blob.as_deref().unwrap_or(&[]);
+        let cur_bytes = current_bytes.as_deref().unwrap_or(&[]);
+        let max_preview = 256 * 1024;
+        let is_binary = orig_bytes.len() > max_preview
+            || cur_bytes.len() > max_preview
+            || orig_bytes.contains(&0)
+            || cur_bytes.contains(&0);
 
-    let orig_bytes = snap.original_blob.as_deref().unwrap_or(&[]);
-    let cur_bytes = current_bytes.as_deref().unwrap_or(&[]);
-    let max_preview = 256 * 1024;
-    let is_binary = orig_bytes.len() > max_preview
-        || cur_bytes.len() > max_preview
-        || orig_bytes.contains(&0)
-        || cur_bytes.contains(&0);
+        if is_binary {
+            return Ok(Some(json!({
+                "summary": snap.summary,
+                "current_exists": current_exists,
+                "is_binary": true,
+                "original_text": "",
+                "current_text": "",
+                "added": 0,
+                "removed": 0,
+                "diff_lines": [],
+            })));
+        }
 
-    if is_binary {
-        return Json(json!({
+        let original_text = String::from_utf8_lossy(orig_bytes).to_string();
+        let current_text = String::from_utf8_lossy(cur_bytes).to_string();
+        let (diff_lines, added, removed) = compute_line_diff(&original_text, &current_text);
+        Ok(Some(json!({
             "summary": snap.summary,
             "current_exists": current_exists,
-            "is_binary": true,
-            "original_text": "",
-            "current_text": "",
-            "added": 0,
-            "removed": 0,
-            "diff_lines": [],
-        }))
-        .into_response();
+            "is_binary": false,
+            "original_text": original_text,
+            "current_text": current_text,
+            "added": added,
+            "removed": removed,
+            "diff_lines": diff_lines,
+        })))
+    })
+    .await;
+
+    match computed {
+        Ok(Ok(Some(val))) => Json(val).into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "snapshot not found" })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
-
-    let original_text = String::from_utf8_lossy(orig_bytes).to_string();
-    let current_text = String::from_utf8_lossy(cur_bytes).to_string();
-    let (diff_lines, added, removed) = compute_line_diff(&original_text, &current_text);
-
-    Json(json!({
-        "summary": snap.summary,
-        "current_exists": current_exists,
-        "is_binary": false,
-        "original_text": original_text,
-        "current_text": current_text,
-        "added": added,
-        "removed": removed,
-        "diff_lines": diff_lines,
-    }))
-    .into_response()
 }
 
 fn apply_single_rollback(state: &AppState, id: i64) -> Result<(String, bool), String> {
@@ -2243,7 +2261,7 @@ async fn delete_oauth_client(
 // System Settings: Admin Account/Password, Bind Port, Password-Protected Log Purge
 // =========================================================================
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct LanInterfaceInfo {
     interface: String,
     ip: String,
@@ -2297,30 +2315,69 @@ fn detect_lan_interfaces() -> Vec<LanInterfaceInfo> {
     list
 }
 
+fn detect_lan_interfaces_cached() -> Vec<LanInterfaceInfo> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration as StdDuration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<LanInterfaceInfo>)>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ts, ref list)) = *guard {
+            if ts.elapsed() < StdDuration::from_secs(30) {
+                return list.clone();
+            }
+        }
+    }
+    let fresh = detect_lan_interfaces();
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some((Instant::now(), fresh.clone()));
+    fresh
+}
+
 async fn get_settings(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await;
-    let bind = cfg.server.bind.clone();
+    let (
+        username,
+        session_ttl_hours,
+        bind,
+        ip_whitelist,
+        db_path,
+        mcp_title,
+        mcp_icon_url,
+    ) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.admin.username.clone(),
+            cfg.admin.session_ttl_hours,
+            cfg.server.bind.clone(),
+            cfg.security.ip_whitelist.clone(),
+            cfg.server.db_path.clone(),
+            cfg.server.mcp_title.clone(),
+            cfg.server.mcp_icon_url.clone(),
+        )
+    };
     let (host, port) = bind
         .rsplit_once(':')
         .map(|(h, p)| (h.to_string(), p.parse::<u16>().unwrap_or(8787)))
         .unwrap_or_else(|| ("127.0.0.1".to_string(), 8787));
-    let lan_interfaces = detect_lan_interfaces();
+    let lan_interfaces = tokio::task::spawn_blocking(detect_lan_interfaces_cached)
+        .await
+        .unwrap_or_default();
     Json(json!({
-        "username": cfg.admin.username,
-        "session_ttl_hours": cfg.admin.session_ttl_hours,
+        "username": username,
+        "session_ttl_hours": session_ttl_hours,
         "bind": bind,
         "host": host,
         "port": port,
         "active_bind": state.active_bind,
         "restart_required": bind != state.active_bind,
-        "ip_whitelist": cfg.security.ip_whitelist,
+        "ip_whitelist": ip_whitelist,
         "lan_interfaces": lan_interfaces,
         "config_path": state.config_path.to_string_lossy(),
-        "db_path": cfg.server.db_path,
+        "db_path": db_path,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "mcp_title": cfg.server.mcp_title,
-        "mcp_icon_url": cfg.server.mcp_icon_url
+        "mcp_title": mcp_title,
+        "mcp_icon_url": mcp_icon_url
     }))
 }
 
@@ -2607,8 +2664,30 @@ async fn purge_audits(
         _ => None,
     };
 
-    let deleted_audits = match state.db.purge_audits(older_than, req.workspace.as_deref()) {
-        Ok(n) => n,
+    let db = Arc::clone(&state.db);
+    let ws_owned = req.workspace.clone();
+    let include_snapshots = req.include_snapshots;
+    let only_rb = req.only_rolled_back_snapshots;
+    let (deleted_audits, deleted_snapshots) = match tokio::task::spawn_blocking(move || {
+        let deleted_audits = db.purge_audits(older_than, ws_owned.as_deref())?;
+        let deleted_snapshots = if include_snapshots {
+            db.purge_snapshots(only_rb).unwrap_or(0)
+        } else {
+            0
+        };
+        db.vacuum();
+        Ok::<(usize, usize), anyhow::Error>((deleted_audits, deleted_snapshots))
+    })
+    .await
+    {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2617,17 +2696,6 @@ async fn purge_audits(
                 .into_response();
         }
     };
-
-    let deleted_snapshots = if req.include_snapshots {
-        state
-            .db
-            .purge_snapshots(req.only_rolled_back_snapshots)
-            .unwrap_or(0)
-    } else {
-        0
-    };
-
-    state.db.vacuum();
 
     // Leave a tamper-evident audit marker recording the purge action itself
     let ws_tag = req.workspace.as_deref().unwrap_or("").trim();

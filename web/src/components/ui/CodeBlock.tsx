@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Button, Tooltip } from 'antd';
+import { Button, Tooltip, message } from 'antd';
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import styles from './ui.module.css';
 
 export interface CodeBlockProps {
@@ -19,12 +20,12 @@ export function CodeBlock({
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
+    const ok = await copyTextToClipboard(code);
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // silent
+    } else {
+      message.error('复制失败，请手动选中复制');
     }
   };
 

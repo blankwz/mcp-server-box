@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Button, Input } from 'antd';
+import type { InputRef } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import styles from './ui.module.css';
 
@@ -38,14 +39,42 @@ export function FilterBar({
   onClear,
   extra,
 }: FilterBarProps) {
+  const inputRef = useRef<InputRef>(null);
+
+  useEffect(() => {
+    if (!onSearchChange) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const active = document.activeElement;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          (active as HTMLElement).isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('.ant-drawer-open, .ant-modal-wrap:not([style*="display: none"])')) {
+        return;
+      }
+      e.preventDefault();
+      inputRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onSearchChange]);
+
   return (
     <div className={styles.filterBar}>
       <div className={styles.filterLeft}>
         {onSearchChange && (
           <div className={styles.filterSearch}>
             <Input
+              ref={inputRef}
               allowClear
               prefix={<SearchOutlined className="mb-tertiary" />}
+              suffix={!searchValue ? <kbd className={styles.searchHintKbd}>/</kbd> : undefined}
               placeholder={searchPlaceholder}
               value={searchValue}
               onChange={(e) => onSearchChange(e.target.value)}
