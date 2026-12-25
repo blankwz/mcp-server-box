@@ -66,6 +66,7 @@ export function ActionMenu({
           icon={<MoreOutlined />}
           aria-label={ariaLabel}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
         />
       </Tooltip>
     </Dropdown>

@@ -41,7 +41,22 @@ export function ListRow({
     .join(' ');
 
   return (
-    <div className={cls} onClick={onClick}>
+    <div
+      className={cls}
+      onClick={onClick}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
+    >
       <div className={styles.listRowMain}>
         <div className={styles.listRowLeft}>
           <span className={`${styles.listRowIcon} ${TONE_CLASS[tone]}`}>{icon}</span>

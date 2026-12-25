@@ -20,6 +20,7 @@ import { renderPluginIcon } from '../../utils/pluginIcons';
 import { useThemeMode } from '../../theme/ThemeContext';
 import type { ThemeMode } from '../../theme/tokens';
 import { NavParams, PageKey } from '../../utils/navigation';
+import { prefetchPage } from '../../utils/pagePrefetch';
 import { ServiceStatusPanel } from './ServiceStatusPanel';
 import styles from './shell.module.css';
 
@@ -164,6 +165,12 @@ export function MobileNav({
               tab.active ? `${styles.mobileTabBtn} ${styles.mobileTabBtnActive}` : styles.mobileTabBtn
             }
             onClick={tab.onClick}
+            onTouchStart={() => {
+              if (tab.key !== 'more') prefetchPage(tab.key);
+            }}
+            onMouseEnter={() => {
+              if (tab.key !== 'more') prefetchPage(tab.key);
+            }}
             aria-current={tab.active ? 'page' : undefined}
           >
             <span className={styles.mobileTabIconWrap}>

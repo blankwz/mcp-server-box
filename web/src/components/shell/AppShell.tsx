@@ -24,6 +24,19 @@ const NAV_CHORD_MAP: Record<string, string> = {
   s: 'settings',
 };
 
+const PAGE_TITLE_MAP: Record<PageKey, string> = {
+  home: '首页',
+  folders: '项目',
+  tasks: '任务',
+  connections: 'AI 授权',
+  policies: '权限方案',
+  activity: '活动记录',
+  plugins: '插件中心',
+  plugin: '插件',
+  settings: '系统设置',
+  __ui: '组件展示',
+};
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -85,6 +98,23 @@ export function AppShell({
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const chordPrefixRef = useRef<{ key: string; at: number } | null>(null);
+
+  useEffect(() => {
+    const baseTitle =
+      page === 'folders' && params.folder
+        ? `${params.folder} · 项目`
+        : page === 'plugin' && params.id
+          ? `${plugins.find((p) => p.id === params.id || p.spec === params.id)?.name || params.id} · 插件`
+          : PAGE_TITLE_MAP[page] || '首页';
+    const prefix = status?.kill_switch ? '[已暂停] ' : '';
+    document.title = `${prefix}${baseTitle} · MCP Box`;
+  }, [page, params.folder, params.id, plugins, status?.kill_switch]);
+
+  useEffect(() => {
+    if (!params.focus) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [page, params.folder, params.id, params.focus]);
 
   useEffect(() => {
     const onOpenShortcuts = () => setShortcutsOpen(true);
