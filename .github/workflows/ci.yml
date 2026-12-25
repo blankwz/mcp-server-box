@@ -17,6 +17,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Prepare stub web/dist for rust-embed
+        run: |
+          mkdir -p web/dist
+          printf '<!doctype html><html><body>stub</body></html>' > web/dist/index.html
+
       - name: Run cargo test
         run: cargo test --locked
 

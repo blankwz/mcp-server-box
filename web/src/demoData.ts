@@ -199,8 +199,21 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
     };
   }
 
-  if (cleanPath === '/api/admin/audits' || cleanPath === '/api/admin/inflight') {
+  if (
+    cleanPath === '/api/admin/audits' ||
+    cleanPath === '/api/admin/inflight' ||
+    cleanPath === '/api/admin/oauth-clients' ||
+    cleanPath === '/api/admin/snapshots'
+  ) {
     return [];
+  }
+
+  if (cleanPath === '/api/admin/sessions') {
+    return { sessions: [] };
+  }
+
+  if (cleanPath === '/api/admin/plugins') {
+    return { plugins: [] };
   }
 
   if (
@@ -210,7 +223,6 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
     cleanPath === '/api/admin/previews' ||
     cleanPath === '/api/admin/questions' ||
     cleanPath === '/api/admin/processes' ||
-    cleanPath === '/api/admin/plugins' ||
     cleanPath === '/api/admin/upstreams' ||
     cleanPath === '/api/admin/policies' ||
     cleanPath === '/api/admin/tool-groups'
