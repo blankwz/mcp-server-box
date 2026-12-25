@@ -5,6 +5,7 @@ import {
   GlobalOutlined,
   PlusOutlined,
   RedoOutlined,
+  RightOutlined,
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -45,7 +46,7 @@ export function TokensPage() {
     onOpen: (conn) => ctrl.setSelectedConn(conn),
   });
 
-  const renderCard = (conn: UnifiedConnection, inactive = false, activeHighlight = false) => {
+  const renderIosRow = (conn: UnifiedConnection, inactive = false, activeHighlight = false) => {
     const isOAuth = conn.kind === 'oauth';
     const name = conn.item.name;
     const pid = isOAuth ? conn.item.default_policy_id : conn.item.policy_id;
@@ -62,18 +63,18 @@ export function TokensPage() {
             : oauthUsage.lastUsed
           : directUsage?.lastUsed || oauthUsage?.lastUsed,
     };
-    const cardKey = isOAuth ? `oauth:${conn.item.client_id}` : `tok:${conn.item.id}`;
+    const rowKey = isOAuth ? `oauth:${conn.item.client_id}` : `tok:${conn.item.id}`;
     const runtimeToken = conn.kind === 'token' ? conn.item : linkedToken;
 
     const menuItems: ActionMenuItem[] = [
       {
         key: 'copy',
         icon: <CopyOutlined />,
-        label: '复制配置',
+        label: isOAuth ? '复制地址' : '复制配置',
         onClick: async () => {
           const text =
             conn.kind === 'oauth'
-              ? `MCP 地址：${ctrl.mcpUrl}\nClient ID：${conn.item.client_id}\nClient Secret：${conn.item.client_secret || ''}`
+              ? `MCP 地址：${ctrl.mcpUrl}`
               : buildMcpConfigJson('cursor', ctrl.mcpUrl, conn.item.token || '<YOUR_KEY>');
           const ok = await copyTextToClipboard(text);
           if (ok) {
@@ -108,9 +109,22 @@ export function TokensPage() {
       },
     ];
 
+    const folderSummary =
+      wsList.length === 0 ? '全部项目' : `${wsList.length} 个项目`;
+    const statusLabel = isConnectionRevoked(conn)
+      ? isOAuth
+        ? '已停用授权'
+        : '已停用'
+      : isConnectionExpired(conn)
+        ? '已过期'
+        : isOAuth && !linkedToken
+          ? '待授权'
+          : '';
+
     const cls = [
-      styles.connCard,
-      inactive ? styles.connCardInactive : '',
+      styles.iosRow,
+      styles.iosRowClickable,
+      inactive ? styles.iosRowInactive : '',
       activeHighlight ? 'mb-kbd-active' : '',
     ]
       .filter(Boolean)
@@ -118,101 +132,87 @@ export function TokensPage() {
 
     return (
       <div
-        key={cardKey}
+        key={rowKey}
         className={cls}
         onClick={() => {
           if (hasActiveTextSelection()) return;
           ctrl.setSelectedConn(conn);
         }}
       >
-        <div className={styles.connHead}>
-          <div className={styles.connTitleRow}>
-            {isOAuth ? (
-              <GlobalOutlined className={styles.connIcon} />
-            ) : (
-              <ThunderboltOutlined className={styles.connIcon} />
-            )}
-            <span className={styles.connName}>{name}</span>
-          </div>
-          <div className="mb-row">
+        <span
+          className={`${styles.iosAppIcon} ${
+            inactive
+              ? styles.iosAppIconMuted
+              : isOAuth
+                ? styles.iosAppIconOAuth
+                : styles.iosAppIconLocal
+          }`}
+        >
+          {isOAuth ? <GlobalOutlined /> : <ThunderboltOutlined />}
+        </span>
+
+        <div className={styles.iosRowMain}>
+          <div className={styles.iosRowTitleLine}>
+            <span className={styles.iosRowTitle}>{name}</span>
             {conn.item.app_name && <StatusChip tone="neutral">{conn.item.app_name}</StatusChip>}
-            {isOAuth && <StatusChip tone="accent">网页版</StatusChip>}
+            {statusLabel && <StatusChip tone="neutral">{statusLabel}</StatusChip>}
+          </div>
+          <div className={styles.iosRowSub}>
+            {conn.item.account ? `${conn.item.account} · ` : ''}
+            {usage.lastUsed ? (
+              <>
+                最近 <RelativeTime value={usage.lastUsed} /> · 今日 {usage.todayCount} 次
+              </>
+            ) : (
+              '尚未使用'
+            )}
           </div>
         </div>
 
-        {conn.item.account && (
-          <div className="mb-text-xs mb-muted">
-            账号：<span className="mb-text">{conn.item.account}</span>
+        <div className={styles.iosRowRight}>
+          <div className={styles.iosRowValue}>
+            <span className="mb-text mb-fw-500">{getPolicyDisplayName(pid)}</span>
+            {' · '}
+            <span>{folderSummary}</span>
           </div>
-        )}
-
-        <div className={styles.connMeta}>
-          权限：<span className="mb-text mb-fw-500">{getPolicyDisplayName(pid)}</span>
-          {' · '}
-          文件夹：
-          <span className="mb-text">
-            {wsList.length === 0
-              ? '全部文件夹'
-              : wsList.slice(0, 2).join(', ') + (wsList.length > 2 ? ` +${wsList.length - 2}` : '')}
-          </span>
-        </div>
-
-        <div className="mb-text-xs mb-tertiary mb-tabular">
-          最近使用：{usage.lastUsed ? <RelativeTime value={usage.lastUsed} /> : '尚未使用'}
-          {' · '}
-          今日 {usage.todayCount} 次
-        </div>
-
-        <div className={styles.connFoot} onClick={(e) => e.stopPropagation()}>
-          <StatusDot
-            status={inactive ? 'idle' : isOAuth && !linkedToken ? 'idle' : 'ok'}
-            label={
-              isConnectionRevoked(conn)
-                ? isOAuth
-                  ? '已停用授权'
-                  : '已停用'
-                : isConnectionExpired(conn)
-                  ? '已过期'
-                  : isOAuth
-                    ? linkedToken
-                      ? '已授权'
-                      : '待授权'
-                    : '正常'
-            }
-            muted
-          />
-
-          {inactive ? (
-            <div className="mb-row">
-              {runtimeToken && runtimeToken.revoked && (
-                <Button
-                  size="small"
-                  type="link"
-                  icon={<RedoOutlined />}
-                  onClick={() => void ctrl.handleRestore(runtimeToken.id)}
-                >
-                  启用
-                </Button>
-              )}
-              <Popconfirm
-                title="删除后无法恢复，确认删除这条已停用的连接？"
-                okText="删除"
-                cancelText="取消"
-                okButtonProps={{ danger: true }}
-                onConfirm={() => void ctrl.handleDelete(conn)}
-              >
-                <Button
-                  size="small"
-                  type="text"
-                  danger
-                  aria-label={`删除连接：${name}`}
-                  icon={<DeleteOutlined />}
-                />
-              </Popconfirm>
-            </div>
-          ) : (
-            <ActionMenu items={menuItems} ariaLabel={`更多操作：${name}`} />
+          {!inactive && (
+            <StatusDot status={isOAuth && !linkedToken ? 'idle' : 'ok'} muted />
           )}
+
+          <div onClick={(e) => e.stopPropagation()}>
+            {inactive ? (
+              <div className="mb-row">
+                {runtimeToken && runtimeToken.revoked && (
+                  <Button
+                    size="small"
+                    type="link"
+                    icon={<RedoOutlined />}
+                    onClick={() => void ctrl.handleRestore(runtimeToken.id)}
+                  >
+                    启用
+                  </Button>
+                )}
+                <Popconfirm
+                  title="删除后无法恢复，确认删除这条已停用的连接？"
+                  okText="删除"
+                  cancelText="取消"
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => void ctrl.handleDelete(conn)}
+                >
+                  <Button
+                    size="small"
+                    type="text"
+                    danger
+                    aria-label={`删除连接：${name}`}
+                    icon={<DeleteOutlined />}
+                  />
+                </Popconfirm>
+              </div>
+            ) : (
+              <ActionMenu items={menuItems} ariaLabel={`更多操作：${name}`} />
+            )}
+          </div>
+          <RightOutlined className={styles.iosChevron} />
         </div>
       </div>
     );
@@ -221,14 +221,17 @@ export function TokensPage() {
   const tokenCount = ctrl.rawConnections.filter((c) => c.kind === 'token').length;
   const oauthCount = ctrl.rawConnections.length - tokenCount;
 
+  const activeOAuthConns = ctrl.activeConns.filter((c) => c.kind === 'oauth');
+  const activeLocalConns = ctrl.activeConns.filter((c) => c.kind === 'token');
+
   return (
-    <div className="mb-stack-16">
+    <div className="mb-stack-20">
       <PageHeader
-        title="连接 AI"
+        title="AI 连接"
         description={
           ctrl.params.policy
             ? `当前筛选权限方案：${getPolicyDisplayName(ctrl.params.policy)}`
-            : '每个 AI 应用对应一个连接，点击卡片查看权限矩阵与接入配置。'
+            : '像管理 iOS App 权限一样管理每个 AI：点按任意一行即可开关可访问的项目与权限级别。'
         }
         actions={
           <Button
@@ -244,12 +247,12 @@ export function TokensPage() {
       {ctrl.rawConnections.length > 0 && (
         <FilterBar
           searchValue={ctrl.searchKw}
-          searchPlaceholder="搜索连接名称、文件夹或权限…"
+          searchPlaceholder="搜索 AI 名称、账号、项目或权限…"
           onSearchChange={ctrl.setSearchKw}
           chips={[
             { key: 'all', label: '全部', count: ctrl.rawConnections.length },
-            { key: 'token', label: '本地连接', count: tokenCount },
             { key: 'oauth', label: '网页版 OAuth', count: oauthCount },
+            { key: 'token', label: '本地连接', count: tokenCount },
           ]}
           activeChip={ctrl.kindFilter}
           onChipChange={(k) => ctrl.setKindFilter(k as 'all' | 'token' | 'oauth')}
@@ -275,7 +278,7 @@ export function TokensPage() {
           hasActiveFilter={ctrl.hasActiveFilters}
           onClear={ctrl.handleResetFilters}
           resultCount={ctrl.allConnections.length}
-          resultUnit="个连接"
+          resultUnit="个 AI"
         />
       )}
 
@@ -302,16 +305,40 @@ export function TokensPage() {
       ) : ctrl.activeConns.length === 0 && ctrl.inactiveConns.length === 0 ? (
         <div className="mb-surface">
           <EmptyState
-            title="当前筛选条件下没有匹配的连接"
+            title="当前筛选条件下没有匹配的 AI"
             description="尝试清空搜索词或切换连接方式与权限方案。"
             action={<Button onClick={ctrl.handleResetFilters}>清空筛选</Button>}
           />
         </div>
       ) : (
-        <>
-          <div className={styles.connGrid}>
-            {ctrl.activeConns.map((c, idx) => renderCard(c, false, idx === kbdNav.activeIndex))}
-          </div>
+        <div className="mb-stack-20">
+          {activeOAuthConns.length > 0 && (
+            <div className={styles.iosSection}>
+              <div className={styles.iosSectionHeader}>
+                <span>网页版 AI（OAuth 授权 · {activeOAuthConns.length}）</span>
+              </div>
+              <div className={styles.iosGroup}>
+                {activeOAuthConns.map((c) => {
+                  const idx = ctrl.activeConns.indexOf(c);
+                  return renderIosRow(c, false, idx === kbdNav.activeIndex);
+                })}
+              </div>
+            </div>
+          )}
+
+          {activeLocalConns.length > 0 && (
+            <div className={styles.iosSection}>
+              <div className={styles.iosSectionHeader}>
+                <span>本地桌面与命令行 AI（{activeLocalConns.length}）</span>
+              </div>
+              <div className={styles.iosGroup}>
+                {activeLocalConns.map((c) => {
+                  const idx = ctrl.activeConns.indexOf(c);
+                  return renderIosRow(c, false, idx === kbdNav.activeIndex);
+                })}
+              </div>
+            </div>
+          )}
 
           {ctrl.inactiveConns.length > 0 && (
             <Collapse
@@ -321,20 +348,33 @@ export function TokensPage() {
                   key: 'inactive',
                   label: `已停用 / 已过期 (${ctrl.inactiveConns.length})`,
                   children: (
-                    <div className={styles.connGrid}>
-                      {ctrl.inactiveConns.map((c) => renderCard(c, true, false))}
+                    <div className={styles.iosGroup}>
+                      {ctrl.inactiveConns.map((c) => renderIosRow(c, true, false))}
                     </div>
                   ),
                 },
               ]}
             />
           )}
-        </>
+        </div>
       )}
 
-      <LocalClientSyncCard tokens={ctrl.tokens} defaultEndpointUrl={ctrl.mcpUrl} />
-
-      <NodesCard hubBaseUrl={ctrl.mcpUrl} />
+      {/* Keep auxiliary sync & remote node tools neatly folded so the main list stays focused */}
+      <Collapse
+        size="small"
+        items={[
+          {
+            key: 'sync-and-nodes',
+            label: '更多接入工具：本机客户端一键同步 & 远程设备节点',
+            children: (
+              <div className="mb-stack-16">
+                <LocalClientSyncCard tokens={ctrl.tokens} defaultEndpointUrl={ctrl.mcpUrl} />
+                <NodesCard hubBaseUrl={ctrl.mcpUrl} />
+              </div>
+            ),
+          },
+        ]}
+      />
 
       <ConnectionDetailDrawer
         connection={ctrl.selectedConn}

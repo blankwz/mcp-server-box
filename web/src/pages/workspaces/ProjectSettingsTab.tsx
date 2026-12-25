@@ -1,15 +1,21 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button, Input, Modal, Popconfirm, Switch, message } from 'antd';
 import {
   DeleteOutlined,
   EditOutlined,
   EyeOutlined,
   FileTextOutlined,
+  GlobalOutlined,
   ReloadOutlined,
+  RightOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
-import { WorkspaceItem, apiFetch } from '../../api';
-import { Banner, EmptyState, ListSkeleton, Section } from '../../components/ui';
+import { OAuthClientItem, TokenItem, WorkspaceItem, apiFetch } from '../../api';
+import { Banner, EmptyState, ListSkeleton, Section, StatusChip } from '../../components/ui';
+import { useNavigation } from '../../utils/navigation';
+import { getPolicyDisplayName } from '../../utils/terminology';
 import type { HostSkillItem, SkillsOverviewResp } from '../tools/SkillsSection';
+import tokenStyles from '../tokens/tokens.module.css';
 import styles from './workspaces.module.css';
 
 function relativeSkillSource(sourceDir: string, folderPath: string): string {
@@ -47,9 +53,102 @@ export function ProjectSettingsTab({
   onOpenIgnore,
   onDeleteFolder,
 }: ProjectSettingsTabProps) {
+  const { navigate } = useNavigation();
   const [savingSkillCfg, setSavingSkillCfg] = useState(false);
   const [previewSkill, setPreviewSkill] = useState<{ name: string; content: string } | null>(null);
+  const [aiTokens, setAiTokens] = useState<TokenItem[]>([]);
+  const [aiOAuth, setAiOAuth] = useState<OAuthClientItem[]>([]);
+  const [allWorkspaceNames, setAllWorkspaceNames] = useState<string[]>([]);
+  const [loadingAi, setLoadingAi] = useState(false);
+  const [togglingAiKey, setTogglingAiKey] = useState<string | null>(null);
   const isRw = folder.permission === 'RW';
+
+  const loadAiAccess = useCallback(async () => {
+    setLoadingAi(true);
+    try {
+      const [toks, oas, wsList] = await Promise.all([
+        apiFetch<TokenItem[]>('/api/admin/tokens').catch(() => [] as TokenItem[]),
+        apiFetch<OAuthClientItem[]>('/api/admin/oauth-clients').catch(() => [] as OAuthClientItem[]),
+        apiFetch<WorkspaceItem[]>('/api/admin/workspaces').catch(() => [] as WorkspaceItem[]),
+      ]);
+      setAiTokens(toks);
+      setAiOAuth(oas);
+      setAllWorkspaceNames(wsList.map((w) => w.name));
+    } finally {
+      setLoadingAi(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAiAccess();
+  }, [loadAiAccess, folder.name]);
+
+  // Deduplicate active OAuth-linked tokens so each AI appears once, matching TokensPage
+  const oauthNames = new Set(aiOAuth.map((c) => c.name));
+  const standaloneTokens = aiTokens.filter(
+    (t) =>
+      !t.revoked &&
+      !t.name.startsWith('oauth:') &&
+      !oauthNames.has(t.name)
+  );
+
+  const handleToggleAiProjectAccess = async (
+    kind: 'token' | 'oauth',
+    id: string,
+    currentAllowed: string[],
+    nextChecked: boolean
+  ) => {
+    const key = `${kind}:${id}`;
+    setTogglingAiKey(key);
+    try {
+      let nextAllowed: string[];
+      if (nextChecked) {
+        if (currentAllowed.length === 0) {
+          return; // already has access to all projects
+        }
+        nextAllowed = Array.from(new Set([...currentAllowed, folder.name]));
+      } else {
+        if (currentAllowed.length === 0) {
+          // Convert "All Projects" -> all projects EXCEPT this one
+          const others = allWorkspaceNames.filter((n) => n !== folder.name);
+          if (others.length === 0) {
+            message.warning('当前只有这一个项目，如需禁止此 AI 访问，请前往「AI 连接」停用该连接');
+            return;
+          }
+          nextAllowed = others;
+        } else {
+          const remaining = currentAllowed.filter((n) => n !== folder.name);
+          if (remaining.length === 0) {
+            message.warning('该 AI 仅剩此项目，如需完全关闭访问权限，请前往「AI 连接」停用连接');
+            return;
+          }
+          nextAllowed = remaining;
+        }
+      }
+
+      if (kind === 'token') {
+        await apiFetch(`/api/admin/tokens/${encodeURIComponent(id)}/workspaces`, {
+          method: 'PUT',
+          body: JSON.stringify({ allowed_workspaces: nextAllowed }),
+        });
+      } else {
+        await apiFetch(`/api/admin/oauth-clients/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          body: JSON.stringify({ allowed_workspaces: nextAllowed }),
+        });
+      }
+      message.success(
+        nextChecked
+          ? `已允许访问项目「${folder.name}」`
+          : `已取消对项目「${folder.name}」的访问权限`
+      );
+      await loadAiAccess();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '更新 AI 访问权限失败');
+    } finally {
+      setTogglingAiKey(null);
+    }
+  };
 
   const handleToggleProjectSkill = async (item: HostSkillItem, nextEnabled: boolean) => {
     if (!skillsData) return;
@@ -120,6 +219,123 @@ export function ProjectSettingsTab({
             </Popconfirm>
           </div>
         </div>
+      </Section>
+
+      <Section
+        title="可访问此项目的 AI"
+        description="按 iOS 隐私权限方式双向管理：直接开关哪些已连接的 AI 能看到本项目。"
+      >
+        {loadingAi && aiOAuth.length === 0 && standaloneTokens.length === 0 ? (
+          <ListSkeleton rows={2} />
+        ) : aiOAuth.length === 0 && standaloneTokens.length === 0 ? (
+          <div className="mb-surface">
+            <EmptyState
+              title="暂无活跃的 AI 连接"
+              description="前往「AI 连接」接入 Claude Code、Cursor 或 Gemini 网页版后，可在此逐一控制访问权限。"
+              action={
+                <Button size="small" onClick={() => navigate('connections')}>
+                  前往 AI 连接
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          <div className={tokenStyles.iosGroup}>
+            {aiOAuth.map((oa) => {
+              const allowed = oa.allowed_workspaces || [];
+              const isAll = allowed.length === 0;
+              const hasAccess = isAll || allowed.includes(folder.name);
+              const key = `oauth:${oa.client_id}`;
+              return (
+                <div key={key} className={tokenStyles.iosRow}>
+                  <span className={`${tokenStyles.iosAppIcon} ${tokenStyles.iosAppIconOAuth}`}>
+                    <GlobalOutlined />
+                  </span>
+                  <div
+                    className={`${tokenStyles.iosRowMain} ${tokenStyles.iosRowClickable}`}
+                    onClick={() => navigate('connections', { conn: oa.name })}
+                  >
+                    <div className={tokenStyles.iosRowTitleLine}>
+                      <span className={tokenStyles.iosRowTitle}>{oa.name}</span>
+                      <StatusChip tone="accent">网页版</StatusChip>
+                      <StatusChip tone="neutral">
+                        {getPolicyDisplayName(oa.default_policy_id)}
+                      </StatusChip>
+                    </div>
+                    <div className={tokenStyles.iosRowSub}>
+                      {isAll
+                        ? '当前范围：全部项目（关闭开关将改为排除本项目）'
+                        : `当前范围：已选 ${allowed.length} 个项目`}
+                    </div>
+                  </div>
+                  <div className={tokenStyles.iosRowRight}>
+                    <Switch
+                      size="small"
+                      checked={hasAccess}
+                      loading={togglingAiKey === key}
+                      onChange={(checked) =>
+                        void handleToggleAiProjectAccess('oauth', oa.client_id, allowed, checked)
+                      }
+                    />
+                    <Button
+                      type="text"
+                      size="small"
+                      aria-label={`查看 ${oa.name} 详情`}
+                      icon={<RightOutlined className={tokenStyles.iosChevron} />}
+                      onClick={() => navigate('connections', { conn: oa.name })}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+            {standaloneTokens.map((tok) => {
+              const allowed = tok.allowed_workspaces || [];
+              const isAll = allowed.length === 0;
+              const hasAccess = isAll || allowed.includes(folder.name);
+              const key = `token:${tok.id}`;
+              return (
+                <div key={key} className={tokenStyles.iosRow}>
+                  <span className={`${tokenStyles.iosAppIcon} ${tokenStyles.iosAppIconLocal}`}>
+                    <ThunderboltOutlined />
+                  </span>
+                  <div
+                    className={`${tokenStyles.iosRowMain} ${tokenStyles.iosRowClickable}`}
+                    onClick={() => navigate('connections', { conn: tok.name })}
+                  >
+                    <div className={tokenStyles.iosRowTitleLine}>
+                      <span className={tokenStyles.iosRowTitle}>{tok.name}</span>
+                      <StatusChip tone="neutral">
+                        {getPolicyDisplayName(tok.policy_id)}
+                      </StatusChip>
+                    </div>
+                    <div className={tokenStyles.iosRowSub}>
+                      {isAll
+                        ? '当前范围：全部项目（关闭开关将改为排除本项目）'
+                        : `当前范围：已选 ${allowed.length} 个项目`}
+                    </div>
+                  </div>
+                  <div className={tokenStyles.iosRowRight}>
+                    <Switch
+                      size="small"
+                      checked={hasAccess}
+                      loading={togglingAiKey === key}
+                      onChange={(checked) =>
+                        void handleToggleAiProjectAccess('token', tok.id, allowed, checked)
+                      }
+                    />
+                    <Button
+                      type="text"
+                      size="small"
+                      aria-label={`查看 ${tok.name} 详情`}
+                      icon={<RightOutlined className={tokenStyles.iosChevron} />}
+                      onClick={() => navigate('connections', { conn: tok.name })}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </Section>
 
       <Section

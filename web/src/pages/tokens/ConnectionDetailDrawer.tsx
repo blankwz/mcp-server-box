@@ -1,6 +1,12 @@
-import { useMemo } from 'react';
-import { Button } from 'antd';
-import { RedoOutlined, StopOutlined } from '@ant-design/icons';
+import { useEffect, useMemo, useState } from 'react';
+import { Button, Segmented, message } from 'antd';
+import {
+  CopyOutlined,
+  GlobalOutlined,
+  RedoOutlined,
+  StopOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
 import {
   AuditRecord,
   OAuthClientItem,
@@ -9,14 +15,20 @@ import {
   WorkspaceItem,
 } from '../../api';
 import { ActionMenuItem, DetailDrawer, StatusChip } from '../../components/ui';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import { useNavigation } from '../../utils/navigation';
 import { AccessSection } from './AccessSection';
 import { AdvancedSection } from './AdvancedSection';
 import { RecentActivitySection } from './RecentActivitySection';
 import { SetupSection } from './SetupSection';
+import { buildMcpConfigJson } from './exportHelpers';
+import styles from './tokens.module.css';
 
 export type UnifiedConnection =
   | { kind: 'token'; item: TokenItem }
   | { kind: 'oauth'; item: OAuthClientItem; linkedTokens?: TokenItem[] };
+
+type DrawerTab = 'access' | 'setup' | 'more';
 
 export interface ConnectionDetailDrawerProps {
   connection: UnifiedConnection | null;
@@ -62,6 +74,24 @@ export function ConnectionDetailDrawer({
   onRestoreToken,
   onReload,
 }: ConnectionDetailDrawerProps) {
+  const { params } = useNavigation();
+  const [activeTab, setActiveTab] = useState<DrawerTab>('access');
+
+  const connIdKey = connection
+    ? connection.kind === 'token'
+      ? `tok:${connection.item.id}`
+      : `oauth:${connection.item.client_id}`
+    : '';
+
+  useEffect(() => {
+    if (!connection) return;
+    if (params.focus === 'connection-setup-section') {
+      setActiveTab('setup');
+    } else {
+      setActiveTab('access');
+    }
+  }, [connIdKey, params.focus, connection]);
+
   const isOAuth = connection?.kind === 'oauth';
   const linkedTokens = connection?.kind === 'oauth' ? connection.linkedTokens || [] : [];
   const primaryLinkedToken = useMemo(() => {
@@ -104,6 +134,20 @@ export function ConnectionDetailDrawer({
       ? connection.item.token || '<YOUR_KEY>'
       : connection?.item.client_secret || '<YOUR_CLIENT_SECRET>';
 
+  const handleQuickCopy = async () => {
+    if (!connection) return;
+    const text =
+      connection.kind === 'oauth'
+        ? `MCP 地址：${mcpUrl}`
+        : buildMcpConfigJson('cursor', mcpUrl, secretText);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      message.success(connection.kind === 'oauth' ? '已复制 MCP 地址' : '已复制接入配置');
+    } else {
+      message.error('复制失败，请手动复制');
+    }
+  };
+
   const drawerActions = useMemo<ActionMenuItem[] | undefined>(() => {
     if (!activeRuntimeToken) return undefined;
     if (isDisabled && onRestoreToken) {
@@ -138,12 +182,9 @@ export function ConnectionDetailDrawer({
       title={connName || '连接详情'}
       statusChip={
         connection ? (
-          <div className="mb-row">
-            {isOAuth && <StatusChip tone="accent">网页版连接</StatusChip>}
-            <StatusChip tone={isDisabled ? 'neutral' : 'success'} dot>
-              {isDisabled ? '已停用' : '正常'}
-            </StatusChip>
-          </div>
+          <StatusChip tone={isDisabled ? 'neutral' : 'success'} dot>
+            {isDisabled ? '已停用' : '正常'}
+          </StatusChip>
         ) : undefined
       }
       headerExtra={
@@ -160,38 +201,92 @@ export function ConnectionDetailDrawer({
       actions={drawerActions}
     >
       {connection && (
-        <div className="mb-stack-24">
-          <AdvancedSection
-            connection={connection}
-            mcpUrl={mcpUrl}
-            secretText={secretText}
-            primaryLinkedToken={primaryLinkedToken}
-            activeRuntimeToken={activeRuntimeToken}
-            onUpdateTokenMeta={onUpdateTokenMeta}
-            onChangeOAuthConfig={onChangeOAuthConfig}
-            onRevokeToken={onRevokeToken}
-            onRestoreToken={onRestoreToken}
-            onReload={onReload}
+        <div className="mb-stack-20">
+          {/* iOS App Identity Hero */}
+          <div className={styles.iosHeroCard}>
+            <div className={styles.iosHeroLeft}>
+              <span
+                className={`${styles.iosHeroIcon} ${
+                  isOAuth ? styles.iosAppIconOAuth : styles.iosAppIconLocal
+                }`}
+              >
+                {isOAuth ? <GlobalOutlined /> : <ThunderboltOutlined />}
+              </span>
+              <div className={styles.iosRowMain}>
+                <div className={styles.iosRowTitleLine}>
+                  <span className={styles.iosRowTitle}>{connName}</span>
+                  {connection.item.app_name && (
+                    <StatusChip tone="neutral">{connection.item.app_name}</StatusChip>
+                  )}
+                  <StatusChip tone={isOAuth ? 'accent' : 'neutral'}>
+                    {isOAuth ? '网页版 OAuth' : '本地连接'}
+                  </StatusChip>
+                </div>
+                <div className={styles.iosRowSub}>
+                  {connection.item.account
+                    ? `账号：${connection.item.account}`
+                    : isOAuth
+                      ? '通过浏览器 OAuth 回调授权连接'
+                      : '通过 Bearer Key 连接本机 MCP 服务'}
+                </div>
+              </div>
+            </div>
+            <Button size="small" icon={<CopyOutlined />} onClick={() => void handleQuickCopy()}>
+              {isOAuth ? '复制地址' : '复制配置'}
+            </Button>
+          </div>
+
+          {/* iOS Segmented Tab Switcher */}
+          <Segmented
+            block
+            value={activeTab}
+            onChange={(v) => setActiveTab(v as DrawerTab)}
+            options={[
+              { value: 'access', label: '权限与项目' },
+              { value: 'setup', label: '接入配置' },
+              { value: 'more', label: '活动与高级' },
+            ]}
           />
 
-          <AccessSection
-            connection={connection}
-            policies={policies}
-            workspaces={workspaces}
-            accessibleFolders={accessibleFolders}
-            currentPolicy={currentPolicy}
-            policyId={policyId}
-            allowedWs={allowedWs}
-            isDisabled={isDisabled}
-            onChangePolicy={onChangePolicy}
-            onChangeWorkspaces={onChangeWorkspaces}
-            onChangeOAuthConfig={onChangeOAuthConfig}
-            onReload={onReload}
-          />
+          {activeTab === 'access' && (
+            <AccessSection
+              connection={connection}
+              policies={policies}
+              workspaces={workspaces}
+              accessibleFolders={accessibleFolders}
+              currentPolicy={currentPolicy}
+              policyId={policyId}
+              allowedWs={allowedWs}
+              isDisabled={isDisabled}
+              onChangePolicy={onChangePolicy}
+              onChangeWorkspaces={onChangeWorkspaces}
+              onChangeOAuthConfig={onChangeOAuthConfig}
+              onReload={onReload}
+              onCloseDrawer={onClose}
+            />
+          )}
 
-          <SetupSection connection={connection} mcpUrl={mcpUrl} secretText={secretText} />
+          {activeTab === 'setup' && (
+            <SetupSection connection={connection} mcpUrl={mcpUrl} secretText={secretText} />
+          )}
 
-          <RecentActivitySection connName={connName} records={recentRecords} onClose={onClose} />
+          {activeTab === 'more' && (
+            <div className="mb-stack-24">
+              <RecentActivitySection connName={connName} records={recentRecords} onClose={onClose} />
+              <AdvancedSection
+                connection={connection}
+                mcpUrl={mcpUrl}
+                secretText={secretText}
+                primaryLinkedToken={primaryLinkedToken}
+                activeRuntimeToken={activeRuntimeToken}
+                onUpdateTokenMeta={onUpdateTokenMeta}
+                onChangeOAuthConfig={onChangeOAuthConfig}
+                onRevokeToken={onRevokeToken}
+                onRestoreToken={onRestoreToken}
+                onReload={onReload}
+              />
+            </div>
+          )}
         </div>
       )}
     </DetailDrawer>
