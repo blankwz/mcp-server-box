@@ -1,0 +1,237 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.topBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.backRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.accountTitle {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--mb-text);
+  margin: 0;
+}
+
+.accountSub {
+  font-size: 12px;
+  color: var(--mb-text-secondary);
+}
+
+.iosGroup {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.iosRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  position: relative;
+  transition: background-color 120ms ease;
+}
+
+.iosRow + .iosRow::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--mb-border);
+}
+
+.iosRowClickable {
+  cursor: pointer;
+}
+
+.iosRowClickable:hover {
+  background: var(--mb-bg-subtle);
+}
+
+.iosRowLeft {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.iosIcon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--mb-accent-subtle);
+  color: var(--mb-accent);
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
+.iosIconMuted {
+  background: var(--mb-bg-subtle);
+  color: var(--mb-text-secondary);
+}
+
+.iosMain {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.iosTitleLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.iosTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mb-text);
+}
+
+.iosDesc {
+  font-size: 12px;
+  color: var(--mb-text-secondary);
+  line-height: 1.45;
+}
+
+.iosRight {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.stepCard {
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.stepHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.stepBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--mb-accent);
+  color: var(--mb-bg-surface);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.stepTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stepTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mb-text);
+}
+
+.guideList {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--mb-text-secondary);
+  line-height: 1.5;
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.promptPreview {
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  border-radius: 10px;
+  padding: 12px;
+  font-family: var(--mb-font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--mb-text);
+  margin: 0;
+}
+
+.simpleGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.quickActionCard {
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.emptyCard {
+  background: var(--mb-bg-surface);
+  border: 1px dashed var(--mb-border);
+  border-radius: 14px;
+  padding: 28px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.fieldLabel {
+  font-size: 12px;
+  color: var(--mb-text-secondary);
+  margin-bottom: 4px;
+}

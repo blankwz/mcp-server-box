@@ -8854,6 +8854,7 @@ struct UpsertBotReq {
     memory_notes: Option<String>,
     max_failures: Option<i64>,
     status: Option<String>,
+    owner_account: Option<String>,
 }
 
 async fn upsert_bot_api(
@@ -8949,7 +8950,14 @@ async fn upsert_bot_api(
             .or_else(|| tpl.as_ref().map(|t| t.max_failures)),
         &status,
     ) {
-        Ok(bot) => Json(json!({ "ok": true, "bot": bot })).into_response(),
+        Ok(mut bot) => {
+            if let Some(owner) = req.owner_account.as_deref() {
+                if let Ok(Some(updated)) = state.db.set_bot_owner_account(&bot.id, owner) {
+                    bot = updated;
+                }
+            }
+            Json(json!({ "ok": true, "bot": bot })).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

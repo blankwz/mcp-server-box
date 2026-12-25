@@ -271,6 +271,7 @@ CREATE TABLE IF NOT EXISTS bot_blueprints (
     watermark            TEXT NOT NULL DEFAULT '',
     active_window_hours  INTEGER NOT NULL DEFAULT 0,
     pending_publish      TEXT NOT NULL DEFAULT '',
+    owner_account        TEXT NOT NULL DEFAULT '',
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL
 );
@@ -389,6 +390,8 @@ pub struct BotBlueprintRecord {
     pub active_window_hours: i64,
     #[serde(default)]
     pub pending_publish: String,
+    #[serde(default)]
+    pub owner_account: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -904,6 +907,12 @@ impl Database {
             if !cols.iter().any(|c| c == "pending_publish") {
                 conn.execute(
                     "ALTER TABLE bot_blueprints ADD COLUMN pending_publish TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            if !cols.iter().any(|c| c == "owner_account") {
+                conn.execute(
+                    "ALTER TABLE bot_blueprints ADD COLUMN owner_account TEXT NOT NULL DEFAULT ''",
                     [],
                 )?;
             }
@@ -3486,7 +3495,7 @@ impl Database {
             )?;
         }
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
              FROM bot_blueprints WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![id], map_bot_blueprint_row)?)
@@ -3496,7 +3505,7 @@ impl Database {
     pub fn get_bot_blueprint(&self, id: &str) -> Result<Option<BotBlueprintRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
              FROM bot_blueprints WHERE id = ?1",
         )?;
         let mut rows = stmt.query(params![id])?;
@@ -3516,7 +3525,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at FROM bot_blueprints WHERE 1=1",
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account FROM bot_blueprints WHERE 1=1",
         );
         let mut binds: Vec<String> = Vec::new();
         if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
@@ -3581,7 +3590,7 @@ impl Database {
             params![next_fail, next_status, now, outcome, summary, memory_notes, id],
         )?;
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
              FROM bot_blueprints WHERE id = ?1",
         )?;
         let rec = stmt.query_row(params![id], map_bot_blueprint_row)?;
@@ -3622,7 +3631,24 @@ impl Database {
             return Ok(None);
         }
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
+             FROM bot_blueprints WHERE id = ?1",
+        )?;
+        Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
+    }
+
+    pub fn set_bot_owner_account(&self, id: &str, owner_account: &str) -> Result<Option<BotBlueprintRecord>> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE bot_blueprints SET owner_account = ?1, updated_at = ?2 WHERE id = ?3",
+            params![owner_account.trim(), now, id],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
              FROM bot_blueprints WHERE id = ?1",
         )?;
         Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
@@ -3659,6 +3685,7 @@ fn map_bot_blueprint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotBluepri
         pending_publish: row.get(19)?,
         created_at: row.get(20)?,
         updated_at: row.get(21)?,
+        owner_account: row.get(22).unwrap_or_default(),
     })
 }
 
