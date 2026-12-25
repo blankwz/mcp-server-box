@@ -203,7 +203,7 @@ export function MobileNav({
             <span className={styles.sheetSectionTitle}>接入与安全</span>
             {renderSheetLink(
               'connections',
-              '连接 AI',
+              'AI 授权',
               <ThunderboltOutlined />,
               page === 'connections',
               () => onNavigate('connections')

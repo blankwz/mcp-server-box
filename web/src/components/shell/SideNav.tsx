@@ -201,7 +201,7 @@ export function SideNav({
             </div>
           )}
           {(collapsed || accessGroupOpen || page === 'connections') &&
-            renderItem('connections', '连接 AI', <ThunderboltOutlined />, page === 'connections', () =>
+            renderItem('connections', 'AI 授权', <ThunderboltOutlined />, page === 'connections', () =>
               onNavigate('connections')
             )}
           {(collapsed || accessGroupOpen || page === 'policies') &&

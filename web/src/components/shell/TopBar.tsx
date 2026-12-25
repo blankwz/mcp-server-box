@@ -50,7 +50,7 @@ function buildBreadcrumbs(
 ): CrumbItem[] {
   if (page === 'home') return [{ label: '首页' }];
   if (page === 'tasks') return [{ label: '任务' }];
-  if (page === 'connections') return [{ label: '连接 AI' }];
+  if (page === 'connections') return [{ label: 'AI 授权' }];
   if (page === 'policies') return [{ label: '权限方案' }];
   if (page === 'activity') return [{ label: '活动记录' }];
   if (page === 'plugins') return [{ label: '插件中心' }];

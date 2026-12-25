@@ -439,15 +439,15 @@ export function SecurityGuardsSection() {
         </div>
 
         {sandbox && (
-          <div className={styles.guardCard}>
-            <div className={styles.guardCardHeader}>
-              <div>
-                <div className={styles.guardTitle}>进程沙箱与出站代理（Sandbox Runtime）</div>
-                <div className={styles.guardSubtitle}>
+          <div className={styles.guardPanel}>
+            <div className="mb-row-between">
+              <div className="mb-stack-4">
+                <span className="mb-text-md mb-fw-600">进程沙箱与出站代理（Sandbox Runtime）</span>
+                <span className="mb-text-xs mb-muted">
                   高危逃逸路径强制禁写、macOS Seatbelt / Linux bwrap / 外部 srt 进程隔离，以及联动 IM 审批的本机出站代理。
-                </div>
+                </span>
               </div>
-              <div className="mb-row">
+              <div className="mb-row-wrap">
                 {sandboxCaps && (
                   <StatusChip tone={sandboxCaps.proxy_running ? 'success' : 'neutral'}>
                     {sandboxCaps.proxy_running && sandboxCaps.proxy_addr
@@ -468,28 +468,28 @@ export function SecurityGuardsSection() {
             </div>
 
             {sandboxCaps?.notes && (
-              <div className="mb-text-xs mb-muted">{sandboxCaps.notes}</div>
+              <div className="mb-subtle-box mb-text-xs mb-muted">{sandboxCaps.notes}</div>
             )}
 
-            <div className={styles.guardGrid2}>
-              <div className={styles.toggleRow}>
-                <div>
-                  <div className={styles.toggleTitle}>强制保护高危逃逸路径</div>
-                  <div className={styles.toggleDesc}>
-                    禁止写入 .git/hooks、.git/config、.mcp.json、.claude/commands、.vscode/tasks.json
-                  </div>
+            <div className={styles.fieldGrid2}>
+              <div className="mb-subtle-box mb-row-between">
+                <div className="mb-stack-4">
+                  <span className="mb-text-sm mb-fw-500">强制保护高危逃逸路径</span>
+                  <span className="mb-text-xs mb-muted">
+                    禁写 .git/hooks、.git/config、.mcp.json、.claude/commands、.vscode/tasks.json
+                  </span>
                 </div>
                 <Switch
                   checked={sandbox.protect_escape_paths}
                   onChange={(v) => setSandbox({ ...sandbox, protect_escape_paths: v })}
                 />
               </div>
-              <div className={styles.toggleRow}>
-                <div>
-                  <div className={styles.toggleTitle}>结构化违规归因反馈</div>
-                  <div className={styles.toggleDesc}>
+              <div className="mb-subtle-box mb-row-between">
+                <div className="mb-stack-4">
+                  <span className="mb-text-sm mb-fw-500">结构化违规归因反馈</span>
+                  <span className="mb-text-xs mb-muted">
                     拦截时附加 &lt;sandbox_violation /&gt; 标签，帮助 AI 明确原因与替代方案
-                  </div>
+                  </span>
                 </div>
                 <Switch
                   checked={sandbox.structured_violation_feedback}
@@ -499,11 +499,11 @@ export function SecurityGuardsSection() {
             </div>
 
             {sandbox.protect_escape_paths && (
-              <div className={styles.guardGrid2}>
-                <div className={styles.toggleRow}>
-                  <div>
-                    <div className={styles.toggleTitle}>允许写入 .git/config</div>
-                    <div className={styles.toggleDesc}>默认禁止以防注入 hooksPath / fsmonitor</div>
+              <div className={styles.fieldGrid2}>
+                <div className="mb-subtle-box mb-row-between">
+                  <div className="mb-stack-4">
+                    <span className="mb-text-sm mb-fw-500">允许写入 .git/config</span>
+                    <span className="mb-text-xs mb-muted">默认禁止以防注入 hooksPath / fsmonitor</span>
                   </div>
                   <Switch
                     checked={sandbox.allow_git_config_write}
@@ -525,7 +525,7 @@ export function SecurityGuardsSection() {
               </div>
             )}
 
-            <div className={styles.guardGrid2}>
+            <div className={styles.fieldGrid2}>
               <div>
                 <div className={styles.fieldLabel}>子进程 OS 沙箱模式</div>
                 <Select
@@ -554,26 +554,29 @@ export function SecurityGuardsSection() {
             </div>
 
             {sandbox.mode !== 'off' && (
-              <div className={styles.guardGrid2}>
-                <div className={styles.toggleRow}>
-                  <div>
-                    <div className={styles.toggleTitle}>覆盖范围</div>
-                    <div className={styles.toggleDesc}>Shell / Worker / 上游 Stdio MCP</div>
+              <div className={styles.fieldGrid2}>
+                <div className="mb-subtle-box mb-row-between">
+                  <div className="mb-stack-4">
+                    <span className="mb-text-sm mb-fw-500">沙箱覆盖范围</span>
+                    <span className="mb-text-xs mb-muted">Shell / Worker / 上游 Stdio MCP</span>
                   </div>
                   <div className="mb-row">
                     <Switch
+                      size="small"
                       checkedChildren="Shell"
                       unCheckedChildren="Shell"
                       checked={sandbox.apply_to_shell}
                       onChange={(v) => setSandbox({ ...sandbox, apply_to_shell: v })}
                     />
                     <Switch
+                      size="small"
                       checkedChildren="Worker"
                       unCheckedChildren="Worker"
                       checked={sandbox.apply_to_workers}
                       onChange={(v) => setSandbox({ ...sandbox, apply_to_workers: v })}
                     />
                     <Switch
+                      size="small"
                       checkedChildren="MCP"
                       unCheckedChildren="MCP"
                       checked={sandbox.apply_to_upstreams}
@@ -596,12 +599,14 @@ export function SecurityGuardsSection() {
               </div>
             )}
 
-            <div className={styles.toggleRow}>
-              <div>
-                <div className={styles.toggleTitle}>启用本机出站代理（HTTP/CONNECT + 域名白名单 + IM 审批）</div>
-                <div className={styles.toggleDesc}>
-                  仅监听 127.0.0.1，为沙箱子进程注入 HTTP_PROXY/HTTPS_PROXY，未知域名自动联动 IM 审批并拦截内网 SSRF
-                </div>
+            <div className="mb-subtle-box mb-row-between">
+              <div className="mb-stack-4">
+                <span className="mb-text-sm mb-fw-500">
+                  启用本机出站代理（HTTP/CONNECT + 域名白名单 + IM 审批）
+                </span>
+                <span className="mb-text-xs mb-muted">
+                  仅监听 127.0.0.1，为沙箱子进程注入代理环境变量，未知域名自动联动 IM 审批并拦截内网 SSRF
+                </span>
               </div>
               <Switch
                 checked={sandbox.outbound_proxy.enabled}
@@ -616,7 +621,7 @@ export function SecurityGuardsSection() {
 
             {sandbox.outbound_proxy.enabled && (
               <>
-                <div className={styles.guardGrid2}>
+                <div className={styles.fieldGrid2}>
                   <div>
                     <div className={styles.fieldLabel}>允许出站域名白名单（支持 *.example.com）</div>
                     <Select
@@ -652,13 +657,14 @@ export function SecurityGuardsSection() {
                     />
                   </div>
                 </div>
-                <div className={styles.guardGrid2}>
-                  <div className={styles.toggleRow}>
-                    <div>
-                      <div className={styles.toggleTitle}>未知域名触发 IM / 网页实时审批</div>
-                      <div className={styles.toggleDesc}>关闭时所有非白名单域名直接返回 403</div>
+                <div className={styles.fieldGrid2}>
+                  <div className="mb-subtle-box mb-row-between">
+                    <div className="mb-stack-4">
+                      <span className="mb-text-sm mb-fw-500">未知域名触发 IM / 网页实时审批</span>
+                      <span className="mb-text-xs mb-muted">关闭时所有非白名单域名直接返回 403</span>
                     </div>
                     <Switch
+                      size="small"
                       checked={sandbox.outbound_proxy.ask_via_approval}
                       onChange={(v) =>
                         setSandbox({
@@ -668,12 +674,13 @@ export function SecurityGuardsSection() {
                       }
                     />
                   </div>
-                  <div className={styles.toggleRow}>
-                    <div>
-                      <div className={styles.toggleTitle}>防 DNS 重绑定 / 内网 SSRF</div>
-                      <div className={styles.toggleDesc}>解析后自动拦截 127.0.0.1、内网及云元数据 IP</div>
+                  <div className="mb-subtle-box mb-row-between">
+                    <div className="mb-stack-4">
+                      <span className="mb-text-sm mb-fw-500">防 DNS 重绑定 / 内网 SSRF</span>
+                      <span className="mb-text-xs mb-muted">解析后自动拦截 127.0.0.1、内网及云元数据 IP</span>
                     </div>
                     <Switch
+                      size="small"
                       checked={sandbox.outbound_proxy.block_private_ips}
                       onChange={(v) =>
                         setSandbox({
@@ -685,7 +692,7 @@ export function SecurityGuardsSection() {
                   </div>
                 </div>
                 {proxyEvents.length > 0 && (
-                  <div className="mb-stack-4">
+                  <div className="mb-subtle-box mb-stack-4">
                     <div className={styles.fieldLabel}>近期出站代理拦截/审批记录（最多 30 条）</div>
                     <div className="mb-text-xs mb-mono">
                       {proxyEvents.slice(0, 6).map((ev, i) => (

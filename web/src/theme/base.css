@@ -39,16 +39,26 @@ samp {
   user-select: text;
 }
 
-/* Unified keyboard focus ring: 2px accent outline + 2px offset */
+/* Unified keyboard focus ring: exclude inner Ant Design inputs so they never show a double focus box */
 button:focus-visible,
 a:focus-visible,
-input:focus-visible,
+input:not(.ant-input):not(.ant-input-number-input):not(.ant-select-selection-search-input):focus-visible,
 select:focus-visible,
-textarea:focus-visible,
+textarea:not(.ant-input):focus-visible,
 [role='button']:focus-visible,
-[tabindex]:focus-visible {
+[tabindex]:not(.ant-select):not(.ant-select-selector):focus-visible {
   outline: 2px solid var(--mb-accent);
   outline-offset: 2px;
+}
+
+.ant-input-affix-wrapper input:focus,
+.ant-input-affix-wrapper input:focus-visible,
+.ant-select-selection-search-input:focus,
+.ant-select-selection-search-input:focus-visible,
+.ant-input-number-input:focus,
+.ant-input-number-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 /* Quiet scrollbars */

@@ -1234,29 +1234,48 @@ struct TokenView {
     allow_url_token: bool,
     allow_basic_auth: bool,
     revoked: bool,
+    last_used_at: Option<String>,
+    today_calls: i64,
+    total_calls: i64,
 }
 
 async fn list_tokens(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let today_start = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|naive| naive.and_local_timezone(chrono::Local).single())
+        .map(|dt| dt.with_timezone(&chrono::Utc).to_rfc3339())
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%dT00:00:00Z").to_string());
+    let usage_map = state.db.get_token_usage_stats(&today_start);
     let cfg = state.config.read().await;
     let views: Vec<TokenView> = cfg
         .tokens
         .iter()
-        .map(|t| TokenView {
-            id: t.id.clone(),
-            name: t.name.clone(),
-            app_name: t.app_name.clone(),
-            account: t.account.clone(),
-            token_prefix: t.token_prefix.clone(),
-            token: t.token_value.clone(),
-            policy_id: t.policy_id.clone(),
-            allowed_workspaces: t.allowed_workspaces.clone(),
-            created_at: t.created_at.to_rfc3339(),
-            expires_at: t.expires_at.map(|e| e.to_rfc3339()),
-            ip_whitelist: t.ip_whitelist.clone(),
-            tool_profile: t.tool_profile.clone(),
-            allow_url_token: t.allow_url_token,
-            allow_basic_auth: t.allow_basic_auth,
-            revoked: t.revoked,
+        .map(|t| {
+            let (last_used_at, today_calls, total_calls) = usage_map
+                .get(&t.name)
+                .cloned()
+                .unwrap_or((None, 0, 0));
+            TokenView {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                app_name: t.app_name.clone(),
+                account: t.account.clone(),
+                token_prefix: t.token_prefix.clone(),
+                token: t.token_value.clone(),
+                policy_id: t.policy_id.clone(),
+                allowed_workspaces: t.allowed_workspaces.clone(),
+                created_at: t.created_at.to_rfc3339(),
+                expires_at: t.expires_at.map(|e| e.to_rfc3339()),
+                ip_whitelist: t.ip_whitelist.clone(),
+                tool_profile: t.tool_profile.clone(),
+                allow_url_token: t.allow_url_token,
+                allow_basic_auth: t.allow_basic_auth,
+                revoked: t.revoked,
+                last_used_at,
+                today_calls,
+                total_calls,
+            }
         })
         .collect();
     Json(views)
@@ -2026,24 +2045,54 @@ struct OAuthClientView {
     allowed_workspaces: Vec<String>,
     redirect_uris: Vec<String>,
     created_at: String,
+    last_used_at: Option<String>,
+    today_calls: i64,
+    total_calls: i64,
 }
 
 async fn list_oauth_clients(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let today_start = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|naive| naive.and_local_timezone(chrono::Local).single())
+        .map(|dt| dt.with_timezone(&chrono::Utc).to_rfc3339())
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%dT00:00:00Z").to_string());
+    let usage_map = state.db.get_token_usage_stats(&today_start);
     let cfg = state.config.read().await;
     let views: Vec<OAuthClientView> = cfg
         .oauth_clients
         .iter()
-        .map(|c| OAuthClientView {
-            client_id: c.client_id.clone(),
-            name: c.name.clone(),
-            app_name: c.app_name.clone(),
-            account: c.account.clone(),
-            client_secret_prefix: c.client_secret_prefix.clone(),
-            client_secret: c.client_secret.clone(),
-            default_policy_id: c.default_policy_id.clone(),
-            allowed_workspaces: c.allowed_workspaces.clone(),
-            redirect_uris: c.redirect_uris.clone(),
-            created_at: c.created_at.to_rfc3339(),
+        .map(|c| {
+            let direct = usage_map.get(&c.name);
+            let prefixed = usage_map.get(&format!("oauth:{}", c.name));
+            let today_calls =
+                direct.map(|x| x.1).unwrap_or(0) + prefixed.map(|x| x.1).unwrap_or(0);
+            let total_calls =
+                direct.map(|x| x.2).unwrap_or(0) + prefixed.map(|x| x.2).unwrap_or(0);
+            let last_used_at = match (
+                direct.and_then(|x| x.0.as_ref()),
+                prefixed.and_then(|x| x.0.as_ref()),
+            ) {
+                (Some(a), Some(b)) => Some(if a >= b { a.clone() } else { b.clone() }),
+                (Some(a), None) => Some(a.clone()),
+                (None, Some(b)) => Some(b.clone()),
+                (None, None) => None,
+            };
+            OAuthClientView {
+                client_id: c.client_id.clone(),
+                name: c.name.clone(),
+                app_name: c.app_name.clone(),
+                account: c.account.clone(),
+                client_secret_prefix: c.client_secret_prefix.clone(),
+                client_secret: c.client_secret.clone(),
+                default_policy_id: c.default_policy_id.clone(),
+                allowed_workspaces: c.allowed_workspaces.clone(),
+                redirect_uris: c.redirect_uris.clone(),
+                created_at: c.created_at.to_rfc3339(),
+                last_used_at,
+                today_calls,
+                total_calls,
+            }
         })
         .collect();
     Json(views)

@@ -390,9 +390,39 @@ fn html_escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "[::1]"
+    )
+}
+
+/// RFC 8252 §7.3 loopback redirect URI matching: when a registered URI is on loopback
+/// (`http://127.0.0.1:<port>/path` or `http://localhost:<port>/path`), any ephemeral port
+/// with the same scheme, loopback host, and path is permitted.
+fn redirect_uri_matches(registered: &str, requested: &str) -> bool {
+    if registered == requested {
+        return true;
+    }
+    let (Ok(reg), Ok(req)) = (reqwest::Url::parse(registered), reqwest::Url::parse(requested)) else {
+        return false;
+    };
+    if reg.scheme() == "http" && req.scheme() == "http" {
+        if let (Some(rh), Some(qh)) = (reg.host_str(), req.host_str()) {
+            if is_loopback_host(rh) && is_loopback_host(qh) && reg.path() == req.path() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn redirect_uri_allowed(client: &OAuthClientConfig, uri: &str) -> bool {
     if !client.redirect_uris.is_empty() {
-        return client.redirect_uris.iter().any(|u| u == uri);
+        return client
+            .redirect_uris
+            .iter()
+            .any(|u| redirect_uri_matches(u, uri));
     }
     // If no explicit redirect_uris configured, permit strictly validated HTTPS or loopback callbacks
     is_safe_oauth_redirect_uri(uri)
@@ -406,12 +436,13 @@ async fn authorize_get(
         return (StatusCode::BAD_REQUEST, "unsupported response_type (expected 'code')").into_response();
     }
 
+    let q_client_id = q.client_id.trim();
     let (client_opt, policies, totp_enabled) = {
         let cfg = state.config.read().await;
         (
             cfg.oauth_clients
                 .iter()
-                .find(|c| c.client_id == q.client_id)
+                .find(|c| c.client_id == q_client_id)
                 .cloned(),
             cfg.policies.clone(),
             cfg.admin.totp_enabled,
@@ -486,6 +517,9 @@ async fn authorize_get(
       <input type="hidden" name="code_challenge" value="{code_challenge}" />
       <input type="hidden" name="code_challenge_method" value="{code_challenge_method}" />
       <input type="hidden" name="scope" value="{scope}" />
+
+      <label>为此 AI 连接命名（方便在后台「AI 授权」中一眼识别）</label>
+      <input type="text" name="display_name" value="{client_name}" placeholder="例如 MacBook Cursor / 家里 Gemini" />
 
       <label>本次授权绑定的安全策略档位</label>
       <select name="policy_id">{options_html}</select>
@@ -566,7 +600,14 @@ async fn authorize_post(
     }
 
     let form = parse_form_urlencoded(&body);
-    let client_id = form.get("client_id").cloned().unwrap_or_default();
+    let client_id = form
+        .get("client_id")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let display_name = form
+        .get("display_name")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let redirect_uri = form.get("redirect_uri").cloned().unwrap_or_default();
     let oauth_state = form.get("state").cloned().unwrap_or_default();
     let code_challenge = form.get("code_challenge").cloned().filter(|s| !s.is_empty());
@@ -667,8 +708,12 @@ async fn authorize_post(
         client.default_policy_id.clone()
     };
 
-    // Keep oauth_client.default_policy_id in sync with the policy chosen on the consent screen
-    if policy_id != client.default_policy_id {
+    // Keep oauth_client.default_policy_id and optional display_name in sync with the consent screen
+    let name_changed = display_name
+        .as_deref()
+        .map(|n| n != client.name)
+        .unwrap_or(false);
+    if policy_id != client.default_policy_id || name_changed {
         {
             let mut cfg = state.config.write().await;
             if let Some(c) = cfg
@@ -677,6 +722,16 @@ async fn authorize_post(
                 .find(|c| c.client_id == client.client_id)
             {
                 c.default_policy_id = policy_id.clone();
+                if let Some(new_name) = display_name.as_deref() {
+                    let old_tok_name = format!("oauth:{}", c.name);
+                    let new_tok_name = format!("oauth:{}", new_name);
+                    c.name = new_name.to_string();
+                    for tok in &mut cfg.tokens {
+                        if tok.name == old_tok_name {
+                            tok.name = new_tok_name.clone();
+                        }
+                    }
+                }
             }
         }
         let _ = state.persist_config().await;
@@ -716,7 +771,14 @@ fn extract_basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let decoded = STANDARD.decode(raw.trim()).ok()?;
     let text = String::from_utf8(decoded).ok()?;
     let (id, secret) = text.split_once(':')?;
-    Some((id.to_string(), secret.to_string()))
+    // RFC 6749 §2.3.1: HTTP Basic client_id & client_secret may be form-urlencoded
+    let dec = |s: &str| -> String {
+        url::form_urlencoded::parse(format!("v={}", s).as_bytes())
+            .next()
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_else(|| s.to_string())
+    };
+    Some((dec(id).trim().to_string(), dec(secret).trim().to_string()))
 }
 
 fn verify_pkce(verifier: &str, challenge: &str, method: Option<&str>) -> bool {
@@ -804,12 +866,14 @@ async fn token_endpoint(
     let basic = extract_basic_auth(&headers);
     let client_id = params
         .get("client_id")
-        .cloned()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .or_else(|| basic.as_ref().map(|(id, _)| id.clone()))
         .unwrap_or_default();
     let client_secret = params
         .get("client_secret")
-        .cloned()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .or_else(|| basic.as_ref().map(|(_, sec)| sec.clone()));
     let grant_type = params.get("grant_type").map(String::as_str).unwrap_or("");
 

@@ -960,6 +960,33 @@ impl Database {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Aggregated per-token usage stats from `audit_logs` (accurate across full history, not truncated to 200 rows).
+    pub fn get_token_usage_stats(
+        &self,
+        today_start_rfc3339: &str,
+    ) -> std::collections::HashMap<String, (Option<String>, i64, i64)> {
+        let mut out = std::collections::HashMap::new();
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT token_name, MAX(timestamp), SUM(CASE WHEN timestamp >= ?1 THEN 1 ELSE 0 END), COUNT(*) \
+             FROM audit_logs WHERE token_name != '' GROUP BY token_name",
+        ) else {
+            return out;
+        };
+        if let Ok(rows) = stmt.query_map(params![today_start_rfc3339], |row| {
+            let name: String = row.get(0)?;
+            let last_used: Option<String> = row.get(1)?;
+            let today_calls: i64 = row.get(2)?;
+            let total_calls: i64 = row.get(3)?;
+            Ok((name, last_used, today_calls, total_calls))
+        }) {
+            for r in rows.flatten() {
+                out.insert(r.0, (r.1, r.2, r.3));
+            }
+        }
+        out
+    }
+
     pub fn insert_audit(
         &self,
         token_name: &str,

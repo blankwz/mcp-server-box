@@ -198,7 +198,43 @@ export function ToolGroupsAndPinsSection() {
   const copyEndpoint = (id: string) => {
     const url = `${window.location.origin}/mcp/g/${id}`;
     void navigator.clipboard?.writeText(url);
-    message.success(`已复制虚拟端点：${url}`);
+    message.success(`已复制专属端点地址：${url}（在 AI 客户端里把 /mcp 替换成这个地址即可）`);
+  };
+
+  const copyEndpointJson = (g: ToolGroupItem) => {
+    const url = `${window.location.origin}/mcp/g/${g.id}`;
+    const snippet = JSON.stringify(
+      {
+        mcpServers: {
+          [`mcp-box-${g.id}`]: {
+            url,
+            headers: {
+              Authorization: 'Bearer <替换为你的密钥>',
+            },
+          },
+        },
+      },
+      null,
+      2
+    );
+    void navigator.clipboard?.writeText(snippet);
+    message.success(`已复制「${g.name}」的 MCP JSON 配置`);
+  };
+
+  const applyPresetAndCreate = (preset: {
+    id: string;
+    name: string;
+    description: string;
+    included_tools: string[];
+  }) => {
+    setEditingId(null);
+    form.setFieldsValue({
+      ...preset,
+      enabled: true,
+      excluded_tools: [],
+      lazy_mode: true,
+    });
+    setModalOpen(true);
   };
 
   return (
@@ -213,6 +249,54 @@ export function ToolGroupsAndPinsSection() {
         }
       >
         <div className={styles.guardPanel}>
+          <Banner tone="info">
+            <strong>3 步用法：</strong>
+            1. 选一个下方常用模板（或新建分组），圈出想给 AI 用的工具；2. 点「复制端点地址」或「复制 JSON」；3. 在 Cursor / Claude / Gemini 里把原来的 <code>/mcp</code> 换成 <code>/mcp/g/分组ID</code>，即可只暴露这组精简工具（大幅省 Token）。
+          </Banner>
+
+          <div className="mb-row-wrap">
+            <span className="mb-text-xs mb-muted">快速套用场景模板：</span>
+            <Button
+              size="small"
+              onClick={() =>
+                applyPresetAndCreate({
+                  id: 'dev',
+                  name: '纯代码开发组',
+                  description: '只开放文件读写、搜索、命令执行与任务管理，屏蔽桌面控制与运维工具',
+                  included_tools: ['fs_*', 'shell_exec', 'task_*', 'worktree_*'],
+                })
+              }
+            >
+              + 纯代码开发组
+            </Button>
+            <Button
+              size="small"
+              onClick={() =>
+                applyPresetAndCreate({
+                  id: 'review',
+                  name: '只读审阅组',
+                  description: '只开放代码阅读与搜索工具，适合安全审阅与问答',
+                  included_tools: ['fs_tree', 'fs_read', 'fs_read_batch', 'fs_search', 'fs_find_files'],
+                })
+              }
+            >
+              + 只读审阅组
+            </Button>
+            <Button
+              size="small"
+              onClick={() =>
+                applyPresetAndCreate({
+                  id: 'ops',
+                  name: '本机运维巡检组',
+                  description: '只开放系统状态、进程、端口与网络探测工具',
+                  included_tools: ['sys_*', 'env_*', 'net_probe', 'local_http_probe'],
+                })
+              }
+            >
+              + 本机运维巡检组
+            </Button>
+          </div>
+
           {budgets && (
             <div className="mb-subtle-box mb-stack-8">
               <div className="mb-row-between">
@@ -283,10 +367,15 @@ export function ToolGroupsAndPinsSection() {
                     <div className="mb-row">
                       <Button
                         size="small"
+                        type="primary"
+                        ghost
                         icon={<CopyOutlined />}
                         onClick={() => copyEndpoint(g.id)}
                       >
-                        复制端点
+                        复制端点地址
+                      </Button>
+                      <Button size="small" onClick={() => copyEndpointJson(g)}>
+                        复制 JSON
                       </Button>
                       <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(g)}>
                         编辑

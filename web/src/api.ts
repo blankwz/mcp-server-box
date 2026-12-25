@@ -297,6 +297,9 @@ export interface TokenItem {
   allow_url_token?: boolean;
   allow_basic_auth?: boolean;
   revoked: boolean;
+  last_used_at?: string | null;
+  today_calls?: number;
+  total_calls?: number;
 }
 
 export interface DualTrackHealth {
@@ -388,6 +391,9 @@ export interface OAuthClientItem {
   allowed_workspaces: string[];
   redirect_uris: string[];
   created_at: string;
+  last_used_at?: string | null;
+  today_calls?: number;
+  total_calls?: number;
 }
 
 export interface DashboardSessionItem {

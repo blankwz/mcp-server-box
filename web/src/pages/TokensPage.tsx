@@ -54,14 +54,17 @@ export function TokensPage() {
     const linkedToken = getPrimaryOAuthToken(conn);
     const directUsage = ctrl.usageByConn[name];
     const oauthUsage = isOAuth ? ctrl.usageByConn[`oauth:${name}`] : undefined;
+    const fallbackToday = (directUsage?.todayCount || 0) + (oauthUsage?.todayCount || 0);
+    const fallbackLast =
+      directUsage?.lastUsed && oauthUsage?.lastUsed
+        ? new Date(directUsage.lastUsed).getTime() >= new Date(oauthUsage.lastUsed).getTime()
+          ? directUsage.lastUsed
+          : oauthUsage.lastUsed
+        : directUsage?.lastUsed || oauthUsage?.lastUsed;
     const usage = {
-      todayCount: (directUsage?.todayCount || 0) + (oauthUsage?.todayCount || 0),
-      lastUsed:
-        directUsage?.lastUsed && oauthUsage?.lastUsed
-          ? new Date(directUsage.lastUsed).getTime() >= new Date(oauthUsage.lastUsed).getTime()
-            ? directUsage.lastUsed
-            : oauthUsage.lastUsed
-          : directUsage?.lastUsed || oauthUsage?.lastUsed,
+      todayCount: conn.item.today_calls ?? fallbackToday,
+      totalCount: conn.item.total_calls ?? fallbackToday,
+      lastUsed: conn.item.last_used_at || fallbackLast,
     };
     const rowKey = isOAuth ? `oauth:${conn.item.client_id}` : `tok:${conn.item.id}`;
     const runtimeToken = conn.kind === 'token' ? conn.item : linkedToken;
@@ -162,6 +165,7 @@ export function TokensPage() {
             {usage.lastUsed ? (
               <>
                 最近 <RelativeTime value={usage.lastUsed} /> · 今日 {usage.todayCount} 次
+                {usage.totalCount > usage.todayCount ? ` · 累计 ${usage.totalCount} 次` : ''}
               </>
             ) : (
               '尚未使用'
@@ -218,20 +222,14 @@ export function TokensPage() {
     );
   };
 
-  const tokenCount = ctrl.rawConnections.filter((c) => c.kind === 'token').length;
-  const oauthCount = ctrl.rawConnections.length - tokenCount;
-
-  const activeOAuthConns = ctrl.activeConns.filter((c) => c.kind === 'oauth');
-  const activeLocalConns = ctrl.activeConns.filter((c) => c.kind === 'token');
-
   return (
     <div className="mb-stack-20">
       <PageHeader
-        title="AI 连接"
+        title="AI 授权"
         description={
           ctrl.params.policy
             ? `当前筛选权限方案：${getPolicyDisplayName(ctrl.params.policy)}`
-            : '像管理 iOS App 权限一样管理每个 AI：点按任意一行即可开关可访问的项目与权限级别。'
+            : '管理获准访问这台电脑的 AI 应用，点按任意一行即可开关可访问的项目与权限级别。'
         }
         actions={
           <Button
@@ -239,7 +237,7 @@ export function TokensPage() {
             icon={<PlusOutlined />}
             onClick={() => ctrl.setConnectModalOpen(true)}
           >
-            连接新的 AI
+            新增 AI 授权
           </Button>
         }
       />
@@ -249,13 +247,6 @@ export function TokensPage() {
           searchValue={ctrl.searchKw}
           searchPlaceholder="搜索 AI 名称、账号、项目或权限…"
           onSearchChange={ctrl.setSearchKw}
-          chips={[
-            { key: 'all', label: '全部', count: ctrl.rawConnections.length },
-            { key: 'oauth', label: '网页版 OAuth', count: oauthCount },
-            { key: 'token', label: '本地连接', count: tokenCount },
-          ]}
-          activeChip={ctrl.kindFilter}
-          onChipChange={(k) => ctrl.setKindFilter(k as 'all' | 'token' | 'oauth')}
           filters={
             <Select
               allowClear
@@ -312,30 +303,13 @@ export function TokensPage() {
         </div>
       ) : (
         <div className="mb-stack-20">
-          {activeOAuthConns.length > 0 && (
+          {ctrl.activeConns.length > 0 && (
             <div className={styles.iosSection}>
               <div className={styles.iosSectionHeader}>
-                <span>网页版 AI（OAuth 授权 · {activeOAuthConns.length}）</span>
+                <span>已授权的 AI（{ctrl.activeConns.length}）</span>
               </div>
               <div className={styles.iosGroup}>
-                {activeOAuthConns.map((c) => {
-                  const idx = ctrl.activeConns.indexOf(c);
-                  return renderIosRow(c, false, idx === kbdNav.activeIndex);
-                })}
-              </div>
-            </div>
-          )}
-
-          {activeLocalConns.length > 0 && (
-            <div className={styles.iosSection}>
-              <div className={styles.iosSectionHeader}>
-                <span>本地桌面与命令行 AI（{activeLocalConns.length}）</span>
-              </div>
-              <div className={styles.iosGroup}>
-                {activeLocalConns.map((c) => {
-                  const idx = ctrl.activeConns.indexOf(c);
-                  return renderIosRow(c, false, idx === kbdNav.activeIndex);
-                })}
+                {ctrl.activeConns.map((c, idx) => renderIosRow(c, false, idx === kbdNav.activeIndex))}
               </div>
             </div>
           )}

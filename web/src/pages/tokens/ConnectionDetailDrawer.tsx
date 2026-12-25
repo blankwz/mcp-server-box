@@ -218,16 +218,13 @@ export function ConnectionDetailDrawer({
                   {connection.item.app_name && (
                     <StatusChip tone="neutral">{connection.item.app_name}</StatusChip>
                   )}
-                  <StatusChip tone={isOAuth ? 'accent' : 'neutral'}>
-                    {isOAuth ? '网页版 OAuth' : '本地连接'}
-                  </StatusChip>
                 </div>
                 <div className={styles.iosRowSub}>
                   {connection.item.account
                     ? `账号：${connection.item.account}`
                     : isOAuth
-                      ? '通过浏览器 OAuth 回调授权连接'
-                      : '通过 Bearer Key 连接本机 MCP 服务'}
+                      ? `Client ID：${connection.item.client_id}`
+                      : `密钥前缀：${connection.item.token_prefix}…`}
                 </div>
               </div>
             </div>

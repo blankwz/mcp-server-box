@@ -231,10 +231,10 @@ export function ProjectSettingsTab({
           <div className="mb-surface">
             <EmptyState
               title="暂无活跃的 AI 连接"
-              description="前往「AI 连接」接入 Claude Code、Cursor 或 Gemini 网页版后，可在此逐一控制访问权限。"
+              description="前往「AI 授权」接入 Claude Code、Cursor 或 Gemini 后，可在此逐一控制访问权限。"
               action={
                 <Button size="small" onClick={() => navigate('connections')}>
-                  前往 AI 连接
+                  前往 AI 授权
                 </Button>
               }
             />
@@ -257,7 +257,6 @@ export function ProjectSettingsTab({
                   >
                     <div className={tokenStyles.iosRowTitleLine}>
                       <span className={tokenStyles.iosRowTitle}>{oa.name}</span>
-                      <StatusChip tone="accent">网页版</StatusChip>
                       <StatusChip tone="neutral">
                         {getPolicyDisplayName(oa.default_policy_id)}
                       </StatusChip>
