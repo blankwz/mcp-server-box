@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Button } from 'antd';
+import { useEffect, useRef, useState } from 'react';
+import { Button, message } from 'antd';
+import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
 import { SnapshotDiffResponse } from '../api';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { EmptyState, StatusChip } from './ui';
 
 export interface DiffViewerProps {
@@ -11,10 +13,22 @@ const INITIAL_DIFF_LINES = 500;
 
 export function DiffViewer({ data }: DiffViewerProps) {
   const [showAll, setShowAll] = useState(false);
+  const [changesOnly, setChangesOnly] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setShowAll(false);
+    setChangesOnly(false);
   }, [data]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   if (data.is_binary) {
     return (
@@ -33,21 +47,55 @@ export function DiffViewer({ data }: DiffViewerProps) {
     );
   }
 
-  const totalLines = data.diff_lines.length;
+  const filteredLines = changesOnly
+    ? data.diff_lines.filter((l) => l.kind === 'add' || l.kind === 'del')
+    : data.diff_lines;
+  const totalLines = filteredLines.length;
   const visibleLines =
     showAll || totalLines <= INITIAL_DIFF_LINES
-      ? data.diff_lines
-      : data.diff_lines.slice(0, INITIAL_DIFF_LINES);
+      ? filteredLines
+      : filteredLines.slice(0, INITIAL_DIFF_LINES);
   const hiddenCount = totalLines - visibleLines.length;
+
+  const handleCopyDiff = async () => {
+    const unified = data.diff_lines
+      .map((l) => `${l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}${l.text}`)
+      .join('\n');
+    const ok = await copyTextToClipboard(unified);
+    if (ok) {
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1500);
+    } else {
+      message.error('复制失败，请手动选中复制');
+    }
+  };
 
   return (
     <div className="mb-stack-12">
-      <div className="mb-row-wrap">
-        <StatusChip tone="success">+{data.added} 新增</StatusChip>
-        <StatusChip tone="danger">-{data.removed} 删除</StatusChip>
-        <StatusChip tone={data.current_exists ? 'accent' : 'neutral'}>
-          {data.current_exists ? '当前文件存在' : '当前文件已被删除'}
-        </StatusChip>
+      <div className="mb-row-between">
+        <div className="mb-row-wrap">
+          <StatusChip tone="success">+{data.added} 新增</StatusChip>
+          <StatusChip tone="danger">-{data.removed} 删除</StatusChip>
+          <StatusChip tone={data.current_exists ? 'accent' : 'neutral'}>
+            {data.current_exists ? '当前文件存在' : '当前文件已被删除'}
+          </StatusChip>
+        </div>
+        <div className="mb-row-wrap">
+          <Button size="small" onClick={() => setChangesOnly((v) => !v)}>
+            {changesOnly ? '显示完整上下文' : '仅看变更行'}
+          </Button>
+          <Button
+            size="small"
+            icon={copied ? <CheckOutlined className="mb-success" /> : <CopyOutlined />}
+            onClick={() => void handleCopyDiff()}
+          >
+            {copied ? '已复制' : '复制 Diff'}
+          </Button>
+        </div>
       </div>
       <div className="diff-container">
         {visibleLines.map((line, idx) => {

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Button, Popconfirm, Popover, Segmented, message } from 'antd';
 import {
   DisconnectOutlined,
+  KeyOutlined,
   LogoutOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
@@ -249,6 +250,18 @@ export function TopBar({
                       ]}
                     />
                   </div>
+
+                  <button
+                    type="button"
+                    className={styles.accountAction}
+                    onClick={() => {
+                      setAccountOpen(false);
+                      window.dispatchEvent(new Event('mcp-open-shortcuts'));
+                    }}
+                  >
+                    <KeyOutlined />
+                    <span>键盘快捷键</span>
+                  </button>
 
                   <button
                     type="button"

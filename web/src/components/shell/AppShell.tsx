@@ -87,6 +87,12 @@ export function AppShell({
   const chordPrefixRef = useRef<{ key: string; at: number } | null>(null);
 
   useEffect(() => {
+    const onOpenShortcuts = () => setShortcutsOpen(true);
+    window.addEventListener('mcp-open-shortcuts', onOpenShortcuts);
+    return () => window.removeEventListener('mcp-open-shortcuts', onOpenShortcuts);
+  }, []);
+
+  useEffect(() => {
     const onScroll = () => {
       setShowBackTop(window.scrollY > 420);
     };

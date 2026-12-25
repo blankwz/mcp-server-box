@@ -96,13 +96,31 @@ export function GlobalApprovalBanner(props: GlobalApprovalBannerProps) {
   const pending = props.pending ?? internal.pending;
   const decidingId = props.decidingId ?? internal.decidingId;
   const decide = props.onDecide ?? internal.decide;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (pending.length === 0) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [pending.length]);
 
   if (pending.length === 0) return null;
   const item = pending[0];
   const extraCount = pending.length - 1;
+  const expiresMs = item.expires_at ? Date.parse(item.expires_at) : NaN;
+  const remainingSecs = Number.isFinite(expiresMs)
+    ? Math.max(0, Math.ceil((expiresMs - nowMs) / 1000))
+    : null;
+  const urgent = remainingSecs !== null && remainingSecs <= 15;
 
   return (
-    <div className={`${styles.globalBanner} ${styles.globalBannerWarn}`} role="region" aria-label="待人工审批提醒">
+    <div
+      className={`${styles.globalBanner} ${urgent ? styles.globalBannerDanger : styles.globalBannerWarn}`}
+      role="region"
+      aria-label="待人工审批提醒"
+      aria-live="polite"
+    >
       <div className={styles.bannerMain}>
         <ExclamationCircleOutlined />
         <span className="mb-fw-600">
@@ -112,6 +130,9 @@ export function GlobalApprovalBanner(props: GlobalApprovalBannerProps) {
           {item.token_name} 请求执行 {item.tool_name}
           {item.workspace ? `（${item.workspace}）` : ''}
         </span>
+        {remainingSecs !== null && (
+          <span className="mb-mono mb-fw-600 mb-tabular">剩余 {remainingSecs}s</span>
+        )}
         {item.args_summary && <code className={styles.bannerCode}>{item.args_summary}</code>}
       </div>
       <div className={styles.bannerActions}>

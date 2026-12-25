@@ -58,18 +58,24 @@ export function useListKeyboardNav<T>({
       if (isEditableTarget(document.activeElement)) return;
       if (hasOpenOverlay()) return;
 
-      if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown' || e.key === 'j') {
         e.preventDefault();
         if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
         }
         setActiveIndex((prev) => (prev < 0 ? 0 : Math.min(list.length - 1, prev + 1)));
-      } else if (e.key === 'ArrowUp') {
+      } else if (e.key === 'ArrowUp' || e.key === 'k') {
         e.preventDefault();
         if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
         }
         setActiveIndex((prev) => (prev <= 0 ? 0 : prev - 1));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setActiveIndex(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setActiveIndex(list.length - 1);
       } else if (e.key === 'Enter') {
         const idx = activeRef.current;
         const activeTag = document.activeElement?.tagName;

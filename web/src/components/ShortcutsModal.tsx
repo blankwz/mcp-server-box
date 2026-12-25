@@ -37,8 +37,11 @@ const GROUPS: Array<{
     ],
   },
   {
-    title: '编辑与表单',
+    title: '列表与编辑',
     items: [
+      { keys: ['j / ↓'], desc: '列表下一项' },
+      { keys: ['k / ↑'], desc: '列表上一项' },
+      { keys: ['Enter'], desc: '打开当前选中项详情' },
       { keys: [`${MOD}+S`], desc: '有未保存改动时立即保存' },
       { keys: ['Esc'], desc: '清空搜索框或关闭当前弹窗/抽屉' },
     ],

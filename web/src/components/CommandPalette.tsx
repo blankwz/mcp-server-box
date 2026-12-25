@@ -251,6 +251,18 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           onClose();
         },
       },
+      {
+        id: 'act-shortcuts',
+        group: '控制与动作',
+        label: '查看键盘快捷键',
+        hint: '?',
+        keywords: 'shortcut hotkey keymap help',
+        icon: <InfoCircleOutlined />,
+        action: () => {
+          onClose();
+          window.dispatchEvent(new Event('mcp-open-shortcuts'));
+        },
+      },
     ];
 
     const wsItems: CommandItem[] = workspaces.map((ws) => {
