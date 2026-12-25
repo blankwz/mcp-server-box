@@ -2932,6 +2932,8 @@ struct UpstreamView {
     env_keys: Vec<String>,
     tool_prefix: String,
     timeout_secs: u64,
+    sandbox_mode: Option<crate::sandbox::SandboxMode>,
+    sandbox_allowed_domains: Vec<String>,
     runtime: crate::upstream_mcp::UpstreamRuntimeStatus,
 }
 
@@ -2961,6 +2963,8 @@ async fn build_upstream_view(state: &AppState, u: &UpstreamMcpConfig) -> Upstrea
         env_keys: u.env.keys().cloned().collect(),
         tool_prefix: u.effective_prefix().to_string(),
         timeout_secs: u.timeout_secs,
+        sandbox_mode: u.sandbox_mode,
+        sandbox_allowed_domains: u.sandbox_allowed_domains.clone(),
         runtime,
     }
 }
@@ -3001,6 +3005,10 @@ struct UpsertUpstreamReq {
     tool_prefix: Option<String>,
     #[serde(default)]
     timeout_secs: Option<u64>,
+    #[serde(default)]
+    sandbox_mode: Option<crate::sandbox::SandboxMode>,
+    #[serde(default)]
+    sandbox_allowed_domains: Option<Vec<String>>,
 }
 
 fn default_true_admin() -> bool {
@@ -3075,6 +3083,14 @@ async fn create_upstream(
         env: req.env.unwrap_or_default(),
         tool_prefix: prefix,
         timeout_secs: req.timeout_secs.unwrap_or(30).clamp(5, 180),
+        sandbox_mode: req.sandbox_mode,
+        sandbox_allowed_domains: req
+            .sandbox_allowed_domains
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
     };
 
     if let Err(msg) = validate_upstream_cfg(&new_cfg) {
@@ -3181,6 +3197,16 @@ async fn update_upstream(
                 .timeout_secs
                 .unwrap_or(existing.timeout_secs)
                 .clamp(5, 180),
+            sandbox_mode: req.sandbox_mode,
+            sandbox_allowed_domains: req
+                .sandbox_allowed_domains
+                .map(|v| {
+                    v.into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or(existing.sandbox_allowed_domains),
         };
 
         if let Err(msg) = validate_upstream_cfg(&candidate) {
@@ -5969,9 +5995,18 @@ async fn get_security_guards(State(state): State<Arc<AppState>>) -> impl IntoRes
         .first()
         .map(|p| p.desktop_policy.blocked_window_keywords.clone())
         .unwrap_or_else(crate::config::default_blocked_window_keywords);
+    let proxy_addr = state.sandbox_proxy.listen_addr().map(|a| a.to_string());
+    let sandbox_capabilities =
+        crate::sandbox::detect_sandbox_capabilities(&cfg.security.sandbox.srt_binary, proxy_addr);
+    let sandbox_proxy_events = state.sandbox_proxy.recent_events(30);
+    let sandbox_session_domains = state.sandbox_proxy.session_allowed_domains();
     Json(json!({
         "redaction": cfg.security.redaction,
         "approval": cfg.security.approval,
+        "sandbox": cfg.security.sandbox,
+        "sandbox_capabilities": sandbox_capabilities,
+        "sandbox_proxy_events": sandbox_proxy_events,
+        "sandbox_session_domains": sandbox_session_domains,
         "max_requests_per_minute": cfg.security.max_requests_per_minute,
         "allowed_hosts": cfg.server.allowed_hosts,
         "max_output_bytes": cfg.security.max_output_bytes,
@@ -5985,6 +6020,7 @@ async fn get_security_guards(State(state): State<Arc<AppState>>) -> impl IntoRes
 struct UpdateSecurityGuardsReq {
     redaction: Option<crate::redaction::RedactionConfig>,
     approval: Option<crate::approval::ApprovalConfig>,
+    sandbox: Option<crate::sandbox::SandboxConfig>,
     max_requests_per_minute: Option<u32>,
     allowed_hosts: Option<Vec<String>>,
     max_output_bytes: Option<usize>,
@@ -6051,6 +6087,25 @@ async fn update_security_guards(
                 .collect();
             cfg.security.approval = a;
         }
+        if let Some(mut sb) = req.sandbox {
+            let clean_vec = |v: Vec<String>| -> Vec<String> {
+                v.into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            };
+            sb.srt_binary = if sb.srt_binary.trim().is_empty() {
+                "srt".to_string()
+            } else {
+                sb.srt_binary.trim().to_string()
+            };
+            sb.extra_protected_paths = clean_vec(sb.extra_protected_paths);
+            sb.deny_read_paths = clean_vec(sb.deny_read_paths);
+            sb.allow_write_extra = clean_vec(sb.allow_write_extra);
+            sb.outbound_proxy.allowed_domains = clean_vec(sb.outbound_proxy.allowed_domains);
+            sb.outbound_proxy.denied_domains = clean_vec(sb.outbound_proxy.denied_domains);
+            cfg.security.sandbox = sb;
+        }
     }
     if let Err(e) = state.persist_config().await {
         return (
@@ -6059,11 +6114,18 @@ async fn update_security_guards(
         )
             .into_response();
     }
+    let sync_err = state.sync_sandbox_runtime().await.err().map(|e| e.to_string());
     let cfg = state.config.read().await;
+    let proxy_addr = state.sandbox_proxy.listen_addr().map(|a| a.to_string());
+    let sandbox_capabilities =
+        crate::sandbox::detect_sandbox_capabilities(&cfg.security.sandbox.srt_binary, proxy_addr);
     Json(json!({
         "saved": true,
         "redaction": cfg.security.redaction,
         "approval": cfg.security.approval,
+        "sandbox": cfg.security.sandbox,
+        "sandbox_capabilities": sandbox_capabilities,
+        "sandbox_sync_error": sync_err,
     }))
     .into_response()
 }
@@ -6097,6 +6159,7 @@ async fn decide_approval(
 
 async fn clear_session_approvals(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     state.approvals.clear_session_approved();
+    state.sandbox_proxy.clear_session_domains();
     Json(json!({ "ok": true }))
 }
 

@@ -232,6 +232,8 @@ export interface UpstreamRuntimeStatus {
   tools: UpstreamToolSummary[];
 }
 
+export type SandboxMode = 'off' | 'auto' | 'native' | 'srt';
+
 export interface UpstreamMcpItem {
   id: string;
   name: string;
@@ -245,6 +247,8 @@ export interface UpstreamMcpItem {
   env_keys: string[];
   tool_prefix: string;
   timeout_secs: number;
+  sandbox_mode?: SandboxMode | null;
+  sandbox_allowed_domains?: string[];
   runtime: UpstreamRuntimeStatus;
 }
 

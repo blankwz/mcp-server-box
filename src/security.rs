@@ -562,6 +562,10 @@ pub fn resolve_workspace_path(
         .to_string_lossy()
         .replace('\\', "/");
 
+    if require_write {
+        crate::sandbox::check_protected_write_path(&cfg.security.sandbox, &clean_rel)?;
+    }
+
     Ok(ResolvedPath {
         workspace_name: effective_ws_name,
         root,

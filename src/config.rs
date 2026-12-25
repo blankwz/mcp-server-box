@@ -851,6 +851,9 @@ pub struct SecurityConfig {
     /// Persistent tool rename/alias map (`old_tool_name -> canonical_tool_name`) for backward compatibility
     #[serde(default)]
     pub tool_aliases: std::collections::BTreeMap<String, String>,
+    /// OS-level process sandboxing, mandatory escape-path protection, and loopback outbound proxy
+    #[serde(default)]
+    pub sandbox: crate::sandbox::SandboxConfig,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1049,6 +1052,12 @@ pub struct UpstreamMcpConfig {
     /// Request timeout in seconds (5..=180, default 30)
     #[serde(default = "default_upstream_timeout_secs")]
     pub timeout_secs: u64,
+    /// Optional per-upstream OS sandbox override for `stdio` transport (None = inherit global sandbox mode)
+    #[serde(default)]
+    pub sandbox_mode: Option<crate::sandbox::SandboxMode>,
+    /// Additional allowed outbound domains for this upstream when sandboxed (merged with global allowlist)
+    #[serde(default)]
+    pub sandbox_allowed_domains: Vec<String>,
 }
 
 impl UpstreamMcpConfig {
@@ -1779,6 +1788,7 @@ impl AppConfig {
                 approval: crate::approval::ApprovalConfig::default(),
                 max_requests_per_minute: 0,
                 tool_aliases: std::collections::BTreeMap::new(),
+                sandbox: crate::sandbox::SandboxConfig::default(),
             },
             policies: default_policies(),
             workspaces: vec![WorkspaceConfig {

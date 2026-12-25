@@ -63,6 +63,11 @@ pub struct UpstreamMcpPool {
     http: reqwest::Client,
     cache: RwLock<HashMap<String, CachedUpstream>>,
     stdio_sessions: Mutex<HashMap<String, Arc<Mutex<StdioSession>>>>,
+    sandbox_runtime: RwLock<(
+        crate::sandbox::SandboxConfig,
+        std::path::PathBuf,
+        Option<std::net::SocketAddr>,
+    )>,
     next_id: AtomicU64,
     last_lazy_reap_epoch: AtomicU64,
 }
@@ -77,9 +82,24 @@ impl UpstreamMcpPool {
             http,
             cache: RwLock::new(HashMap::new()),
             stdio_sessions: Mutex::new(HashMap::new()),
+            sandbox_runtime: RwLock::new((
+                crate::sandbox::SandboxConfig::default(),
+                std::env::temp_dir().join("mcp-server-box-sandbox"),
+                None,
+            )),
             next_id: AtomicU64::new(1),
             last_lazy_reap_epoch: AtomicU64::new(0),
         }
+    }
+
+    pub async fn set_sandbox_runtime(
+        &self,
+        cfg: crate::sandbox::SandboxConfig,
+        profile_dir: std::path::PathBuf,
+        proxy_addr: Option<std::net::SocketAddr>,
+    ) {
+        let mut guard = self.sandbox_runtime.write().await;
+        *guard = (cfg, profile_dir, proxy_addr);
     }
 
     /// Request-triggered lazy cleanup of idle stdio sessions (throttled to at most once every 30s).
@@ -637,9 +657,35 @@ impl UpstreamMcpPool {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| anyhow!("upstream '{}' is missing stdio command", upstream.id))?;
 
-        let mut cmd = Command::new(cmd_str);
-        cmd.args(&upstream.args)
-            .stdin(Stdio::piped())
+        let (sandbox_cfg, profile_dir, proxy_addr) = self.sandbox_runtime.read().await.clone();
+        let should_sandbox =
+            upstream.sandbox_mode.is_some() || sandbox_cfg.apply_to_upstreams;
+        let mut cmd = if should_sandbox {
+            let ctx = crate::sandbox::SandboxExecContext {
+                cfg: &sandbox_cfg,
+                mode_override: upstream.sandbox_mode,
+                profile_dir: &profile_dir,
+                workspace_root: None,
+                writable: false,
+                extra_allowed_domains: &upstream.sandbox_allowed_domains,
+                proxy_addr,
+            };
+            let (wrapped, label) =
+                crate::sandbox::build_sandboxed_command(cmd_str, &upstream.args, &ctx)?;
+            if label != "none" {
+                tracing::info!(
+                    upstream = %upstream.id,
+                    sandbox = %label,
+                    "Spawning stdio upstream MCP inside sandbox"
+                );
+            }
+            wrapped
+        } else {
+            let mut c = Command::new(cmd_str);
+            c.args(&upstream.args);
+            c
+        };
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
@@ -971,6 +1017,8 @@ mod tests {
             env: std::collections::BTreeMap::new(),
             tool_prefix: prefix.to_string(),
             timeout_secs: 30,
+            sandbox_mode: None,
+            sandbox_allowed_domains: vec![],
         }
     }
 

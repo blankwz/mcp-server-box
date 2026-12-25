@@ -207,10 +207,41 @@ pub async fn dispatch_worker(
     let branch_for_msg = branch_str.clone();
 
     tokio::spawn(async move {
+        let started_at = chrono::Utc::now();
         let bin_name = resolve_cli_program(&engine);
-        let mut cmd = Command::new(&bin_name);
-        cmd.args(&argv)
-            .current_dir(&workdir)
+        let sandbox_cfg = state_bg.config.read().await.security.sandbox.clone();
+        let proxy_addr = state_bg.sandbox_proxy.listen_addr();
+        let mut cmd = if sandbox_cfg.apply_to_workers
+            && (sandbox_cfg.mode != crate::sandbox::SandboxMode::Off || proxy_addr.is_some())
+        {
+            let profile_dir = state_bg.sandbox_profiles_dir();
+            let ctx = crate::sandbox::SandboxExecContext {
+                cfg: &sandbox_cfg,
+                mode_override: None,
+                profile_dir: &profile_dir,
+                workspace_root: Some(&workdir),
+                writable: true,
+                extra_allowed_domains: &[],
+                proxy_addr,
+            };
+            match crate::sandbox::build_sandboxed_command(&bin_name, &argv, &ctx) {
+                Ok((c, label)) => {
+                    tracing::info!(worker = %worker_id, sandbox = %label, "Spawning CLI worker inside sandbox");
+                    c
+                }
+                Err(e) => {
+                    tracing::warn!(worker = %worker_id, error = %e, "Sandbox wrapper failed, falling back to direct spawn");
+                    let mut c = Command::new(&bin_name);
+                    c.args(&argv);
+                    c
+                }
+            }
+        } else {
+            let mut c = Command::new(&bin_name);
+            c.args(&argv);
+            c
+        };
+        cmd.current_dir(&workdir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -239,6 +270,12 @@ pub async fn dispatch_worker(
                         combined.push_str("\n--- STDERR ---\n");
                     }
                     combined.push_str(&stderr);
+                }
+                if sandbox_cfg.structured_violation_feedback {
+                    if let Some(v) = state_bg.sandbox_proxy.format_violations_since(started_at) {
+                        combined.push_str("\n--- SANDBOX VIOLATIONS ---\n");
+                        combined.push_str(&v);
+                    }
                 }
                 let code = out.status.code();
                 let st = if out.status.success() {

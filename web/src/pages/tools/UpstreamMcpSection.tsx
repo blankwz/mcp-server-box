@@ -114,6 +114,8 @@ export function UpstreamMcpSection({
       clear_auth_token: false,
       command: u.command || '',
       args_text: (u.args || []).join(' '),
+      sandbox_mode: u.sandbox_mode ?? 'inherit',
+      sandbox_allowed_domains: u.sandbox_allowed_domains || [],
       timeout_secs: u.timeout_secs || 30,
       enabled: u.enabled,
     });
@@ -140,6 +142,12 @@ export function UpstreamMcpSection({
         clear_auth_token: !!vals.clear_auth_token,
         command: vals.transport === 'stdio' ? vals.command : undefined,
         args: vals.transport === 'stdio' ? args : [],
+        sandbox_mode:
+          vals.transport === 'stdio' && vals.sandbox_mode && vals.sandbox_mode !== 'inherit'
+            ? vals.sandbox_mode
+            : null,
+        sandbox_allowed_domains:
+          vals.transport === 'stdio' ? vals.sandbox_allowed_domains || [] : [],
         timeout_secs: vals.timeout_secs || 30,
         enabled: vals.enabled !== false,
       };
@@ -538,6 +546,28 @@ export function UpstreamMcpSection({
               <Form.Item name="args_text" label="命令行参数（空格分隔）">
                 <Input placeholder="例如 mcp" />
               </Form.Item>
+              <div className={styles.fieldGrid2}>
+                <Form.Item name="sandbox_mode" label="OS 沙箱包装模式" initialValue="inherit">
+                  <Select
+                    popupMatchSelectWidth={false}
+                    options={[
+                      { value: 'inherit', label: '继承全局沙箱设置' },
+                      { value: 'off', label: '关闭沙箱' },
+                      { value: 'auto', label: '自动（Seatbelt / bwrap / 代理）' },
+                      { value: 'native', label: '原生强制（Seatbelt / bwrap）' },
+                      { value: 'srt', label: '外部 srt CLI' },
+                    ]}
+                  />
+                </Form.Item>
+                <Form.Item name="sandbox_allowed_domains" label="额外放行外网域名（可选）">
+                  <Select
+                    mode="tags"
+                    open={false}
+                    suffixIcon={null}
+                    placeholder="例如 api.github.com"
+                  />
+                </Form.Item>
+              </div>
             </>
           )}
 

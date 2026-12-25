@@ -56,7 +56,31 @@ impl ProcessPool {
             .await
     }
 
+    pub async fn start_process_sandboxed(
+        self: &Arc<Self>,
+        workspace: String,
+        cwd: &Path,
+        command_line: &str,
+        sandbox_ctx: Option<&crate::sandbox::SandboxExecContext<'_>>,
+    ) -> Result<ManagedProcessInfo> {
+        let cmd = if let Some(ctx) = sandbox_ctx {
+            let (program, shell_args) = shell_program_and_args(command_line);
+            let (c, _label) =
+                crate::sandbox::build_sandboxed_command(&program, &shell_args, ctx)?;
+            #[cfg(unix)]
+            let mut c = c;
+            #[cfg(unix)]
+            c.process_group(0);
+            c
+        } else {
+            build_shell_command(command_line)
+        };
+        self.spawn_command(workspace, cwd, command_line.to_string(), cmd)
+            .await
+    }
+
     /// Spawn an executable directly with explicit argv (bypasses shell quoting/PowerShell comma splitting).
+    #[allow(dead_code)]
     pub async fn start_process_direct(
         self: &Arc<Self>,
         workspace: String,
@@ -64,9 +88,30 @@ impl ProcessPool {
         program: &str,
         args: &[String],
     ) -> Result<ManagedProcessInfo> {
+        self.start_process_direct_sandboxed(workspace, cwd, program, args, None)
+            .await
+    }
+
+    pub async fn start_process_direct_sandboxed(
+        self: &Arc<Self>,
+        workspace: String,
+        cwd: &Path,
+        program: &str,
+        args: &[String],
+        sandbox_ctx: Option<&crate::sandbox::SandboxExecContext<'_>>,
+    ) -> Result<ManagedProcessInfo> {
         let resolved_program = resolve_program_for_spawn(program);
-        let mut cmd = Command::new(&resolved_program);
-        cmd.args(args);
+        let cmd = if let Some(ctx) = sandbox_ctx {
+            let prog_str = resolved_program.to_string_lossy().to_string();
+            let (c, _label) = crate::sandbox::build_sandboxed_command(&prog_str, args, ctx)?;
+            c
+        } else {
+            let mut c = Command::new(&resolved_program);
+            c.args(args);
+            c
+        };
+        #[cfg(unix)]
+        let mut cmd = cmd;
         #[cfg(unix)]
         cmd.process_group(0);
         let display = if args.is_empty() {
@@ -293,6 +338,32 @@ fn evict_excess_finished_processes(map: &mut HashMap<String, ManagedProcessEntry
     let remove_count = finished.len() - MAX_FINISHED_PROCESSES;
     for (key, _) in finished.into_iter().take(remove_count) {
         map.remove(&key);
+    }
+}
+
+pub fn shell_program_and_args(command_line: &str) -> (String, Vec<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        let wrapped = format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {}",
+            command_line
+        );
+        (
+            "powershell".to_string(),
+            vec![
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-Command".to_string(),
+                wrapped,
+            ],
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (
+            "sh".to_string(),
+            vec!["-c".to_string(), command_line.to_string()],
+        )
     }
 }
 

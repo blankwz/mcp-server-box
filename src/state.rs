@@ -14,6 +14,7 @@ use crate::port_preview::PortPreviewManager;
 use crate::proc_pool::ProcessPool;
 use crate::rate_limit::RateLimiter;
 use crate::rustxng::RustXngSidecarManager;
+use crate::sandbox_proxy::OutboundProxyManager;
 use crate::search_pool::SearchSessionPool;
 use crate::security::AuthenticatedClient;
 use crate::term_pool::TerminalPool;
@@ -73,6 +74,7 @@ pub struct AppState {
     pub upstream_pool: Arc<UpstreamMcpPool>,
     pub tunnel: Arc<TunnelSidecarManager>,
     pub rustxng: Arc<RustXngSidecarManager>,
+    pub sandbox_proxy: Arc<OutboundProxyManager>,
     pub gemini_web: Arc<GeminiWebManager>,
     pub plugins: Arc<PluginManager>,
     pub approvals: Arc<ApprovalManager>,
@@ -136,6 +138,7 @@ impl AppState {
             upstream_pool: Arc::new(UpstreamMcpPool::new()),
             tunnel: Arc::new(TunnelSidecarManager::new()),
             rustxng: Arc::new(RustXngSidecarManager::new()),
+            sandbox_proxy: Arc::new(OutboundProxyManager::new()),
             gemini_web: Arc::new(GeminiWebManager::new()),
             plugins,
             approvals: Arc::new(ApprovalManager::new()),
@@ -166,6 +169,29 @@ impl AppState {
             active_bind,
             last_public_origin: StdMutex::new(None),
         })
+    }
+
+    /// Directory for generated OS sandbox profiles (`seatbelt-*.sb`, `srt-settings-*.json`).
+    pub fn sandbox_profiles_dir(&self) -> PathBuf {
+        self.config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("sandbox_profiles")
+    }
+
+    /// Synchronize the built-in loopback outbound proxy and upstream sandbox runtime snapshot
+    /// with the latest `cfg.security.sandbox` configuration.
+    pub async fn sync_sandbox_runtime(self: &Arc<Self>) -> anyhow::Result<Option<std::net::SocketAddr>> {
+        let sandbox_cfg = self.config.read().await.security.sandbox.clone();
+        let addr = self
+            .sandbox_proxy
+            .sync_with_config(Arc::clone(self), &sandbox_cfg.outbound_proxy)
+            .await?;
+        self.upstream_pool
+            .set_sandbox_runtime(sandbox_cfg, self.sandbox_profiles_dir(), addr)
+            .await;
+        Ok(addr)
     }
 
     /// Obtain an exclusive per-file async mutex keyed by normalized absolute path.

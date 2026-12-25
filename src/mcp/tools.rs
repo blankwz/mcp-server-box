@@ -4971,22 +4971,59 @@ async fn tool_shell_exec(
     }
 
     // Start via ProcessPool; when `args` array is provided, spawn executable directly (no PowerShell comma splitting!)
+    let started_at = chrono::Utc::now();
+    let sandbox_cfg = state.config.read().await.security.sandbox.clone();
+    let proxy_addr = state.sandbox_proxy.listen_addr();
+    let profile_dir = state.sandbox_profiles_dir();
+    let use_sandbox = sandbox_cfg.apply_to_shell
+        && (sandbox_cfg.mode != crate::sandbox::SandboxMode::Off || proxy_addr.is_some());
+    let sandbox_ctx = if use_sandbox {
+        Some(crate::sandbox::SandboxExecContext {
+            cfg: &sandbox_cfg,
+            mode_override: None,
+            profile_dir: &profile_dir,
+            workspace_root: Some(&resolved.abs_path),
+            writable: true,
+            extra_allowed_domains: &[],
+            proxy_addr,
+        })
+    } else {
+        None
+    };
+
     let info = if let Some(argv) = &explicit_args {
         state
             .proc_pool
-            .start_process_direct(resolved.workspace_name, &resolved.abs_path, command.trim(), argv)
+            .start_process_direct_sandboxed(
+                resolved.workspace_name,
+                &resolved.abs_path,
+                command.trim(),
+                argv,
+                sandbox_ctx.as_ref(),
+            )
             .await?
     } else {
         state
             .proc_pool
-            .start_process(resolved.workspace_name, &resolved.abs_path, command)
+            .start_process_sandboxed(
+                resolved.workspace_name,
+                &resolved.abs_path,
+                command,
+                sandbox_ctx.as_ref(),
+            )
             .await?
     };
 
-    let (latest, raw_logs) = state
+    let (latest, mut raw_logs) = state
         .proc_pool
         .wait_for_logs(&info.id, 2000, hold_secs)
         .await?;
+    if sandbox_cfg.structured_violation_feedback {
+        if let Some(v) = state.sandbox_proxy.format_violations_since(started_at) {
+            raw_logs.push_str("\n--- SANDBOX VIOLATIONS ---\n");
+            raw_logs.push_str(&v);
+        }
+    }
     let bounded = format_bounded_output(&raw_logs, SMART_OUTPUT_BYTES, &state.logs_dir(), "shell_exec");
 
     if latest.status == "running" {
@@ -5028,9 +5065,33 @@ async fn tool_proc_start(state: &Arc<AppState>, policy_id: &str, args: &JsonObje
         resolved
     };
 
+    let sandbox_cfg = state.config.read().await.security.sandbox.clone();
+    let proxy_addr = state.sandbox_proxy.listen_addr();
+    let profile_dir = state.sandbox_profiles_dir();
+    let use_sandbox = sandbox_cfg.apply_to_shell
+        && (sandbox_cfg.mode != crate::sandbox::SandboxMode::Off || proxy_addr.is_some());
+    let sandbox_ctx = if use_sandbox {
+        Some(crate::sandbox::SandboxExecContext {
+            cfg: &sandbox_cfg,
+            mode_override: None,
+            profile_dir: &profile_dir,
+            workspace_root: Some(&resolved.abs_path),
+            writable: true,
+            extra_allowed_domains: &[],
+            proxy_addr,
+        })
+    } else {
+        None
+    };
+
     let info = state
         .proc_pool
-        .start_process(resolved.workspace_name, &resolved.abs_path, command)
+        .start_process_sandboxed(
+            resolved.workspace_name,
+            &resolved.abs_path,
+            command,
+            sandbox_ctx.as_ref(),
+        )
         .await?;
     Ok(serde_json::to_string_pretty(&info)?)
 }

@@ -364,6 +364,8 @@ fn parse_entry_to_upstream(
         env,
         tool_prefix: suggested_id,
         timeout_secs: 30,
+        sandbox_mode: None,
+        sandbox_allowed_domains: vec![],
     };
     Some((cfg, env_keys))
 }

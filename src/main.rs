@@ -37,6 +37,8 @@ mod protocol_bridge;
 mod rate_limit;
 mod redaction;
 mod rustxng;
+mod sandbox;
+mod sandbox_proxy;
 mod search_pool;
 mod channels;
 mod security;
@@ -1207,6 +1209,14 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         }
     });
 
+    // Sync built-in sandbox outbound proxy & upstream sandbox runtime snapshot
+    let state_sandbox_init = Arc::clone(&state);
+    tokio::spawn(async move {
+        if let Err(e) = state_sandbox_init.sync_sandbox_runtime().await {
+            tracing::warn!(error = %e, "Failed to initialize sandbox outbound proxy");
+        }
+    });
+
     // Best-effort auto-start of RustXNG sidecar when enabled in config & plugin is active
     let state_rustxng_init = Arc::clone(&state);
     tokio::spawn(async move {
@@ -1327,6 +1337,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
         state_shutdown.tunnel.shutdown().await;
         state_shutdown.rustxng.shutdown().await;
         state_shutdown.gemini_web.shutdown().await;
+        state_shutdown.sandbox_proxy.shutdown();
     })
     .await?;
 
