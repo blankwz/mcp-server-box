@@ -802,6 +802,127 @@
   min-width: 112px;
 }
 
+/* 9. Inline Priority Trigger, Continuous Review Banner & Visual Checklist */
+.prioBadgeBtn {
+  border: none;
+  cursor: pointer;
+  transition: filter var(--mb-dur-fast) var(--mb-ease), transform var(--mb-dur-fast) var(--mb-ease);
+}
+
+.prioBadgeBtn:hover {
+  filter: brightness(0.95);
+}
+
+.prioBadgeBtn:active {
+  transform: scale(0.96);
+}
+
+.navBtnGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 6px;
+  margin-right: 2px;
+  border-right: 1px solid var(--mb-border);
+}
+
+.reviewActionBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--mb-radius-surface);
+  border: 1px solid var(--mb-warning);
+  background: var(--mb-warning-subtle);
+}
+
+.reviewBannerText {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mb-text);
+}
+
+.reviewBannerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drawerChecklistBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--mb-radius-surface);
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-subtle);
+}
+
+.drawerChecklistHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.drawerChecklistList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.drawerChecklistItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--mb-radius-chip);
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--mb-text);
+  cursor: pointer;
+  transition: border-color var(--mb-dur-fast) var(--mb-ease);
+}
+
+.drawerChecklistItem:hover {
+  border-color: var(--mb-border-strong);
+}
+
+.drawerChecklistDone {
+  color: var(--mb-text-tertiary);
+  text-decoration: line-through;
+}
+
+.drawerChecklistAdd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dirtyIndicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--mb-warning);
+}
+
+.dirtyDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mb-warning);
+}
+
 @media (max-width: 1024px) {
   .kanbanGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

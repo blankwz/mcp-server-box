@@ -71,6 +71,13 @@ export function useKanbanTasks({
   const [formBranch, setFormBranch] = useState('');
   const [formBody, setFormBody] = useState('');
   const [formNote, setFormNote] = useState('');
+  const [initialForm, setInitialForm] = useState({
+    title: '',
+    status: 'todo' as TaskStatus,
+    priority: 'medium' as TaskPriority,
+    branch: '',
+    body: '',
+  });
   const [saving, setSaving] = useState(false);
 
   const [taskSnapshots, setTaskSnapshots] = useState<SnapshotItem[]>([]);
@@ -239,6 +246,13 @@ export function useKanbanTasks({
     setFormBranch('');
     setFormBody('');
     setFormNote('');
+    setInitialForm({
+      title: '',
+      status: initialStatus,
+      priority: 'medium',
+      branch: '',
+      body: '',
+    });
     setTaskSnapshots([]);
     setDrawerOpen(true);
   };
@@ -253,6 +267,13 @@ export function useKanbanTasks({
     setFormBranch(item.branch || '');
     setFormBody('');
     setFormNote('');
+    setInitialForm({
+      title: item.title,
+      status: item.status,
+      priority: item.priority,
+      branch: item.branch || '',
+      body: '',
+    });
     setTaskSnapsLoading(true);
     setTaskSnapshots([]);
     try {
@@ -270,6 +291,13 @@ export function useKanbanTasks({
       setFormPriority(t.priority);
       setFormBranch(t.branch || '');
       setFormBody(t.body || '');
+      setInitialForm({
+        title: t.title,
+        status: t.status,
+        priority: t.priority,
+        branch: t.branch || '',
+        body: t.body || '',
+      });
       setTaskSnapshots(snapsResp.snapshots || []);
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '读取任务详情失败');
@@ -331,6 +359,84 @@ export function useKanbanTasks({
       message.error(e instanceof Error ? e.message : '保存失败');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const isFormDirty = useMemo(() => {
+    if (!drawerOpen) return false;
+    return (
+      formTitle !== initialForm.title ||
+      formStatus !== initialForm.status ||
+      formPriority !== initialForm.priority ||
+      formBranch !== initialForm.branch ||
+      formBody !== initialForm.body ||
+      formNote.trim().length > 0
+    );
+  }, [drawerOpen, formTitle, formStatus, formPriority, formBranch, formBody, formNote, initialForm]);
+
+  const handleReviewDecision = async (
+    nextStatus: 'done' | 'in_progress',
+    nextItemToOpen?: KanbanTaskItem | null
+  ) => {
+    if (!editingTask) return;
+    const title = formTitle.trim();
+    if (!title) {
+      message.warning('请填写任务标题');
+      return;
+    }
+    setSaving(true);
+    try {
+      await apiFetch(
+        `/api/admin/workspaces/${encodeURIComponent(editingTask.workspace)}/tasks/${encodeURIComponent(editingTask.id)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            title,
+            status: nextStatus,
+            priority: formPriority,
+            branch: formBranch,
+            body: formBody,
+            progress_note: formNote.trim() || undefined,
+          }),
+        }
+      );
+      message.success(
+        nextStatus === 'done'
+          ? `已验收通过 ${editingTask.id}`
+          : `已将 ${editingTask.id} 退回至「进行中」`
+      );
+      await loadAllTasks();
+      onTasksChanged?.();
+      if (nextItemToOpen) {
+        void openEditDrawer(nextItemToOpen);
+      } else {
+        setDrawerOpen(false);
+      }
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '更新状态失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleQuickPriority = async (item: KanbanTaskItem, nextPriority: TaskPriority) => {
+    if (item.priority === nextPriority) return;
+    const key = `${item.workspace}:${item.id}`;
+    setUpdatingKey(key);
+    try {
+      await apiFetch(
+        `/api/admin/workspaces/${encodeURIComponent(item.workspace)}/tasks/${encodeURIComponent(item.id)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ priority: nextPriority }),
+        }
+      );
+      await loadAllTasks();
+      onTasksChanged?.();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '更新优先级失败');
+    } finally {
+      setUpdatingKey(null);
     }
   };
 
@@ -635,6 +741,7 @@ export function useKanbanTasks({
     setFormBody,
     formNote,
     setFormNote,
+    isFormDirty,
     saving,
     taskSnapshots,
     taskSnapsLoading,
@@ -650,7 +757,9 @@ export function useKanbanTasks({
     handleQuickCreate,
     defaultCreateWs,
     handleSaveTask,
+    handleReviewDecision,
     handleQuickStatus,
+    handleQuickPriority,
     handleBatchStatus,
     handleBatchPriority,
     handleBatchDelete,

@@ -1,6 +1,15 @@
-import { useEffect } from 'react';
-import { Button, Input, Popconfirm, Select, message } from 'antd';
-import { CopyOutlined, DeleteOutlined, DiffOutlined } from '@ant-design/icons';
+import { useEffect, useMemo, useState } from 'react';
+import { Button, Checkbox, Input, Popconfirm, Select, Tooltip, message } from 'antd';
+import {
+  CheckCircleOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  DiffOutlined,
+  LeftOutlined,
+  PlusOutlined,
+  RightOutlined,
+  RollbackOutlined,
+} from '@ant-design/icons';
 import { SnapshotItem, WorkspaceItem } from '../../api';
 import { DetailDrawer, ListSkeleton, RelativeTime, Section, StatusChip } from '../../components/ui';
 import { PromptLibraryPicker, appendPromptToBody } from './PromptLibraryPicker';
@@ -35,13 +44,72 @@ export interface TaskEditorDrawerProps {
   onFormBodyChange: (val: string) => void;
   formNote: string;
   onFormNoteChange: (val: string) => void;
+  isDirty?: boolean;
   saving: boolean;
   onSave: () => void;
   onDelete?: () => void;
   onCopyPrompt?: () => void;
+  onPrevTask?: () => void;
+  onNextTask?: () => void;
+  hasNextReview?: boolean;
+  onAcceptReview?: () => void;
+  onReturnToProgress?: () => void;
   snapshots: SnapshotItem[];
   snapshotsLoading: boolean;
   onOpenSnapshotDiff: (id: number) => void;
+}
+
+interface ParsedChecklistLine {
+  lineIndex: number;
+  checked: boolean;
+  text: string;
+}
+
+const CHECKLIST_RE = /^(\s*[-*]\s+\[)([ xX])(\]\s+)(.*)$/;
+
+function parseChecklist(body: string): ParsedChecklistLine[] {
+  const lines = body.split(/\r?\n/);
+  const items: ParsedChecklistLine[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(CHECKLIST_RE);
+    if (m) {
+      items.push({
+        lineIndex: i,
+        checked: m[2].toLowerCase() === 'x',
+        text: m[4],
+      });
+    }
+  }
+  return items;
+}
+
+function toggleChecklistLine(body: string, lineIndex: number): string {
+  const eol = body.includes('\r\n') ? '\r\n' : '\n';
+  const lines = body.split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) return body;
+  const m = lines[lineIndex].match(CHECKLIST_RE);
+  if (!m) return body;
+  const nextMark = m[2].toLowerCase() === 'x' ? ' ' : 'x';
+  lines[lineIndex] = `${m[1]}${nextMark}${m[3]}${m[4]}`;
+  return lines.join(eol);
+}
+
+function appendChecklistItem(body: string, text: string): string {
+  const clean = text.trim();
+  if (!clean) return body;
+  const eol = body.includes('\r\n') ? '\r\n' : '\n';
+  const lines = body.split(/\r?\n/);
+  let lastChecklistIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (CHECKLIST_RE.test(lines[i])) lastChecklistIdx = i;
+  }
+  if (lastChecklistIdx >= 0) {
+    lines.splice(lastChecklistIdx + 1, 0, `- [ ] ${clean}`);
+    return lines.join(eol);
+  }
+  const trimmed = body.trimEnd();
+  if (!trimmed) return `## 拆解子任务${eol}${eol}- [ ] ${clean}`;
+  return `${trimmed}${eol}${eol}## 拆解子任务${eol}${eol}- [ ] ${clean}`;
 }
 
 const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
@@ -72,25 +140,66 @@ export function TaskEditorDrawer({
   onFormBodyChange,
   formNote,
   onFormNoteChange,
+  isDirty = false,
   saving,
   onSave,
   onDelete,
   onCopyPrompt,
+  onPrevTask,
+  onNextTask,
+  hasNextReview = false,
+  onAcceptReview,
+  onReturnToProgress,
   snapshots,
   snapshotsLoading,
   onOpenSnapshotDiff,
 }: TaskEditorDrawerProps) {
+  const [newSubtask, setNewSubtask] = useState('');
+
+  const checklistItems = useMemo(() => parseChecklist(formBody), [formBody]);
+  const checklistDone = useMemo(
+    () => checklistItems.filter((item) => item.checked).length,
+    [checklistItems]
+  );
+  const checklistPct =
+    checklistItems.length > 0 ? Math.round((checklistDone / checklistItems.length) * 100) : 0;
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         if (!saving) onSave();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const active = document.activeElement;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          (active as HTMLElement).isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === '[' && onPrevTask) {
+        e.preventDefault();
+        onPrevTask();
+      } else if (e.key === ']' && onNextTask) {
+        e.preventDefault();
+        onNextTask();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, saving, onSave]);
+  }, [open, saving, onSave, onPrevTask, onNextTask]);
+
+  const handleAddSubtask = () => {
+    if (!newSubtask.trim()) return;
+    onFormBodyChange(appendChecklistItem(formBody, newSubtask));
+    setNewSubtask('');
+  };
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || '');
@@ -125,6 +234,28 @@ export function TaskEditorDrawer({
       headerExtra={
         editingTask ? (
           <div className="mb-row">
+            {(onPrevTask || onNextTask) && (
+              <div className={wbStyles.navBtnGroup}>
+                <Tooltip title="上一个任务 ([)">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<LeftOutlined />}
+                    disabled={!onPrevTask}
+                    onClick={onPrevTask}
+                  />
+                </Tooltip>
+                <Tooltip title="下一个任务 (])">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<RightOutlined />}
+                    disabled={!onNextTask}
+                    onClick={onNextTask}
+                  />
+                </Tooltip>
+              </div>
+            )}
             {onCopyPrompt && (
               <Button size="small" icon={<CopyOutlined />} onClick={onCopyPrompt}>
                 复制 AI 指令
@@ -149,6 +280,12 @@ export function TaskEditorDrawer({
       }
       footer={
         <>
+          {editingTask && isDirty && (
+            <span className={wbStyles.dirtyIndicator}>
+              <span className={wbStyles.dirtyDot} />
+              <span>有未保存更改</span>
+            </span>
+          )}
           <Button onClick={onClose}>取消</Button>
           <Button type="primary" loading={saving} onClick={onSave}>
             <span>{editingTask ? '保存任务' : '创建任务'}</span>
@@ -158,6 +295,37 @@ export function TaskEditorDrawer({
       }
     >
       <div className="mb-stack-16">
+        {editingTask && formStatus === 'in_review' && (onAcceptReview || onReturnToProgress) && (
+          <div className={wbStyles.reviewActionBanner}>
+            <span className={wbStyles.reviewBannerText}>
+              <span className={`${wbStyles.dot} ${wbStyles.dotReview}`} />
+              <span>此任务正在等待验收</span>
+            </span>
+            <div className={wbStyles.reviewBannerActions}>
+              {onReturnToProgress && (
+                <Button
+                  size="small"
+                  icon={<RollbackOutlined />}
+                  disabled={saving}
+                  onClick={onReturnToProgress}
+                >
+                  退回进行中
+                </Button>
+              )}
+              {onAcceptReview && (
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<CheckCircleOutlined />}
+                  loading={saving}
+                  onClick={onAcceptReview}
+                >
+                  {hasNextReview ? '验收通过并下一个' : '验收通过'}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
         {!editingTask && !lockedWorkspace && (
           <div className="mb-stack-4">
             <span className="mb-text-xs mb-muted">所属项目</span>
@@ -246,6 +414,57 @@ export function TaskEditorDrawer({
             onChange={(e) => onFormBranchChange(e.target.value)}
             placeholder="例如 feat/ui-v3"
           />
+        </div>
+
+        <div className={wbStyles.drawerChecklistBox}>
+          <div className={wbStyles.drawerChecklistHead}>
+            <span className="mb-text-xs mb-semibold">
+              子任务清单
+              {checklistItems.length > 0 ? ` (${checklistDone}/${checklistItems.length})` : ''}
+            </span>
+            {checklistItems.length > 0 && (
+              <div className={wbStyles.progressWrap}>
+                <div className={wbStyles.progressTrack}>
+                  <div className={wbStyles.progressFill} style={{ width: `${checklistPct}%` }} />
+                </div>
+                <span className={wbStyles.progressLabel}>{checklistPct}%</span>
+              </div>
+            )}
+          </div>
+
+          {checklistItems.length > 0 && (
+            <div className={wbStyles.drawerChecklistList}>
+              {checklistItems.map((item) => (
+                <label key={item.lineIndex} className={wbStyles.drawerChecklistItem}>
+                  <Checkbox
+                    checked={item.checked}
+                    onChange={() =>
+                      onFormBodyChange(toggleChecklistLine(formBody, item.lineIndex))
+                    }
+                  />
+                  <span className={item.checked ? wbStyles.drawerChecklistDone : undefined}>
+                    {item.text}
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+
+          <div className={wbStyles.drawerChecklistAdd}>
+            <Input
+              size="small"
+              prefix={<PlusOutlined className="mb-tertiary" />}
+              placeholder="添加子任务，按 Enter 自动追加到正文清单…"
+              value={newSubtask}
+              onChange={(e) => setNewSubtask(e.target.value)}
+              onPressEnter={handleAddSubtask}
+            />
+            {newSubtask.trim() && (
+              <Button size="small" type="primary" onClick={handleAddSubtask}>
+                追加
+              </Button>
+            )}
+          </div>
         </div>
 
         <div className="mb-stack-8">

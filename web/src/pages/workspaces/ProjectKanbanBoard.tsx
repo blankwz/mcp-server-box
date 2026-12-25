@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Checkbox, Input, Modal, Popconfirm, Segmented, Select, Tooltip } from 'antd';
-import type { InputRef } from 'antd';
+import {
+  Button,
+  Checkbox,
+  Dropdown,
+  Input,
+  Modal,
+  Popconfirm,
+  Segmented,
+  Select,
+  Tooltip,
+} from 'antd';
+import type { InputRef, MenuProps } from 'antd';
 import {
   AppstoreOutlined,
   ArrowRightOutlined,
@@ -315,6 +325,21 @@ export function ProjectKanbanBoard({
     }
   };
 
+  const buildPriorityMenu = useCallback(
+    (item: KanbanTaskItem): MenuProps => ({
+      items: (['urgent', 'high', 'medium', 'low'] as TaskPriority[]).map((p) => ({
+        key: p,
+        label: `${TASK_PRIORITY_LABELS[p]}优先级${item.priority === p ? '（当前）' : ''}`,
+        disabled: item.priority === p,
+        onClick: ({ domEvent }) => {
+          domEvent.stopPropagation();
+          void kb.handleQuickPriority(item, p);
+        },
+      })),
+    }),
+    [kb]
+  );
+
   const buildRowActions = (item: KanbanTaskItem) => [
     {
       key: 'edit',
@@ -368,6 +393,35 @@ export function ProjectKanbanBoard({
       ) || null
     );
   }, [kb.editingTask, kb.tasks]);
+
+  const drawerQueue = effectiveMode === 'list' ? flatListItems : kb.filteredTasks;
+
+  const currentDrawerIdx = useMemo(() => {
+    if (!kb.editingTask) return -1;
+    return drawerQueue.findIndex(
+      (t) => t.workspace === kb.editingTask!.workspace && t.id === kb.editingTask!.id
+    );
+  }, [drawerQueue, kb.editingTask]);
+
+  const prevDrawerTask = currentDrawerIdx > 0 ? drawerQueue[currentDrawerIdx - 1] : null;
+  const nextDrawerTask =
+    currentDrawerIdx >= 0 && currentDrawerIdx < drawerQueue.length - 1
+      ? drawerQueue[currentDrawerIdx + 1]
+      : null;
+
+  const nextReviewTask = useMemo(() => {
+    if (!kb.editingTask) return null;
+    const reviewList = kb.groupedByStatus.in_review;
+    const curIdx = reviewList.findIndex(
+      (t) => t.workspace === kb.editingTask!.workspace && t.id === kb.editingTask!.id
+    );
+    if (curIdx >= 0 && curIdx + 1 < reviewList.length) return reviewList[curIdx + 1];
+    return (
+      reviewList.find(
+        (t) => !(t.workspace === kb.editingTask!.workspace && t.id === kb.editingTask!.id)
+      ) || null
+    );
+  }, [kb.editingTask, kb.groupedByStatus.in_review]);
 
   if (!lockedWorkspace && kb.targetWorkspaces.length === 0) {
     return (
@@ -792,9 +846,16 @@ export function ProjectKanbanBoard({
                                 {item.workspace}
                               </button>
                             )}
-                            <span className={`${styles.prioBadge} ${PRIO_CLASS[item.priority]}`}>
-                              {TASK_PRIORITY_LABELS[item.priority]}优
-                            </span>
+                            <Dropdown menu={buildPriorityMenu(item)} trigger={['click']}>
+                              <button
+                                type="button"
+                                className={`${styles.prioBadge} ${PRIO_CLASS[item.priority]} ${styles.prioBadgeBtn}`}
+                                title="点击快速调整优先级"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {TASK_PRIORITY_LABELS[item.priority]}优
+                              </button>
+                            </Dropdown>
                             {typeLabel && <span className={styles.typePill}>{typeLabel}</span>}
                             {item.updated_at && <RelativeTime value={item.updated_at} />}
                             <Tooltip title="复制 AI 执行指令">
@@ -1046,9 +1107,16 @@ export function ProjectKanbanBoard({
                                 />
                               </span>
                               <span className="mb-mono mb-text-xs mb-tertiary">{item.id}</span>
-                              <span className={`${styles.prioBadge} ${PRIO_CLASS[item.priority]}`}>
-                                {TASK_PRIORITY_LABELS[item.priority]}
-                              </span>
+                              <Dropdown menu={buildPriorityMenu(item)} trigger={['click']}>
+                                <button
+                                  type="button"
+                                  className={`${styles.prioBadge} ${PRIO_CLASS[item.priority]} ${styles.prioBadgeBtn}`}
+                                  title="点击快速调整优先级"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {TASK_PRIORITY_LABELS[item.priority]}
+                                </button>
+                              </Dropdown>
                               {typeLabel && <span className={styles.typePill}>{typeLabel}</span>}
                             </div>
 
@@ -1280,9 +1348,21 @@ export function ProjectKanbanBoard({
         onFormBodyChange={kb.setFormBody}
         formNote={kb.formNote}
         onFormNoteChange={kb.setFormNote}
+        isDirty={kb.isFormDirty}
         saving={kb.saving}
         onSave={() => void kb.handleSaveTask()}
         onCopyPrompt={currentEditingItem ? () => kb.copyPrompt(currentEditingItem) : undefined}
+        onPrevTask={prevDrawerTask ? () => void kb.openEditDrawer(prevDrawerTask) : undefined}
+        onNextTask={nextDrawerTask ? () => void kb.openEditDrawer(nextDrawerTask) : undefined}
+        hasNextReview={Boolean(nextReviewTask)}
+        onAcceptReview={
+          kb.editingTask ? () => void kb.handleReviewDecision('done', nextReviewTask) : undefined
+        }
+        onReturnToProgress={
+          kb.editingTask
+            ? () => void kb.handleReviewDecision('in_progress', nextReviewTask)
+            : undefined
+        }
         onDelete={
           kb.editingTask
             ? () => void kb.handleDelete(kb.editingTask!.workspace, kb.editingTask!.id)
