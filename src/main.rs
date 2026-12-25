@@ -985,6 +985,11 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .layer(CorsLayer::permissive()),
         )
         .route(
+            "/robots.txt",
+            axum::routing::get(web::robots_txt_handler)
+                .head(web::robots_txt_handler),
+        )
+        .route(
             "/.well-known/mcp.json",
             axum::routing::get(web::well_known_mcp_handler)
                 .with_state(Arc::clone(&state))
@@ -2530,10 +2535,11 @@ mod tests {
         let db = Arc::new(crate::db::Database::open(&dir.path().join("icon.db")).unwrap());
         let state = crate::state::AppState::new(cfg_path, cfg, db);
 
-        // 1. Default ServerInfo: ProtocolVersion::LATEST + PNG first, SVG second, via allowed_hosts fallback
+        // 1. Default ServerInfo: ProtocolVersion::LATEST + websiteUrl + PNG first, SVG second
         let handler = crate::mcp::McpBoxHandler::new(Arc::clone(&state));
         let info = handler.get_info();
         assert_eq!(info.protocol_version, rmcp::model::ProtocolVersion::LATEST);
+        assert_eq!(info.server_info.website_url.as_deref(), Some("https://home.example.com"));
         let icons = info.server_info.icons.expect("server_info.icons should be present");
         assert_eq!(icons.len(), 2);
         assert_eq!(icons[0].src, "https://home.example.com/favicon.png");
@@ -2541,6 +2547,14 @@ mod tests {
         assert_eq!(icons[0].sizes.as_deref(), Some(&["192x192".to_string()][..]));
         assert_eq!(icons[1].src, "https://home.example.com/favicon.svg");
         assert_eq!(icons[1].mime_type.as_deref(), Some("image/svg+xml"));
+
+        // 1b. /robots.txt must return plain text allowing crawlers (not SPA index.html)
+        let robots_resp = crate::web::robots_txt_handler().await;
+        assert_eq!(robots_resp.status(), StatusCode::OK);
+        assert_eq!(
+            robots_resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
 
         // 2. /favicon.png & /apple-touch-icon.png must return image/png without CSP sandbox
         let png_resp = crate::web::mcp_icon_handler(

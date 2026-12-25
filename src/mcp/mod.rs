@@ -210,6 +210,10 @@ impl ServerHandler for McpBoxHandler {
                         })
                 });
 
+            if let Some(ref origin) = public_origin {
+                info.server_info.website_url = Some(origin.clone());
+            }
+
             if let Some(icon_url) = cfg
                 .server
                 .mcp_icon_url
@@ -230,25 +234,27 @@ impl ServerHandler for McpBoxHandler {
                 } else if let Some((mime, _)) = crate::web::decode_data_uri_icon(icon_url) {
                     let ver = &crate::config::sha256_hex(icon_url)[..8];
                     let ext = crate::web::icon_ext_for_mime(&mime);
-                    // Advertise ONLY clean HTTPS URL with extension + cache-busting hash when public_origin is known
-                    // (cloud clients like Gemini reject `data:` URIs or cache extensionless URLs indefinitely).
+                    // Advertise clean HTTPS URLs when public_origin is known (cloud clients like
+                    // Gemini reject `data:` URIs; include both cache-busted and queryless fallback).
                     if let Some(ref origin) = public_origin {
                         let base = origin.trim_end_matches('/');
                         let is_svg = mime == "image/svg+xml";
                         let mut ic = Icon::new(format!("{}/mcp-icon.{}?v={}", base, ext, ver));
-                        ic.mime_type = Some(mime);
+                        ic.mime_type = Some(mime.clone());
                         ic.sizes = Some(vec![if is_svg {
                             "any".to_string()
                         } else {
                             "192x192".to_string()
                         }]);
                         icons.push(ic);
-                        if is_svg {
-                            let mut png_fallback = Icon::new(format!("{}/favicon.png", base));
-                            png_fallback.mime_type = Some("image/png".to_string());
-                            png_fallback.sizes = Some(vec!["192x192".to_string()]);
-                            icons.push(png_fallback);
-                        }
+                        let mut png_fallback = Icon::new(format!("{}/favicon.png", base));
+                        png_fallback.mime_type = Some(if is_svg {
+                            "image/png".to_string()
+                        } else {
+                            mime
+                        });
+                        png_fallback.sizes = Some(vec!["192x192".to_string()]);
+                        icons.push(png_fallback);
                     } else {
                         let mut data_ic = Icon::new(icon_url);
                         data_ic.mime_type = Some(mime);
@@ -2257,16 +2263,29 @@ fn infer_public_origin_from_headers(headers: &http::HeaderMap) -> Option<String>
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(',').next().unwrap_or("").trim())
         .filter(|s| !s.is_empty())?;
-    let host_only = host.split(':').next().unwrap_or(host);
+    let host_only = host
+        .trim_start_matches('[')
+        .split(']')
+        .next()
+        .unwrap_or(host)
+        .split(':')
+        .next()
+        .unwrap_or(host);
     let is_local = host_only.eq_ignore_ascii_case("localhost")
         || host_only == "127.0.0.1"
-        || host_only == "::1";
+        || host_only == "::1"
+        || host_only == "0.0.0.0";
+    // Never poison `last_public_origin` with loopback/localhost hosts, otherwise cloud MCP clients
+    // receive unreachable `http://127.0.0.1:...` icon URLs instead of falling back to tunnel/allowed_hosts.
+    if is_local {
+        return None;
+    }
     let scheme = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(',').next().unwrap_or("").trim().to_ascii_lowercase())
         .filter(|s| s == "http" || s == "https")
-        .unwrap_or_else(|| if is_local { "http".to_string() } else { "https".to_string() });
+        .unwrap_or_else(|| "https".to_string());
     Some(format!("{}://{}", scheme, host))
 }
 

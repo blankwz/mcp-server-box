@@ -137,14 +137,44 @@ pub fn infer_origin(headers: &HeaderMap, fallback_bind: &str) -> String {
     format!("{}://{}", proto, host)
 }
 
+fn record_public_origin_if_remote(state: &AppState, origin: &str) {
+    let is_public = origin.starts_with("https://")
+        && !origin.starts_with("https://localhost")
+        && !origin.starts_with("https://127.0.0.1")
+        && !origin.starts_with("https://[::1]");
+    if is_public {
+        if let Ok(mut guard) = state.last_public_origin.lock() {
+            *guard = Some(origin.to_string());
+        }
+    }
+}
+
 async fn protected_resource_metadata(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let bind = state.config.read().await.server.bind.clone();
+    let (bind, title, icon_url) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.server.bind.clone(),
+            cfg.server
+                .mcp_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("mcp-server-box")
+                .to_string(),
+            cfg.server.mcp_icon_url.clone(),
+        )
+    };
     let origin = infer_origin(&headers, &bind);
+    record_public_origin_if_remote(&state, &origin);
+    let logo_uri = crate::web::resolve_public_icon_url(&origin, icon_url.as_deref());
     Json(json!({
         "resource": format!("{}/mcp", origin),
+        "resource_name": title,
+        "resource_documentation": origin,
+        "logo_uri": logo_uri,
         "authorization_servers": [origin],
         "bearer_methods_supported": ["header"],
         "scopes_supported": ["mcp:low", "mcp:medium", "mcp:full"]
@@ -156,10 +186,28 @@ async fn protected_group_resource_metadata(
     axum::extract::Path(group): axum::extract::Path<String>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let bind = state.config.read().await.server.bind.clone();
+    let (bind, title, icon_url) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.server.bind.clone(),
+            cfg.server
+                .mcp_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("mcp-server-box")
+                .to_string(),
+            cfg.server.mcp_icon_url.clone(),
+        )
+    };
     let origin = infer_origin(&headers, &bind);
+    record_public_origin_if_remote(&state, &origin);
+    let logo_uri = crate::web::resolve_public_icon_url(&origin, icon_url.as_deref());
     Json(json!({
         "resource": format!("{}/mcp/g/{}", origin, group),
+        "resource_name": title,
+        "resource_documentation": origin,
+        "logo_uri": logo_uri,
         "authorization_servers": [origin],
         "bearer_methods_supported": ["header"],
         "scopes_supported": ["mcp:low", "mcp:medium", "mcp:full"]
@@ -170,10 +218,17 @@ async fn authorization_server_metadata(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let bind = state.config.read().await.server.bind.clone();
+    let (bind, icon_url) = {
+        let cfg = state.config.read().await;
+        (cfg.server.bind.clone(), cfg.server.mcp_icon_url.clone())
+    };
     let origin = infer_origin(&headers, &bind);
+    record_public_origin_if_remote(&state, &origin);
+    let logo_uri = crate::web::resolve_public_icon_url(&origin, icon_url.as_deref());
     Json(json!({
         "issuer": origin,
+        "service_documentation": origin,
+        "logo_uri": logo_uri,
         "authorization_endpoint": format!("{}/oauth/authorize", origin),
         "device_authorization_endpoint": format!("{}/oauth/device/code", origin),
         "token_endpoint": format!("{}/oauth/token", origin),

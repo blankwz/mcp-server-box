@@ -107,6 +107,41 @@ pub fn validate_mcp_icon_url(raw: &str) -> Result<String, String> {
     Err("图标地址需为 http(s):// URL 或受支持的 Base64 图片 Data URI".to_string())
 }
 
+pub fn resolve_public_icon_url(origin: &str, mcp_icon_url: Option<&str>) -> String {
+    let base = origin.trim_end_matches('/');
+    if let Some(raw) = mcp_icon_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.starts_with("http://") || raw.starts_with("https://") {
+            return raw.to_string();
+        }
+        if let Some((mime, _)) = decode_data_uri_icon(raw) {
+            let ver = &crate::config::sha256_hex(raw)[..8];
+            let ext = icon_ext_for_mime(&mime);
+            return format!("{}/mcp-icon.{}?v={}", base, ext, ver);
+        }
+    }
+    format!("{}/favicon.png", base)
+}
+
+/// Serve `/robots.txt` explicitly as `text/plain` instead of SPA `index.html` fallback
+/// so Google Favicon Crawler (`Googlebot` / `Google Favicon`) can index `/favicon.ico` & `/favicon.png`.
+pub async fn robots_txt_handler() -> Response {
+    let mut res = (StatusCode::OK, "User-agent: *\nAllow: /\n").into_response();
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    res
+}
+
 pub async fn mcp_icon_handler(
     State(state): State<Arc<AppState>>,
     uri: Uri,
@@ -118,7 +153,7 @@ pub async fn mcp_icon_handler(
 
     if let Some(url) = custom_trimmed {
         if url.starts_with("http://") || url.starts_with("https://") {
-            return Redirect::temporary(url).into_response();
+            return Redirect::to(url).into_response();
         }
     }
 
@@ -144,6 +179,9 @@ pub async fn mcp_icon_handler(
                 }
                 if mime == "image/png" {
                     return serve_icon_bytes("image/x-icon", wrap_png_as_ico(bytes), &req_headers);
+                }
+                if mime == "image/jpeg" || mime == "image/webp" {
+                    return serve_icon_bytes(mime, bytes.clone(), &req_headers);
                 }
             }
             if let Some(file) = WebAssets::get("favicon.ico") {
@@ -299,30 +337,52 @@ pub async fn well_known_mcp_handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    let bind = state.config.read().await.server.bind.clone();
+    let (bind, title, custom_icon) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.server.bind.clone(),
+            cfg.server
+                .mcp_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            cfg.server.mcp_icon_url.clone(),
+        )
+    };
     let origin = crate::oauth::infer_origin(&headers, &bind);
     let is_public_https = origin.starts_with("https://")
         && !origin.starts_with("https://localhost")
         && !origin.starts_with("https://127.0.0.1");
 
-    let icons = if is_public_https {
+    let primary_icon = resolve_public_icon_url(&origin, custom_icon.as_deref());
+    let icons = if custom_icon.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
         serde_json::json!([
+            { "src": primary_icon, "mimeType": "image/png", "sizes": ["192x192"] },
+            { "src": format!("{}/favicon.png", origin), "mimeType": "image/png", "sizes": ["192x192"] }
+        ])
+    } else if is_public_https {
+        serde_json::json!([
+            { "src": format!("{}/favicon.png", origin), "mimeType": "image/png", "sizes": ["192x192"] },
             { "src": format!("{}/icon-128.png", origin), "mimeType": "image/png", "sizes": ["128x128"] },
-            { "src": format!("{}/icon-192.png", origin), "mimeType": "image/png", "sizes": ["192x192"] },
-            { "src": format!("{}/favicon.svg", origin), "mimeType": "image/svg+xml" }
+            { "src": format!("{}/favicon.svg", origin), "mimeType": "image/svg+xml", "sizes": ["any"] }
         ])
     } else {
         serde_json::json!([
             { "src": format!("{}/icon-48.png", origin), "mimeType": "image/png", "sizes": ["48x48"] },
-            { "src": format!("{}/favicon.svg", origin), "mimeType": "image/svg+xml" }
+            { "src": format!("{}/favicon.svg", origin), "mimeType": "image/svg+xml", "sizes": ["any"] }
         ])
     };
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "name": "mcp-server-box",
         "version": env!("CARGO_PKG_VERSION"),
+        "websiteUrl": origin,
         "mcp_endpoint": format!("{}/mcp", origin),
         "icons": icons
     });
+    if let Some(t) = title {
+        payload["title"] = serde_json::Value::String(t);
+    }
     let mut resp = axum::Json(payload).into_response();
     resp.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
