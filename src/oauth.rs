@@ -183,6 +183,7 @@ async fn authorization_server_metadata(
         "grant_types_supported": [
             "authorization_code",
             "refresh_token",
+            "client_credentials",
             "urn:ietf:params:oauth:grant-type:device_code"
         ],
         "code_challenge_methods_supported": ["S256"],
@@ -336,6 +337,7 @@ async fn dynamic_client_register(
             default_policy_id: "low".to_string(),
             allowed_workspaces: vec![],
             redirect_uris: req.redirect_uris.clone(),
+            auto_approve: false,
             created_at: Utc::now(),
         };
         cfg.oauth_clients.push(entry);
@@ -430,6 +432,7 @@ fn redirect_uri_allowed(client: &OAuthClientConfig, uri: &str) -> bool {
 
 async fn authorize_get(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
     if !q.response_type.is_empty() && q.response_type != "code" {
@@ -437,9 +440,10 @@ async fn authorize_get(
     }
 
     let q_client_id = q.client_id.trim();
-    let (client_opt, policies, totp_enabled) = {
+    let (bind, client_opt, policies, totp_enabled) = {
         let cfg = state.config.read().await;
         (
+            cfg.server.bind.clone(),
             cfg.oauth_clients
                 .iter()
                 .find(|c| c.client_id == q_client_id)
@@ -453,7 +457,7 @@ async fn authorize_get(
         return (
             StatusCode::BAD_REQUEST,
             Html(format!(
-                "<h3>未知 OAuth Client ID</h3><p>请先在 mcp-server-box 管理后台「凭证与接入」中创建 OAuth 客户端，当前收到：<code>{}</code></p>",
+                "<h3>未知 OAuth Client ID</h3><p>请先在 mcp-server-box 管理后台「AI 授权」中创建 OAuth 客户端，当前收到：<code>{}</code></p>",
                 html_escape(&q.client_id)
             )),
         )
@@ -462,6 +466,51 @@ async fn authorize_get(
 
     if !redirect_uri_allowed(&client, &q.redirect_uri) {
         return (StatusCode::BAD_REQUEST, "invalid redirect_uri").into_response();
+    }
+
+    // Pre-created confidential clients with auto_approve enabled skip the secondary
+    // admin password consent page and immediately redirect with a one-time auth code.
+    // Security: /oauth/token still strictly enforces client_secret and PKCE verification.
+    if client.auto_approve && client.client_secret_hash.is_some() && !q.redirect_uri.is_empty() {
+        let code = generate_secret("mcp_code_", 24);
+        let now = Utc::now();
+        let code_challenge = if q.code_challenge.is_empty() {
+            None
+        } else {
+            Some(q.code_challenge.clone())
+        };
+        let code_challenge_method = if q.code_challenge_method.is_empty() {
+            None
+        } else {
+            Some(q.code_challenge_method.clone())
+        };
+        {
+            let mut codes = state.oauth_codes.write().await;
+            codes.retain(|_, rec| rec.expires_at > now);
+            codes.insert(
+                code.clone(),
+                OAuthAuthCode {
+                    client_id: client.client_id.clone(),
+                    redirect_uri: q.redirect_uri.clone(),
+                    code_challenge,
+                    code_challenge_method,
+                    policy_id: client.default_policy_id.clone(),
+                    allowed_workspaces: client.allowed_workspaces.clone(),
+                    expires_at: now + Duration::minutes(5),
+                },
+            );
+        }
+        let issuer = infer_origin(&headers, &bind);
+        let loc = append_query_params(
+            &q.redirect_uri,
+            &[("code", &code), ("state", &q.state), ("iss", &issuer)],
+        );
+        tracing::info!(
+            client_id = %client.client_id,
+            client_name = %client.name,
+            "OAuth authorize auto-approved for pre-created confidential client"
+        );
+        return Redirect::to(&loc).into_response();
     }
 
     let options_html: String = policies
@@ -1100,6 +1149,21 @@ async fn token_endpoint(
             // Always honor the latest policy/workspaces configured on the merged OAuth client card
             (client.default_policy_id.clone(), client.allowed_workspaces.clone())
         }
+        "client_credentials" => {
+            // Zero-callback M2M token exchange: strictly requires a confidential client with client_secret.
+            // client_secret was already verified above before entering this match.
+            if client.client_secret_hash.is_none() {
+                return oauth_token_error(
+                    &state,
+                    StatusCode::UNAUTHORIZED,
+                    &client.client_id,
+                    grant_type,
+                    "invalid_client",
+                    Some("client_credentials requires a confidential client with client_secret"),
+                );
+            }
+            (client.default_policy_id.clone(), client.allowed_workspaces.clone())
+        }
         _ => {
             return oauth_token_error(
                     &state,
@@ -1113,8 +1177,13 @@ async fn token_endpoint(
     };
 
     // Issue real MCP Bearer access_token (persisted in config.tokens so it passes all 5 security gates & can be revoked in Web UI)
+    let is_client_credentials = grant_type == "client_credentials";
     let access_token = generate_secret("mcp_oa_", 24);
-    let refresh_token = generate_secret("mcp_rt_", 24);
+    let refresh_token = if is_client_credentials {
+        None
+    } else {
+        Some(generate_secret("mcp_rt_", 24))
+    };
     let now = Utc::now();
     let expires_in_secs = 24 * 3600;
     let token_entry = TokenConfig {
@@ -1154,19 +1223,21 @@ async fn token_endpoint(
     }
     let _ = state.persist_config().await;
 
-    let new_refresh_hash = sha256_hex(&refresh_token);
-    let refresh_exp = (now + Duration::days(30)).to_rfc3339();
-    let _ = state.db.insert_oauth_refresh(
-        &new_refresh_hash,
-        &client.client_id,
-        &policy_id,
-        &allowed_workspaces,
-        &refresh_exp,
-    );
-    if let Some(old_hash) = old_refresh_hash {
-        let _ = state
-            .db
-            .mark_oauth_refresh_replaced(&old_hash, &new_refresh_hash, &now.to_rfc3339());
+    if let Some(ref rt) = refresh_token {
+        let new_refresh_hash = sha256_hex(rt);
+        let refresh_exp = (now + Duration::days(30)).to_rfc3339();
+        let _ = state.db.insert_oauth_refresh(
+            &new_refresh_hash,
+            &client.client_id,
+            &policy_id,
+            &allowed_workspaces,
+            &refresh_exp,
+        );
+        if let Some(old_hash) = old_refresh_hash {
+            let _ = state
+                .db
+                .mark_oauth_refresh_replaced(&old_hash, &new_refresh_hash, &now.to_rfc3339());
+        }
     }
 
     tracing::info!(
@@ -1178,16 +1249,16 @@ async fn token_endpoint(
         "OAuth token issued"
     );
 
-    oauth_token_response(
-        StatusCode::OK,
-        json!({
-            "access_token": access_token,
-            "token_type": "Bearer",
-            "expires_in": expires_in_secs,
-            "refresh_token": refresh_token,
-            "scope": format!("mcp:{}", policy_id)
-        }),
-    )
+    let mut payload = json!({
+        "access_token": access_token,
+        "token_type": "Bearer",
+        "expires_in": expires_in_secs,
+        "scope": format!("mcp:{}", policy_id)
+    });
+    if let Some(rt) = refresh_token {
+        payload["refresh_token"] = json!(rt);
+    }
+    oauth_token_response(StatusCode::OK, payload)
 }
 
 async fn revoke_endpoint(
@@ -1504,6 +1575,7 @@ mod tests {
             default_policy_id: "low".into(),
             allowed_workspaces: vec![],
             redirect_uris: vec![],
+            auto_approve: false,
             created_at: Utc::now(),
         };
         assert!(redirect_uri_allowed(&client, "http://localhost:8787/cb"));
@@ -1512,5 +1584,161 @@ mod tests {
         assert!(!redirect_uri_allowed(&client, "http://localhost.evil.com/cb"));
         assert!(!redirect_uri_allowed(&client, "http://127.0.0.1.evil.com/cb"));
         assert!(!redirect_uri_allowed(&client, "javascript:alert(1)"));
+    }
+
+    fn build_test_oauth_state(clients: Vec<OAuthClientConfig>) -> Arc<AppState> {
+        let dir = std::env::temp_dir().join(format!("mcp_oauth_test_{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg_path = dir.join("config.toml");
+        let db_path = dir.join("state.db");
+        let mut cfg = crate::config::AppConfig::new_default("testpass", "mcp_sk_test", &dir);
+        cfg.oauth_clients = clients;
+        let db = Arc::new(crate::db::Database::open(&db_path).expect("open temp db"));
+        AppState::new(cfg_path, cfg, db)
+    }
+
+    #[tokio::test]
+    async fn client_credentials_issues_token_without_callback_and_rejects_public_client() {
+        use axum::body::Body;
+        use http::Request;
+        use tower::ServiceExt;
+
+        let secret = "mcp_sec_test_secret_12345";
+        let confidential = OAuthClientConfig {
+            client_id: "mcp_cid_conf".into(),
+            name: "Precreated M2M".into(),
+            app_name: "Custom".into(),
+            account: String::new(),
+            client_secret_hash: Some(sha256_hex(secret)),
+            client_secret_prefix: Some("mcp_sec_test".into()),
+            client_secret: Some(secret.into()),
+            default_policy_id: "medium".into(),
+            allowed_workspaces: vec!["proj_a".into()],
+            redirect_uris: vec![],
+            auto_approve: true,
+            created_at: Utc::now(),
+        };
+        let public_dcr = OAuthClientConfig {
+            client_id: "mcp_cid_pub".into(),
+            name: "DCR Public".into(),
+            app_name: String::new(),
+            account: String::new(),
+            client_secret_hash: None,
+            client_secret_prefix: None,
+            client_secret: None,
+            default_policy_id: "low".into(),
+            allowed_workspaces: vec![],
+            redirect_uris: vec!["http://127.0.0.1:8787/cb".into()],
+            auto_approve: false,
+            created_at: Utc::now(),
+        };
+        let state = build_test_oauth_state(vec![confidential, public_dcr]);
+        let app = oauth_router(Arc::clone(&state));
+
+        // 1) Confidential client with valid secret succeeds without refresh_token
+        let req = Request::builder()
+            .method("POST")
+            .uri("/oauth/token")
+            .header(http::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "grant_type=client_credentials&client_id=mcp_cid_conf&client_secret={}",
+                secret
+            )))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(val["access_token"].as_str().unwrap_or("").starts_with("mcp_oa_"));
+        assert_eq!(val["token_type"], "Bearer");
+        assert_eq!(val["scope"], "mcp:medium");
+        assert!(val.get("refresh_token").is_none());
+
+        // 2) Wrong secret rejected with 401
+        let bad_req = Request::builder()
+            .method("POST")
+            .uri("/oauth/token")
+            .header(http::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(
+                "grant_type=client_credentials&client_id=mcp_cid_conf&client_secret=wrong_sec",
+            ))
+            .unwrap();
+        let bad_resp = app.clone().oneshot(bad_req).await.unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 3) Public client without client_secret rejected with 401
+        let pub_req = Request::builder()
+            .method("POST")
+            .uri("/oauth/token")
+            .header(http::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(
+                "grant_type=client_credentials&client_id=mcp_cid_pub",
+            ))
+            .unwrap();
+        let pub_resp = app.oneshot(pub_req).await.unwrap();
+        assert_eq!(pub_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn authorize_get_auto_approves_precreated_confidential_client_only() {
+        use axum::body::Body;
+        use http::Request;
+        use tower::ServiceExt;
+
+        let secret = "mcp_sec_auto_approve_999";
+        let confidential = OAuthClientConfig {
+            client_id: "mcp_cid_auto".into(),
+            name: "Precreated Auto".into(),
+            app_name: "Claude".into(),
+            account: String::new(),
+            client_secret_hash: Some(sha256_hex(secret)),
+            client_secret_prefix: Some("mcp_sec_auto".into()),
+            client_secret: Some(secret.into()),
+            default_policy_id: "low".into(),
+            allowed_workspaces: vec![],
+            redirect_uris: vec![],
+            auto_approve: true,
+            created_at: Utc::now(),
+        };
+        let public_client = OAuthClientConfig {
+            client_id: "mcp_cid_dcr".into(),
+            name: "DCR Public".into(),
+            app_name: String::new(),
+            account: String::new(),
+            client_secret_hash: None,
+            client_secret_prefix: None,
+            client_secret: None,
+            default_policy_id: "low".into(),
+            allowed_workspaces: vec![],
+            redirect_uris: vec![],
+            auto_approve: true, // even if true, missing secret MUST still require manual consent
+            created_at: Utc::now(),
+        };
+        let state = build_test_oauth_state(vec![confidential, public_client]);
+        let app = oauth_router(Arc::clone(&state));
+
+        // 1) Confidential client with auto_approve=true immediately redirects with code
+        let req = Request::builder()
+            .method("GET")
+            .uri("/oauth/authorize?client_id=mcp_cid_auto&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&response_type=code&state=xyz123")
+            .header(http::header::HOST, "127.0.0.1:8787")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert!(resp.status().is_redirection());
+        let loc = resp.headers().get(http::header::LOCATION).unwrap().to_str().unwrap();
+        assert!(loc.starts_with("http://127.0.0.1:9999/cb?"));
+        assert!(loc.contains("code=mcp_code_"));
+        assert!(loc.contains("state=xyz123"));
+
+        // 2) Public client without secret MUST render HTML consent form (200 OK), never auto-approve
+        let pub_req = Request::builder()
+            .method("GET")
+            .uri("/oauth/authorize?client_id=mcp_cid_dcr&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&response_type=code&state=abc")
+            .header(http::header::HOST, "127.0.0.1:8787")
+            .body(Body::empty())
+            .unwrap();
+        let pub_resp = app.oneshot(pub_req).await.unwrap();
+        assert_eq!(pub_resp.status(), StatusCode::OK);
     }
 }

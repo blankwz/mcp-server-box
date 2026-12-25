@@ -1,10 +1,27 @@
 import { useState } from 'react';
-import { Button, Checkbox, Collapse, Input, InputNumber, Modal, Segmented, Select, Steps, message } from 'antd';
-import { CheckCircleOutlined, CopyOutlined, StopOutlined } from '@ant-design/icons';
+import {
+  Button,
+  Checkbox,
+  Collapse,
+  Input,
+  InputNumber,
+  Modal,
+  Segmented,
+  Select,
+  Steps,
+  Switch,
+  message,
+} from 'antd';
+import {
+  CheckCircleOutlined,
+  CopyOutlined,
+  KeyOutlined,
+  LinkOutlined,
+  StopOutlined,
+} from '@ant-design/icons';
 import { PolicyProfile, WorkspaceItem, apiFetch } from '../../api';
 import { Banner, CodeBlock } from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
-import { CLIENT_OPTIONS, ClientKind, getClientMeta } from './exportHelpers';
 import styles from './tokens.module.css';
 
 const LEVEL_CARDS = [
@@ -28,6 +45,9 @@ const LEVEL_CARDS = [
   },
 ];
 
+type AuthPath = 'callback' | 'credential';
+type CredentialType = 'bearer' | 'oauth';
+
 export interface ConnectAIModalProps {
   open: boolean;
   policies: PolicyProfile[];
@@ -44,18 +64,18 @@ export function ConnectAIModal({
 }: ConnectAIModalProps) {
   const { status, setGlobalWriteMode } = useNavigation();
   const [step, setStep] = useState(0);
-  const [clientKind, setClientKind] = useState<ClientKind>('cursor');
-  const [otherAuthMode, setOtherAuthMode] = useState<'token' | 'oauth'>('token');
-  const [name, setName] = useState('Cursor · 我的电脑');
-  const [appName, setAppName] = useState('Cursor');
+  const [authPath, setAuthPath] = useState<AuthPath>('callback');
+  const [credType, setCredType] = useState<CredentialType>('bearer');
+  const [name, setName] = useState('我的 AI 助手');
+  const [appName, setAppName] = useState('');
   const [account, setAccount] = useState('');
   const [policyId, setPolicyId] = useState('low');
   const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
   const [expiresDays, setExpiresDays] = useState<number | null>(null);
   const [ipWhitelist, setIpWhitelist] = useState<string[]>([]);
   const [redirectUris, setRedirectUris] = useState<string[]>([]);
+  const [autoApprove, setAutoApprove] = useState(true);
   const [advOpen, setAdvOpen] = useState(false);
-  const [manualOAuthCreds, setManualOAuthCreds] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const origin =
@@ -65,53 +85,51 @@ export function ConnectAIModal({
   const directMcpUrl = status?.tunnel?.public_url
     ? `${status.tunnel.public_url.replace(/\/+$/, '')}/mcp`
     : `${origin}/mcp`;
+  const tokenEndpointUrl = status?.tunnel?.public_url
+    ? `${status.tunnel.public_url.replace(/\/+$/, '')}/oauth/token`
+    : `${origin}/oauth/token`;
 
   const hasNonDefaultAdv =
-    expiresDays != null || ipWhitelist.length > 0 || redirectUris.length > 0;
-
-  const isGeminiDirectCallback = clientKind === 'gemini_web' && !manualOAuthCreds;
-
-  const isOAuthFlow =
-    clientKind === 'gemini_web' || (clientKind === 'other' && otherAuthMode === 'oauth');
+    expiresDays != null || ipWhitelist.length > 0 || redirectUris.length > 0 || !autoApprove;
 
   const [createdSecret, setCreatedSecret] = useState<{
     name: string;
     isOAuth: boolean;
     secret: string;
     clientId?: string;
+    autoApprove?: boolean;
   } | null>(null);
 
   const resetAndClose = () => {
     setStep(0);
-    setClientKind('cursor');
-    setOtherAuthMode('token');
-    setName('Cursor · 我的电脑');
-    setAppName('Cursor');
+    setAuthPath('callback');
+    setCredType('bearer');
+    setName('我的 AI 助手');
+    setAppName('');
     setAccount('');
     setPolicyId('low');
     setSelectedFolders([]);
     setExpiresDays(null);
     setIpWhitelist([]);
     setRedirectUris([]);
+    setAutoApprove(true);
     setAdvOpen(false);
-    setManualOAuthCreds(false);
     setCreatedSecret(null);
     onCancel();
   };
 
-  const handleSelectClient = (kind: ClientKind) => {
-    setClientKind(kind);
-    const meta = getClientMeta(kind);
-    setName(meta.defaultConnName);
-    setAppName(meta.defaultAppName);
-    if (kind !== 'other') {
-      setOtherAuthMode('token');
+  const handleCopyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success(`已复制${label}`);
+    } catch {
+      message.error('复制失败');
     }
   };
 
   const handleCreate = async () => {
     if (!name.trim()) {
-      message.warning('请输入连接名称');
+      message.warning('请输入授权名称');
       return;
     }
     setSubmitting(true);
@@ -119,12 +137,12 @@ export function ConnectAIModal({
       if ((policyId === 'medium' || policyId === 'full') && status?.mode !== 'readwrite') {
         await setGlobalWriteMode('readwrite');
       }
-
-      if (isOAuthFlow) {
+      if (credType === 'oauth') {
         const res = await apiFetch<{
-          name: string;
           client_id: string;
           client_secret: string;
+          name: string;
+          auto_approve?: boolean;
         }>('/api/admin/oauth-clients', {
           method: 'POST',
           body: JSON.stringify({
@@ -134,16 +152,19 @@ export function ConnectAIModal({
             default_policy_id: policyId,
             allowed_workspaces: selectedFolders,
             redirect_uris: redirectUris,
+            auto_approve: autoApprove,
           }),
         });
         setCreatedSecret({
-          name: res.name,
+          name: res.name || name.trim(),
           isOAuth: true,
-          clientId: res.client_id,
           secret: res.client_secret,
+          clientId: res.client_id,
+          autoApprove: res.auto_approve ?? autoApprove,
         });
+        onCreated(res.name || name.trim(), true);
       } else {
-        const res = await apiFetch<{ id: string; token: string }>('/api/admin/tokens', {
+        const res = await apiFetch<{ token: string; name: string }>('/api/admin/tokens', {
           method: 'POST',
           body: JSON.stringify({
             name: name.trim(),
@@ -156,331 +177,399 @@ export function ConnectAIModal({
           }),
         });
         setCreatedSecret({
-          name: name.trim(),
+          name: res.name || name.trim(),
           isOAuth: false,
           secret: res.token,
         });
+        onCreated(res.name || name.trim(), false);
       }
       setStep(2);
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '创建失败');
+      message.error(e instanceof Error ? e.message : '生成凭证失败');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleCopyAndContinue = async () => {
-    if (!createdSecret) return;
-    try {
-      await navigator.clipboard.writeText(createdSecret.secret);
-      message.success('已复制密钥，请继续完成客户端接入');
-    } catch {
-      // ignore
-    }
-    const createdName = createdSecret.name;
-    const isOAuth = createdSecret.isOAuth;
-    resetAndClose();
-    onCreated(createdName, isOAuth);
-  };
+  const bearerConfigJson = createdSecret
+    ? JSON.stringify(
+        {
+          mcpServers: {
+            'mcp-server-box': {
+              url: directMcpUrl,
+              headers: {
+                Authorization: `Bearer ${createdSecret.secret}`,
+              },
+            },
+          },
+        },
+        null,
+        2
+      )
+    : '';
+
+  const clientCredentialsCurl = createdSecret?.clientId
+    ? `curl -X POST "${tokenEndpointUrl}" \\\n  -d "grant_type=client_credentials" \\\n  -d "client_id=${createdSecret.clientId}" \\\n  -d "client_secret=${createdSecret.secret}"`
+    : '';
 
   return (
     <Modal
-      title="连接新的 AI"
       open={open}
       onCancel={resetAndClose}
-      width={680}
       footer={null}
+      width={680}
       destroyOnClose
+      title="新增 AI 授权"
     >
-      <div className="mb-stack-20">
-        <Steps
-          size="small"
-          current={step}
-          items={[
-            { title: '选择 AI 应用' },
-            { title: '设置允许的操作' },
-            { title: '保存密钥并接入' },
-          ]}
-        />
+      {authPath === 'credential' && (
+        <div className="mb-mb-20">
+          <Steps
+            size="small"
+            current={step}
+            items={[
+              { title: '选择方式' },
+              { title: '设置权限与范围' },
+              { title: '复制凭证' },
+            ]}
+          />
+        </div>
+      )}
 
-        {step === 0 && (
-          <div className="mb-stack-16">
-            <div className={styles.optionGrid2}>
-              {CLIENT_OPTIONS.map((c) => {
-                const active = clientKind === c.key;
-                return (
-                  <div
-                    key={c.key}
-                    className={
-                      active
-                        ? `${styles.optionCard} ${styles.optionCardActive}`
-                        : styles.optionCard
-                    }
-                    onClick={() => handleSelectClient(c.key)}
-                  >
-                    <div className="mb-text-md mb-fw-600">{c.name}</div>
-                    <div className="mb-text-xs mb-muted">{c.desc}</div>
-                  </div>
-                );
-              })}
-            </div>
+      {step === 0 && (
+        <div className="mb-stack-16">
+          <div className="mb-text-sm mb-muted">
+            按是否有预置凭证自动区分流程：不给凭证走浏览器确认回调；提前生成凭证即可免确认直连。
+          </div>
 
-            {clientKind === 'other' && (
+          <div className={styles.optionGrid2}>
+            <button
+              type="button"
+              className={`${styles.optionCard} ${authPath === 'callback' ? styles.optionCardActive : ''}`}
+              onClick={() => setAuthPath('callback')}
+            >
+              <div className="mb-row-between">
+                <span className="mb-row">
+                  <LinkOutlined />
+                  <strong className="mb-text-md">只填地址，浏览器确认授权</strong>
+                </span>
+                <span className="mb-text-xs mb-accent">推荐</span>
+              </div>
+              <div className="mb-text-xs mb-muted mb-mt-4">
+                无需提前生成密钥。把 MCP 地址填进 AI 客户端（如 Gemini、Claude、Cursor），首次连接会弹出确认页，输入管理员密码并命名即可。
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className={`${styles.optionCard} ${authPath === 'credential' ? styles.optionCardActive : ''}`}
+              onClick={() => setAuthPath('credential')}
+            >
+              <div className="mb-row-between">
+                <span className="mb-row">
+                  <KeyOutlined />
+                  <strong className="mb-text-md">提前生成凭证，免确认直连</strong>
+                </span>
+                <span className="mb-text-xs mb-muted">零回调</span>
+              </div>
+              <div className="mb-text-xs mb-muted mb-mt-4">
+                适合命令行、自动化脚本、不支持浏览器回调的客户端，或希望配置好权限后直接免密接入的场景。
+              </div>
+            </button>
+          </div>
+
+          {authPath === 'callback' ? (
+            <div className="mb-stack-12">
+              <Banner tone="info">
+                <strong>直接在 AI 客户端填入以下 MCP 地址即可：</strong>
+                不需要填写 Client ID 或 Secret。客户端会自动发现 OAuth 配置并拉起浏览器确认页；你在确认页输入管理员密码、起个容易辨认的名称并选好权限档位后，列表会自动出现对应卡片。
+              </Banner>
               <div>
-                <div className={styles.fieldLabel}>接入协议</div>
-                <Segmented
-                  size="small"
-                  value={otherAuthMode}
-                  onChange={(v) => setOtherAuthMode(v as 'token' | 'oauth')}
-                  options={[
-                    { label: 'Bearer Token（通用 HTTP MCP）', value: 'token' },
-                    { label: 'OAuth 2.1（网页端授权）', value: 'oauth' },
-                  ]}
-                />
+                <div className={styles.fieldLabel}>MCP 接入地址</div>
+                <CodeBlock code={directMcpUrl} />
               </div>
-            )}
-
-            {clientKind === 'gemini_web' && (
-              <div className="mb-stack-12">
-                <Checkbox
-                  checked={manualOAuthCreds}
-                  onChange={(e) => setManualOAuthCreds(e.target.checked)}
-                >
-                  <span className="mb-text-xs">
-                    手动生成 Client ID 与 Client Secret（勾选后跳过自动回调注册）
-                  </span>
-                </Checkbox>
-
-                {!manualOAuthCreds && (
-                  <>
-                    <Banner tone="info">
-                      Gemini 网页版支持 OAuth 2.1 自动回调：直接填入下方 MCP 地址即可添加，无需提前创建或填写 Client ID / Client Secret。授权完成后，连接卡片会自动出现在「连接 AI」列表中。
-                    </Banner>
-                    <CodeBlock code={directMcpUrl} language="text" title="直接填入 Gemini 网页版的 MCP 地址" />
-                  </>
-                )}
-              </div>
-            )}
-
-            {!isGeminiDirectCallback && (
-              <>
-                <div>
-                  <div className={styles.fieldLabel}>卡片名称</div>
-                  <Input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="例如 Cursor · 我的电脑"
-                  />
-                  <div className="mb-text-xs mb-tertiary">
-                    方便在列表和活动记录里分辨是哪个 AI 连接
-                  </div>
-                </div>
-
-                <div className={styles.optionGrid2}>
-                  <div>
-                    <div className={styles.fieldLabel}>App 名称（可选）</div>
-                    <Input
-                      value={appName}
-                      onChange={(e) => setAppName(e.target.value)}
-                      placeholder="例如 Cherry Studio / Windsurf / Cursor"
-                    />
-                  </div>
-                  <div>
-                    <div className={styles.fieldLabel}>账号（可选）</div>
-                    <Input
-                      value={account}
-                      onChange={(e) => setAccount(e.target.value)}
-                      placeholder="例如 work@gmail.com 或 个人号"
-                    />
-                  </div>
-                </div>
-              </>
-            )}
-
-            <div className={styles.modalFooter}>
-              <Button onClick={resetAndClose}>{isGeminiDirectCallback ? '关闭' : '取消'}</Button>
-              {isGeminiDirectCallback ? (
+              <div className={styles.modalFooter}>
+                <Button onClick={resetAndClose}>关闭</Button>
                 <Button
                   type="primary"
                   icon={<CopyOutlined />}
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(directMcpUrl);
-                    message.success('已复制 MCP 地址，请直接在 Gemini 网页版粘贴添加并完成回调授权');
-                    resetAndClose();
-                  }}
+                  onClick={() => void handleCopyText(directMcpUrl, 'MCP 接入地址')}
                 >
-                  复制 MCP 地址并完成
+                  复制地址
                 </Button>
-              ) : (
+              </div>
+            </div>
+          ) : (
+            <div className="mb-stack-12">
+              <div>
+                <div className={styles.fieldLabel}>凭证类型</div>
+                <Segmented
+                  block
+                  value={credType}
+                  onChange={(v) => setCredType(v as CredentialType)}
+                  options={[
+                    { label: 'Bearer 密钥（直接填 Header，零回调）', value: 'bearer' },
+                    { label: 'Client ID + Secret（OAuth 凭证）', value: 'oauth' },
+                  ]}
+                />
+              </div>
+
+              <div className="mb-text-xs mb-muted">
+                {credType === 'bearer'
+                  ? 'Bearer 密钥最直接：在客户端请求头填入 Authorization: Bearer <密钥>，完全不需要回调。'
+                  : 'OAuth 凭证支持两种用法：支持 grant_type=client_credentials 零回调换票，也支持客户端走标准 OAuth 回调时自动免密放行（不再弹窗输管理员密码）。'}
+              </div>
+
+              <div className={styles.modalFooter}>
+                <Button onClick={resetAndClose}>取消</Button>
                 <Button type="primary" onClick={() => setStep(1)}>
-                  下一步
+                  下一步：设置权限与范围
                 </Button>
-              )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {step === 1 && (
+        <div className="mb-stack-16">
+          <div>
+            <div className={styles.fieldLabel}>授权名称</div>
+            <Input
+              className="mb-w-full"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="例如：MacBook Cursor / 夜间巡检脚本"
+            />
+          </div>
+
+          <div className={styles.optionGrid2}>
+            <div>
+              <div className={styles.fieldLabel}>所属应用（选填）</div>
+              <Input
+                className="mb-w-full"
+                value={appName}
+                onChange={(e) => setAppName(e.target.value)}
+                placeholder="例如：Cursor / Claude / 自建脚本"
+              />
+            </div>
+            <div>
+              <div className={styles.fieldLabel}>账号或设备备注（选填）</div>
+              <Input
+                className="mb-w-full"
+                value={account}
+                onChange={(e) => setAccount(e.target.value)}
+                placeholder="例如：公司 Mac / 个人账号"
+              />
             </div>
           </div>
-        )}
 
-        {step === 1 && (
-          <div className="mb-stack-16">
+          <div>
+            <div className={styles.fieldLabel}>权限档位</div>
             <div className={styles.optionGrid3}>
               {LEVEL_CARDS.map((card) => {
                 const active = policyId === card.id;
                 return (
-                  <div
+                  <button
                     key={card.id}
-                    className={
-                      active
-                        ? `${styles.optionCard} ${styles.optionCardActive}`
-                        : styles.optionCard
-                    }
+                    type="button"
+                    className={`${styles.optionCard} ${active ? styles.optionCardActive : ''}`}
                     onClick={() => setPolicyId(card.id)}
                   >
-                    <div className="mb-text-md mb-fw-600">{card.title}</div>
-                    <div className="mb-stack-4">
+                    <div className="mb-row-between mb-mb-8">
+                      <strong className="mb-text-md">{card.title}</strong>
+                      {card.id === 'low' && <span className="mb-text-xs mb-accent">默认</span>}
+                    </div>
+                    <div className="mb-stack-4 mb-text-xs">
                       {card.can.map((item) => (
-                        <div key={item} className="mb-text-xs">
-                          <CheckCircleOutlined className="mb-success" /> {item}
+                        <div key={item} className="mb-row">
+                          <CheckCircleOutlined className="mb-accent" />
+                          <span>{item}</span>
                         </div>
                       ))}
                       {card.cannot.map((item) => (
-                        <div key={item} className="mb-text-xs mb-muted">
-                          <StopOutlined className="mb-tertiary" /> {item}
+                        <div key={item} className="mb-row mb-muted">
+                          <StopOutlined />
+                          <span>{item}</span>
                         </div>
                       ))}
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
-
             {(policyId === 'medium' || policyId === 'full') && status?.mode !== 'readwrite' && (
-              <Banner tone="info">
-                创建后会自动为你打开侧栏底部的「允许 AI 修改」总开关，以便 AI 修改标记为可修改的文件夹。
-              </Banner>
+              <div className="mb-mt-8">
+                <Banner tone="info">
+                  <strong>生成时将自动开启全局可修改模式：</strong>
+                  当前全局处于「只读」模式，选择「{policyId === 'medium' ? '可修改' : '完全控制'}」后会自动切到允许写入模式，避免连接后无法改文件。
+                </Banner>
+              </div>
             )}
+          </div>
 
-            <div>
-              <div className={styles.fieldLabel}>允许访问的项目文件夹</div>
-              <Select
-                mode="multiple"
-                showSearch
-                optionFilterProp="label"
-                popupMatchSelectWidth={false}
-                className="mb-w-full"
-                placeholder="默认可访问全部项目文件夹"
-                value={selectedFolders}
-                onChange={setSelectedFolders}
-                options={workspaces.map((w) => ({
-                  value: w.name,
-                  label: `${w.name}（${w.permission === 'RW' ? '可修改' : '只读'}）`,
-                }))}
-              />
+          <div>
+            <div className={styles.fieldLabel}>
+              可访问项目（全不选表示允许访问全部已授权项目）
             </div>
+            {workspaces.length === 0 ? (
+              <div className="mb-text-xs mb-muted">暂无项目，可稍后在「项目」页添加。</div>
+            ) : (
+              <div className="mb-row-wrap">
+                {workspaces.map((w) => {
+                  const checked = selectedFolders.includes(w.name);
+                  return (
+                    <Checkbox
+                      key={w.name}
+                      checked={checked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedFolders((prev) => [...prev, w.name]);
+                        } else {
+                          setSelectedFolders((prev) => prev.filter((x) => x !== w.name));
+                        }
+                      }}
+                    >
+                      {w.name}
+                    </Checkbox>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
-            <Collapse
-              size="small"
-              activeKey={advOpen || hasNonDefaultAdv ? ['adv'] : []}
-              onChange={(keys) =>
-                setAdvOpen(Array.isArray(keys) ? keys.includes('adv') : keys === 'adv')
-              }
-              items={[
-                {
-                  key: 'adv',
-                  label: '高级选项（有效期与访问限制）',
-                  children: (
+          <Collapse
+            ghost
+            activeKey={advOpen ? ['adv'] : []}
+            onChange={(keys) => setAdvOpen(Array.isArray(keys) ? keys.includes('adv') : !!keys)}
+            items={[
+              {
+                key: 'adv',
+                label: (
+                  <span className="mb-text-xs mb-muted">
+                    高级选项{hasNonDefaultAdv ? '（已自定义）' : ''}
+                  </span>
+                ),
+                children:
+                  credType === 'bearer' ? (
                     <div className="mb-stack-12">
-                      {!isOAuthFlow ? (
-                        <>
-                          <div>
-                            <div className={styles.fieldLabel}>有效天数（留空表示永不过期）</div>
-                            <InputNumber
-                              min={1}
-                              max={3650}
-                              className="mb-w-full"
-                              value={expiresDays}
-                              onChange={setExpiresDays}
-                              placeholder="永不过期"
-                            />
-                          </div>
-                          <div>
-                            <div className={styles.fieldLabel}>IP 访问限制（留空不限）</div>
-                            <Select
-                              mode="tags"
-                              open={false}
-                              suffixIcon={null}
-                              className="mb-w-full"
-                              value={ipWhitelist}
-                              onChange={setIpWhitelist}
-                              placeholder="例如 127.0.0.1，回车添加"
-                            />
-                          </div>
-                        </>
-                      ) : (
+                      <div>
+                        <div className={styles.fieldLabel}>有效期（天，留空表示永不过期）</div>
+                        <InputNumber
+                          className={styles.expiresInput}
+                          min={1}
+                          max={3650}
+                          value={expiresDays}
+                          onChange={(v) => setExpiresDays(typeof v === 'number' ? v : null)}
+                          placeholder="永不过期"
+                        />
+                      </div>
+                      <div>
+                        <div className={styles.fieldLabel}>IP 白名单（选填，回车添加）</div>
+                        <Select
+                          className="mb-w-full"
+                          mode="tags"
+                          open={false}
+                          suffixIcon={null}
+                          value={ipWhitelist}
+                          onChange={setIpWhitelist}
+                          placeholder="留空不限制来源 IP，例如 127.0.0.1"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mb-stack-12">
+                      <div className="mb-row-between">
                         <div>
-                          <div className={styles.fieldLabel}>
-                            回调地址限制（留空自动允许标准 HTTPS 回调）
+                          <div className="mb-text-sm">免二次密码静默回调</div>
+                          <div className="mb-text-xs mb-muted">
+                            开启后，客户端走标准 OAuth 回调时直接自动放行（换票阶段仍严格校验 Client Secret）。
                           </div>
-                          <Select
-                            mode="tags"
-                            open={false}
-                            suffixIcon={null}
-                            className="mb-w-full"
-                            value={redirectUris}
-                            onChange={setRedirectUris}
-                            placeholder="留空不限"
-                          />
                         </div>
-                      )}
+                        <Switch checked={autoApprove} onChange={setAutoApprove} />
+                      </div>
+                      <div>
+                        <div className={styles.fieldLabel}>
+                          回调地址白名单（选填，留空默认允许 HTTPS 与本机回环地址）
+                        </div>
+                        <Select
+                          className="mb-w-full"
+                          mode="tags"
+                          open={false}
+                          suffixIcon={null}
+                          value={redirectUris}
+                          onChange={setRedirectUris}
+                          placeholder="例如 http://127.0.0.1:8787/callback"
+                        />
+                      </div>
                     </div>
                   ),
-                },
-              ]}
-            />
+              },
+            ]}
+          />
 
-            <div className={styles.modalFooterBetween}>
-              <Button onClick={() => setStep(0)}>上一步</Button>
+          <div className={styles.modalFooterBetween}>
+            <Button onClick={() => setStep(0)}>上一步</Button>
+            <div className="mb-row">
+              <Button onClick={resetAndClose}>取消</Button>
               <Button type="primary" loading={submitting} onClick={() => void handleCreate()}>
-                创建连接
+                生成凭证
               </Button>
             </div>
           </div>
-        )}
+        </div>
+      )}
 
-        {step === 2 && createdSecret && (
-          <div className="mb-stack-16">
-            <Banner tone="warning">
-              连接「{createdSecret.name}」已创建。完整密钥仅在此弹窗中显示一次，请立即复制保存。
-            </Banner>
+      {step === 2 && createdSecret && (
+        <div className="mb-stack-16">
+          <Banner tone="success">
+            <strong>已生成「{createdSecret.name}」的凭证：</strong>
+            {createdSecret.isOAuth
+              ? createdSecret.autoApprove
+                ? '已开启免二次密码静默回调，同时也支持 grant_type=client_credentials 零回调直接换票。'
+                : '支持 grant_type=client_credentials 零回调换票；若走浏览器回调则仍需输入管理员密码确认。'
+              : '将下方 Bearer 密钥配置到客户端请求头即可直连，无需浏览器回调。'}
+          </Banner>
 
-            {createdSecret.clientId && (
-              <CodeBlock code={createdSecret.clientId} language="text" title="Client ID" />
-            )}
-
-            <CodeBlock
-              code={createdSecret.secret}
-              language="text"
-              title={createdSecret.isOAuth ? 'Client Secret' : '连接密钥'}
-            />
-
-            {createdSecret.isOAuth && (
-              <Banner tone="info">
-                Gemini 网页版建议在 <strong>自定义 → 关联应用 → 点击你的应用</strong> 中将所有权限设为「始终允许」，避免每次工具调用重复弹窗。
-              </Banner>
-            )}
-
-            <div className={styles.modalFooter}>
-              <Button onClick={resetAndClose}>稍后配置</Button>
-              <Button
-                type="primary"
-                icon={<CopyOutlined />}
-                onClick={() => void handleCopyAndContinue()}
-              >
-                复制并继续
-              </Button>
-            </div>
+          <div>
+            <div className={styles.fieldLabel}>MCP 接入地址</div>
+            <CodeBlock code={directMcpUrl} />
           </div>
-        )}
-      </div>
+
+          {createdSecret.isOAuth ? (
+            <>
+              <div>
+                <div className={styles.fieldLabel}>Client ID</div>
+                <CodeBlock code={createdSecret.clientId || ''} />
+              </div>
+              <div>
+                <div className={styles.fieldLabel}>Client Secret</div>
+                <CodeBlock code={createdSecret.secret} />
+              </div>
+              <div>
+                <div className={styles.fieldLabel}>零回调换票示例（client_credentials）</div>
+                <CodeBlock code={clientCredentialsCurl} />
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <div className={styles.fieldLabel}>Bearer 密钥</div>
+                <CodeBlock code={createdSecret.secret} />
+              </div>
+              <div>
+                <div className={styles.fieldLabel}>通用 MCP JSON 配置</div>
+                <CodeBlock code={bearerConfigJson} />
+              </div>
+            </>
+          )}
+
+          <div className={styles.modalFooter}>
+            <Button type="primary" onClick={resetAndClose}>
+              完成
+            </Button>
+          </div>
+        </div>
+      )}
     </Modal>
   );
 }

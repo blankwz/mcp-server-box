@@ -1495,6 +1495,8 @@ pub struct OAuthClientConfig {
     pub allowed_workspaces: Vec<String>,
     #[serde(default)]
     pub redirect_uris: Vec<String>,
+    #[serde(default)]
+    pub auto_approve: bool,
     pub created_at: DateTime<Utc>,
 }
 

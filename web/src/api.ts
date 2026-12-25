@@ -390,6 +390,7 @@ export interface OAuthClientItem {
   default_policy_id: string;
   allowed_workspaces: string[];
   redirect_uris: string[];
+  auto_approve?: boolean;
   created_at: string;
   last_used_at?: string | null;
   today_calls?: number;

@@ -2056,6 +2056,7 @@ struct OAuthClientView {
     default_policy_id: String,
     allowed_workspaces: Vec<String>,
     redirect_uris: Vec<String>,
+    auto_approve: bool,
     created_at: String,
     last_used_at: Option<String>,
     today_calls: i64,
@@ -2100,6 +2101,7 @@ async fn list_oauth_clients(State(state): State<Arc<AppState>>) -> impl IntoResp
                 default_policy_id: c.default_policy_id.clone(),
                 allowed_workspaces: c.allowed_workspaces.clone(),
                 redirect_uris: c.redirect_uris.clone(),
+                auto_approve: c.auto_approve,
                 created_at: c.created_at.to_rfc3339(),
                 last_used_at,
                 today_calls,
@@ -2108,6 +2110,10 @@ async fn list_oauth_clients(State(state): State<Arc<AppState>>) -> impl IntoResp
         })
         .collect();
     Json(views)
+}
+
+fn default_true_oauth() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -2123,6 +2129,8 @@ struct CreateOAuthClientReq {
     allowed_workspaces: Vec<String>,
     #[serde(default)]
     redirect_uris: Vec<String>,
+    #[serde(default = "default_true_oauth")]
+    auto_approve: bool,
 }
 
 async fn create_oauth_client(
@@ -2147,6 +2155,7 @@ async fn create_oauth_client(
         default_policy_id: req.default_policy_id.clone(),
         allowed_workspaces: req.allowed_workspaces.clone(),
         redirect_uris: req.redirect_uris.clone(),
+        auto_approve: req.auto_approve,
         created_at: Utc::now(),
     };
 
@@ -2170,7 +2179,8 @@ async fn create_oauth_client(
             "client_id": client_id,
             "client_secret": client_secret,
             "name": req.name,
-            "default_policy_id": req.default_policy_id
+            "default_policy_id": req.default_policy_id,
+            "auto_approve": req.auto_approve
         })),
     )
         .into_response()
@@ -2190,6 +2200,8 @@ struct UpdateOAuthClientReq {
     allowed_workspaces: Option<Vec<String>>,
     #[serde(default)]
     redirect_uris: Option<Vec<String>>,
+    #[serde(default)]
+    auto_approve: Option<bool>,
 }
 
 async fn update_oauth_client(
@@ -2227,7 +2239,7 @@ async fn update_oauth_client(
             {
                 return (
                     StatusCode::CONFLICT,
-                    Json(json!({ "error": format!("已存在同名网页版连接「{}」", trimmed) })),
+                    Json(json!({ "error": format!("已存在同名授权连接「{}」", trimmed) })),
                 )
                     .into_response();
             }
@@ -2257,6 +2269,9 @@ async fn update_oauth_client(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
+        }
+        if let Some(aa) = req.auto_approve {
+            client.auto_approve = aa && client.client_secret_hash.is_some();
         }
         let new_linked_token_name = format!("oauth:{}", client.name);
         let next_app = client.app_name.clone();

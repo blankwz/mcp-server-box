@@ -225,6 +225,7 @@ export function useTokensController() {
       default_policy_id?: string;
       allowed_workspaces?: string[];
       redirect_uris?: string[];
+      auto_approve?: boolean;
     }
   ) => {
     try {

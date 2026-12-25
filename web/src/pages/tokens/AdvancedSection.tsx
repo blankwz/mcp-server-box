@@ -31,6 +31,7 @@ export interface AdvancedSectionProps {
       default_policy_id?: string;
       allowed_workspaces?: string[];
       redirect_uris?: string[];
+      auto_approve?: boolean;
     }
   ) => Promise<void>;
   onRevokeToken?: (tokenId: string) => Promise<void>;
@@ -217,6 +218,32 @@ export function AdvancedSection({
               </Checkbox>
             ),
           },
+          ...(connection.item.client_secret_prefix
+            ? [
+                {
+                  key: 'oauth-auto-approve',
+                  label: '免二次密码回调',
+                  value: (
+                    <div className="mb-row">
+                      <Switch
+                        size="small"
+                        checked={!!connection.item.auto_approve}
+                        onChange={(checked) => {
+                          if (onChangeOAuthConfig) {
+                            void onChangeOAuthConfig(connection.item.client_id, {
+                              auto_approve: checked,
+                            });
+                          }
+                        }}
+                      />
+                      <span className="mb-text-xs mb-muted">
+                        预建密钥客户端走回调时免输管理员密码直接放行
+                      </span>
+                    </div>
+                  ),
+                },
+              ]
+            : []),
           ...(showOAuthCreds
             ? [
                 {
@@ -315,7 +342,7 @@ export function AdvancedSection({
                 )}
               </div>
             ) : (
-              <StatusChip tone="accent">待授权（网页端完成 OAuth 后自动签发）</StatusChip>
+              <StatusChip tone="accent">待授权（完成 OAuth 授权后自动签发）</StatusChip>
             ),
           },
         ]
