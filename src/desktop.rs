@@ -1214,6 +1214,47 @@ Write-Output ("OK:" + $exited.ToString().ToLowerInvariant())
 
     #[cfg(target_os = "macos")]
     {
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        let proc_norm = proc_filter.map(normalize_process_name);
+        let matched = sys.processes().iter().find_map(|(pid, proc_info)| {
+            let p_u32 = pid.as_u32();
+            let p_name = proc_info.name().to_string_lossy().to_string();
+            let pid_ok = opts.pid.map(|p| p_u32 == p).unwrap_or(true);
+            let proc_ok = proc_norm
+                .as_deref()
+                .map(|n| normalize_process_name(&p_name) == n)
+                .unwrap_or(true);
+            if (opts.pid.is_some() || proc_norm.is_some()) && pid_ok && proc_ok {
+                Some(DesktopWindowInfo {
+                    pid: p_u32,
+                    process: p_name,
+                    title: title_filter.unwrap_or("").to_string(),
+                })
+            } else {
+                None
+            }
+        });
+
+        let target = match matched {
+            Some(t) => t,
+            None => {
+                if opts.pid.is_some() || proc_filter.is_some() {
+                    bail!(
+                        "WINDOW_NOT_FOUND: no running macOS process matched (window_title={:?}, pid={:?}, process_name={:?})",
+                        title_filter,
+                        opts.pid,
+                        proc_filter
+                    );
+                }
+                bail!(
+                    "INVALID_ARGUMENT: on macOS please provide 'process_name' or 'pid' (optionally combined with 'window_title') to close a window"
+                );
+            }
+        };
+
+        check_close_window_safety(target.pid, &target.process, self_pid, parent_pid)?;
+
         const SCRIPT: &str = r#"
 set targetApp to system attribute "MCPBOX_CLOSE_APP"
 set targetTitle to system attribute "MCPBOX_CLOSE_TITLE"
