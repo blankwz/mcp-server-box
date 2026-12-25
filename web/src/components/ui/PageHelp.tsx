@@ -126,7 +126,16 @@ export function PageHelp({ page }: { page: PageKey }) {
             ))}
           </ul>
           <div className={styles.helpFooter}>
-            <span className="mb-text-xs mb-tertiary">AI → 连接 → 权限 → 项目 → 记录</span>
+            <Button
+              type="link"
+              size="small"
+              onClick={() => {
+                setOpen(false);
+                window.dispatchEvent(new Event('mcp-open-shortcuts'));
+              }}
+            >
+              快捷键 (?)
+            </Button>
             <Button
               type="link"
               size="small"

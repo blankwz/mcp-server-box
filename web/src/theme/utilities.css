@@ -134,11 +134,16 @@
   outline: 2px solid var(--mb-accent);
   outline-offset: -2px;
   background: var(--mb-accent-subtle) !important;
+  transition: background-color var(--mb-dur-fast) var(--mb-ease), outline-color var(--mb-dur-fast) var(--mb-ease);
 }
 
 .clickable-row {
   cursor: pointer;
   transition: background-color var(--mb-dur-fast) var(--mb-ease);
+}
+
+.clickable-row:hover {
+  background-color: var(--mb-bg-subtle);
 }
 
 .mobile-sheet-handle {

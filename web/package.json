@@ -1,7 +1,7 @@
 {
   "name": "mcp-server-box-web",
   "private": true,
-  "version": "0.43.11",
+  "version": "0.43.12",
   "type": "module",
   "scripts": {
     "dev": "vite",

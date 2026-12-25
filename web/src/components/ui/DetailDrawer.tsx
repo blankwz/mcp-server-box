@@ -58,6 +58,7 @@ export function DetailDrawer({
           <div className="mb-row">
             {headerExtra}
             {actions && actions.length > 0 && <ActionMenu items={actions} />}
+            {!isMobile && <kbd className={styles.searchHintKbd}>Esc</kbd>}
           </div>
         </div>
       }

@@ -18,6 +18,11 @@ html {
   -webkit-tap-highlight-color: transparent;
 }
 
+::selection {
+  background: var(--mb-accent-subtle);
+  color: var(--mb-text);
+}
+
 body {
   background-color: var(--mb-bg-app);
   color: var(--mb-text);

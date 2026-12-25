@@ -60,12 +60,21 @@
   line-height: 20px;
   cursor: pointer;
   text-align: left;
-  transition: background-color var(--mb-dur-fast) var(--mb-ease);
+  transition:
+    background-color var(--mb-dur-fast) var(--mb-ease),
+    color var(--mb-dur-fast) var(--mb-ease),
+    transform var(--mb-dur-fast) var(--mb-ease),
+    box-shadow var(--mb-dur-fast) var(--mb-ease);
+}
+
+.item:active {
+  transform: scale(0.99);
 }
 
 .itemActive {
   background: var(--mb-accent-subtle);
   color: var(--mb-accent);
+  box-shadow: inset 2px 0 0 var(--mb-accent);
 }
 
 .itemIcon {

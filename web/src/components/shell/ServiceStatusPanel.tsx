@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { Button } from 'antd';
+import { useEffect, useRef, useState } from 'react';
+import { Button, message } from 'antd';
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
 import { ServerStatus } from '../../api';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import styles from './shell.module.css';
 
 export function formatUptime(secs?: number): string {
@@ -35,14 +36,27 @@ interface CopyRowProps {
 
 function CopyUrlRow({ label, value }: CopyRowProps) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const ok = await copyTextToClipboard(value);
+    if (ok) {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // silent fallback
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 1500);
+    } else {
+      message.error('复制失败，请手动选中复制');
     }
   };
 
@@ -50,13 +64,21 @@ function CopyUrlRow({ label, value }: CopyRowProps) {
     <div className={styles.statusRow}>
       <span className={styles.statusKey}>{label}</span>
       <div className={styles.urlBox}>
-        <span className={styles.urlText} title={value}>
+        <span
+          className={styles.urlText}
+          title={copied ? '已复制到剪贴板' : `点击复制：${value}`}
+          onClick={() => {
+            if (!window.getSelection()?.toString()) {
+              void handleCopy();
+            }
+          }}
+        >
           {value}
         </span>
         <button
           type="button"
           className={copied ? `${styles.copyBtn} ${styles.copyOk}` : styles.copyBtn}
-          onClick={handleCopy}
+          onClick={() => void handleCopy()}
           aria-label={`复制${label}`}
           title={copied ? '已复制' : '复制'}
         >
@@ -82,6 +104,15 @@ export function ServiceStatusPanel({
   isMobile = false,
   onOpenTunnel,
 }: ServiceStatusPanelProps) {
+  const [extraSecs, setExtraSecs] = useState(0);
+
+  useEffect(() => {
+    setExtraSecs(0);
+    if (!status?.uptime_secs) return;
+    const id = window.setInterval(() => setExtraSecs((s) => s + 30), 30_000);
+    return () => window.clearInterval(id);
+  }, [status?.uptime_secs]);
+
   const paused = !!status?.kill_switch;
   const mcpUrl = resolveLocalMcpUrl(status);
   const publicMcpUrl =
@@ -131,7 +162,9 @@ export function ServiceStatusPanel({
 
         <div className={styles.statusRowInline}>
           <span className={styles.statusKey}>运行时长</span>
-          <span className={styles.statusVal}>{formatUptime(status?.uptime_secs)}</span>
+          <span className={`${styles.statusVal} mb-tabular`}>
+            {formatUptime(status?.uptime_secs !== undefined ? status.uptime_secs + extraSecs : undefined)}
+          </span>
         </div>
 
         {version && (
