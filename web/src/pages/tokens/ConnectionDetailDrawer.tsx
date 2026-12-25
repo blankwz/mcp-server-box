@@ -248,6 +248,7 @@ export function ConnectionDetailDrawer({
           {activeTab === 'access' && (
             <AccessSection
               connection={connection}
+              activeRuntimeToken={activeRuntimeToken}
               policies={policies}
               workspaces={workspaces}
               accessibleFolders={accessibleFolders}

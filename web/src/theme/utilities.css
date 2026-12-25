@@ -78,6 +78,11 @@
   padding: 16px;
 }
 
+.mb-w-full {
+  width: 100%;
+  min-width: 0;
+}
+
 .mb-input-sm {
   width: 160px;
 }

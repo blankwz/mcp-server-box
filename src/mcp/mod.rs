@@ -396,7 +396,7 @@ impl ServerHandler for McpBoxHandler {
                 if !gemini_web_on && name.starts_with("gemini_web_") {
                     return false;
                 }
-                if !crate::config::tool_allowed_by_profile(&token_profile, name) {
+                if !cfg.is_tool_allowed_by_profile(&token_profile, name) {
                     return false;
                 }
                 // Always expose all tools enabled by the token's bound policy so switching global
@@ -1814,7 +1814,7 @@ impl ServerHandler for McpBoxHandler {
         let gate_res = {
             let cfg = self.state.config.read().await;
             let profile = cfg.tool_profile_for_token(&client.token_name);
-            if !crate::config::tool_allowed_by_profile(&profile, &tool_name) {
+            if !cfg.is_tool_allowed_by_profile(&profile, &tool_name) {
                 Err(anyhow::anyhow!(
                     "TOOL_PROFILE_BLOCKED [reason=profile_blocked, profile={}]: tool '{}' is not permitted under token profile '{}'. Adjust the token's tool_profile in Admin UI -> Tokens if needed.",
                     profile,

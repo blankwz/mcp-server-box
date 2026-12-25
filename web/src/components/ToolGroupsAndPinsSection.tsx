@@ -240,18 +240,18 @@ export function ToolGroupsAndPinsSection() {
   return (
     <div className="mb-stack-24">
       <Section
-        title="虚拟工具分组端点（3 元工具懒加载）"
-        description="按场景拆分独立 MCP 端点（如 /mcp/g/dev）。开启懒加载后仅暴露 3 个元工具以节省上下文 Token。"
+        title="自定义工具场景包（与可选专属端点）"
+        description="按使用场景把几十个底层工具打包成精简方案，减少 AI 上下文 Token 消耗。"
         actions={
           <Button size="small" icon={<PlusOutlined />} onClick={openCreate}>
-            新建分组端点
+            新建自定义场景包
           </Button>
         }
       >
         <div className={styles.guardPanel}>
           <Banner tone="info">
-            <strong>3 步用法：</strong>
-            1. 选一个下方常用模板（或新建分组），圈出想给 AI 用的工具；2. 点「复制端点地址」或「复制 JSON」；3. 在 Cursor / Claude / Gemini 里把原来的 <code>/mcp</code> 换成 <code>/mcp/g/分组ID</code>，即可只暴露这组精简工具（大幅省 Token）。
+            <strong>推荐使用方式（无需改客户端配置）：</strong>
+            点下方一键模板创建场景包后，直接去 <strong>「AI 授权」→ 点开任意 AI →「工具场景包」</strong> 勾选即可立即生效；只有当你需要把同一个 AI 客户端拆成多个独立连接入口时，才需要复制专属端点 <code>/mcp/g/分组ID</code>。
           </Banner>
 
           <div className="mb-row-wrap">

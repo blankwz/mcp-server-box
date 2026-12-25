@@ -2038,6 +2038,21 @@ impl AppConfig {
             .unwrap_or_default()
     }
 
+    /// Check whether `tool_name` is permitted under a built-in `tool_profile`
+    /// OR a user-defined custom tool group (`group:<group_id>`).
+    pub fn is_tool_allowed_by_profile(&self, profile: &str, tool_name: &str) -> bool {
+        let p = profile.trim();
+        if let Some(gid) = p.strip_prefix("group:") {
+            return self
+                .tool_groups
+                .iter()
+                .find(|g| g.id == gid && g.enabled)
+                .map(|g| g.matches_tool(tool_name))
+                .unwrap_or(true);
+        }
+        tool_allowed_by_profile(p, tool_name)
+    }
+
     pub fn is_tool_enabled_for_policy(&self, policy_id: &str, tool_name: &str) -> bool {
         self.get_policy(policy_id)
             .and_then(|p| p.enabled_tools.get(tool_name).copied())

@@ -1308,11 +1308,23 @@ fn default_low() -> String {
 }
 
 fn normalize_and_validate_tool_profile(raw: &str) -> Result<String, String> {
-    let norm = raw.trim().to_ascii_lowercase();
+    let trimmed = raw.trim();
+    if let Some(gid) = trimmed.strip_prefix("group:") {
+        let clean_gid = gid.trim();
+        if clean_gid.is_empty()
+            || !clean_gid
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(format!("无效的自定义分组标识 '{}'", raw));
+        }
+        return Ok(format!("group:{}", clean_gid));
+    }
+    let norm = trimmed.to_ascii_lowercase();
     let allowed = ["", "full", "coding-core", "ops-readonly", "patrol-only", "desktop-rpa"];
     if !allowed.contains(&norm.as_str()) {
         return Err(format!(
-            "不支持的 tool_profile '{}'（可选: full, coding-core, ops-readonly, patrol-only, desktop-rpa）",
+            "不支持的 tool_profile '{}'（可选: full, coding-core, ops-readonly, patrol-only, desktop-rpa 或 group:<分组ID>）",
             raw
         ));
     }

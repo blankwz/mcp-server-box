@@ -273,8 +273,9 @@ export function ToolsPage() {
             const tokenUsed = tokens.filter((t) => !t.revoked && t.policy_id === p.id).length;
             const oauthUsed = oauthClients.filter((c) => c.default_policy_id === p.id).length;
             const usedBy = tokenUsed + oauthUsed;
-            const enabledCount = Object.values(p.enabled_tools).filter(Boolean).length;
-            const totalToolsCount = Object.keys(p.enabled_tools).length || TOTAL_TOOLS;
+            const coreToolNames = TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.name));
+            const enabledCount = coreToolNames.filter((name) => Boolean(p.enabled_tools[name])).length;
+            const totalToolsCount = TOTAL_TOOLS;
             const isSelected = p.id === activePolicy.id;
             const tone =
               p.level === 'full' || p.level === 'high'

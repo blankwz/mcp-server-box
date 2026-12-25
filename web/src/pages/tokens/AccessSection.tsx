@@ -1,20 +1,51 @@
-import { useMemo, useState } from 'react';
-import { Button, Collapse, Input, Segmented, Switch } from 'antd';
+import { useEffect, useMemo, useState } from 'react';
+import { Button, Collapse, Input, Segmented, Switch, message } from 'antd';
 import {
   CheckOutlined,
   FolderOutlined,
   RightOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { PolicyProfile, WorkspaceItem } from '../../api';
+import { PolicyProfile, TokenItem, WorkspaceItem, apiFetch } from '../../api';
 import { EffectiveAccess, StatusChip } from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
 import { POLICY_FRIENDLY_DESC, getPolicyDisplayName } from '../../utils/terminology';
+import type { ToolGroupItem } from '../../components/ToolGroupsAndPinsSection';
 import type { UnifiedConnection } from './ConnectionDetailDrawer';
 import styles from './tokens.module.css';
 
+const BUILTIN_TOOL_SCENES: { id: string; title: string; badge?: string; desc: string }[] = [
+  {
+    id: '',
+    title: '全量工具（默认）',
+    desc: '按上方权限方案开放全部可用工具，适合全能型 AI 助手',
+  },
+  {
+    id: 'coding-core',
+    title: '纯代码开发',
+    badge: '省 Token 推荐',
+    desc: '只保留读/改代码、搜索、跑命令、任务与 Git 分支，隐藏桌面控制与系统运维',
+  },
+  {
+    id: 'ops-readonly',
+    title: '只读巡检排查',
+    desc: '只保留看代码、查系统负载、进程、端口与日志，零修改风险',
+  },
+  {
+    id: 'patrol-only',
+    title: '轻量巡检通知',
+    desc: '只保留任务管理、巡检与消息询问，上下文占用最低',
+  },
+  {
+    id: 'desktop-rpa',
+    title: '桌面自动化',
+    desc: '只保留屏幕截图、界面元素识别与窗口控制工具',
+  },
+];
+
 export interface AccessSectionProps {
   connection: UnifiedConnection;
+  activeRuntimeToken?: TokenItem | null;
   policies: PolicyProfile[];
   workspaces: WorkspaceItem[];
   accessibleFolders: WorkspaceItem[];
@@ -34,6 +65,7 @@ export interface AccessSectionProps {
 
 export function AccessSection({
   connection,
+  activeRuntimeToken,
   policies,
   workspaces,
   accessibleFolders,
@@ -50,6 +82,32 @@ export function AccessSection({
   const { navigate } = useNavigation();
   const [folderKw, setFolderKw] = useState('');
   const [updatingKey, setUpdatingKey] = useState<string | null>(null);
+  const [customGroups, setCustomGroups] = useState<ToolGroupItem[]>([]);
+
+  useEffect(() => {
+    void apiFetch<ToolGroupItem[]>('/api/admin/tool-groups')
+      .then((list) => setCustomGroups((list || []).filter((g) => g.enabled)))
+      .catch(() => setCustomGroups([]));
+  }, []);
+
+  const currentToolProfile = activeRuntimeToken?.tool_profile || '';
+
+  const applyToolScene = async (nextProfile: string) => {
+    if (isDisabled || !activeRuntimeToken || nextProfile === currentToolProfile) return;
+    setUpdatingKey(`scene:${nextProfile}`);
+    try {
+      await apiFetch(`/api/admin/tokens/${encodeURIComponent(activeRuntimeToken.id)}/profile`, {
+        method: 'PUT',
+        body: JSON.stringify({ tool_profile: nextProfile }),
+      });
+      message.success('已切换工具场景包（无需修改客户端地址，立即生效）');
+      onReload();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '切换工具场景包失败');
+    } finally {
+      setUpdatingKey(null);
+    }
+  };
 
   const scopeMode: 'all' | 'selected' = allowedWs.length === 0 ? 'all' : 'selected';
 
@@ -267,7 +325,89 @@ export function AccessSection({
         </div>
       </div>
 
-      {/* Group 3: Effective Access Audit (Collapsed by default) */}
+      {/* Group 3: Pre-designed Tool Scene Packages (+ Custom Tool Groups) */}
+      {activeRuntimeToken && (
+        <div className={styles.iosSection}>
+          <div className={styles.iosSectionHeader}>
+            <span>工具场景包（精简暴露给此 AI 的工具、省 Token）</span>
+            <Button
+              type="link"
+              size="small"
+              className={styles.iosLinkBtn}
+              onClick={() => {
+                onCloseDrawer?.();
+                navigate('policies');
+              }}
+            >
+              自定义场景包 <RightOutlined className={styles.iosChevronSm} />
+            </Button>
+          </div>
+          <div className={styles.iosGroup}>
+            {BUILTIN_TOOL_SCENES.map((scene) => {
+              const selected = currentToolProfile === scene.id;
+              return (
+                <div
+                  key={scene.id || 'full'}
+                  className={`${styles.iosRow} ${styles.iosRowPlain} ${
+                    isDisabled ? styles.iosRowInactive : styles.iosRowClickable
+                  }`}
+                  onClick={() => void applyToolScene(scene.id)}
+                >
+                  <div className={styles.iosRowMain}>
+                    <div className={styles.iosRowTitleLine}>
+                      <span className={styles.iosRowTitle}>{scene.title}</span>
+                      {scene.badge && <StatusChip tone="accent">{scene.badge}</StatusChip>}
+                    </div>
+                    <div className={styles.iosRowSub}>{scene.desc}</div>
+                  </div>
+                  <div className={styles.iosRowRight}>
+                    {updatingKey === `scene:${scene.id}` ? (
+                      <span className="mb-text-xs mb-muted">保存中…</span>
+                    ) : selected ? (
+                      <CheckOutlined className={styles.iosCheck} />
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+            {customGroups.map((g) => {
+              const profileKey = `group:${g.id}`;
+              const selected = currentToolProfile === profileKey;
+              return (
+                <div
+                  key={profileKey}
+                  className={`${styles.iosRow} ${styles.iosRowPlain} ${
+                    isDisabled ? styles.iosRowInactive : styles.iosRowClickable
+                  }`}
+                  onClick={() => void applyToolScene(profileKey)}
+                >
+                  <div className={styles.iosRowMain}>
+                    <div className={styles.iosRowTitleLine}>
+                      <span className={styles.iosRowTitle}>{g.name}</span>
+                      <StatusChip tone="neutral">自定义</StatusChip>
+                    </div>
+                    <div className={styles.iosRowSub}>
+                      {g.description || `自定义工具分组（${g.included_tools.join(', ') || '全部'}）`}
+                    </div>
+                  </div>
+                  <div className={styles.iosRowRight}>
+                    {updatingKey === `scene:${profileKey}` ? (
+                      <span className="mb-text-xs mb-muted">保存中…</span>
+                    ) : selected ? (
+                      <CheckOutlined className={styles.iosCheck} />
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className={styles.iosSectionFooter}>
+            直接在此切换即可生效，无需重新在 AI 客户端里配置地址；也可以前往「权限方案」新建自定义场景包。
+          </div>
+        </div>
+      )}
+
+      {/* Group 4: Effective Access Audit (Collapsed by default) */}
       <Collapse
         size="small"
         items={[

@@ -229,8 +229,8 @@
 
 .stickyNav {
   position: sticky;
-  top: 0;
-  z-index: 12;
+  top: 52px;
+  z-index: 20;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -238,6 +238,7 @@
   background: var(--mb-bg-surface);
   border: 1px solid var(--mb-border);
   border-radius: var(--mb-radius-surface);
+  box-shadow: var(--mb-shadow-float);
   overflow-x: auto;
   white-space: nowrap;
   scrollbar-width: none;
@@ -300,5 +301,5 @@
 }
 
 .secAnchor {
-  scroll-margin-top: 64px;
+  scroll-margin-top: 112px;
 }

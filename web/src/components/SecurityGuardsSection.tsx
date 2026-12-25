@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Input, InputNumber, Popconfirm, Select, Switch, message } from 'antd';
+import { Button, Collapse, Input, InputNumber, Popconfirm, Select, Switch, message } from 'antd';
 import { CheckOutlined, CloseOutlined, SaveOutlined } from '@ant-design/icons';
 import { apiFetch, SandboxMode } from '../api';
 import styles from '../pages/tools/tools.module.css';
@@ -442,41 +442,27 @@ export function SecurityGuardsSection() {
           <div className={styles.guardPanel}>
             <div className="mb-row-between">
               <div className="mb-stack-4">
-                <span className="mb-text-md mb-fw-600">进程沙箱与出站代理（Sandbox Runtime）</span>
+                <span className="mb-text-md mb-fw-600">进程沙箱与出站代理</span>
                 <span className="mb-text-xs mb-muted">
-                  高危逃逸路径强制禁写、macOS Seatbelt / Linux bwrap / 外部 srt 进程隔离，以及联动 IM 审批的本机出站代理。
+                  默认已为您开启高危文件防篡改保护；按需打开出站代理即可在 AI 访问未知外网时弹窗/IM 审批。
                 </span>
               </div>
               <div className="mb-row-wrap">
-                {sandboxCaps && (
-                  <StatusChip tone={sandboxCaps.proxy_running ? 'success' : 'neutral'}>
-                    {sandboxCaps.proxy_running && sandboxCaps.proxy_addr
-                      ? `代理 ${sandboxCaps.proxy_addr}`
-                      : `OS: ${sandboxCaps.os}`}
-                  </StatusChip>
-                )}
-                {sandboxCaps?.seatbelt_available && (
-                  <StatusChip tone="success">Seatbelt 可用</StatusChip>
-                )}
-                {sandboxCaps?.bwrap_available && (
-                  <StatusChip tone="success">bwrap 可用</StatusChip>
-                )}
-                {sandboxCaps?.srt_available && (
-                  <StatusChip tone="success">srt CLI 可用</StatusChip>
+                <StatusChip tone={sandbox.protect_escape_paths ? 'success' : 'neutral'}>
+                  {sandbox.protect_escape_paths ? '高危路径已保护' : '高危路径未保护'}
+                </StatusChip>
+                {sandboxCaps?.proxy_running && sandboxCaps.proxy_addr && (
+                  <StatusChip tone="success">代理运行中</StatusChip>
                 )}
               </div>
             </div>
 
-            {sandboxCaps?.notes && (
-              <div className="mb-subtle-box mb-text-xs mb-muted">{sandboxCaps.notes}</div>
-            )}
-
             <div className={styles.fieldGrid2}>
               <div className="mb-subtle-box mb-row-between">
                 <div className="mb-stack-4">
-                  <span className="mb-text-sm mb-fw-500">强制保护高危逃逸路径</span>
+                  <span className="mb-text-sm mb-fw-500">保护高危逃逸路径（推荐开启）</span>
                   <span className="mb-text-xs mb-muted">
-                    禁写 .git/hooks、.git/config、.mcp.json、.claude/commands、.vscode/tasks.json
+                    自动禁止 AI 改写 .git/hooks、.git/config、.mcp.json 等可能触发越权的文件
                   </span>
                 </div>
                 <Switch
@@ -484,227 +470,256 @@ export function SecurityGuardsSection() {
                   onChange={(v) => setSandbox({ ...sandbox, protect_escape_paths: v })}
                 />
               </div>
+
               <div className="mb-subtle-box mb-row-between">
                 <div className="mb-stack-4">
-                  <span className="mb-text-sm mb-fw-500">结构化违规归因反馈</span>
+                  <span className="mb-text-sm mb-fw-500">启用本机出站代理审批</span>
                   <span className="mb-text-xs mb-muted">
-                    拦截时附加 &lt;sandbox_violation /&gt; 标签，帮助 AI 明确原因与替代方案
+                    子进程访问非白名单外网域名时自动拦截并触发 IM/网页审批，同时阻断内网 SSRF
                   </span>
                 </div>
                 <Switch
-                  checked={sandbox.structured_violation_feedback}
-                  onChange={(v) => setSandbox({ ...sandbox, structured_violation_feedback: v })}
+                  checked={sandbox.outbound_proxy.enabled}
+                  onChange={(v) =>
+                    setSandbox({
+                      ...sandbox,
+                      outbound_proxy: { ...sandbox.outbound_proxy, enabled: v },
+                    })
+                  }
                 />
               </div>
             </div>
 
-            {sandbox.protect_escape_paths && (
-              <div className={styles.fieldGrid2}>
-                <div className="mb-subtle-box mb-row-between">
-                  <div className="mb-stack-4">
-                    <span className="mb-text-sm mb-fw-500">允许写入 .git/config</span>
-                    <span className="mb-text-xs mb-muted">默认禁止以防注入 hooksPath / fsmonitor</span>
-                  </div>
-                  <Switch
-                    checked={sandbox.allow_git_config_write}
-                    onChange={(v) => setSandbox({ ...sandbox, allow_git_config_write: v })}
-                  />
-                </div>
-                <div>
-                  <div className={styles.fieldLabel}>额外强制禁写路径（相对工作区）</div>
-                  <Select
-                    mode="tags"
-                    open={false}
-                    suffixIcon={null}
-                    className="mb-w-full"
-                    placeholder="例如 deploy/prod.key, secrets/**"
-                    value={sandbox.extra_protected_paths}
-                    onChange={(v) => setSandbox({ ...sandbox, extra_protected_paths: v })}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className={styles.fieldGrid2}>
-              <div>
-                <div className={styles.fieldLabel}>子进程 OS 沙箱模式</div>
-                <Select
-                  className="mb-w-full"
-                  popupMatchSelectWidth={false}
-                  value={sandbox.mode}
-                  onChange={(v) => setSandbox({ ...sandbox, mode: v })}
-                  options={[
-                    { value: 'off', label: '关闭（仅应用层防护）' },
-                    { value: 'auto', label: '自动（macOS Seatbelt / Linux bwrap / Win 代理）' },
-                    { value: 'native', label: '原生强制（Seatbelt / bwrap）' },
-                    { value: 'srt', label: '外部 srt CLI（@anthropic-ai/sandbox-runtime）' },
-                  ]}
-                />
-              </div>
-              {sandbox.mode === 'srt' && (
-                <div>
-                  <div className={styles.fieldLabel}>srt 可执行文件名或路径</div>
-                  <Input
-                    value={sandbox.srt_binary}
-                    onChange={(e) => setSandbox({ ...sandbox, srt_binary: e.target.value })}
-                    placeholder="srt"
-                  />
-                </div>
-              )}
-            </div>
-
-            {sandbox.mode !== 'off' && (
-              <div className={styles.fieldGrid2}>
-                <div className="mb-subtle-box mb-row-between">
-                  <div className="mb-stack-4">
-                    <span className="mb-text-sm mb-fw-500">沙箱覆盖范围</span>
-                    <span className="mb-text-xs mb-muted">Shell / Worker / 上游 Stdio MCP</span>
-                  </div>
-                  <div className="mb-row">
-                    <Switch
-                      size="small"
-                      checkedChildren="Shell"
-                      unCheckedChildren="Shell"
-                      checked={sandbox.apply_to_shell}
-                      onChange={(v) => setSandbox({ ...sandbox, apply_to_shell: v })}
-                    />
-                    <Switch
-                      size="small"
-                      checkedChildren="Worker"
-                      unCheckedChildren="Worker"
-                      checked={sandbox.apply_to_workers}
-                      onChange={(v) => setSandbox({ ...sandbox, apply_to_workers: v })}
-                    />
-                    <Switch
-                      size="small"
-                      checkedChildren="MCP"
-                      unCheckedChildren="MCP"
-                      checked={sandbox.apply_to_upstreams}
-                      onChange={(v) => setSandbox({ ...sandbox, apply_to_upstreams: v })}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <div className={styles.fieldLabel}>敏感凭据禁读路径（Seatbelt / bwrap / srt）</div>
-                  <Select
-                    mode="tags"
-                    open={false}
-                    suffixIcon={null}
-                    className="mb-w-full"
-                    placeholder="例如 ~/.ssh, ~/.aws, **/.env"
-                    value={sandbox.deny_read_paths}
-                    onChange={(v) => setSandbox({ ...sandbox, deny_read_paths: v })}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="mb-subtle-box mb-row-between">
-              <div className="mb-stack-4">
-                <span className="mb-text-sm mb-fw-500">
-                  启用本机出站代理（HTTP/CONNECT + 域名白名单 + IM 审批）
-                </span>
-                <span className="mb-text-xs mb-muted">
-                  仅监听 127.0.0.1，为沙箱子进程注入代理环境变量，未知域名自动联动 IM 审批并拦截内网 SSRF
-                </span>
-              </div>
-              <Switch
-                checked={sandbox.outbound_proxy.enabled}
-                onChange={(v) =>
-                  setSandbox({
-                    ...sandbox,
-                    outbound_proxy: { ...sandbox.outbound_proxy, enabled: v },
-                  })
-                }
-              />
-            </div>
-
-            {sandbox.outbound_proxy.enabled && (
-              <>
-                <div className={styles.fieldGrid2}>
-                  <div>
-                    <div className={styles.fieldLabel}>允许出站域名白名单（支持 *.example.com）</div>
-                    <Select
-                      mode="tags"
-                      open={false}
-                      suffixIcon={null}
-                      className="mb-w-full"
-                      placeholder="例如 github.com, *.github.com, registry.npmjs.org"
-                      value={sandbox.outbound_proxy.allowed_domains}
-                      onChange={(v) =>
-                        setSandbox({
-                          ...sandbox,
-                          outbound_proxy: { ...sandbox.outbound_proxy, allowed_domains: v },
-                        })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <div className={styles.fieldLabel}>明确禁止域名黑名单（优先于白名单）</div>
-                    <Select
-                      mode="tags"
-                      open={false}
-                      suffixIcon={null}
-                      className="mb-w-full"
-                      placeholder="例如 *.evil.com"
-                      value={sandbox.outbound_proxy.denied_domains}
-                      onChange={(v) =>
-                        setSandbox({
-                          ...sandbox,
-                          outbound_proxy: { ...sandbox.outbound_proxy, denied_domains: v },
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-                <div className={styles.fieldGrid2}>
-                  <div className="mb-subtle-box mb-row-between">
-                    <div className="mb-stack-4">
-                      <span className="mb-text-sm mb-fw-500">未知域名触发 IM / 网页实时审批</span>
-                      <span className="mb-text-xs mb-muted">关闭时所有非白名单域名直接返回 403</span>
-                    </div>
-                    <Switch
-                      size="small"
-                      checked={sandbox.outbound_proxy.ask_via_approval}
-                      onChange={(v) =>
-                        setSandbox({
-                          ...sandbox,
-                          outbound_proxy: { ...sandbox.outbound_proxy, ask_via_approval: v },
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="mb-subtle-box mb-row-between">
-                    <div className="mb-stack-4">
-                      <span className="mb-text-sm mb-fw-500">防 DNS 重绑定 / 内网 SSRF</span>
-                      <span className="mb-text-xs mb-muted">解析后自动拦截 127.0.0.1、内网及云元数据 IP</span>
-                    </div>
-                    <Switch
-                      size="small"
-                      checked={sandbox.outbound_proxy.block_private_ips}
-                      onChange={(v) =>
-                        setSandbox({
-                          ...sandbox,
-                          outbound_proxy: { ...sandbox.outbound_proxy, block_private_ips: v },
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-                {proxyEvents.length > 0 && (
-                  <div className="mb-subtle-box mb-stack-4">
-                    <div className={styles.fieldLabel}>近期出站代理拦截/审批记录（最多 30 条）</div>
-                    <div className="mb-text-xs mb-mono">
-                      {proxyEvents.slice(0, 6).map((ev, i) => (
-                        <div key={`${ev.timestamp}-${i}`}>
-                          [{ev.decision}] {ev.host}:{ev.port} — {ev.reason}
+            <Collapse
+              size="small"
+              items={[
+                {
+                  key: 'sandbox-advanced',
+                  label: '高级设置（OS 沙箱引擎、禁读凭据与域名白名单）',
+                  children: (
+                    <div className="mb-stack-12">
+                      {sandboxCaps?.notes && (
+                        <div className="mb-subtle-box mb-text-xs mb-muted">
+                          本机环境（{sandboxCaps.os}）：{sandboxCaps.notes}
+                          {sandboxCaps.proxy_addr ? `（当前代理：${sandboxCaps.proxy_addr}）` : ''}
                         </div>
-                      ))}
+                      )}
+
+                      <div className={styles.fieldGrid2}>
+                        <div>
+                          <div className={styles.fieldLabel}>子进程 OS 沙箱模式</div>
+                          <Select
+                            className="mb-w-full"
+                            popupMatchSelectWidth={false}
+                            value={sandbox.mode}
+                            onChange={(v) => setSandbox({ ...sandbox, mode: v })}
+                            options={[
+                              { value: 'off', label: '仅应用层防护（默认，最稳妥）' },
+                              { value: 'auto', label: '自动（macOS Seatbelt / Linux bwrap / Win 代理）' },
+                              { value: 'native', label: '原生强制（Seatbelt / bwrap）' },
+                              { value: 'srt', label: '外部 srt CLI（@anthropic-ai/sandbox-runtime）' },
+                            ]}
+                          />
+                        </div>
+                        {sandbox.mode === 'srt' ? (
+                          <div>
+                            <div className={styles.fieldLabel}>srt 可执行文件名或路径</div>
+                            <Input
+                              value={sandbox.srt_binary}
+                              onChange={(e) => setSandbox({ ...sandbox, srt_binary: e.target.value })}
+                              placeholder="srt"
+                            />
+                          </div>
+                        ) : (
+                          <div className="mb-subtle-box mb-row-between">
+                            <div className="mb-stack-4">
+                              <span className="mb-text-sm mb-fw-500">结构化违规归因反馈</span>
+                              <span className="mb-text-xs mb-muted">拦截时向 AI 返回明确原因与提示</span>
+                            </div>
+                            <Switch
+                              size="small"
+                              checked={sandbox.structured_violation_feedback}
+                              onChange={(v) =>
+                                setSandbox({ ...sandbox, structured_violation_feedback: v })
+                              }
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {sandbox.protect_escape_paths && (
+                        <div className={styles.fieldGrid2}>
+                          <div className="mb-subtle-box mb-row-between">
+                            <div className="mb-stack-4">
+                              <span className="mb-text-sm mb-fw-500">允许写入 .git/config</span>
+                              <span className="mb-text-xs mb-muted">默认禁止以防注入 hooksPath</span>
+                            </div>
+                            <Switch
+                              size="small"
+                              checked={sandbox.allow_git_config_write}
+                              onChange={(v) =>
+                                setSandbox({ ...sandbox, allow_git_config_write: v })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <div className={styles.fieldLabel}>额外强制禁写路径（相对工作区）</div>
+                            <Select
+                              mode="tags"
+                              open={false}
+                              suffixIcon={null}
+                              className="mb-w-full"
+                              placeholder="例如 deploy/prod.key, secrets/**"
+                              value={sandbox.extra_protected_paths}
+                              onChange={(v) =>
+                                setSandbox({ ...sandbox, extra_protected_paths: v })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {sandbox.mode !== 'off' && (
+                        <div className={styles.fieldGrid2}>
+                          <div className="mb-subtle-box mb-row-between">
+                            <div className="mb-stack-4">
+                              <span className="mb-text-sm mb-fw-500">沙箱覆盖范围</span>
+                              <span className="mb-text-xs mb-muted">Shell / Worker / 上游 Stdio MCP</span>
+                            </div>
+                            <div className="mb-row">
+                              <Switch
+                                size="small"
+                                checkedChildren="Shell"
+                                unCheckedChildren="Shell"
+                                checked={sandbox.apply_to_shell}
+                                onChange={(v) => setSandbox({ ...sandbox, apply_to_shell: v })}
+                              />
+                              <Switch
+                                size="small"
+                                checkedChildren="Worker"
+                                unCheckedChildren="Worker"
+                                checked={sandbox.apply_to_workers}
+                                onChange={(v) => setSandbox({ ...sandbox, apply_to_workers: v })}
+                              />
+                              <Switch
+                                size="small"
+                                checkedChildren="MCP"
+                                unCheckedChildren="MCP"
+                                checked={sandbox.apply_to_upstreams}
+                                onChange={(v) => setSandbox({ ...sandbox, apply_to_upstreams: v })}
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <div className={styles.fieldLabel}>敏感凭据禁读路径</div>
+                            <Select
+                              mode="tags"
+                              open={false}
+                              suffixIcon={null}
+                              className="mb-w-full"
+                              placeholder="例如 ~/.ssh, ~/.aws, **/.env"
+                              value={sandbox.deny_read_paths}
+                              onChange={(v) => setSandbox({ ...sandbox, deny_read_paths: v })}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className={styles.fieldGrid2}>
+                        <div>
+                          <div className={styles.fieldLabel}>允许出站域名白名单（支持 *.example.com）</div>
+                          <Select
+                            mode="tags"
+                            open={false}
+                            suffixIcon={null}
+                            className="mb-w-full"
+                            placeholder="例如 github.com, *.github.com, registry.npmjs.org"
+                            value={sandbox.outbound_proxy.allowed_domains}
+                            onChange={(v) =>
+                              setSandbox({
+                                ...sandbox,
+                                outbound_proxy: { ...sandbox.outbound_proxy, allowed_domains: v },
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <div className={styles.fieldLabel}>明确禁止域名黑名单（优先于白名单）</div>
+                          <Select
+                            mode="tags"
+                            open={false}
+                            suffixIcon={null}
+                            className="mb-w-full"
+                            placeholder="例如 *.evil.com"
+                            value={sandbox.outbound_proxy.denied_domains}
+                            onChange={(v) =>
+                              setSandbox({
+                                ...sandbox,
+                                outbound_proxy: { ...sandbox.outbound_proxy, denied_domains: v },
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className={styles.fieldGrid2}>
+                        <div className="mb-subtle-box mb-row-between">
+                          <div className="mb-stack-4">
+                            <span className="mb-text-sm mb-fw-500">未知域名触发 IM / 网页审批</span>
+                            <span className="mb-text-xs mb-muted">关闭时非白名单域名直接返回 403</span>
+                          </div>
+                          <Switch
+                            size="small"
+                            checked={sandbox.outbound_proxy.ask_via_approval}
+                            onChange={(v) =>
+                              setSandbox({
+                                ...sandbox,
+                                outbound_proxy: {
+                                  ...sandbox.outbound_proxy,
+                                  ask_via_approval: v,
+                                },
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="mb-subtle-box mb-row-between">
+                          <div className="mb-stack-4">
+                            <span className="mb-text-sm mb-fw-500">防 DNS 重绑定 / 内网 SSRF</span>
+                            <span className="mb-text-xs mb-muted">解析后自动拦截内网及云元数据 IP</span>
+                          </div>
+                          <Switch
+                            size="small"
+                            checked={sandbox.outbound_proxy.block_private_ips}
+                            onChange={(v) =>
+                              setSandbox({
+                                ...sandbox,
+                                outbound_proxy: {
+                                  ...sandbox.outbound_proxy,
+                                  block_private_ips: v,
+                                },
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {proxyEvents.length > 0 && (
+                        <div className="mb-subtle-box mb-stack-4">
+                          <div className={styles.fieldLabel}>近期出站代理拦截/审批记录</div>
+                          <div className="mb-text-xs mb-mono">
+                            {proxyEvents.slice(0, 6).map((ev, i) => (
+                              <div key={`${ev.timestamp}-${i}`}>
+                                [{ev.decision}] {ev.host}:{ev.port} — {ev.reason}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                )}
-              </>
-            )}
+                  ),
+                },
+              ]}
+            />
           </div>
         )}
 
