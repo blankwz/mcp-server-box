@@ -1,4 +1,27 @@
+import { useEffect, useState } from 'react';
 import { Tooltip } from 'antd';
+
+// Single shared 30s ticker across all mounted RelativeTime instances (zero per-row timers).
+const listeners = new Set<() => void>();
+let sharedTimer: number | null = null;
+
+function subscribeClock(cb: () => void): () => void {
+  listeners.add(cb);
+  if (sharedTimer === null && typeof window !== 'undefined') {
+    sharedTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        listeners.forEach((fn) => fn());
+      }
+    }, 30_000);
+  }
+  return () => {
+    listeners.delete(cb);
+    if (listeners.size === 0 && sharedTimer !== null) {
+      window.clearInterval(sharedTimer);
+      sharedTimer = null;
+    }
+  };
+}
 
 export function formatRelativeTime(isoOrDate?: string | null): {
   relative: string;
@@ -32,6 +55,13 @@ export interface RelativeTimeProps {
 }
 
 export function RelativeTime({ value, className }: RelativeTimeProps) {
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    if (!value) return;
+    return subscribeClock(() => setTick((t) => t + 1));
+  }, [value]);
+
   const { relative, absolute } = formatRelativeTime(value);
   return (
     <Tooltip title={absolute}>

@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { message } from 'antd';
+import { Tooltip, message } from 'antd';
+import { ArrowUpOutlined } from '@ant-design/icons';
 import { LoadedPlugin, ServerStatus } from '../../api';
 import { NavParams, PageKey } from '../../utils/navigation';
 import { useMagpieGlobalUx } from '../../utils/magpieUx';
 import { useResponsive } from '../../utils/responsive';
+import { ShortcutsModal } from '../ShortcutsModal';
 import { Banner } from '../ui';
 import { MobileNav } from './MobileNav';
 import { ShellBannerStack } from './ShellBannerStack';
@@ -77,10 +79,21 @@ export function AppShell({
   const manualCollapseRef = useRef<boolean | null>(null);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [mobileStatusOpen, setMobileStatusOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [showBackTop, setShowBackTop] = useState(false);
   const [isOffline, setIsOffline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const chordPrefixRef = useRef<{ key: string; at: number } | null>(null);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setShowBackTop(window.scrollY > 420);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   useEffect(() => {
     if (manualCollapseRef.current !== null) return;
@@ -128,6 +141,11 @@ export function AppShell({
           manualCollapseRef.current = next;
           return next;
         });
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -239,6 +257,21 @@ export function AppShell({
           onLogout={onLogout}
         />
       )}
+
+      {showBackTop && (
+        <Tooltip title="回到顶部" placement="left">
+          <button
+            type="button"
+            className={isMobile ? `${styles.backToTopBtn} ${styles.backToTopMobile}` : styles.backToTopBtn}
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            aria-label="回到顶部"
+          >
+            <ArrowUpOutlined />
+          </button>
+        </Tooltip>
+      )}
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

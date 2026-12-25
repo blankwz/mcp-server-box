@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Input, Modal } from 'antd';
+import { CheckCircleOutlined } from '@ant-design/icons';
 import styles from './ui.module.css';
 
 export interface ConfirmDangerProps {
@@ -31,6 +32,10 @@ export function ConfirmDanger({
     }
   }, [open]);
 
+  const trimmed = input.trim();
+  const matched = trimmed === confirmWord;
+  const mismatch = trimmed.length > 0 && !confirmWord.startsWith(trimmed);
+
   return (
     <Modal
       open={open}
@@ -39,7 +44,7 @@ export function ConfirmDanger({
       cancelText="取消"
       okButtonProps={{
         danger: true,
-        disabled: input.trim() !== confirmWord,
+        disabled: !matched,
         loading,
       }}
       onCancel={onCancel}
@@ -53,15 +58,24 @@ export function ConfirmDanger({
         </div>
         <Input
           value={input}
+          status={mismatch ? 'error' : undefined}
+          suffix={
+            matched ? (
+              <CheckCircleOutlined className={`mb-success ${styles.copyCheckPop}`} />
+            ) : undefined
+          }
           onChange={(e) => setInput(e.target.value)}
           onPressEnter={() => {
-            if (input.trim() === confirmWord && !loading) {
+            if (matched && !loading) {
               onConfirm();
             }
           }}
           placeholder={`输入 ${confirmWord}`}
           autoFocus
         />
+        {matched && (
+          <div className="mb-text-xs mb-success">已匹配确认词，可直接按 Enter 执行</div>
+        )}
       </div>
     </Modal>
   );

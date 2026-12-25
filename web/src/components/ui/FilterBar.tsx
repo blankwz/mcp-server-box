@@ -78,6 +78,16 @@ export function FilterBar({
               placeholder={searchPlaceholder}
               value={searchValue}
               onChange={(e) => onSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  if (searchValue) {
+                    e.stopPropagation();
+                    onSearchChange('');
+                  } else {
+                    inputRef.current?.blur();
+                  }
+                }
+              }}
             />
           </div>
         )}

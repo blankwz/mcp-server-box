@@ -40,6 +40,13 @@ export function AuthScreen({
 }: AuthScreenProps) {
   const [capsLockOn, setCapsLockOn] = useState(false);
   const [remainingSecs, setRemainingSecs] = useState(0);
+  const [shakeTick, setShakeTick] = useState(0);
+
+  useEffect(() => {
+    if (errorMessage) {
+      setShakeTick((n) => n + 1);
+    }
+  }, [errorMessage]);
 
   useEffect(() => {
     if (!lockoutUntil) {
@@ -95,7 +102,10 @@ export function AuthScreen({
       </div>
 
       <div className={styles.formPane}>
-        <div className={styles.formBox}>
+        <div
+          key={shakeTick > 0 ? `err-${shakeTick}` : 'idle'}
+          className={shakeTick > 0 ? `${styles.formBox} ${styles.formBoxShake}` : styles.formBox}
+        >
           <div className={styles.mobileBrand}>
             <span className={styles.brandLogo}>◆</span>
             <span className={styles.mobileBrandName}>MCP Box</span>

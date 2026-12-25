@@ -823,12 +823,15 @@
   z-index: 40;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  background: var(--mb-bg-surface);
+  background: color-mix(in srgb, var(--mb-bg-surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-top: 1px solid var(--mb-border);
   padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
 }
 
 .mobileTabBtn {
+  position: relative;
   border: none;
   background: transparent;
   color: var(--mb-text-secondary);
@@ -841,11 +844,28 @@
   justify-content: center;
   gap: 4px;
   cursor: pointer;
+  transition: color var(--mb-dur-fast) var(--mb-ease), transform var(--mb-dur-fast) var(--mb-ease);
+}
+
+.mobileTabBtn:active {
+  transform: scale(0.94);
 }
 
 .mobileTabBtnActive {
   color: var(--mb-accent);
   font-weight: 600;
+}
+
+.mobileTabBtnActive::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 24px;
+  height: 2px;
+  border-radius: var(--mb-radius-chip);
+  background: var(--mb-accent);
 }
 
 .mobileTabIconWrap {
@@ -928,4 +948,44 @@
 .sheetDivider {
   height: 1px;
   background: var(--mb-border);
+}
+
+.backToTopBtn {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 30;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--mb-border-strong);
+  background: color-mix(in srgb, var(--mb-bg-surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--mb-text-secondary);
+  box-shadow: var(--mb-shadow-float);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  animation: mbPageEnter 180ms var(--mb-ease) both;
+  transition:
+    color var(--mb-dur-fast) var(--mb-ease),
+    border-color var(--mb-dur-fast) var(--mb-ease),
+    transform var(--mb-dur-fast) var(--mb-ease);
+}
+
+.backToTopBtn:hover {
+  color: var(--mb-accent);
+  border-color: var(--mb-accent);
+  transform: translateY(-2px);
+}
+
+.backToTopBtn:active {
+  transform: scale(0.95);
+}
+
+.backToTopMobile {
+  right: 16px;
+  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
 }
