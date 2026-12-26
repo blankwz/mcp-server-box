@@ -1480,6 +1480,31 @@ export function OpsToolboxPage() {
         title={detailReport ? `运维报告 #${detailReport.id} — ${detailReport.task_name}` : '运维报告'}
         open={!!detailReport}
         onClose={() => setDetailReport(null)}
+        extra={
+          detailReport ? (
+            <Button
+              size="small"
+              onClick={() => {
+                const lines = [
+                  `## 运维报告 #${detailReport.id} — ${detailReport.task_name}`,
+                  `- 时间: ${detailReport.created_at.replace('T', ' ').slice(0, 19)}`,
+                  `- 状态: ${detailReport.status} | 风险: ${detailReport.risk_level} | 耗时: ${detailReport.duration_ms} ms`,
+                  `- 摘要: ${detailReport.summary || '无'}`,
+                ];
+                if (detailReport.rows?.length) {
+                  lines.push('', '### 明细');
+                  for (const row of detailReport.rows.slice(0, 30)) {
+                    lines.push(`- [${row.severity}] ${row.category} / ${row.target}: ${row.detail}`);
+                  }
+                }
+                void navigator.clipboard?.writeText(lines.join('\n'));
+                message.success('已复制 Markdown 运维报告摘要');
+              }}
+            >
+              复制 Markdown 摘要
+            </Button>
+          ) : undefined
+        }
         width={820}
       >
         {detailReport && (

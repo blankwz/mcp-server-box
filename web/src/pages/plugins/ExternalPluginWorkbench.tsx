@@ -89,6 +89,7 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
     Record<string, { ok: boolean; text: string; latencyMs: number }>
   >({});
   const [runningTool, setRunningTool] = useState<string | null>(null);
+  const [toolSearch, setToolSearch] = useState('');
 
   const optionsDirty = optionsText !== initialOptionsText;
   const optionsJsonValid = useMemo(() => {
@@ -244,6 +245,15 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
   };
 
   const tools = detail?.tools || [];
+  const filteredTools = useMemo(() => {
+    const q = toolSearch.trim().toLowerCase();
+    if (!q) return tools;
+    return tools.filter(
+      (t) =>
+        t.full_name.toLowerCase().includes(q) ||
+        (t.description || '').toLowerCase().includes(q)
+    );
+  }, [tools, toolSearch]);
 
   return (
     <div className={styles.workbenchWrap}>
@@ -302,9 +312,20 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
         <Section
           title={`已暴露的 MCP 工具 (${tools.length})`}
           description="AI 客户端可直接调用，也可在此填入 JSON 参数进行本地调试。"
+          actions={
+            tools.length >= 4 ? (
+              <Input
+                size="small"
+                allowClear
+                placeholder="筛选工具名或描述…"
+                value={toolSearch}
+                onChange={(e) => setToolSearch(e.target.value)}
+              />
+            ) : undefined
+          }
         >
           <Collapse
-            items={tools.map((t) => ({
+            items={filteredTools.map((t) => ({
               key: t.full_name,
               label: (
                 <div className="mb-row-wrap">
@@ -465,6 +486,18 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
             <StatusChip tone={optionsJsonValid ? 'success' : 'danger'}>
               {optionsJsonValid ? 'JSON 有效' : 'JSON 语法错误'}
             </StatusChip>
+            {detail?.default_options && Object.keys(detail.default_options).length > 0 && (
+              <Button
+                size="small"
+                type="text"
+                onClick={() => {
+                  setOptionsText(JSON.stringify(detail.default_options, null, 2));
+                  message.info('已填入插件默认选项（保存后生效）');
+                }}
+              >
+                恢复默认
+              </Button>
+            )}
             <Button
               size="small"
               icon={<FormatPainterOutlined />}

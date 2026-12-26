@@ -598,6 +598,7 @@ export function PluginsPage() {
                             <span className={styles.pluginName} title={item.name}>
                               {item.name}
                             </span>
+                            {item.official && <StatusChip tone="accent">官方</StatusChip>}
                             <StatusChip tone="neutral">
                               {KIND_LABELS[item.kind] || item.kind}
                             </StatusChip>

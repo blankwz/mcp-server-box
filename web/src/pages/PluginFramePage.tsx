@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
-import { Button, Select, Tooltip, message } from 'antd';
+import { Button, Popconfirm, Select, Tooltip, message } from 'antd';
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
@@ -97,19 +97,21 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [enabledPlugins, currentIdx, navigate]);
 
-  const handleQuickEnable = async () => {
+  const handleQuickToggle = async (nextEnabled: boolean) => {
     if (!plugin) return;
     setEnabling(true);
     try {
       await apiFetch(`/api/admin/plugins/${encodeURIComponent(plugin.id)}/enabled`, {
         method: 'PUT',
-        body: JSON.stringify({ enabled: true }),
+        body: JSON.stringify({ enabled: nextEnabled }),
       });
-      message.success(`已启用插件「${plugin.name}」`);
+      message.success(
+        nextEnabled ? `已启用插件「${plugin.name}」` : `已停用插件「${plugin.name}」`
+      );
       await refreshPlugins();
       await refreshStatus();
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '启用失败');
+      message.error(e instanceof Error ? e.message : '操作失败');
     } finally {
       setEnabling(false);
     }
@@ -143,7 +145,7 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
                 type="primary"
                 icon={<PoweroffOutlined />}
                 loading={enabling}
-                onClick={() => void handleQuickEnable()}
+                onClick={() => void handleQuickToggle(true)}
               >
                 立即启用
               </Button>
@@ -232,6 +234,25 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
                 </Tooltip>
               </div>
             )}
+            <Popconfirm
+              title={`确认停用插件「${plugin.name}」？`}
+              description="停用后该插件页面与对应 MCP 工具将立即下线，可随时重新开启。"
+              okText="确认停用"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => void handleQuickToggle(false)}
+            >
+              <Tooltip title="停用当前插件">
+                <Button
+                  size="small"
+                  danger
+                  type="text"
+                  icon={<PoweroffOutlined />}
+                  loading={enabling}
+                  aria-label="停用当前插件"
+                />
+              </Tooltip>
+            </Popconfirm>
             <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('plugins')}>
               管理插件
             </Button>

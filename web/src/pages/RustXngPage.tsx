@@ -322,6 +322,13 @@ export function RustXngPage() {
                   { value: 'full', label: 'full（含 HTML 源及可选 Exa）' },
                 ]}
               />
+              <span className={styles.fieldHint}>
+                {cfg.profile === 'clean'
+                  ? '离线安全档：仅检索本地索引，零公网外联请求。'
+                  : cfg.profile === 'full'
+                    ? '扩展源档：包含更多网页抓取源与可选付费搜索。'
+                    : '推荐默认档：聚合 35 个免 API Key 公开 API / RSS / JSON 源。'}
+              </span>
             </div>
 
             <div className={styles.formField}>

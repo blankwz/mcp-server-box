@@ -318,6 +318,18 @@ export function GeminiApiPage() {
                 onChange={(e) => setDefaultModelInput(e.target.value)}
                 placeholder="留空走官方默认模型"
               />
+              <div className={styles.quickChipsRow}>
+                {['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite'].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`${styles.quickChip} ${defaultModelInput.trim() === m ? styles.modelChipActive : ''}`}
+                    onClick={() => setDefaultModelInput(m)}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className={styles.formField}>
               <span className={styles.fieldLabel}>执行超时 (10-300 秒)</span>

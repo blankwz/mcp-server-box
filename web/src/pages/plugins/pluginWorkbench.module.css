@@ -416,3 +416,10 @@
   color: var(--mb-text);
   word-break: break-all;
 }
+
+.quickChip:focus-visible,
+.capCard:focus-visible,
+.modelChipBtn:focus-visible {
+  outline: 2px solid var(--mb-accent);
+  outline-offset: 2px;
+}
