@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Collapse, Input, Select, Switch, Tooltip, message } from 'antd';
+import { Button, Collapse, Input, Popconfirm, Select, Switch, Tooltip, message } from 'antd';
 import {
   CopyOutlined,
   ExportOutlined,
@@ -277,15 +277,23 @@ export function TunnelSettingsTab() {
               刷新
             </Button>
             {status?.running ? (
-              <Button
-                size="small"
-                danger
-                icon={<PoweroffOutlined />}
-                loading={busyAction === 'stop'}
-                onClick={() => void handleStop()}
+              <Popconfirm
+                title="确认停止内网穿透边车？"
+                description="停止后公网 MCP 接入地址将立即断开，本地局域网不受影响。"
+                okText="确认停止"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => void handleStop()}
               >
-                停止边车
-              </Button>
+                <Button
+                  size="small"
+                  danger
+                  icon={<PoweroffOutlined />}
+                  loading={busyAction === 'stop'}
+                >
+                  停止边车
+                </Button>
+              </Popconfirm>
             ) : (
               <Button
                 size="small"

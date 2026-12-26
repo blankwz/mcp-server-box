@@ -396,3 +396,36 @@
   z-index: 2;
   pointer-events: none;
 }
+
+@media (max-width: 640px) {
+  .pluginGrid,
+  .discoverGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .contextBar,
+  .telemetryBar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .contextBarRight {
+    justify-content: space-between;
+  }
+
+  .switcherSelect {
+    min-width: 0;
+    flex: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pluginCard {
+    transition: none;
+  }
+
+  .pluginCard:hover,
+  .pluginCardDisabled:hover {
+    transform: none;
+  }
+}

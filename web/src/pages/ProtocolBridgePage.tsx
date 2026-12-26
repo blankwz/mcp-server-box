@@ -412,6 +412,19 @@ export function ProtocolBridgePage() {
     }
   };
 
+  const handleToggleBridge = async (item: RestBridgeItem, nextEnabled: boolean) => {
+    try {
+      await apiFetch(`/api/admin/protocol-bridge/rest-tools/${encodeURIComponent(item.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...item, enabled: nextEnabled }),
+      });
+      message.success(nextEnabled ? `已启用 rest__${item.id}` : `已停用 rest__${item.id}`);
+      load();
+    } catch (e: any) {
+      message.error(e.message || '切换失败');
+    }
+  };
+
   const filteredBridges = useMemo(() => {
     const q = bridgeSearch.trim().toLowerCase();
     return bridges.filter((b) => {
@@ -693,6 +706,11 @@ export function ProtocolBridgePage() {
                         <StatusChip tone="neutral">{b.timeout_secs}s 超时</StatusChip>
                       </div>
                       <div className="mb-row">
+                        <Switch
+                          size="small"
+                          checked={b.enabled}
+                          onChange={(checked) => void handleToggleBridge(b, checked)}
+                        />
                         <Button
                           size="small"
                           type="primary"

@@ -28,7 +28,7 @@ import {
 } from '@ant-design/icons';
 import { OAuthClientItem, TokenItem, WorkspaceItem, apiFetch } from '../api';
 import type { BotSyncState } from '../components/BotControlDiagram';
-import { Banner, MetricInline, MetricRow, RelativeTime, StatusChip } from '../components/ui';
+import { Banner, CodeBlock, MetricInline, MetricRow, RelativeTime, StatusChip } from '../components/ui';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { useNavigation } from '../utils/navigation';
 import styles from './BotFactoryPage.module.css';
@@ -976,7 +976,7 @@ export function BotFactoryPage() {
                     placeholder="@McpHome"
                   />
                 </div>
-                <pre className={styles.promptPreview}>{buildStartPrompt()}</pre>
+                <CodeBlock code={buildStartPrompt()} language="text" />
               </div>
             )}
           </>
