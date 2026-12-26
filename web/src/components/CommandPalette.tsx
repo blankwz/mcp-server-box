@@ -27,6 +27,7 @@ import {
 import { WorkspaceItem, apiFetch } from '../api';
 import { useThemeMode } from '../theme/ThemeContext';
 import { useNavigation } from '../utils/navigation';
+import { renderPluginIcon } from '../utils/pluginIcons';
 import styles from './CommandPalette.module.css';
 
 interface CommandItem {
@@ -146,6 +147,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       { id: 'nav-policies', group: '接入与安全', label: '权限方案', hint: '只看 / 可修改 / 完全控制', keywords: 'policy tools skill mcp', icon: <SafetyOutlined />, action: go('policies') },
       { id: 'nav-activity', group: '接入与安全', label: '活动记录', hint: '调用历史与撤销改动', keywords: 'audit log rollback diff', icon: <UnorderedListOutlined />, action: go('activity') },
       { id: 'nav-plugins', group: '扩展', label: '插件中心', hint: '启用或管理插件', keywords: 'plugin magpie market', icon: <AppstoreOutlined />, action: go('plugins') },
+      { id: 'nav-plugins-discover', group: '扩展', label: '插件发现市场', hint: '浏览并安装社区插件', keywords: 'plugin discover market install magpie', icon: <CompassOutlined />, action: go('plugins', { tab: 'discover' }) },
     ];
 
     if (status?.dev_mode) {
@@ -280,17 +282,17 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       };
     });
 
-    const pluginItems: CommandItem[] = plugins
-      .filter((p) => p.enabled)
-      .map((p) => ({
-        id: `plugin-${p.id}`,
-        group: '插件',
-        label: p.page?.titles?.zh || p.page?.title || p.name,
-        hint: p.builtin ? '内置' : '扩展',
-        keywords: `${p.id} ${p.spec} ${p.name} ${p.summary_zh}`,
-        icon: <AppstoreOutlined />,
-        action: go('plugin', { id: p.id }),
-      }));
+    const pluginItems: CommandItem[] = plugins.map((p) => ({
+      id: `plugin-${p.id}`,
+      group: '插件',
+      label: p.page?.titles?.zh || p.page?.title || p.name,
+      hint: p.builtin ? '内置' : '扩展',
+      guardLabel: p.enabled ? '已启用' : '已停用',
+      guardTone: p.enabled ? 'ok' : 'neutral',
+      keywords: `${p.id} ${p.spec} ${p.name} ${p.summary_zh}`,
+      icon: renderPluginIcon(p.icon, p.kind),
+      action: go('plugin', { id: p.id }),
+    }));
 
     const settingsItems: CommandItem[] = [
       { id: 'set-identity', group: '设置', label: '设置 · MCP 名称与图标', icon: <AppstoreOutlined />, action: go('settings', { tab: 'mcp_identity' }) },

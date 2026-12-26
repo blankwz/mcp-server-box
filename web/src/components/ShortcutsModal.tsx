@@ -42,8 +42,10 @@ const GROUPS: Array<{
       { keys: ['j / ↓'], desc: '列表下一项' },
       { keys: ['k / ↑'], desc: '列表上一项' },
       { keys: ['Enter'], desc: '打开当前选中项详情' },
+      { keys: ['Alt+← / →'], desc: '在已启用插件之间快速切换' },
       { keys: [`${MOD}+S`], desc: '有未保存改动时立即保存' },
-      { keys: ['Esc'], desc: '清空搜索框或关闭当前弹窗/抽屉' },
+      { keys: [`${MOD}+Enter`], desc: '在演练场或调试弹窗中立即运行/发送' },
+      { keys: ['Esc'], desc: '清空搜索框、返回上级或关闭弹窗/抽屉' },
     ],
   },
 ];

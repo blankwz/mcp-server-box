@@ -1004,6 +1004,23 @@ export function ChatPage() {
             <Button icon={<PlusOutlined />} onClick={startNewChat}>
               新对话
             </Button>
+            {messages.length > 0 && (
+              <Button
+                icon={<CopyOutlined />}
+                onClick={() => {
+                  const md = messages
+                    .map(
+                      (m) =>
+                        `### ${m.role === 'user' ? 'User' : m.model || 'Assistant'}\n\n${m.content || ''}`
+                    )
+                    .join('\n\n---\n\n');
+                  void navigator.clipboard?.writeText(md);
+                  message.success(`已复制当前对话 Markdown（${messages.length} 条消息）`);
+                }}
+              >
+                复制对话
+              </Button>
+            )}
             {!isMobile && (
               <Button
                 icon={<AppstoreOutlined />}

@@ -40,6 +40,7 @@ import {
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
 import {
+  CopyText,
   EmptyState,
   FilterBar,
   MetricInline,
@@ -783,6 +784,12 @@ export function SessionsPage() {
   );
 
   const [sessionChip, setSessionChip] = useState<'all' | 'errors' | 'high_cache' | 'with_tools'>('all');
+  const [reqErrorsOnly, setReqErrorsOnly] = useState(false);
+
+  const displayedRequests = useMemo(
+    () => (reqErrorsOnly ? requests.filter((r) => Boolean(r.error_message) || r.status !== 'ok') : requests),
+    [requests, reqErrorsOnly]
+  );
 
   const sessionMetrics = useMemo(() => {
     let calls = 0;
@@ -1048,17 +1055,23 @@ export function SessionsPage() {
               children: (
                 <div className="mb-stack-12">
                   <div className="mb-row-between">
-                    <Select
-                      allowClear
-                      placeholder="按模型筛选"
-                      className={styles.w240}
-                      value={modelFilter || undefined}
-                      onChange={(v) => {
-                        setModelFilter(v || '');
-                        setRequestsPage(1);
-                      }}
-                      options={availableModels.map((m) => ({ label: m, value: m }))}
-                    />
+                    <Space wrap size={12}>
+                      <Select
+                        allowClear
+                        placeholder="按模型筛选"
+                        className={styles.w240}
+                        value={modelFilter || undefined}
+                        onChange={(v) => {
+                          setModelFilter(v || '');
+                          setRequestsPage(1);
+                        }}
+                        options={availableModels.map((m) => ({ label: m, value: m }))}
+                      />
+                      <Space size={6}>
+                        <Switch size="small" checked={reqErrorsOnly} onChange={setReqErrorsOnly} />
+                        <span className="mb-text-xs mb-muted">仅看异常请求</span>
+                      </Space>
+                    </Space>
                     <Button icon={<DownloadOutlined />} onClick={handleExportCsv}>
                       导出 CSV
                     </Button>
@@ -1067,7 +1080,7 @@ export function SessionsPage() {
                   <Table
                     rowKey="id"
                     loading={requestsLoading}
-                    dataSource={requests}
+                    dataSource={displayedRequests}
                     columns={requestColumns}
                     size="small"
                     scroll={{ x: 980 }}
@@ -1094,6 +1107,27 @@ export function SessionsPage() {
         title={detail ? `会话树 · ${detail.summary.title}` : '会话详情'}
         open={detailOpen}
         onClose={() => setDetailOpen(false)}
+        extra={
+          detail ? (
+            <Button
+              size="small"
+              onClick={() => {
+                const s = detail.summary;
+                const lines = [
+                  `## MCP 会话摘要 · ${s.title}`,
+                  `- Session Key: \`${s.session_key}\``,
+                  `- 项目空间: ${s.workspace || '全局'}`,
+                  `- 模型调用: ${s.totals.calls} 次 | MCP 工具调用: ${s.mcp_tool_calls} 次`,
+                  `- 总 Token: ${fmtTokens(s.totals.all_tokens)} | 预估费用: ${fmtCost(s.totals.cost_usd)}`,
+                ];
+                void navigator.clipboard?.writeText(lines.join('\n'));
+                message.success('已复制会话 Markdown 摘要');
+              }}
+            >
+              复制摘要
+            </Button>
+          ) : undefined
+        }
         width={760}
         loading={detailLoading}
       >
@@ -1101,7 +1135,7 @@ export function SessionsPage() {
           <div className="mb-stack-16">
             <Descriptions bordered size="small" column={2}>
               <Descriptions.Item label="Session Key">
-                <Typography.Text code>{detail.summary.session_key}</Typography.Text>
+                <CopyText text={detail.summary.session_key} mono />
               </Descriptions.Item>
               <Descriptions.Item label="项目空间">
                 {detail.summary.workspace || '全局'}
