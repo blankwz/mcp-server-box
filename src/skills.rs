@@ -425,7 +425,8 @@ pub fn delete_local_skill(cfg: &SkillsConfig, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Format concise skill index for `ServerInfo.instructions`.
+/// Format concise skill index for optional prompt/diagnostic export.
+#[allow(dead_code)]
 pub fn format_skills_instructions(
     cfg: &SkillsConfig,
     workspaces: &[WorkspaceConfig],

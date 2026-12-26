@@ -1,9 +1,12 @@
+pub mod error;
+pub mod schema;
 pub mod tools;
+pub mod workflows;
 
-use crate::config::{SecurityMode, WorkspacePermission};
+use crate::config::{AppConfig, SecurityMode};
 use crate::security::{
-    check_tool_gate, extract_client_ip, extract_request_route_info, is_mutating_or_exec_tool,
-    AuthenticatedClient, RequestRouteInfo,
+    check_tool_gate, extract_client_ip, extract_request_route_info, AuthenticatedClient,
+    RequestRouteInfo,
 };
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, Request, State};
@@ -56,6 +59,193 @@ pub struct McpBoxHandler {
 impl McpBoxHandler {
     pub fn new(state: Arc<AppState>) -> Self {
         Self { state }
+    }
+
+    /// Unified, cache-friendly visible tool collector shared by `list_tools`, `mcp_tool_list`,
+    /// and `mcp_tool_schema`. Applies identical plugin gates, `tool_profile`, policy gates,
+    /// TOFU Rug-Pull pinning, Gemini schema sanitization, and optional Tool Group scoping,
+    /// without mutating tool descriptions dynamically (preserving LLM Prompt Cache prefixes).
+    pub(crate) async fn collect_visible_tools(
+        &self,
+        client: &AuthenticatedClient,
+        cfg: &AppConfig,
+        group_id: Option<&str>,
+    ) -> Vec<rmcp::model::Tool> {
+        let magpie_plugin_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+            .await;
+        let bot_factory_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
+            .await;
+        let gemini_api_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_GEMINI_API)
+            .await;
+        let gemini_web_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
+            .await;
+        let bridge_plugin_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+            .await;
+        let rustxng_plugin_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_RUSTXNG)
+            .await;
+        let ops_plugin_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_OPS_TOOLBOX)
+            .await;
+        let channels_plugin_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+            .await;
+
+        let token_profile = cfg.tool_profile_for_token(&client.token_name);
+        let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
+            .into_iter()
+            .filter(|t| {
+                let name = t.name.as_ref();
+                if !magpie_plugin_on
+                    && matches!(name, "model_list" | "model_ask" | "session_list")
+                {
+                    return false;
+                }
+                if !bot_factory_on
+                    && (name.starts_with("bot_")
+                        || name.starts_with("patrol_")
+                        || name.starts_with("worker_"))
+                {
+                    return false;
+                }
+                if !gemini_api_on && name.starts_with("gemini_api_") {
+                    return false;
+                }
+                if !gemini_web_on && name.starts_with("gemini_web_") {
+                    return false;
+                }
+                if !cfg.is_tool_allowed_by_profile(&token_profile, name) {
+                    return false;
+                }
+                cfg.is_tool_enabled_for_policy(&client.policy_id, name)
+            })
+            .map(|mut t| {
+                tools::sanitize_tool_schema_for_gemini(&mut t);
+                t
+            })
+            .collect();
+
+        let upstream_tools = self
+            .state
+            .upstream_pool
+            .list_tools_for_policy(cfg, &client.policy_id)
+            .await;
+        for ut in upstream_tools {
+            if !cfg.is_tool_allowed_by_profile(&token_profile, ut.name.as_ref()) {
+                continue;
+            }
+            let schema_str = serde_json::to_string(ut.input_schema.as_ref()).unwrap_or_default();
+            let raw_desc = ut.description.as_deref().unwrap_or("");
+            let desc_str = raw_desc
+                .strip_suffix(crate::upstream_mcp::UPSTREAM_READONLY_SUFFIX)
+                .unwrap_or(raw_desc);
+            let pin_key = format!("upstream:{}", ut.name);
+            if self.state.tool_pins.verify_or_pin(
+                &pin_key,
+                "upstream",
+                ut.name.as_ref(),
+                desc_str,
+                &schema_str,
+            ) {
+                filtered.push(ut);
+            }
+        }
+
+        let plugin_tools = self.state.plugins.list_external_tools().await;
+        for pt in plugin_tools {
+            if !cfg.is_tool_allowed_by_profile(&token_profile, &pt.full_name) {
+                continue;
+            }
+            let schema_str = serde_json::to_string(&pt.input_schema).unwrap_or_default();
+            let pin_key = format!("plugin:{}", pt.full_name);
+            if !self.state.tool_pins.verify_or_pin(
+                &pin_key,
+                "plugin",
+                &pt.full_name,
+                &pt.description,
+                &schema_str,
+            ) {
+                continue;
+            }
+            let schema_map = pt
+                .input_schema
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let mut t = rmcp::model::Tool::new(
+                pt.full_name,
+                pt.description,
+                Arc::new(schema_map),
+            );
+            tools::sanitize_tool_schema_for_gemini(&mut t);
+            filtered.push(t);
+        }
+
+        if bridge_plugin_on {
+            for rb in cfg.rest_bridges.iter().filter(|r| r.enabled) {
+                let t = rb.to_mcp_tool();
+                if cfg.is_tool_allowed_by_profile(&token_profile, t.name.as_ref()) {
+                    filtered.push(t);
+                }
+            }
+        }
+
+        if rustxng_plugin_on {
+            for t in crate::rustxng::rustxng_mcp_tools() {
+                if cfg.is_tool_allowed_by_profile(&token_profile, t.name.as_ref()) {
+                    filtered.push(t);
+                }
+            }
+        }
+
+        if ops_plugin_on {
+            for t in crate::ops_toolbox::ops_mcp_tools() {
+                if cfg.is_tool_allowed_by_profile(&token_profile, t.name.as_ref()) {
+                    filtered.push(t);
+                }
+            }
+        }
+
+        if channels_plugin_on {
+            for t in crate::channels::channel_mcp_tools() {
+                if cfg.is_tool_allowed_by_profile(&token_profile, t.name.as_ref()) {
+                    filtered.push(t);
+                }
+            }
+        }
+
+        if let Some(gid) = group_id {
+            if let Some(group) = cfg
+                .tool_groups
+                .iter()
+                .find(|g| g.id == gid && g.enabled)
+            {
+                filtered.retain(|t| group.matches_tool(t.name.as_ref()));
+            }
+        }
+
+        filtered
     }
 }
 
@@ -150,32 +340,7 @@ impl ServerHandler for McpBoxHandler {
             .enable_resources()
             .build();
         info.server_info = Implementation::new("mcp-server-box", env!("CARGO_PKG_VERSION"));
-        let mut instructions = String::from(
-            "mcp-server-box remote development & ops MCP server with token-bound security policies.\n\
-             When the user mentions a project or workspace name/alias (e.g. 'XXX项目', 'XXX空间'), \
-             call `workspace_list` or match against the configured workspaces below and pass the exact `workspace` name to file/shell/task tools.\n\
-             Project Tasks Workflow: Projects store Markdown tasks in `.mcp-server-box/tasks/T-*.md`. \
-             When asked to pick up or check project tasks, call `task_list` -> `task_get`, update status to `in_progress` via `task_update` when starting, \
-             and update status to `in_review` (or `blocked` if stuck) with a concise `progress_note` upon finishing. \
-             Acceptance criteria are optional in task files: if the user did not provide them, automatically determine reasonable acceptance criteria and self-test before marking `in_review`. \
-             AI-Driven Subtask Breakdown (AFTER Restatement): Subtasks are NOT mechanically split by the server. ALWAYS first restate the user's requirement in your own words (and clarify any ambiguity); ONLY AFTER restatement is complete, if the task involves multiple requirements or steps, break them down yourself into an explicit `## 拆解子任务` checklist (`- [ ] ...`) via `task_update`, check off each item (`- [x]`) only after verifying it, and confirm all subtasks pass before setting `in_review`. \
-             Auto Concurrency & Branch Lifecycle (Zero User Branch Setup): Users do NOT need to configure Git branches. Before editing code in a Git workspace, call `worktree_list(workspace)` once to get the deterministic concurrency report (`recommended_mode`, `active_in_progress_tasks`, `stale_in_progress_tasks`, `main_dirty`, and per-worktree `health`): \
-             (1) If `recommended_mode == \"main_workspace\"`, work directly in the main workspace without creating any branch or worktree. \
-             (2) If `recommended_mode == \"create_worktree\"`, automatically call `worktree_create(workspace, task_id)` (idempotent if already created) and pass `workspace: \"<workspace>@<task_id>\"` to all file/shell tools. \
-             (3) Zombie/Orphan Prevention: If `worktree_list` reports any existing task worktree with `health == \"safe_to_clean\"` (0 uncommitted changes & 0 unmerged commits), you may safely clean it with `worktree_remove(..., delete_branch=true)`; if `health == \"stale_needs_review\"` or `stale_in_progress_tasks` is non-empty (>2h untouched), NEVER force-delete user work—briefly mention the stale item to the user so nothing is permanently forgotten. \
-             (4) Upon finishing an isolated worktree task and passing tests, automatically call `worktree_finish(workspace, task_id, commit_message)` to safely commit (excluding `.env`/keys), merge into main when clean & conflict-free, and delete the temporary worktree & branch; if main is dirty/detached or conflicts occur, `worktree_finish` aborts safely and preserves the branch—report the status in `progress_note`.\n\
-             Requirement Restatement & Probing Rule (MANDATORY on every user requirement): Whenever the user proposes a new requirement, ALWAYS first restate the requirement in your own words to confirm understanding; if any detail is unclear or ambiguous, ask sharp clarifying questions BEFORE breaking down subtasks, editing code, or running mutating actions.\n\
-             Remote Agent Conversation Archive (`agent_log`): For ad-hoc user requests initiated directly in chat (not triggered from an existing task file), \
-             BEFORE starting substantive work call `agent_log` with `direction: \"user_input\"`, `workspace`, a shared `session_key`, the user's full verbatim prompt in `content`, your own-words restatement in `restatement`, any clarifying/probing questions in `questions`, AND `task_mode`: \
-             (1) `task_mode: \"new_task\"` for real code/config/doc modifications that produce deliverables needing human review; \
-             (2) `task_mode: \"continue_task\"` (optionally with `task_id`) for follow-ups or short continuations (e.g. '继续', '按方案2改', '补边界处理') so they merge into the existing active task instead of spawning duplicate cards; \
-             (3) `task_mode: \"log_only\"` for packaging/builds ('打包'/'发布包'), read-only log/status checks, or pure Q&A/discussion so they stay archived in the conversation timeline without polluting the Tasks/Review board. \
-             RIGHT BEFORE sending your final answer, call `agent_log` with `direction: \"agent_output\"`, the same `workspace` & `session_key`, and the complete response shown to the user so the host keeps a permanent project timeline even if the remote chat is deleted.\n\
-             Project Vision (`.mcp-server-box/VISION.md`): Every project workspace has a special vision document at `.mcp-server-box/VISION.md` covering 4 sections: (1) Why it exists / purpose, (2) Problems it solves, (3) Ideal final form, and (4) Remaining todos. When first working in a workspace where `.mcp-server-box/VISION.md` does not exist, proactively interview the user to complete it and write `.mcp-server-box/VISION.md`; if the user ignores/skips the interview, directly analyze the project's README.md and task list to generate and save `.mcp-server-box/VISION.md`.\n\
-             Strict No-Autonomous-Delegation Rule (MANDATORY): NEVER autonomously dispatch, invoke, or delegate tasks to other AI models or headless CLI workers (`worker_dispatch`, `model_ask`) unless the user EXPLICITLY instructs you to do so and specifies/approves the target engine or model. By default, execute all coding, file editing, testing, and ops tasks directly yourself.\n\
-             Multi-Model Orchestration via Local Magpie (`model_list`, `model_ask`, `session_list`): ONLY when explicitly instructed by the user to delegate subtasks to other models through `model_ask`, ALWAYS reuse the returned `continuation_id` for follow-up turns on the same worker thread to preserve history and maximize Prompt Cache hits, share the parent `session_key` across worker threads of the same task, and pass local workspace paths via `files` instead of pasting large source code into `prompt`.\n\
-             MCP Disconnect Recovery Rule: If the connection to this MCP server (mcp-server-box) drops or its tools become unavailable mid-conversation, FIRST attempt to automatically reconnect or re-invoke the MCP connection if your client supports it. If automatic reconnection is not possible, ALWAYS output a clean fenced code block containing `@<MCP server name> <user's exact original message>` (e.g. `@McpHome <user's message>`) so the user can copy-paste and re-trigger the connection in one click without retyping.",
-        );
+        let instructions = String::from(workflows::SLIM_SERVER_INSTRUCTIONS);
         if let Ok(cfg) = self.state.config.try_read() {
             if let Some(title) = cfg.server.mcp_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 info.server_info.title = Some(title.to_string());
@@ -277,34 +442,6 @@ impl ServerHandler for McpBoxHandler {
             if !icons.is_empty() {
                 info.server_info.icons = Some(icons);
             }
-            if !cfg.workspaces.is_empty() {
-                instructions.push_str("\n\nConfigured workspaces:");
-                for ws in &cfg.workspaces {
-                    let perm = match ws.permission {
-                        WorkspacePermission::Ro => "RO",
-                        WorkspacePermission::Rw => "RW",
-                    };
-                    let alias_part = if ws.aliases.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" (aliases: {})", ws.aliases.join(", "))
-                    };
-                    let desc_part = if ws.description.trim().is_empty() {
-                        String::new()
-                    } else {
-                        format!(" — {}", ws.description.trim())
-                    };
-                    instructions.push_str(&format!(
-                        "\n- `{}` [{}]{}{}",
-                        ws.name, perm, alias_part, desc_part
-                    ));
-                }
-            }
-            if let Some(skills_md) =
-                crate::skills::format_skills_instructions(&cfg.skills, &cfg.workspaces)
-            {
-                instructions.push_str(&skills_md);
-            }
         }
         info.instructions = Some(instructions);
         info
@@ -320,229 +457,21 @@ impl ServerHandler for McpBoxHandler {
         if cfg.security.kill_switch {
             return Ok(ListToolsResult::with_all_items(vec![]));
         }
-        let mode = cfg.security.mode;
-        let visible_ws: Vec<String> = cfg
-            .workspaces
-            .iter()
-            .filter(|ws| {
-                client.allowed_workspaces.is_empty()
-                    || client.allowed_workspaces.iter().any(|w| w == &ws.name)
-            })
-            .map(|ws| {
-                let perm = match ws.permission {
-                    WorkspacePermission::Ro => "RO",
-                    WorkspacePermission::Rw => "RW",
-                };
-                let mut parts = vec![format!("{}[{}]", ws.name, perm)];
-                if !ws.aliases.is_empty() {
-                    parts.push(format!("aliases:{}", ws.aliases.join("/")));
-                }
-                if !ws.description.trim().is_empty() {
-                    parts.push(ws.description.trim().to_string());
-                }
-                parts.join(" - ")
-            })
-            .collect();
-        let ws_summary = if visible_ws.is_empty() {
-            String::new()
-        } else {
-            format!(" Available workspaces: {}", visible_ws.join("; "))
-        };
-        let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
-            .workspaces
-            .iter()
-            .filter(|ws| {
-                client.allowed_workspaces.is_empty()
-                    || client.allowed_workspaces.iter().any(|w| w == &ws.name)
-            })
-            .cloned()
-            .collect();
-        let skills_hint = crate::skills::format_skills_tool_hint(&cfg.skills, &authorized_ws);
-
-        let magpie_plugin_on = self
-            .state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
-            .await;
-        let bot_factory_on = self
-            .state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
-            .await;
-        let gemini_api_on = self
-            .state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_GEMINI_API)
-            .await;
-        let gemini_web_on = self
-            .state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
-            .await;
-        let token_profile = cfg.tool_profile_for_token(&client.token_name);
-        let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
-            .into_iter()
-            .filter(|t| {
-                let name = t.name.as_ref();
-                if !magpie_plugin_on
-                    && matches!(name, "model_list" | "model_ask" | "session_list")
-                {
-                    return false;
-                }
-                if !bot_factory_on
-                    && (name.starts_with("bot_")
-                        || name.starts_with("patrol_")
-                        || name.starts_with("worker_"))
-                {
-                    return false;
-                }
-                if !gemini_api_on && name.starts_with("gemini_api_") {
-                    return false;
-                }
-                if !gemini_web_on && name.starts_with("gemini_web_") {
-                    return false;
-                }
-                if !cfg.is_tool_allowed_by_profile(&token_profile, name) {
-                    return false;
-                }
-                // Always expose all tools enabled by the token's bound policy so switching global
-                // Readonly <-> Readwrite takes effect immediately without forcing MCP clients to reconnect.
-                // Runtime execution is still strictly enforced by Gate 3 (`check_tool_gate`).
-                cfg.is_tool_enabled_for_policy(&client.policy_id, name)
-            })
-            .map(|mut t| {
-                if t.name.as_ref() == "workspace_list" && !ws_summary.is_empty() {
-                    let base = t.description.as_deref().unwrap_or("");
-                    t.description = Some(format!("{}{}", base, ws_summary).into());
-                }
-                if t.name.as_ref() == "skill_read" && !skills_hint.is_empty() {
-                    let base = t.description.as_deref().unwrap_or("");
-                    t.description = Some(format!("{}{}", base, skills_hint).into());
-                }
-                if mode == SecurityMode::Readonly && is_mutating_or_exec_tool(t.name.as_ref()) {
-                    let base = t.description.as_deref().unwrap_or("");
-                    t.description = Some(
-                        format!(
-                            "{} [Currently blocked by global READONLY mode; switch server to READWRITE to execute immediately without reconnecting]",
-                            base
-                        )
-                        .into(),
-                    );
-                }
-                tools::sanitize_tool_schema_for_gemini(&mut t);
-                t
-            })
-            .collect();
-
-        let upstream_tools = self
-            .state
-            .upstream_pool
-            .list_tools_for_policy(&cfg, &client.policy_id)
-            .await;
-        for ut in upstream_tools {
-            let schema_str = serde_json::to_string(ut.input_schema.as_ref()).unwrap_or_default();
-            // Strip server-injected READONLY hint suffix so toggling global Readonly <-> Readwrite
-            // never causes false-positive Rug-Pull quarantine on upstream tools.
-            let raw_desc = ut.description.as_deref().unwrap_or("");
-            let desc_str = raw_desc
-                .strip_suffix(crate::upstream_mcp::UPSTREAM_READONLY_SUFFIX)
-                .unwrap_or(raw_desc);
-            let pin_key = format!("upstream:{}", ut.name);
-            if self.state.tool_pins.verify_or_pin(
-                &pin_key,
-                "upstream",
-                ut.name.as_ref(),
-                desc_str,
-                &schema_str,
-            ) {
-                filtered.push(ut);
-            }
-        }
-
-        // Append tools exposed by enabled external Magpie/OpenCode plugins (with SHA-256 Rug-Pull pinning)
-        let plugin_tools = self.state.plugins.list_external_tools().await;
-        for pt in plugin_tools {
-            let schema_str = serde_json::to_string(&pt.input_schema).unwrap_or_default();
-            let pin_key = format!("plugin:{}", pt.full_name);
-            if !self.state.tool_pins.verify_or_pin(
-                &pin_key,
-                "plugin",
-                &pt.full_name,
-                &pt.description,
-                &schema_str,
-            ) {
-                continue;
-            }
-            let schema_map = pt
-                .input_schema
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            let mut t = rmcp::model::Tool::new(
-                pt.full_name,
-                pt.description,
-                Arc::new(schema_map),
-            );
-            tools::sanitize_tool_schema_for_gemini(&mut t);
-            filtered.push(t);
-        }
-
-        // Append declarative REST-to-MCP bridge tools (`rest__<id>`) when `builtin:protocol-bridge` is enabled
-        if self
-            .state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
-            .await
-        {
-            for rb in cfg.rest_bridges.iter().filter(|r| r.enabled) {
-                filtered.push(rb.to_mcp_tool());
-            }
-        }
-
-        // Append built-in RustXNG metasearch & grounding tools when `builtin:rustxng` is enabled
-        if self
-            .state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_RUSTXNG)
-            .await
-        {
-            filtered.extend(crate::rustxng::rustxng_mcp_tools());
-        }
-
-        // Append built-in Ops Toolbox tools when `builtin:ops-toolbox` is enabled
-        if self
-            .state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_OPS_TOOLBOX)
-            .await
-        {
-            filtered.extend(crate::ops_toolbox::ops_mcp_tools());
-        }
-
-        // Append built-in Channels tools when `builtin:channels` is enabled
-        if self
-            .state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_CHANNELS)
-            .await
-        {
-            filtered.extend(crate::channels::channel_mcp_tools());
-        }
-
-        // Apply optional Tool Group filter & 3-meta-tool lazy-loading mode (`/mcp/g/{group}`)
-        if let Some(group_id) = extract_tool_group(&context) {
+        let group_id = extract_tool_group(&context);
+        if let Some(ref gid) = group_id {
             if let Some(group) = cfg
                 .tool_groups
                 .iter()
-                .find(|g| g.id == group_id && g.enabled)
+                .find(|g| g.id == *gid && g.enabled)
             {
-                filtered.retain(|t| group.matches_tool(t.name.as_ref()));
                 if group.lazy_mode {
                     return Ok(ListToolsResult::with_all_items(lazy_meta_tools()));
                 }
             }
         }
-
+        let filtered = self
+            .collect_visible_tools(&client, &cfg, group_id.as_deref())
+            .await;
         Ok(ListToolsResult::with_all_items(filtered))
     }
 
@@ -573,16 +502,6 @@ impl ServerHandler for McpBoxHandler {
             tool_name.as_str(),
             "mcp_tool_list" | "mcp_tool_schema" | "mcp_tool_invoke"
         ) {
-            let group_cfg_opt = if let Some(ref gid) = active_group_id {
-                let cfg = self.state.config.read().await;
-                cfg.tool_groups
-                    .iter()
-                    .find(|g| g.id == *gid && g.enabled)
-                    .cloned()
-            } else {
-                None
-            };
-
             if tool_name == "mcp_tool_invoke" {
                 let target_name = args
                     .get("name")
@@ -613,167 +532,76 @@ impl ServerHandler for McpBoxHandler {
                 args_summary = summarize_args(&args);
                 req_bytes = serde_json::to_string(&args).map(|s| s.len()).unwrap_or(0);
             } else {
-
-            // Build visible non-lazy tool list for mcp_tool_list / mcp_tool_schema
-            let magpie_plugin_on = self
-                .state
-                .plugins
-                .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
-                .await;
-            let bridge_plugin_on = self
-                .state
-                .plugins
-                .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
-                .await;
-            let rustxng_plugin_on = self
-                .state
-                .plugins
-                .is_enabled(crate::plugins::BUILTIN_RUSTXNG)
-                .await;
-            let ops_plugin_on = self
-                .state
-                .plugins
-                .is_enabled(crate::plugins::BUILTIN_OPS_TOOLBOX)
-                .await;
-            let cfg = self.state.config.read().await;
-            if cfg.security.kill_switch {
-                return Ok(CallToolResult::error(vec![Content::text(
-                    "KILLED_BY_KILL_SWITCH: server kill switch is active",
-                )]));
-            }
-            let mut visible: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
-                .into_iter()
-                .filter(|t| {
-                    let name = t.name.as_ref();
-                    if !magpie_plugin_on
-                        && matches!(name, "model_list" | "model_ask" | "session_list")
-                    {
-                        return false;
-                    }
-                    cfg.is_tool_enabled_for_policy(&client.policy_id, name)
-                })
-                .collect();
-            let up_tools = self
-                .state
-                .upstream_pool
-                .list_tools_for_policy(&cfg, &client.policy_id)
-                .await;
-            for ut in up_tools {
-                let schema_str = serde_json::to_string(ut.input_schema.as_ref()).unwrap_or_default();
-                let raw_desc = ut.description.as_deref().unwrap_or("");
-                let desc_str = raw_desc
-                    .strip_suffix(crate::upstream_mcp::UPSTREAM_READONLY_SUFFIX)
-                    .unwrap_or(raw_desc);
-                let pin_key = format!("upstream:{}", ut.name);
-                if self.state.tool_pins.verify_or_pin(
-                    &pin_key,
-                    "upstream",
-                    ut.name.as_ref(),
-                    desc_str,
-                    &schema_str,
-                ) {
-                    visible.push(ut);
-                }
-            }
-            for pt in self.state.plugins.list_external_tools().await {
-                let schema_str = serde_json::to_string(&pt.input_schema).unwrap_or_default();
-                let pin_key = format!("plugin:{}", pt.full_name);
-                if self.state.tool_pins.verify_or_pin(
-                    &pin_key,
-                    "plugin",
-                    &pt.full_name,
-                    &pt.description,
-                    &schema_str,
-                ) {
-                    let schema_map = pt.input_schema.as_object().cloned().unwrap_or_default();
-                    visible.push(rmcp::model::Tool::new(
-                        pt.full_name,
-                        pt.description,
-                        Arc::new(schema_map),
-                    ));
-                }
-            }
-            if bridge_plugin_on {
-                for rb in cfg.rest_bridges.iter().filter(|r| r.enabled) {
-                    visible.push(rb.to_mcp_tool());
-                }
-            }
-            if rustxng_plugin_on {
-                visible.extend(crate::rustxng::rustxng_mcp_tools());
-            }
-            if ops_plugin_on {
-                visible.extend(crate::ops_toolbox::ops_mcp_tools());
-            }
-            if self
-                .state
-                .plugins
-                .is_enabled(crate::plugins::BUILTIN_CHANNELS)
-                .await
-            {
-                visible.extend(crate::channels::channel_mcp_tools());
-            }
-            if let Some(ref g) = group_cfg_opt {
-                visible.retain(|t| g.matches_tool(t.name.as_ref()));
-            }
-
-            if tool_name == "mcp_tool_list" {
-                let q = args
-                    .get("query")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_lowercase();
-                let lines: Vec<String> = visible
-                    .iter()
-                    .filter(|t| {
-                        q.is_empty()
-                            || t.name.to_lowercase().contains(&q)
-                            || t.description
-                                .as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&q)
-                    })
-                    .map(|t| {
-                        let desc = t
-                            .description
-                            .as_deref()
-                            .unwrap_or("")
-                            .lines()
-                            .next()
-                            .unwrap_or("");
-                        format!("- {}: {}", t.name, desc)
-                    })
-                    .collect();
-                let out = format!(
-                    "Available tools ({}):\n{}",
-                    lines.len(),
-                    lines.join("\n")
-                );
-                return Ok(CallToolResult::success(vec![Content::text(out)]));
-            }
-
-            if tool_name == "mcp_tool_schema" {
-                let target_name = args
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .unwrap_or("");
-                if let Some(t) = visible.iter().find(|t| t.name.as_ref() == target_name) {
-                    let payload = serde_json::json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "inputSchema": t.input_schema,
-                    });
-                    return Ok(CallToolResult::success(vec![Content::text(
-                        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+                let cfg = self.state.config.read().await;
+                if cfg.security.kill_switch {
+                    return Ok(CallToolResult::error(vec![Content::text(
+                        "KILLED_BY_KILL_SWITCH: server kill switch is active",
                     )]));
                 }
-                return Ok(CallToolResult::error(vec![Content::text(format!(
-                    "TOOL_NOT_FOUND: tool '{}' is not available in this scope",
-                    target_name
-                ))]));
-            }
+                // Reuse the exact same unified visibility pipeline as `list_tools` so disabled plugins
+                // and token `tool_profile` restrictions are never leaked in lazy_mode.
+                let visible = self
+                    .collect_visible_tools(&client, &cfg, active_group_id.as_deref())
+                    .await;
+
+                if tool_name == "mcp_tool_list" {
+                    let q = args
+                        .get("query")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_lowercase();
+                    let lines: Vec<String> = visible
+                        .iter()
+                        .filter(|t| {
+                            q.is_empty()
+                                || t.name.to_lowercase().contains(&q)
+                                || t.description
+                                    .as_deref()
+                                    .unwrap_or("")
+                                    .to_lowercase()
+                                    .contains(&q)
+                        })
+                        .map(|t| {
+                            let desc = t
+                                .description
+                                .as_deref()
+                                .unwrap_or("")
+                                .lines()
+                                .next()
+                                .unwrap_or("");
+                            format!("- {}: {}", t.name, desc)
+                        })
+                        .collect();
+                    let out = format!(
+                        "Available tools ({}):\n{}",
+                        lines.len(),
+                        lines.join("\n")
+                    );
+                    return Ok(CallToolResult::success(vec![Content::text(out)]));
+                }
+
+                if tool_name == "mcp_tool_schema" {
+                    let target_name = args
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if let Some(t) = visible.iter().find(|t| t.name.as_ref() == target_name) {
+                        let payload = serde_json::json!({
+                            "name": t.name,
+                            "description": t.description,
+                            "inputSchema": t.input_schema,
+                        });
+                        return Ok(CallToolResult::success(vec![Content::text(
+                            serde_json::to_string_pretty(&payload).unwrap_or_default(),
+                        )]));
+                    }
+                    return Ok(CallToolResult::error(vec![Content::text(format!(
+                        "TOOL_NOT_FOUND: tool '{}' is not available in this scope",
+                        target_name
+                    ))]));
+                }
             }
         }
 
@@ -1966,29 +1794,9 @@ impl ServerHandler for McpBoxHandler {
                 Ok(CallToolResult::success(contents))
             }
             Err(err) => {
-                let msg = err.to_string();
+                let raw_msg = err.to_string();
+                let (msg, err_meta) = error::format_agent_error(&raw_msg);
                 let dur = started.elapsed().as_millis() as i64;
-                let status = if msg.starts_with("PATH_")
-                    || msg.starts_with("WORKSPACE_")
-                    || msg.starts_with("HOST_FORBIDDEN")
-                    || msg.starts_with("COMMAND_")
-                    || msg.starts_with("DANGEROUS_COMMAND_BLOCKED")
-                    || msg.starts_with("WRITE_GUARD")
-                    || msg.starts_with("POLICY_")
-                    || msg.starts_with("KILLED_BY_KILL_SWITCH")
-                    || msg.starts_with("PROTECTED_PROCESS_BLOCKED")
-                    || msg.starts_with("PERMISSION_DENIED")
-                    || msg.starts_with("DESKTOP_")
-                    || msg.starts_with("SENSITIVE_ACTION_BLOCKED")
-                    || msg.starts_with("HOTKEY_BLOCKED")
-                    || msg.starts_with("RAW_COORDINATES_DENIED")
-                    || msg.starts_with("INTERRUPTED_BY_USER")
-                    || msg.starts_with("CANCELLED_BY_ADMIN")
-                {
-                    "blocked"
-                } else {
-                    "error"
-                };
                 if let Ok(rec) = self.state.db.insert_audit_with_context(
                     &client.token_name,
                     &client.client_ip,
@@ -1998,8 +1806,8 @@ impl ServerHandler for McpBoxHandler {
                     &tool_name,
                     &args_summary,
                     dur,
-                    status,
-                    Some(&msg),
+                    err_meta.audit_status,
+                    Some(&raw_msg),
                 ) {
                     self.state.emit_audit(rec);
                 }
@@ -2015,30 +1823,33 @@ impl ServerHandler for McpBoxHandler {
     ) -> Result<ListPromptsResult, McpError> {
         let client = extract_client(&self.state, &context);
         let cfg = self.state.config.read().await;
-        if cfg.security.kill_switch || !cfg.is_tool_enabled_for_policy(&client.policy_id, "skill_read")
-        {
+        if cfg.security.kill_switch {
             return Ok(ListPromptsResult::with_all_items(vec![]));
         }
-        let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
-            .workspaces
-            .iter()
-            .filter(|ws| {
-                client.allowed_workspaces.is_empty()
-                    || client.allowed_workspaces.iter().any(|w| w == &ws.name)
-            })
-            .cloned()
-            .collect();
-        let prompts: Vec<Prompt> = crate::skills::discover_local_skills(&cfg.skills, &authorized_ws)
-            .into_iter()
-            .map(|s| {
-                let desc = if s.description.is_empty() {
-                    Some(format!("Load local host skill '{}'", s.name))
-                } else {
-                    Some(s.description)
-                };
-                Prompt::new(s.name, desc, None)
-            })
-            .collect();
+        let mut prompts = workflows::builtin_workflow_prompts();
+        if cfg.is_tool_enabled_for_policy(&client.policy_id, "skill_read") {
+            let authorized_ws: Vec<crate::config::WorkspaceConfig> = cfg
+                .workspaces
+                .iter()
+                .filter(|ws| {
+                    client.allowed_workspaces.is_empty()
+                        || client.allowed_workspaces.iter().any(|w| w == &ws.name)
+                })
+                .cloned()
+                .collect();
+            prompts.extend(
+                crate::skills::discover_local_skills(&cfg.skills, &authorized_ws)
+                    .into_iter()
+                    .map(|s| {
+                        let desc = if s.description.is_empty() {
+                            Some(format!("Load local host skill '{}'", s.name))
+                        } else {
+                            Some(s.description)
+                        };
+                        Prompt::new(s.name, desc, None)
+                    }),
+            );
+        }
         Ok(ListPromptsResult::with_all_items(prompts))
     }
 
@@ -2054,6 +1865,9 @@ impl ServerHandler for McpBoxHandler {
                 "KILLED_BY_KILL_SWITCH: server kill switch is active",
                 None,
             ));
+        }
+        if let Some((desc, messages)) = workflows::get_builtin_workflow_prompt(&request.name) {
+            return Ok(GetPromptResult::new(messages).with_description(desc));
         }
         if !cfg.is_tool_enabled_for_policy(&client.policy_id, "skill_read") {
             return Err(McpError::invalid_request(
@@ -2662,5 +2476,104 @@ mod human_only_tests {
             assert!(is_human_only_operation(op));
         }
         assert!(!is_human_only_operation("fs_read"));
+    }
+
+    #[test]
+    fn test_agent_log_annotation_is_write_not_readonly() {
+        let agent_log = tools::all_tool_definitions()
+            .into_iter()
+            .find(|t| t.name.as_ref() == "agent_log")
+            .expect("agent_log tool must exist");
+        let ann = agent_log
+            .annotations
+            .expect("agent_log must carry MCP ToolAnnotations");
+        assert_eq!(
+            ann.read_only_hint,
+            Some(false),
+            "agent_log mutates SQLite and task files so read_only_hint must be false"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_get_info_is_compact_and_does_not_leak_workspaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = crate::config::AppConfig::new_default("admin123", "tok-test", dir.path());
+        cfg.workspaces.push(crate::config::WorkspaceConfig {
+            name: "top_secret_finance".to_string(),
+            path: dir.path().to_string_lossy().to_string(),
+            permission: crate::config::WorkspacePermission::Ro,
+            aliases: vec!["secret_alias".to_string()],
+            description: "Confidential payroll data".to_string(),
+        });
+        let db = Arc::new(crate::db::Database::open(&dir.path().join("ax.db")).unwrap());
+        let state = crate::state::AppState::new(cfg_path, cfg, db);
+        let handler = McpBoxHandler::new(state);
+
+        let info = handler.get_info();
+        let instr = info.instructions.expect("instructions must be set");
+        assert!(
+            instr.len() < 1200,
+            "ServerInfo.instructions should stay compact (<1200 chars), got {} chars",
+            instr.len()
+        );
+        assert!(
+            !instr.contains("top_secret_finance") && !instr.contains("secret_alias"),
+            "get_info() must never leak global workspace names/aliases before per-token auth"
+        );
+        assert!(
+            workflows::builtin_workflow_prompts()
+                .iter()
+                .any(|p| p.name == "mcpbox_workflow_tasks"),
+            "detailed workflows must be available on demand via built-in MCP prompts"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_collect_visible_tools_enforces_profile_and_cache_stability() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg = crate::config::AppConfig::new_default("admin123", "tok-coding", dir.path());
+        cfg.security.mode = crate::config::SecurityMode::Readonly;
+        cfg.tokens[0].tool_profile = "coding-core".to_string();
+        let token_name = cfg.tokens[0].name.clone();
+        let db = Arc::new(crate::db::Database::open(&dir.path().join("vis.db")).unwrap());
+        let state = crate::state::AppState::new(cfg_path, cfg, db);
+        let handler = McpBoxHandler::new(Arc::clone(&state));
+
+        let client = AuthenticatedClient {
+            token_name,
+            client_ip: "127.0.0.1".to_string(),
+            policy_id: "full".to_string(),
+            allowed_workspaces: vec![],
+        };
+        let cfg_guard = state.config.read().await;
+        let visible = handler.collect_visible_tools(&client, &cfg_guard, None).await;
+        let names: Vec<&str> = visible.iter().map(|t| t.name.as_ref()).collect();
+
+        assert!(names.contains(&"fs_read"));
+        assert!(
+            !names.contains(&"desktop_screenshot"),
+            "coding-core profile must exclude desktop_screenshot"
+        );
+        assert!(
+            !names.contains(&"bot_heartbeat"),
+            "coding-core profile must exclude bot_heartbeat"
+        );
+
+        // Prompt Cache stability: descriptions must not be mutated dynamically
+        for t in &visible {
+            let desc = t.description.as_deref().unwrap_or("");
+            assert!(
+                !desc.contains("Currently blocked by global READONLY mode"),
+                "tool '{}' description must remain deterministic in READONLY mode for Prompt Cache",
+                t.name
+            );
+            assert!(
+                !desc.contains("Available workspaces:"),
+                "tool '{}' description must not embed volatile workspace lists",
+                t.name
+            );
+        }
     }
 }
