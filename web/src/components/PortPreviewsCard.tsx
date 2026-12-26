@@ -103,7 +103,8 @@ export function PortPreviewsCard() {
           <Input
             value={label}
             onChange={(e) => setLabel(e.target.value)}
-            placeholder="备注（如 Vite 前端）"
+            onPressEnter={() => void handleExpose()}
+            placeholder="备注（如 Vite 前端，按 Enter 立即暴露）"
           />
           <Button
             icon={<PlusOutlined />}

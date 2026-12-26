@@ -1094,7 +1094,18 @@ export function SessionsPage() {
                         setRequestsPageSize(ps);
                       },
                     }}
-                    locale={{ emptyText: <Empty description="暂无经 Magpie 调度的调用明细" /> }}
+                    locale={{
+                      emptyText: (
+                        <EmptyState
+                          title={reqErrorsOnly ? '当前筛选下没有异常请求' : '暂无经 Magpie 调度的调用明细'}
+                          description={
+                            reqErrorsOnly
+                              ? '所有已记录请求均正常返回。'
+                              : '主 AI 通过 Magpie 发起模型调用后将在此实时记录。'
+                          }
+                        />
+                      ),
+                    }}
                   />
                 </div>
               ),

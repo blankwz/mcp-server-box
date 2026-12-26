@@ -1335,12 +1335,18 @@ export function OpsToolboxPage() {
           </Row>
 
           <div>
-            <span className="mb-text-xs mb-muted">运维提示词 / 需求描述</span>
+            <span className="mb-text-xs mb-muted">运维提示词 / 需求描述（Ctrl/Cmd+Enter 快捷保存）</span>
             <TextArea
               rows={4}
               placeholder="描述你需要分析的异常指标、或希望 AI 生成的确定性运维脚本需求..."
               value={taskForm.prompt}
               onChange={(e) => setTaskForm((f) => ({ ...f, prompt: e.target.value }))}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSaveTask();
+                }
+              }}
             />
           </div>
 

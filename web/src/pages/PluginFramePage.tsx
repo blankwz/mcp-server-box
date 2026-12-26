@@ -97,6 +97,17 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [enabledPlugins, currentIdx, navigate]);
 
+  useEffect(() => {
+    if (!sandboxFullscreen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSandboxFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [sandboxFullscreen]);
+
   const handleQuickToggle = async (nextEnabled: boolean) => {
     if (!plugin) return;
     setEnabling(true);

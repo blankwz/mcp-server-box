@@ -552,6 +552,7 @@ export function PluginsPage() {
                 >
                   同步目录
                 </Button>
+                <span className={styles.kbdHint}>j / k · Enter 详情</span>
               </div>
             }
           />
