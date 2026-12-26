@@ -488,7 +488,7 @@ fn serve_embedded_file(
         headers.insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
-                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
             ),
         );
     }
@@ -527,7 +527,13 @@ mod tests {
             "no-cache"
         );
         assert_eq!(resp.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
-        assert!(resp.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+        let csp = resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .expect("CSP missing")
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("frame-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*"));
 
         let mut cond_headers = HeaderMap::new();
         cond_headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());
