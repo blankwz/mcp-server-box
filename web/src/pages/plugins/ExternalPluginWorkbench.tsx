@@ -1,17 +1,56 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Collapse, Input, Popconfirm, message } from 'antd';
 import {
   AppstoreOutlined,
+  CodeOutlined,
   CopyOutlined,
+  FormatPainterOutlined,
   LinkOutlined,
   PlayCircleOutlined,
   SaveOutlined,
 } from '@ant-design/icons';
 import { LoadedPlugin, apiFetch, isSafeHttpUrl } from '../../api';
-import { Banner, ListSkeleton, PageHeader, Section, StatusChip } from '../../components/ui';
+import {
+  Banner,
+  CodeBlock,
+  ListSkeleton,
+  PageHeader,
+  Section,
+  StatusChip,
+  StickySaveBar,
+} from '../../components/ui';
 import { useNavigation } from '../../utils/navigation';
 import { MagpieSandboxFrame } from './MagpieSandboxFrame';
 import styles from './plugins.module.css';
+
+function buildSampleFromSchema(schema: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!schema || typeof schema !== 'object') return {};
+  const props = schema.properties as Record<string, Record<string, unknown>> | undefined;
+  if (!props || typeof props !== 'object') return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, def] of Object.entries(props)) {
+    if (!def || typeof def !== 'object') {
+      out[key] = '';
+      continue;
+    }
+    if (def.default !== undefined) {
+      out[key] = def.default;
+    } else if (Array.isArray(def.enum) && def.enum.length > 0) {
+      out[key] = def.enum[0];
+    } else if (def.type === 'number' || def.type === 'integer') {
+      out[key] = 0;
+    } else if (def.type === 'boolean') {
+      out[key] = false;
+    } else if (def.type === 'array') {
+      out[key] = [];
+    } else if (def.type === 'object') {
+      out[key] = {};
+    } else {
+      out[key] = '';
+    }
+  }
+  return out;
+}
 
 interface PluginDetailResp {
   spec: string;
@@ -39,11 +78,27 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
   const { refreshPlugins, navigate } = useNavigation();
   const [detail, setDetail] = useState<PluginDetailResp | null>(null);
   const [loading, setLoading] = useState(true);
-  const [optionsText, setOptionsText] = useState(JSON.stringify(plugin.options || {}, null, 2));
+  const initialOptionsText = useMemo(
+    () => JSON.stringify(plugin.options || {}, null, 2),
+    [plugin.options]
+  );
+  const [optionsText, setOptionsText] = useState(initialOptionsText);
   const [savingOpts, setSavingOpts] = useState(false);
   const [toolArgsMap, setToolArgsMap] = useState<Record<string, string>>({});
-  const [toolResultMap, setToolResultMap] = useState<Record<string, string>>({});
+  const [toolResultMap, setToolResultMap] = useState<
+    Record<string, { ok: boolean; text: string; latencyMs: number }>
+  >({});
   const [runningTool, setRunningTool] = useState<string | null>(null);
+
+  const optionsDirty = optionsText !== initialOptionsText;
+  const optionsJsonValid = useMemo(() => {
+    try {
+      const parsed = JSON.parse(optionsText);
+      return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+    } catch {
+      return false;
+    }
+  }, [optionsText]);
   const [authStatus, setAuthStatus] = useState<{
     configured: boolean;
     masked_key: string;
@@ -146,25 +201,45 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
       return;
     }
     setRunningTool(fullName);
+    const t0 = performance.now();
     try {
       const res = await apiFetch<{ ok: boolean; result?: unknown; error?: string }>(
         `/api/admin/plugins/${encodeURIComponent(plugin.id)}/tools/${encodeURIComponent(fullName)}/call`,
         { method: 'POST', body: JSON.stringify({ args: parsed }) }
       );
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
       setToolResultMap((prev) => ({
         ...prev,
-        [fullName]:
-          typeof res.result === 'string'
-            ? res.result
-            : JSON.stringify(res.result ?? res, null, 2),
+        [fullName]: {
+          ok: res.ok !== false && !res.error,
+          latencyMs,
+          text:
+            typeof res.result === 'string'
+              ? res.result
+              : JSON.stringify(res.result ?? res, null, 2),
+        },
       }));
     } catch (e: unknown) {
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
       setToolResultMap((prev) => ({
         ...prev,
-        [fullName]: `ERROR: ${e instanceof Error ? e.message : '调用失败'}`,
+        [fullName]: {
+          ok: false,
+          latencyMs,
+          text: `ERROR: ${e instanceof Error ? e.message : '调用失败'}`,
+        },
       }));
     } finally {
       setRunningTool(null);
+    }
+  };
+
+  const handleFormatOptions = () => {
+    try {
+      const parsed = JSON.parse(optionsText);
+      setOptionsText(JSON.stringify(parsed, null, 2));
+    } catch {
+      message.error('JSON 格式有误，无法格式化');
     }
   };
 
@@ -212,7 +287,7 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
             const pTitle = pn.titles?.zh || pn.title || plugin.name;
             return (
               <Section key={`panel-${pn.index}`} title={pTitle}>
-                <div className="mb-surface" style={{ padding: 16 }}>
+                <div className={`mb-surface ${styles.panelSurface}`}>
                   <MagpieSandboxFrame plugin={plugin} src={pn.url} title={pTitle} isPanel />
                 </div>
               </Section>
@@ -256,28 +331,81 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
                     </pre>
                   </div>
                   <div className="mb-stack-4">
-                    <span className="mb-text-xs mb-muted">调试参数 (JSON)：</span>
+                    <div className={styles.toolTesterBar}>
+                      <span className="mb-text-xs mb-muted">调试参数 (JSON，Ctrl/Cmd+Enter 运行)：</span>
+                      <div className="mb-row">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<CodeOutlined />}
+                          onClick={() => {
+                            const sample = buildSampleFromSchema(t.input_schema);
+                            setToolArgsMap((prev) => ({
+                              ...prev,
+                              [t.full_name]: JSON.stringify(sample, null, 2),
+                            }));
+                          }}
+                        >
+                          填充示例
+                        </Button>
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<FormatPainterOutlined />}
+                          onClick={() => {
+                            try {
+                              const parsed = JSON.parse(toolArgsMap[t.full_name] || '{}');
+                              setToolArgsMap((prev) => ({
+                                ...prev,
+                                [t.full_name]: JSON.stringify(parsed, null, 2),
+                              }));
+                            } catch {
+                              message.error('参数 JSON 语法错误');
+                            }
+                          }}
+                        >
+                          格式化
+                        </Button>
+                      </div>
+                    </div>
                     <Input.TextArea
                       rows={3}
                       value={toolArgsMap[t.full_name] ?? '{}'}
                       onChange={(e) =>
                         setToolArgsMap((prev) => ({ ...prev, [t.full_name]: e.target.value }))
                       }
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleRunTool(t.full_name);
+                        }
+                      }}
                       className={styles.monoTextarea}
                     />
                   </div>
-                  <div>
+                  <div className={styles.toolTesterBar}>
                     <Button
                       size="small"
+                      type="primary"
                       icon={<PlayCircleOutlined />}
                       loading={runningTool === t.full_name}
                       onClick={() => void handleRunTool(t.full_name)}
                     >
                       运行测试
                     </Button>
+                    {toolResultMap[t.full_name] && (
+                      <div className={styles.toolStatusMeta}>
+                        <StatusChip tone={toolResultMap[t.full_name].ok ? 'success' : 'danger'}>
+                          {toolResultMap[t.full_name].ok ? '执行成功' : '执行失败'}
+                        </StatusChip>
+                        <span className="mb-text-xs mb-muted mb-mono">
+                          {toolResultMap[t.full_name].latencyMs} ms
+                        </span>
+                      </div>
+                    )}
                   </div>
                   {toolResultMap[t.full_name] !== undefined && (
-                    <pre className={styles.monoPre}>{toolResultMap[t.full_name]}</pre>
+                    <CodeBlock code={toolResultMap[t.full_name].text} language="json" />
                   )}
                 </div>
               ),
@@ -333,15 +461,28 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
       <Section
         title="插件选项 (plugins.json options)"
         actions={
-          <Button
-            size="small"
-            type="primary"
-            icon={<SaveOutlined />}
-            loading={savingOpts}
-            onClick={() => void handleSaveOpts()}
-          >
-            保存并重载
-          </Button>
+          <div className="mb-row">
+            <StatusChip tone={optionsJsonValid ? 'success' : 'danger'}>
+              {optionsJsonValid ? 'JSON 有效' : 'JSON 语法错误'}
+            </StatusChip>
+            <Button
+              size="small"
+              icon={<FormatPainterOutlined />}
+              onClick={handleFormatOptions}
+            >
+              格式化
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              icon={<SaveOutlined />}
+              disabled={!optionsJsonValid}
+              loading={savingOpts}
+              onClick={() => void handleSaveOpts()}
+            >
+              保存并重载
+            </Button>
+          </div>
         }
       >
         <Input.TextArea
@@ -354,11 +495,20 @@ export function ExternalPluginWorkbench({ plugin }: ExternalPluginWorkbenchProps
 
       {detail?.readme && (
         <Section title="插件说明文档 (README)">
-          <div className="mb-surface" style={{ padding: 16 }}>
+          <div className={`mb-surface ${styles.readmeSurface}`}>
             <pre className={styles.readmeBox}>{detail.readme}</pre>
           </div>
         </Section>
       )}
+
+      <StickySaveBar
+        open={optionsDirty}
+        saving={savingOpts}
+        summary="插件选项有未保存的更改"
+        saveText="保存并重载"
+        onSave={() => void handleSaveOpts()}
+        onDiscard={() => setOptionsText(initialOptionsText)}
+      />
     </div>
   );
 }

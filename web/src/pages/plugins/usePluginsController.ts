@@ -8,7 +8,7 @@ import type {
   PluginDetailTarget,
 } from './PluginDetailModals';
 
-export type InstalledChip = 'all' | 'enabled' | 'has_page' | 'dev';
+export type InstalledChip = 'all' | 'enabled' | 'builtin' | 'external' | 'has_page' | 'dev';
 
 export const KIND_LABELS: Record<string, string> = {
   page: '页面',
@@ -277,6 +277,8 @@ export function usePluginsController() {
     () => ({
       all: plugins.length,
       enabled: plugins.filter((p) => p.enabled).length,
+      builtin: plugins.filter((p) => p.builtin).length,
+      external: plugins.filter((p) => !p.builtin).length,
       has_page: plugins.filter((p) => Boolean(p.page || p.page_url)).length,
       dev: plugins.filter((p) => isDevPlugin(p)).length,
     }),
@@ -289,6 +291,8 @@ export function usePluginsController() {
     const q = deferredSearchText.trim().toLowerCase();
     return plugins.filter((p) => {
       if (installedChip === 'enabled' && !p.enabled) return false;
+      if (installedChip === 'builtin' && !p.builtin) return false;
+      if (installedChip === 'external' && p.builtin) return false;
       if (installedChip === 'has_page' && !p.page && !p.page_url) return false;
       if (installedChip === 'dev' && !isDevPlugin(p)) return false;
       if (!q) return true;

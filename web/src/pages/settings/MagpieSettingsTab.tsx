@@ -7,8 +7,9 @@ import {
   SaveOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
-import { Banner, ListSkeleton, Section, StatusChip } from '../../components/ui';
+import { Banner, ListSkeleton, Section, StatusChip, StickySaveBar } from '../../components/ui';
 import styles from './settings.module.css';
+import wbStyles from '../plugins/pluginWorkbench.module.css';
 
 interface MagpieConfigResponse {
   enabled: boolean;
@@ -36,8 +37,10 @@ export function MagpieSettingsTab() {
   const [testing, setTesting] = useState(false);
   const [hasApiKey, setHasApiKey] = useState(false);
   const [clearApiKey, setClearApiKey] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [models, setModels] = useState<MagpieModelItem[]>([]);
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string; latencyMs?: number } | null>(null);
+  const watchedDefaultModel = Form.useWatch('default_model', form) as string | undefined;
 
   const loadConfig = useCallback(async () => {
     setLoading(true);
@@ -45,6 +48,7 @@ export function MagpieSettingsTab() {
       const cfg = await apiFetch<MagpieConfigResponse>('/api/admin/magpie/config');
       setHasApiKey(cfg.has_api_key);
       setClearApiKey(false);
+      setDirty(false);
       form.setFieldsValue({
         enabled: cfg.enabled,
         base_url: cfg.base_url || 'http://127.0.0.1:3425',
@@ -70,6 +74,7 @@ export function MagpieSettingsTab() {
     const vals = form.getFieldsValue();
     setTesting(true);
     setTestResult(null);
+    const t0 = performance.now();
     try {
       const res = await apiFetch<{ ok: boolean; count: number; models: MagpieModelItem[] }>(
         '/api/admin/magpie/test',
@@ -81,15 +86,18 @@ export function MagpieSettingsTab() {
           }),
         }
       );
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
       setModels(res.models || []);
       setTestResult({
         ok: true,
-        text: `连接成功：已从 Magpie 拉取 ${res.count} 个可用模型/路由组`,
+        latencyMs,
+        text: `连接成功（${latencyMs} ms）：已从 Magpie 拉取 ${res.count} 个可用模型/路由组`,
       });
       message.success(`Magpie 连通成功，共发现 ${res.count} 个模型`);
     } catch (e: unknown) {
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
       const msg = e instanceof Error ? e.message : '连接失败';
-      setTestResult({ ok: false, text: `连接失败：${msg}` });
+      setTestResult({ ok: false, latencyMs, text: `连接失败（${latencyMs} ms）：${msg}` });
       message.error(`测试失败：${msg}`);
     } finally {
       setTesting(false);
@@ -119,6 +127,7 @@ export function MagpieSettingsTab() {
       );
       setHasApiKey(res.has_api_key);
       setClearApiKey(false);
+      setDirty(false);
       form.setFieldValue('api_key', '');
       message.success('Magpie 网关配置已保存');
     } catch (e: unknown) {
@@ -150,7 +159,7 @@ export function MagpieSettingsTab() {
 
       <Section title="Magpie 多模型调度网关">
         <div className={styles.sectionCard}>
-          <Form form={form} layout="vertical">
+          <Form form={form} layout="vertical" onValuesChange={() => setDirty(true)}>
             <Form.Item name="enabled" label="启用 Magpie 多模型调度" valuePropName="checked">
               <Switch />
             </Form.Item>
@@ -194,6 +203,7 @@ export function MagpieSettingsTab() {
                         danger
                         onClick={() => {
                           setClearApiKey(true);
+                          setDirty(true);
                           form.setFieldValue('api_key', '');
                         }}
                       >
@@ -253,15 +263,41 @@ export function MagpieSettingsTab() {
 
             <div className={styles.fieldGrid3}>
               <Form.Item name="max_turns_per_session" label="单会话最大调度次数">
-                <InputNumber min={1} max={500} style={{ width: '100%' }} />
+                <InputNumber min={1} max={500} className={wbStyles.fullWidth} />
               </Form.Item>
               <Form.Item name="max_tokens_per_session" label="单会话 Token 上限 (0=不限)">
-                <InputNumber min={0} step={100000} style={{ width: '100%' }} />
+                <InputNumber min={0} step={100000} className={wbStyles.fullWidth} />
               </Form.Item>
               <Form.Item name="timeout_secs" label="单次调用超时（秒）">
-                <InputNumber min={10} max={1200} style={{ width: '100%' }} />
+                <InputNumber min={10} max={1200} className={wbStyles.fullWidth} />
               </Form.Item>
             </div>
+
+            {models.length > 0 && (
+              <div className="mb-stack-8">
+                <span className="mb-text-xs mb-muted">
+                  已发现可用模型（点击直接设为默认调度模型）：
+                </span>
+                <div className={wbStyles.modelChipGrid}>
+                  {models.slice(0, 24).map((m) => {
+                    const active = watchedDefaultModel === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={`${wbStyles.modelChipBtn} ${active ? wbStyles.modelChipActive : ''}`}
+                        onClick={() => {
+                          form.setFieldValue('default_model', m.id);
+                          setDirty(true);
+                        }}
+                      >
+                        {m.id}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="mb-row">
               <Button
@@ -279,6 +315,14 @@ export function MagpieSettingsTab() {
           </Form>
         </div>
       </Section>
+
+      <StickySaveBar
+        open={dirty}
+        saving={saving}
+        summary="Magpie 网关配置有未保存的更改"
+        onSave={() => void handleSave()}
+        onDiscard={() => void loadConfig()}
+      />
     </div>
   );
 }

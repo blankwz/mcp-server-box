@@ -12,7 +12,15 @@ import {
 import { apiFetch, isSafeHttpUrl } from '../../api';
 import { ExposeSharesCard } from '../../components/ExposeSharesCard';
 import { PortPreviewsCard } from '../../components/PortPreviewsCard';
-import { Banner, CopyText, EmptyState, ListSkeleton, StatusChip, StatusDot } from '../../components/ui';
+import {
+  Banner,
+  CopyText,
+  EmptyState,
+  ListSkeleton,
+  StatusChip,
+  StatusDot,
+  StickySaveBar,
+} from '../../components/ui';
 import styles from './settings.module.css';
 
 export interface TunnelBinaryCandidate {
@@ -527,6 +535,17 @@ export function TunnelSettingsTab() {
 
       <PortPreviewsCard />
       <ExposeSharesCard />
+
+      <StickySaveBar
+        open={formDirty}
+        saving={busyAction === 'save'}
+        summary="内网穿透配置有未保存的更改"
+        onSave={() => void handleSaveConfig()}
+        onDiscard={() => {
+          setFormDirty(false);
+          void loadStatus(true);
+        }}
+      />
     </div>
   );
 }

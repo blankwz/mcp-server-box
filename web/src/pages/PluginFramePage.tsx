@@ -1,9 +1,18 @@
-import { Suspense, lazy, useState } from 'react';
-import { Button } from 'antd';
-import { AppstoreOutlined, ReloadOutlined, SafetyOutlined, SettingOutlined } from '@ant-design/icons';
-import { LoadedPlugin } from '../api';
-import { EmptyState, ListSkeleton, StatusChip } from '../components/ui';
+import { Suspense, lazy, useMemo, useState } from 'react';
+import { Button, Select, Tooltip, message } from 'antd';
+import {
+  AppstoreOutlined,
+  ArrowLeftOutlined,
+  PoweroffOutlined,
+  ReloadOutlined,
+  SafetyOutlined,
+  SettingOutlined,
+  SwapOutlined,
+} from '@ant-design/icons';
+import { LoadedPlugin, apiFetch } from '../api';
+import { EmptyState, ListSkeleton, StatusChip, StatusDot } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
+import { renderPluginIcon } from '../utils/pluginIcons';
 import { ExternalPluginWorkbench } from './plugins/ExternalPluginWorkbench';
 import { MagpieSandboxFrame, type MagpieSandboxFrameProps } from './plugins/MagpieSandboxFrame';
 import styles from './plugins/plugins.module.css';
@@ -35,11 +44,41 @@ export interface PluginFramePageProps {
 }
 
 export function PluginFramePage({ pluginId }: PluginFramePageProps) {
-  const { plugins, navigate } = useNavigation();
+  const { plugins, navigate, refreshPlugins, refreshStatus } = useNavigation();
   const plugin: LoadedPlugin | undefined = plugins.find(
     (p) => p.id === pluginId || p.spec === pluginId
   );
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [enabling, setEnabling] = useState(false);
+
+  const enabledSwitchOptions = useMemo(
+    () =>
+      plugins
+        .filter((p) => p.enabled)
+        .map((p) => ({
+          value: p.id,
+          label: `${p.name}${p.builtin ? '' : ' (外部)'}`,
+        })),
+    [plugins]
+  );
+
+  const handleQuickEnable = async () => {
+    if (!plugin) return;
+    setEnabling(true);
+    try {
+      await apiFetch(`/api/admin/plugins/${encodeURIComponent(plugin.id)}/enabled`, {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: true }),
+      });
+      message.success(`已启用插件「${plugin.name}」`);
+      await refreshPlugins();
+      await refreshStatus();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '启用失败');
+    } finally {
+      setEnabling(false);
+    }
+  };
 
   if (!plugin) {
     return (
@@ -62,11 +101,21 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
       <div className="mb-surface">
         <EmptyState
           title={`插件「${plugin.name}」当前已停用`}
-          description="开启后将立即恢复该功能页面与相关工具能力。"
+          description="开启后将立即恢复该功能页面与相关 MCP 工具能力。"
           action={
-            <Button type="primary" icon={<AppstoreOutlined />} onClick={() => navigate('plugins')}>
-              前往插件中心开启
-            </Button>
+            <div className="mb-row">
+              <Button
+                type="primary"
+                icon={<PoweroffOutlined />}
+                loading={enabling}
+                onClick={() => void handleQuickEnable()}
+              >
+                立即启用
+              </Button>
+              <Button icon={<AppstoreOutlined />} onClick={() => navigate('plugins')}>
+                插件中心
+              </Button>
+            </div>
           }
         />
       </div>
@@ -91,14 +140,49 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
 
     const renderBuiltinWrap = (badgeLabel: string, extraText: string | null, body: React.ReactNode) => (
       <div className={styles.builtinContainer}>
-        <div className="mb-row-between">
-          <div className="mb-row-wrap">
-            <StatusChip tone="accent">{badgeLabel}</StatusChip>
-            {extraText && <span className="mb-text-xs mb-muted">{extraText}</span>}
+        <div className={styles.contextBar}>
+          <div className={styles.contextBarLeft}>
+            <Tooltip title="返回插件中心">
+              <Button
+                size="small"
+                type="text"
+                icon={<ArrowLeftOutlined />}
+                onClick={() => navigate('plugins')}
+              />
+            </Tooltip>
+            <div className={styles.contextIconBox}>
+              {renderPluginIcon(plugin.icon, plugin.kind)}
+            </div>
+            <div className={styles.contextMeta}>
+              <div className={styles.contextTitleRow}>
+                <span className={styles.contextTitle}>{plugin.name}</span>
+                <StatusDot status="ok" />
+                <StatusChip tone="accent">{badgeLabel}</StatusChip>
+                <StatusChip tone="neutral">v{plugin.version}</StatusChip>
+              </div>
+              {extraText && <span className={styles.contextSub}>{extraText}</span>}
+            </div>
           </div>
-          <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('plugins')}>
-            管理插件
-          </Button>
+          <div className={styles.contextBarRight}>
+            {enabledSwitchOptions.length > 1 && (
+              <Select
+                size="small"
+                className={styles.switcherSelect}
+                value={plugin.id}
+                suffixIcon={<SwapOutlined />}
+                options={enabledSwitchOptions}
+                onChange={(nextId) => {
+                  if (nextId !== plugin.id) {
+                    navigate('plugin', { id: nextId });
+                  }
+                }}
+                aria-label="快速切换插件"
+              />
+            )}
+            <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('plugins')}>
+              管理插件
+            </Button>
+          </div>
         </div>
         <Suspense fallback={<ListSkeleton rows={5} />}>{body}</Suspense>
       </div>

@@ -15,9 +15,12 @@ import {
   EmptyState,
   FilterBar,
   ListSkeleton,
+  MetricInline,
+  MetricRow,
   PageHeader,
   Section,
   StatusChip,
+  StatusDot,
 } from '../components/ui';
 import { readFoldPref, writeFoldPref } from '../utils/magpieUx';
 import { renderPluginIcon } from '../utils/pluginIcons';
@@ -54,6 +57,10 @@ export function PluginsPage() {
     items: activeInstalled,
     enabled: ctrl.activeTab === 'installed' && !ctrl.detailTarget,
     onOpen: (p) => {
+      if (p.enabled) {
+        ctrl.navigate('plugin', { id: p.id });
+        return;
+      }
       void ctrl.openDetailDrawer({
         spec: p.spec,
         name: p.name,
@@ -118,6 +125,19 @@ export function PluginsPage() {
 
       {ctrl.activeTab === 'installed' ? (
         <>
+          <div className={styles.telemetryBar}>
+            <MetricRow>
+              <MetricInline
+                label="已启用"
+                value={`${ctrl.counts.enabled}/${ctrl.counts.all}`}
+              />
+              <MetricInline label="内置模块" value={ctrl.counts.builtin} />
+              <MetricInline label="外部插件" value={ctrl.counts.external} />
+              <MetricInline label="带页面" value={ctrl.counts.has_page} />
+            </MetricRow>
+            <span className={styles.kbdHint}>j / k 切换 · Enter 进入插件</span>
+          </div>
+
           <FilterBar
             searchValue={ctrl.searchText}
             searchPlaceholder="搜索插件名、包名或功能…"
@@ -125,6 +145,8 @@ export function PluginsPage() {
             chips={[
               { key: 'all', label: '全部', count: ctrl.counts.all },
               { key: 'enabled', label: '已启用', count: ctrl.counts.enabled },
+              { key: 'builtin', label: '内置', count: ctrl.counts.builtin },
+              { key: 'external', label: '外部', count: ctrl.counts.external },
               { key: 'has_page', label: '有页面', count: ctrl.counts.has_page },
               { key: 'dev', label: '开发中', count: ctrl.counts.dev },
             ]}
@@ -181,13 +203,31 @@ export function PluginsPage() {
                     const hasPage = Boolean(p.page || p.page_url);
                     const cardCls = [
                       styles.pluginCard,
-                      !p.enabled ? styles.pluginCardDisabled : '',
+                      p.enabled ? styles.pluginCardEnabled : styles.pluginCardDisabled,
+                      styles.pluginCardClickable,
                       idx === installedNav.activeIndex ? 'mb-kbd-active' : '',
                     ]
                       .filter(Boolean)
                       .join(' ');
                     return (
-                      <div key={p.id} className={cardCls}>
+                      <div
+                        key={p.id}
+                        className={cardCls}
+                        onClick={() => {
+                          if (p.enabled) {
+                            ctrl.navigate('plugin', { id: p.id });
+                          } else {
+                            void ctrl.openDetailDrawer({
+                              spec: p.spec,
+                              name: p.name,
+                              kind: p.kind,
+                              icon: p.icon,
+                              summary_zh: p.summary_zh,
+                              description: p.description,
+                            });
+                          }
+                        }}
+                      >
                         <div className={styles.cardHead}>
                           <div className={styles.cardHeadLeft}>
                             <div
@@ -201,6 +241,7 @@ export function PluginsPage() {
                             </div>
                             <div className={styles.cardTitleBox}>
                               <div className="mb-row-wrap">
+                                {p.enabled && <StatusDot status="ok" />}
                                 <span className={styles.pluginName} title={p.name}>
                                   {p.name}
                                 </span>
@@ -215,12 +256,14 @@ export function PluginsPage() {
                             </div>
                           </div>
 
-                          <Switch
-                            size="small"
-                            checked={p.enabled}
-                            loading={ctrl.togglingId === p.id}
-                            onChange={(checked) => void ctrl.handleToggle(p, checked)}
-                          />
+                          <div onClick={(e) => e.stopPropagation()}>
+                            <Switch
+                              size="small"
+                              checked={p.enabled}
+                              loading={ctrl.togglingId === p.id}
+                              onChange={(checked) => void ctrl.handleToggle(p, checked)}
+                            />
+                          </div>
                         </div>
 
                         <div
@@ -232,7 +275,7 @@ export function PluginsPage() {
 
                         {p.load_error && <Banner tone="warning">{p.load_error}</Banner>}
 
-                        <div className={styles.cardFoot}>
+                        <div className={styles.cardFoot} onClick={(e) => e.stopPropagation()}>
                           <div className="mb-row-wrap">
                             {p.enabled && (
                               <Button

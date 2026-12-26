@@ -23,8 +23,10 @@ import {
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
 import { EmptyState, FilterBar, ListSkeleton, Section, StatusChip } from '../../components/ui';
+import { useListKeyboardNav } from '../../utils/useListKeyboardNav';
 import { useResponsive } from '../../utils/responsive';
 import styles from './settings.module.css';
+import wbStyles from '../plugins/pluginWorkbench.module.css';
 
 export interface QuickPhraseItem {
   id: string;
@@ -134,6 +136,29 @@ export function QuickPhrasesSettingsTab() {
     const start = (safePage - 1) * pageSize;
     return filteredItems.slice(start, start + pageSize);
   }, [filteredItems, safePage, pageSize]);
+
+  const listNav = useListKeyboardNav({
+    items: pagedItems,
+    enabled: !editItem && !batchOpen,
+    onOpen: (item) => {
+      const out =
+        cfg.append_space_for_mention && item.text.trim().startsWith('@')
+          ? `${item.text.trim()} `
+          : item.text;
+      void navigator.clipboard?.writeText(out);
+      message.success('已复制短语到剪贴板');
+    },
+  });
+
+  const liveAddPreview = useMemo(() => {
+    const trimmed = newText.trim();
+    if (!trimmed) return '';
+    const withPrefix =
+      !cfg.auto_prefix_mcp || trimmed.startsWith('@') ? trimmed : `${mcpPrefix} ${trimmed}`;
+    return cfg.append_space_for_mention && withPrefix.startsWith('@')
+      ? `${withPrefix} `
+      : withPrefix;
+  }, [newText, cfg.auto_prefix_mcp, cfg.append_space_for_mention, mcpPrefix]);
 
   const parsedBatch = useMemo(() => {
     if (!batchRaw.trim()) return [];
@@ -309,6 +334,16 @@ export function QuickPhrasesSettingsTab() {
               批量导入
             </Button>
           </div>
+
+          {liveAddPreview && (
+            <div className={wbStyles.previewPillBox}>
+              <div className="mb-row-wrap">
+                <StatusChip tone="accent">实时预览</StatusChip>
+                <span className={wbStyles.previewText}>{liveAddPreview}</span>
+              </div>
+              <span className="mb-text-xs mb-muted">按 Enter 立即添加</span>
+            </div>
+          )}
         </div>
       </Section>
 
@@ -352,7 +387,10 @@ export function QuickPhrasesSettingsTab() {
       ) : (
         <div className={styles.phraseList}>
           {pagedItems.map((item, idx) => (
-            <div key={item.id} className={styles.phraseRow}>
+            <div
+              key={item.id}
+              className={`${styles.phraseRow} ${idx === listNav.activeIndex ? 'mb-kbd-active' : ''}`}
+            >
               <div className="mb-row-wrap" style={{ minWidth: 0 }}>
                 <span className="mb-mono mb-text-xs mb-tertiary mb-tabular">
                   {(safePage - 1) * pageSize + idx + 1}.

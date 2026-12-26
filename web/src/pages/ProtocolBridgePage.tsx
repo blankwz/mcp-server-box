@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Button,
   Card,
-  Empty,
   Form,
   Input,
   InputNumber,
@@ -13,7 +12,6 @@ import {
   Space,
   Switch,
   Tag,
-  Typography,
   message,
 } from 'antd';
 import {
@@ -28,7 +26,26 @@ import {
   QuestionCircleOutlined,
 } from '@ant-design/icons';
 import { TokenItem, apiFetch } from '../api';
+import {
+  CodeBlock,
+  CopyText,
+  EmptyState,
+  FilterBar,
+  MetricInline,
+  MetricRow,
+  PageHeader,
+  StatusChip,
+} from '../components/ui';
 import styles from './devPages.module.css';
+import wbStyles from './plugins/pluginWorkbench.module.css';
+
+function methodPillClass(method: string): string {
+  const m = (method || 'GET').toUpperCase();
+  if (m === 'POST') return `${wbStyles.methodPill} ${wbStyles.methodPost}`;
+  if (m === 'PUT' || m === 'PATCH') return `${wbStyles.methodPill} ${wbStyles.methodPut}`;
+  if (m === 'DELETE') return `${wbStyles.methodPill} ${wbStyles.methodDelete}`;
+  return `${wbStyles.methodPill} ${wbStyles.methodGet}`;
+}
 
 interface RestBridgeItem {
   id: string;
@@ -116,6 +133,8 @@ function extractPlaceholders(item: RestBridgeItem): string[] {
 
 export function ProtocolBridgePage() {
   const [bridges, setBridges] = useState<RestBridgeItem[]>([]);
+  const [bridgeSearch, setBridgeSearch] = useState('');
+  const [bridgeMethodFilter, setBridgeMethodFilter] = useState<string>('ALL');
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [selectedTokenId, setSelectedTokenId] = useState<string>('');
   const [openApiTestOutput, setOpenApiTestOutput] = useState<string>('');
@@ -379,8 +398,48 @@ export function ProtocolBridgePage() {
     }
   };
 
+  const filteredBridges = useMemo(() => {
+    const q = bridgeSearch.trim().toLowerCase();
+    return bridges.filter((b) => {
+      if (bridgeMethodFilter !== 'ALL' && b.method.toUpperCase() !== bridgeMethodFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        b.id.toLowerCase().includes(q) ||
+        b.url_template.toLowerCase().includes(q) ||
+        (b.description || '').toLowerCase().includes(q)
+      );
+    });
+  }, [bridges, bridgeSearch, bridgeMethodFilter]);
+
+  const enabledBridgeCount = useMemo(() => bridges.filter((b) => b.enabled).length, [bridges]);
+
   return (
     <div className="mb-stack-16">
+      <PageHeader
+        title="协议桥接网关"
+        description="提供 Legacy SSE 兼容端点、JSONL Prompt 导出、MCP → OpenAPI 3.1 映射，以及声明式 REST → MCP 零代码包装。"
+        actions={
+          <Button
+            size="small"
+            icon={<QuestionCircleOutlined />}
+            onClick={() => setFlowOpen(true)}
+          >
+            使用场景流程图
+          </Button>
+        }
+      />
+
+      <div className={wbStyles.telemetryStrip}>
+        <MetricRow>
+          <MetricInline label="REST 桥接工具" value={bridges.length} />
+          <MetricInline label="已启用" value={enabledBridgeCount} />
+          <MetricInline label="可用 MCP 令牌" value={activeTokens.length} />
+        </MetricRow>
+        <CopyText text={sseUrl} mono />
+      </div>
+
       <Card
         size="small"
         title={
@@ -522,7 +581,7 @@ export function ProtocolBridgePage() {
               复制 Schema URL
             </Button>
           </Space>
-          {openApiTestOutput && <pre className={styles.monoPre}>{openApiTestOutput}</pre>}
+          {openApiTestOutput && <CodeBlock code={openApiTestOutput} language="json" />}
         </div>
       </Card>
 
@@ -539,55 +598,121 @@ export function ProtocolBridgePage() {
             >
               一键添加 3 个测试案例
             </Button>
-            <Button size="small" icon={<PlusOutlined />} onClick={openCreate}>
+            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openCreate}>
               新增 REST 工具
             </Button>
           </Space>
         }
       >
         {bridges.length === 0 ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="暂无声明式 REST 工具。可点击右上角「一键添加 3 个测试案例」立即体验本地离线与公网 GET/POST 桥接。"
+          <EmptyState
+            title="暂无声明式 REST 工具"
+            description="点击「一键添加 3 个测试案例」即可体验本地离线与公网 GET/POST 零代码桥接。"
+            action={
+              <Button
+                type="primary"
+                icon={<ExperimentOutlined />}
+                loading={addingPresets}
+                onClick={handleInstallPresets}
+              >
+                一键添加 3 个测试案例
+              </Button>
+            }
           />
         ) : (
-          <div className="mb-stack-8">
-            {bridges.map((b) => (
-              <div key={b.id} className={styles.bridgeRow}>
-                <div className="mb-stack-4">
-                  <Space size={6} wrap>
-                    <Typography.Text code strong>
-                      rest__{b.id}
-                    </Typography.Text>
-                    <Tag color="geekblue">{b.method.toUpperCase()}</Tag>
-                    <Tag color={b.enabled ? 'green' : 'default'}>
-                      {b.enabled ? '已启用' : '已停用'}
-                    </Tag>
-                    {b.read_only_hint ? <Tag color="cyan">只读安全</Tag> : <Tag color="orange">写操作</Tag>}
-                  </Space>
-                  <div className="mb-text-xs mb-muted mb-mono">{b.url_template}</div>
-                  {b.description && <div className="mb-text-xs mb-muted">{b.description}</div>}
-                </div>
-                <Space size={6}>
-                  <Button
-                    size="small"
-                    icon={<PlayCircleOutlined />}
-                    onClick={() => openTestModal(b)}
+          <div className="mb-stack-12">
+            <FilterBar
+              searchValue={bridgeSearch}
+              searchPlaceholder="搜索工具 ID、URL 模板或描述…"
+              onSearchChange={setBridgeSearch}
+              chips={[
+                { key: 'ALL', label: '全部', count: bridges.length },
+                {
+                  key: 'GET',
+                  label: 'GET',
+                  count: bridges.filter((b) => b.method.toUpperCase() === 'GET').length,
+                },
+                {
+                  key: 'POST',
+                  label: 'POST',
+                  count: bridges.filter((b) => b.method.toUpperCase() === 'POST').length,
+                },
+                {
+                  key: 'PUT',
+                  label: 'PUT',
+                  count: bridges.filter((b) => b.method.toUpperCase() === 'PUT').length,
+                },
+                {
+                  key: 'DELETE',
+                  label: 'DELETE',
+                  count: bridges.filter((b) => b.method.toUpperCase() === 'DELETE').length,
+                },
+              ]}
+              activeChip={bridgeMethodFilter}
+              onChipChange={setBridgeMethodFilter}
+              hasActiveFilter={bridgeMethodFilter !== 'ALL' || Boolean(bridgeSearch.trim())}
+              onClear={() => {
+                setBridgeMethodFilter('ALL');
+                setBridgeSearch('');
+              }}
+              resultCount={filteredBridges.length}
+              resultUnit="个工具"
+            />
+
+            {filteredBridges.length === 0 ? (
+              <EmptyState
+                title="没有匹配的 REST 工具"
+                description="试试清空筛选条件或调整搜索关键词。"
+              />
+            ) : (
+              <div className="mb-stack-8">
+                {filteredBridges.map((b) => (
+                  <div
+                    key={b.id}
+                    className={`${wbStyles.bridgeCard} ${!b.enabled ? wbStyles.bridgeCardDisabled : ''}`}
                   >
-                    在线测试
-                  </Button>
-                  <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(b)}>
-                    编辑
-                  </Button>
-                  <Popconfirm
-                    title={`确定删除 REST 桥接工具 rest__${b.id} 吗？`}
-                    onConfirm={() => handleDelete(b.id)}
-                  >
-                    <Button size="small" danger icon={<DeleteOutlined />} />
-                  </Popconfirm>
-                </Space>
+                    <div className={wbStyles.bridgeHead}>
+                      <div className="mb-row-wrap">
+                        <span className={methodPillClass(b.method)}>{b.method.toUpperCase()}</span>
+                        <CopyText text={`rest__${b.id}`} mono />
+                        <StatusChip tone={b.enabled ? 'success' : 'neutral'}>
+                          {b.enabled ? '已启用' : '已停用'}
+                        </StatusChip>
+                        <StatusChip tone={b.read_only_hint ? 'accent' : 'warning'}>
+                          {b.read_only_hint ? '只读安全' : '写操作'}
+                        </StatusChip>
+                        <StatusChip tone="neutral">{b.timeout_secs}s 超时</StatusChip>
+                      </div>
+                      <div className="mb-row">
+                        <Button
+                          size="small"
+                          type="primary"
+                          ghost
+                          icon={<PlayCircleOutlined />}
+                          onClick={() => openTestModal(b)}
+                        >
+                          在线测试
+                        </Button>
+                        <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(b)}>
+                          编辑
+                        </Button>
+                        <Popconfirm
+                          title={`确定删除 REST 桥接工具 rest__${b.id} 吗？`}
+                          okText="确认删除"
+                          cancelText="取消"
+                          okButtonProps={{ danger: true }}
+                          onConfirm={() => handleDelete(b.id)}
+                        >
+                          <Button size="small" danger icon={<DeleteOutlined />} />
+                        </Popconfirm>
+                      </div>
+                    </div>
+                    <div className={wbStyles.bridgeUrl}>{b.url_template}</div>
+                    {b.description && <div className="mb-text-xs mb-muted">{b.description}</div>}
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
         )}
       </Card>
@@ -619,13 +744,19 @@ export function ProtocolBridgePage() {
             </div>
             <div>
               <div className={`mb-text-xs mb-muted ${styles.mb4}`}>
-                调用参数（JSON 对象，对应 URL / Body 中的 {'{param}'} 占位符）：
+                调用参数（JSON 对象，对应 URL / Body 中的 {'{param}'} 占位符，Ctrl/Cmd+Enter 发送）：
               </div>
               <Input.TextArea
                 rows={4}
                 className={styles.monoTextarea}
                 value={testArgsJson}
                 onChange={(e) => setTestArgsJson(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleRunRestTest();
+                  }
+                }}
               />
             </div>
             {testResult && (
@@ -640,7 +771,7 @@ export function ProtocolBridgePage() {
                   }
                   description={testResult.rendered_url && <code>{testResult.rendered_url}</code>}
                 />
-                {testResult.result && <pre className={styles.monoPre}>{testResult.result}</pre>}
+                {testResult.result && <CodeBlock code={testResult.result} language="json" />}
               </>
             )}
           </div>
