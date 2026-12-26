@@ -515,7 +515,7 @@ pub(super) async fn tool_fs_write_binary(
                 max_upload_bytes
             );
         }
-        tokio::fs::write(&staging_path, &chunk_bytes).await?;
+        atomic_write_bytes(&staging_path, &chunk_bytes).await?;
     } else {
         let existing_len = tokio::fs::metadata(&staging_path)
             .await
@@ -1158,7 +1158,7 @@ pub(super) async fn tool_fs_patch(
     )?;
 
     let undo_cap = state.fs_undo.capture_before(&resolved.abs_path);
-    tokio::fs::write(&resolved.abs_path, &updated).await?;
+    atomic_write_bytes(&resolved.abs_path, updated.as_bytes()).await?;
     let edit_id = state.fs_undo.commit_after(
         undo_cap,
         &resolved.workspace_name,
@@ -1238,7 +1238,7 @@ pub(super) async fn tool_fs_write(
     if let Some(parent) = resolved.abs_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::write(&resolved.abs_path, content.as_bytes()).await?;
+    atomic_write_bytes(&resolved.abs_path, content.as_bytes()).await?;
     let edit_id = state.fs_undo.commit_after(
         undo_cap,
         &resolved.workspace_name,
@@ -1859,11 +1859,11 @@ pub(super) async fn tool_fs_apply_edits(
             &task_id,
         )?;
         snap_ids.push(snap_id);
-        if let Err(e) = tokio::fs::write(p, next.as_bytes()).await {
+        if let Err(e) = atomic_write_bytes(p, next.as_bytes()).await {
             // Rollback previously written files in this batch
             for wp in &written {
                 if let Some(prev) = originals.get(wp) {
-                    let _ = tokio::fs::write(wp, prev.as_bytes()).await;
+                    let _ = atomic_write_bytes(wp, prev.as_bytes()).await;
                 }
             }
             bail!(
