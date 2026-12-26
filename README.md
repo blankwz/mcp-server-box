@@ -89,7 +89,7 @@
 
 ### 第一步：下载并启动
 
-从 Releases 页面下载对应你系统的单个可执行文件（例如 Windows 的 `mcp-server-box-v0.43.32-windows-x64.exe`）。
+从 Releases 页面下载对应你系统的单个可执行文件（例如 Windows 的 `mcp-server-box-v0.43.33-windows-x64.exe`）。
 
 - **Windows 桌面用户**：直接双击运行，或在终端执行：
 
@@ -156,7 +156,7 @@ Windows、macOS 和 Linux 都支持。桌面端可以带系统托盘运行，Lin
 - **隧道自愈看门狗**：当开启内网穿透自动启动时，后台每 60 秒自动检查隧道进程与公网 `/healthz` 存活状态，连续失败自动拉起隧道并通过 IM 通道发送离线与恢复通知。
 - **验证门禁自动回滚与统一运行时间线**：`fs_apply_edits` 支持 `auto_rollback_on_verify_fail: true`，验证命令失败时自动按 `batch_id` 回滚本批次全部文件改动；也可随时调用 `fs_rollback_batch` 一键回滚任意批次，或通过 `run_timeline` 查看对话、文件快照、Worker 与巡检卡片的统一时间线。
 
-### 内置插件一览（v0.43.32）
+### 内置插件一览（v0.43.33）
 
 | 插件标识 | 中文名称 | 核心能力 |
 | --- | --- | --- |
