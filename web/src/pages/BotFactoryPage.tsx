@@ -656,6 +656,21 @@ export function BotFactoryPage() {
     [bots]
   );
 
+  useEffect(() => {
+    if (!selectedAccount || customOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (document.querySelector('.ant-drawer-open, .ant-modal-root .ant-modal-wrap:not([style*="display: none"])')) {
+        return;
+      }
+      setSelectedAccountKey(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedAccount, customOpen]);
+
   // ==================== Level 1: Authorized AI Accounts ====================
   if (!selectedAccount) {
     return (

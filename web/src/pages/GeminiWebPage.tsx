@@ -472,6 +472,21 @@ export function GeminiWebPage() {
           >
             CDP 保活
           </Button>
+          <Popconfirm
+            title="强制通过本机 Chrome CDP 刷新会话 Cookie？"
+            description="仅当账号掉线或可用模型数为 0 时建议强制刷新。"
+            okText="强制刷新"
+            cancelText="取消"
+            onConfirm={() => void handleKeepalive(true)}
+          >
+            <Button
+              size="small"
+              loading={actionBusy}
+              disabled={!status?.installed}
+            >
+              强制刷新
+            </Button>
+          </Popconfirm>
           {isSafeHttpUrl(status?.admin_ui_url) && (
             <Button
               size="small"
@@ -720,6 +735,20 @@ export function GeminiWebPage() {
                 ]}
               />
             </div>
+            {((catalog.unavailable?.length ?? 0) > 0 || (catalog.excluded_by_limit?.length ?? 0) > 0) && (
+              <div className={styles.endpointRow}>
+                {(catalog.unavailable?.length ?? 0) > 0 && (
+                  <StatusChip tone="warning">
+                    无可用账号模型: {catalog.unavailable.length} 个
+                  </StatusChip>
+                )}
+                {(catalog.excluded_by_limit?.length ?? 0) > 0 && (
+                  <StatusChip tone="neutral">
+                    超上下文上限已过滤: {catalog.excluded_by_limit.length} 个
+                  </StatusChip>
+                )}
+              </div>
+            )}
           </div>
         </Section>
       )}

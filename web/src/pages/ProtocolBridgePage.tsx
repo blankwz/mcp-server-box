@@ -722,6 +722,34 @@ export function ProtocolBridgePage() {
         open={!!testTarget}
         onCancel={() => setTestTarget(null)}
         footer={[
+          <Button
+            key="curl"
+            icon={<CopyOutlined />}
+            onClick={() => {
+              if (!testTarget) return;
+              let parsed: Record<string, string> = {};
+              try {
+                parsed = JSON.parse(testArgsJson || '{}');
+              } catch {
+                // fallback to raw template
+              }
+              const renderTpl = (tpl: string) =>
+                tpl.replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k) =>
+                  parsed[k] !== undefined ? String(parsed[k]) : m
+                );
+              const finalUrl = renderTpl(testTarget.url_template);
+              const method = testTarget.method.toUpperCase();
+              const parts = [`curl -X ${method}`, `'${finalUrl}'`];
+              if (testTarget.body_template && method !== 'GET') {
+                const body = renderTpl(testTarget.body_template).replace(/'/g, "'\\''");
+                parts.push(`-H 'Content-Type: application/json'`, `-d '${body}'`);
+              }
+              void navigator.clipboard?.writeText(parts.join(' '));
+              message.success('已复制 cURL 命令');
+            }}
+          >
+            复制 cURL
+          </Button>,
           <Button key="close" onClick={() => setTestTarget(null)}>
             关闭
           </Button>,

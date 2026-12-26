@@ -1,10 +1,14 @@
-import { Suspense, lazy, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Button, Select, Tooltip, message } from 'antd';
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
+  LeftOutlined,
   PoweroffOutlined,
   ReloadOutlined,
+  RightOutlined,
   SafetyOutlined,
   SettingOutlined,
   SwapOutlined,
@@ -50,17 +54,48 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
   );
   const [reloadNonce, setReloadNonce] = useState(0);
   const [enabling, setEnabling] = useState(false);
+  const [sandboxFullscreen, setSandboxFullscreen] = useState(false);
 
+  const enabledPlugins = useMemo(() => plugins.filter((p) => p.enabled), [plugins]);
   const enabledSwitchOptions = useMemo(
     () =>
-      plugins
-        .filter((p) => p.enabled)
-        .map((p) => ({
-          value: p.id,
-          label: `${p.name}${p.builtin ? '' : ' (外部)'}`,
-        })),
-    [plugins]
+      enabledPlugins.map((p) => ({
+        value: p.id,
+        label: `${p.name}${p.builtin ? '' : ' (外部)'}`,
+      })),
+    [enabledPlugins]
   );
+
+  const currentIdx = useMemo(
+    () => (plugin ? enabledPlugins.findIndex((p) => p.id === plugin.id) : -1),
+    [enabledPlugins, plugin]
+  );
+
+  const switchAdjacentPlugin = (delta: -1 | 1) => {
+    if (enabledPlugins.length < 2 || currentIdx < 0) return;
+    const nextIdx = (currentIdx + delta + enabledPlugins.length) % enabledPlugins.length;
+    navigate('plugin', { id: enabledPlugins[nextIdx].id });
+  };
+
+  useEffect(() => {
+    if (enabledPlugins.length < 2 || currentIdx < 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const prevIdx = (currentIdx - 1 + enabledPlugins.length) % enabledPlugins.length;
+        navigate('plugin', { id: enabledPlugins[prevIdx].id });
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        const nextIdx = (currentIdx + 1) % enabledPlugins.length;
+        navigate('plugin', { id: enabledPlugins[nextIdx].id });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [enabledPlugins, currentIdx, navigate]);
 
   const handleQuickEnable = async () => {
     if (!plugin) return;
@@ -165,19 +200,37 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
           </div>
           <div className={styles.contextBarRight}>
             {enabledSwitchOptions.length > 1 && (
-              <Select
-                size="small"
-                className={styles.switcherSelect}
-                value={plugin.id}
-                suffixIcon={<SwapOutlined />}
-                options={enabledSwitchOptions}
-                onChange={(nextId) => {
-                  if (nextId !== plugin.id) {
-                    navigate('plugin', { id: nextId });
-                  }
-                }}
-                aria-label="快速切换插件"
-              />
+              <div className="mb-row">
+                <Tooltip title="上一个已启用插件 (Alt+←)">
+                  <Button
+                    size="small"
+                    icon={<LeftOutlined />}
+                    onClick={() => switchAdjacentPlugin(-1)}
+                    aria-label="上一个插件"
+                  />
+                </Tooltip>
+                <Select
+                  size="small"
+                  className={styles.switcherSelect}
+                  value={plugin.id}
+                  suffixIcon={<SwapOutlined />}
+                  options={enabledSwitchOptions}
+                  onChange={(nextId) => {
+                    if (nextId !== plugin.id) {
+                      navigate('plugin', { id: nextId });
+                    }
+                  }}
+                  aria-label="快速切换插件"
+                />
+                <Tooltip title="下一个已启用插件 (Alt+→)">
+                  <Button
+                    size="small"
+                    icon={<RightOutlined />}
+                    onClick={() => switchAdjacentPlugin(1)}
+                    aria-label="下一个插件"
+                  />
+                </Tooltip>
+              </div>
             )}
             <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('plugins')}>
               管理插件
@@ -252,7 +305,7 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
 
   if (plugin.page_url) {
     return (
-      <div className={styles.frameWrap}>
+      <div className={sandboxFullscreen ? `${styles.frameWrap} ${styles.frameWrapFullscreen}` : styles.frameWrap}>
         <div className={styles.frameBar}>
           <div className="mb-row-wrap">
             <StatusChip tone="accent">沙箱页面插件</StatusChip>
@@ -270,6 +323,13 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
             )}
           </div>
           <div className="mb-row">
+            <Button
+              size="small"
+              icon={sandboxFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+              onClick={() => setSandboxFullscreen((v) => !v)}
+            >
+              {sandboxFullscreen ? '退出全屏' : '专注全屏'}
+            </Button>
             <Button
               size="small"
               icon={<ReloadOutlined />}

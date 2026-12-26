@@ -53,6 +53,7 @@ import {
   MetricRow,
   PageHeader,
   StatusDot,
+  StickySaveBar,
 } from '../components/ui';
 import styles from './devPages.module.css';
 import wbStyles from './plugins/pluginWorkbench.module.css';
@@ -266,7 +267,10 @@ export function OpsToolboxPage() {
   const [taskSearch, setTaskSearch] = useState('');
   const [taskFilterChip, setTaskFilterChip] = useState<'all' | 'enabled' | 'prompt' | 'script' | 'pending_approval'>('all');
   const [reportTaskFilter, setReportTaskFilter] = useState<string>('all');
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportRiskChip, setReportRiskChip] = useState<'all' | 'high' | 'medium' | 'ok' | 'error'>('all');
   const [detailReport, setDetailReport] = useState<OpsReportRecord | null>(null);
+  const [notifyDirty, setNotifyDirty] = useState(false);
 
   // Notification settings state
   const [smtpForm, setSmtpForm] = useState<OpsSmtpView>({
@@ -291,6 +295,7 @@ export function OpsToolboxPage() {
       setOverview(data);
       setSmtpForm(data.smtp);
       setWebhookUrl(data.webhook_url || '');
+      setNotifyDirty(false);
       // Keep review modal synced if open
       setReviewTask((prev) => (prev ? data.tasks.find((t) => t.id === prev.id) || null : null));
     } catch (err: unknown) {
@@ -739,6 +744,26 @@ export function OpsToolboxPage() {
     () => tasks.filter((t) => t.kind === 'approved_script' && t.script_approved).length,
     [tasks]
   );
+  const displayedReports = useMemo(() => {
+    const q = reportSearch.trim().toLowerCase();
+    return filteredReports.filter((r) => {
+      if (reportRiskChip === 'high' && r.risk_level !== 'high' && r.risk_level !== 'critical') {
+        return false;
+      }
+      if (reportRiskChip === 'medium' && r.risk_level !== 'medium' && r.risk_level !== 'warning') {
+        return false;
+      }
+      if (reportRiskChip === 'ok' && r.status !== 'ok') return false;
+      if (reportRiskChip === 'error' && r.status === 'ok') return false;
+      if (!q) return true;
+      return (
+        (r.task_name || '').toLowerCase().includes(q) ||
+        (r.summary || '').toLowerCase().includes(q) ||
+        (r.scope || '').toLowerCase().includes(q)
+      );
+    });
+  }, [filteredReports, reportSearch, reportRiskChip]);
+
   const highRiskReportCount = useMemo(
     () => reports.filter((r) => r.risk_level === 'high' || r.risk_level === 'critical').length,
     [reports]
@@ -903,26 +928,81 @@ export function OpsToolboxPage() {
               ),
               children: (
                 <div className="mb-stack-12">
-                  <Space>
-                    <Text type="secondary">按任务筛选：</Text>
-                    <Select
-                      className={styles.w240}
-                      value={reportTaskFilter}
-                      onChange={setReportTaskFilter}
-                      options={[
-                        { value: 'all', label: '全部任务' },
-                        ...tasks.map((t) => ({ value: t.id, label: t.name })),
-                      ]}
-                    />
-                  </Space>
+                  <FilterBar
+                    searchValue={reportSearch}
+                    searchPlaceholder="搜索报告任务名、摘要或范围…"
+                    onSearchChange={setReportSearch}
+                    chips={[
+                      { key: 'all', label: '全部', count: filteredReports.length },
+                      {
+                        key: 'high',
+                        label: '高危',
+                        count: filteredReports.filter(
+                          (r) => r.risk_level === 'high' || r.risk_level === 'critical'
+                        ).length,
+                      },
+                      {
+                        key: 'medium',
+                        label: '中危',
+                        count: filteredReports.filter(
+                          (r) => r.risk_level === 'medium' || r.risk_level === 'warning'
+                        ).length,
+                      },
+                      {
+                        key: 'ok',
+                        label: '成功',
+                        count: filteredReports.filter((r) => r.status === 'ok').length,
+                      },
+                      {
+                        key: 'error',
+                        label: '失败',
+                        count: filteredReports.filter((r) => r.status !== 'ok').length,
+                      },
+                    ]}
+                    activeChip={reportRiskChip}
+                    onChipChange={(k) =>
+                      setReportRiskChip(k as 'all' | 'high' | 'medium' | 'ok' | 'error')
+                    }
+                    hasActiveFilter={
+                      reportRiskChip !== 'all' ||
+                      Boolean(reportSearch.trim()) ||
+                      reportTaskFilter !== 'all'
+                    }
+                    onClear={() => {
+                      setReportRiskChip('all');
+                      setReportSearch('');
+                      setReportTaskFilter('all');
+                    }}
+                    resultCount={displayedReports.length}
+                    resultUnit="份报告"
+                    extra={
+                      <Select
+                        size="small"
+                        className={styles.w240}
+                        value={reportTaskFilter}
+                        onChange={setReportTaskFilter}
+                        options={[
+                          { value: 'all', label: '全部任务' },
+                          ...tasks.map((t) => ({ value: t.id, label: t.name })),
+                        ]}
+                      />
+                    }
+                  />
                   <Table
                     rowKey="id"
                     size="small"
                     loading={loading}
-                    dataSource={filteredReports}
+                    dataSource={displayedReports}
                     columns={reportColumns}
                     pagination={{ pageSize: 15 }}
-                    locale={{ emptyText: <Empty description="暂无执行报告" /> }}
+                    locale={{
+                      emptyText: (
+                        <EmptyState
+                          title="暂无匹配的执行报告"
+                          description="运行运维任务后会自动生成结构化巡检报告。"
+                        />
+                      ),
+                    }}
                   />
                 </div>
               ),
@@ -948,7 +1028,10 @@ export function OpsToolboxPage() {
                       extra={
                         <Switch
                           checked={smtpForm.enabled}
-                          onChange={(checked) => setSmtpForm((s) => ({ ...s, enabled: checked }))}
+                          onChange={(checked) => {
+                            setSmtpForm((s) => ({ ...s, enabled: checked }));
+                            setNotifyDirty(true);
+                          }}
                           checkedChildren="已启用"
                           unCheckedChildren="未启用"
                         />
@@ -1075,7 +1158,10 @@ export function OpsToolboxPage() {
                         <Input
                           placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
                           value={webhookUrl}
-                          onChange={(e) => setWebhookUrl(e.target.value)}
+                          onChange={(e) => {
+                            setWebhookUrl(e.target.value);
+                            setNotifyDirty(true);
+                          }}
                         />
                         <Space>
                           <Button
@@ -1411,6 +1497,14 @@ export function OpsToolboxPage() {
           </div>
         )}
       </Drawer>
+
+      <StickySaveBar
+        open={activeTab === 'notify' && notifyDirty}
+        saving={savingNotify}
+        summary="通知与邮件配置有未保存的更改"
+        onSave={() => void handleSaveNotify()}
+        onDiscard={() => void loadOverview()}
+      />
     </div>
   );
 }

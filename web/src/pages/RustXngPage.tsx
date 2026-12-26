@@ -104,6 +104,7 @@ export function RustXngPage() {
   const [testQuery, setTestQuery] = useState('tokio runtime documentation');
   const [testing, setTesting] = useState(false);
   const [testResults, setTestResults] = useState<SearchResultItem[]>([]);
+  const [engineFilter, setEngineFilter] = useState<string>('ALL');
   const [testLatencyMs, setTestLatencyMs] = useState<number | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
 
@@ -116,6 +117,14 @@ export function RustXngPage() {
     }
     return Array.from(map.entries());
   }, [testResults]);
+
+  const displayedResults = useMemo(
+    () =>
+      engineFilter === 'ALL'
+        ? testResults
+        : testResults.filter((r) => r.engine === engineFilter),
+    [testResults, engineFilter]
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -194,6 +203,7 @@ export function RustXngPage() {
       );
       setTestLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
       setTestResults(res.result?.results || []);
+      setEngineFilter('ALL');
       await load();
     } catch (e: unknown) {
       setTestLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
@@ -477,19 +487,44 @@ export function RustXngPage() {
           {testError && <Banner tone="danger">{testError}</Banner>}
 
           {engineCounts.length > 0 && (
-            <div className={styles.quickChipsRow}>
-              <span className={styles.fieldHint}>命中引擎：</span>
-              {engineCounts.map(([eng, cnt]) => (
-                <StatusChip key={eng} tone="neutral">
-                  {eng} · {cnt}
-                </StatusChip>
-              ))}
+            <div className={styles.playgroundBar}>
+              <div className={styles.quickChipsRow}>
+                <span className={styles.fieldHint}>按引擎筛选：</span>
+                <button
+                  type="button"
+                  className={`${styles.quickChip} ${engineFilter === 'ALL' ? styles.modelChipActive : ''}`}
+                  onClick={() => setEngineFilter('ALL')}
+                >
+                  全部 ({testResults.length})
+                </button>
+                {engineCounts.map(([eng, cnt]) => (
+                  <button
+                    key={eng}
+                    type="button"
+                    className={`${styles.quickChip} ${engineFilter === eng ? styles.modelChipActive : ''}`}
+                    onClick={() => setEngineFilter(engineFilter === eng ? 'ALL' : eng)}
+                  >
+                    {eng} · {cnt}
+                  </button>
+                ))}
+              </div>
+              <Button
+                size="small"
+                type="text"
+                onClick={() => {
+                  setTestResults([]);
+                  setTestLatencyMs(null);
+                  setEngineFilter('ALL');
+                }}
+              >
+                清空结果
+              </Button>
             </div>
           )}
 
-          {testResults.length > 0 ? (
+          {displayedResults.length > 0 ? (
             <div className={styles.resultList}>
-              {testResults.map((item, i) => (
+              {displayedResults.map((item, i) => (
                 <div key={`${item.url}-${i}`} className={styles.resultCard}>
                   <div className={styles.resultHead}>
                     <div className="mb-row-wrap">

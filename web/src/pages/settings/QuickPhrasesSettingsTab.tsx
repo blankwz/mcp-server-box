@@ -375,6 +375,7 @@ export function QuickPhrasesSettingsTab() {
         }}
         resultCount={filteredItems.length}
         resultUnit="条短语"
+        extra={<span className="mb-text-xs mb-muted mb-mono">j / k 切换 · Enter 复制</span>}
       />
 
       {filteredItems.length === 0 ? (
@@ -391,7 +392,7 @@ export function QuickPhrasesSettingsTab() {
               key={item.id}
               className={`${styles.phraseRow} ${idx === listNav.activeIndex ? 'mb-kbd-active' : ''}`}
             >
-              <div className="mb-row-wrap" style={{ minWidth: 0 }}>
+              <div className="mb-row-wrap">
                 <span className="mb-mono mb-text-xs mb-tertiary mb-tabular">
                   {(safePage - 1) * pageSize + idx + 1}.
                 </span>

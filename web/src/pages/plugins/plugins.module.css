@@ -151,6 +151,15 @@
   min-height: calc(100vh - 112px);
 }
 
+.frameWrapFullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  padding: 12px;
+  background: var(--mb-bg-app);
+  min-height: 100vh;
+}
+
 .frameBar {
   display: flex;
   align-items: center;
