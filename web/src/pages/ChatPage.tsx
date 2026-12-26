@@ -1005,21 +1005,31 @@ export function ChatPage() {
               新对话
             </Button>
             {messages.length > 0 && (
-              <Button
-                icon={<CopyOutlined />}
-                onClick={() => {
-                  const md = messages
-                    .map(
-                      (m) =>
-                        `### ${m.role === 'user' ? 'User' : m.model || 'Assistant'}\n\n${m.content || ''}`
-                    )
-                    .join('\n\n---\n\n');
-                  void navigator.clipboard?.writeText(md);
-                  message.success(`已复制当前对话 Markdown（${messages.length} 条消息）`);
-                }}
-              >
-                复制对话
-              </Button>
+              <>
+                <Button
+                  icon={<CopyOutlined />}
+                  onClick={() => {
+                    const md = messages
+                      .map(
+                        (m) =>
+                          `### ${m.role === 'user' ? 'User' : m.model || 'Assistant'}\n\n${m.content || ''}`
+                      )
+                      .join('\n\n---\n\n');
+                    void navigator.clipboard?.writeText(md);
+                    message.success(`已复制当前对话 Markdown（${messages.length} 条消息）`);
+                  }}
+                >
+                  复制对话
+                </Button>
+                <Popconfirm
+                  title="清空当前对话并开启新会话？"
+                  okText="确认清空"
+                  cancelText="取消"
+                  onConfirm={startNewChat}
+                >
+                  <Button icon={<DeleteOutlined />}>清空</Button>
+                </Popconfirm>
+              </>
             )}
             {!isMobile && (
               <Button

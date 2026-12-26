@@ -652,6 +652,24 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
       dataIndex: 'content',
       key: 'content',
       ellipsis: true,
+      render: (content: string) => (
+        <div className="mb-row-between">
+          <span className="mb-truncate">{content}</span>
+          {content && (
+            <Tooltip title="复制消息内容">
+              <Button
+                size="small"
+                type="text"
+                icon={<CopyOutlined />}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(content);
+                  message.success('已复制消息内容');
+                }}
+              />
+            </Tooltip>
+          )}
+        </div>
+      ),
     },
     {
       title: '状态',

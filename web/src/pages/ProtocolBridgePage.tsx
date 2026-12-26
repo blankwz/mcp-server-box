@@ -780,8 +780,28 @@ export function ProtocolBridgePage() {
               {testTarget.method.toUpperCase()} {testTarget.url_template}
             </div>
             <div>
-              <div className={`mb-text-xs mb-muted ${styles.mb4}`}>
-                调用参数（JSON 对象，对应 URL / Body 中的 {'{param}'} 占位符，Ctrl/Cmd+Enter 发送）：
+              <div className="mb-row-between">
+                <div className={`mb-text-xs mb-muted ${styles.mb4}`}>
+                  调用参数（JSON 对象，对应 URL / Body 中的 {'{param}'} 占位符，Ctrl/Cmd+Enter 发送）：
+                </div>
+                <Space size={4}>
+                  <Button
+                    size="small"
+                    type="text"
+                    onClick={() => {
+                      try {
+                        setTestArgsJson(JSON.stringify(JSON.parse(testArgsJson || '{}'), null, 2));
+                      } catch {
+                        message.error('JSON 语法错误，无法格式化');
+                      }
+                    }}
+                  >
+                    格式化
+                  </Button>
+                  <Button size="small" type="text" onClick={() => setTestArgsJson('{}')}>
+                    重置
+                  </Button>
+                </Space>
               </div>
               <Input.TextArea
                 rows={4}

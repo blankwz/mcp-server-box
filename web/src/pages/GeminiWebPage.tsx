@@ -820,7 +820,24 @@ export function GeminiWebPage() {
               placeholder="输入一段测试提示词（Ctrl/Cmd+Enter 立即发送）…"
             />
 
-            {testReply && <CodeBlock code={testReply} language="markdown" />}
+            {testReply && (
+              <div className="mb-stack-8">
+                <div className="mb-row-between">
+                  <span className={styles.fieldHint}>模型回复</span>
+                  <Button
+                    size="small"
+                    type="text"
+                    onClick={() => {
+                      setTestReply('');
+                      setTestLatencyMs(null);
+                    }}
+                  >
+                    清空回复
+                  </Button>
+                </div>
+                <CodeBlock code={testReply} language="markdown" />
+              </div>
+            )}
 
             <div className={styles.endpointRow}>
               <span className={styles.fieldHint}>OpenAI 兼容 Base URL：</span>

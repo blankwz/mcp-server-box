@@ -427,7 +427,17 @@ export function GeminiApiPage() {
             ))}
           </div>
 
-          {skillOutput && <CodeBlock code={skillOutput} language="text" />}
+          {skillOutput && (
+            <div className="mb-stack-8">
+              <div className="mb-row-between">
+                <span className={styles.fieldHint}>命令输出</span>
+                <Button size="small" type="text" onClick={() => setSkillOutput('')}>
+                  清空输出
+                </Button>
+              </div>
+              <CodeBlock code={skillOutput} language="text" />
+            </div>
+          )}
         </div>
       </Section>
 
