@@ -383,6 +383,26 @@ export function QuickPhrasesSettingsTab() {
           <EmptyState
             title={hasActiveFilters ? '当前筛选条件下没有匹配的短语' : '暂无常用短语'}
             description="可在上方输入添加，或点击「批量导入」一次性粘贴多条提示词。"
+            action={
+              !hasActiveFilters ? (
+                <div className={wbStyles.quickChipsRow}>
+                  {[
+                    '继续刚才未完成的任务并汇报进度',
+                    '检查当前工作区 git status 和最近提交',
+                    '排查最新错误日志并给出修复方案',
+                  ].map((sample) => (
+                    <button
+                      key={sample}
+                      type="button"
+                      className={wbStyles.quickChip}
+                      onClick={() => setNewText(sample)}
+                    >
+                      + {sample}
+                    </button>
+                  ))}
+                </div>
+              ) : undefined
+            }
           />
         </div>
       ) : (

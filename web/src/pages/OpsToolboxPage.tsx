@@ -52,6 +52,7 @@ import {
   MetricInline,
   MetricRow,
   PageHeader,
+  StatusChip,
   StatusDot,
   StickySaveBar,
 } from '../components/ui';
@@ -1044,7 +1045,10 @@ export function OpsToolboxPage() {
                             <Input
                               placeholder="如 smtp.qq.com / smtp.gmail.com"
                               value={smtpForm.host}
-                              onChange={(e) => setSmtpForm((s) => ({ ...s, host: e.target.value }))}
+                              onChange={(e) => {
+                                setSmtpForm((s) => ({ ...s, host: e.target.value }));
+                                setNotifyDirty(true);
+                              }}
                             />
                           </Col>
                           <Col span={5}>
@@ -1054,7 +1058,10 @@ export function OpsToolboxPage() {
                               min={1}
                               max={65535}
                               value={smtpForm.port}
-                              onChange={(v) => setSmtpForm((s) => ({ ...s, port: Number(v) || 587 }))}
+                              onChange={(v) => {
+                                setSmtpForm((s) => ({ ...s, port: Number(v) || 587 }));
+                                setNotifyDirty(true);
+                              }}
                             />
                           </Col>
                           <Col span={5}>
@@ -1062,9 +1069,10 @@ export function OpsToolboxPage() {
                             <div className={styles.mt4}>
                               <Switch
                                 checked={smtpForm.use_starttls}
-                                onChange={(checked) =>
-                                  setSmtpForm((s) => ({ ...s, use_starttls: checked }))
-                                }
+                                onChange={(checked) => {
+                                  setSmtpForm((s) => ({ ...s, use_starttls: checked }));
+                                  setNotifyDirty(true);
+                                }}
                               />
                             </div>
                           </Col>
@@ -1076,9 +1084,10 @@ export function OpsToolboxPage() {
                             <Input
                               placeholder="登录账号 / 邮箱"
                               value={smtpForm.username}
-                              onChange={(e) =>
-                                setSmtpForm((s) => ({ ...s, username: e.target.value }))
-                              }
+                              onChange={(e) => {
+                                setSmtpForm((s) => ({ ...s, username: e.target.value }));
+                                setNotifyDirty(true);
+                              }}
                             />
                           </Col>
                           <Col span={12}>
@@ -1090,9 +1099,10 @@ export function OpsToolboxPage() {
                                 smtpForm.has_password ? '留空保持原密码不变' : '请输入授权码或密码'
                               }
                               value={smtpForm.password}
-                              onChange={(e) =>
-                                setSmtpForm((s) => ({ ...s, password: e.target.value }))
-                              }
+                              onChange={(e) => {
+                                setSmtpForm((s) => ({ ...s, password: e.target.value }));
+                                setNotifyDirty(true);
+                              }}
                             />
                           </Col>
                         </Row>
@@ -1103,9 +1113,10 @@ export function OpsToolboxPage() {
                             <Input
                               placeholder="留空默认使用用户名"
                               value={smtpForm.from_email}
-                              onChange={(e) =>
-                                setSmtpForm((s) => ({ ...s, from_email: e.target.value }))
-                              }
+                              onChange={(e) => {
+                                setSmtpForm((s) => ({ ...s, from_email: e.target.value }));
+                                setNotifyDirty(true);
+                              }}
                             />
                           </Col>
                           <Col span={12}>
@@ -1113,9 +1124,10 @@ export function OpsToolboxPage() {
                             <Input
                               placeholder="ops@example.com（多个用逗号分隔）"
                               value={smtpForm.default_to}
-                              onChange={(e) =>
-                                setSmtpForm((s) => ({ ...s, default_to: e.target.value }))
-                              }
+                              onChange={(e) => {
+                                setSmtpForm((s) => ({ ...s, default_to: e.target.value }));
+                                setNotifyDirty(true);
+                              }}
                             />
                           </Col>
                         </Row>
@@ -1201,6 +1213,23 @@ export function OpsToolboxPage() {
         width={680}
       >
         <div className="mb-stack-12">
+          <div className={wbStyles.previewPillBox}>
+            <div className="mb-row-wrap">
+              <StatusChip tone={taskForm.enabled ? 'success' : 'neutral'}>
+                {taskForm.enabled ? '将启用' : '暂不启用'}
+              </StatusChip>
+              <StatusChip tone="accent">
+                {taskForm.schedule_kind === 'manual'
+                  ? '仅手动或 MCP 触发'
+                  : taskForm.schedule_kind === 'daily'
+                    ? `每天 ${taskForm.schedule_time || '03:00'} 自动执行`
+                    : `每隔 ${taskForm.interval_minutes || 60} 分钟自动执行`}
+              </StatusChip>
+            </div>
+            <span className="mb-text-xs mb-muted">
+              {taskForm.kind === 'approved_script' ? '审批脚本模式' : 'AI 提示词分析模式'}
+            </span>
+          </div>
           <Row gutter={12}>
             <Col span={16}>
               <span className="mb-text-xs mb-muted">任务名称 *</span>

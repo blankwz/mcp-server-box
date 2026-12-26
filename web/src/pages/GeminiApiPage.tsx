@@ -401,6 +401,20 @@ export function GeminiApiPage() {
             </div>
           </div>
 
+          <div className={styles.quickChipsRow}>
+            <span className={styles.fieldHint}>常用客户端预设：</span>
+            {['all', 'claude-code', 'codex', 'cursor', 'claude-code,codex'].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className={`${styles.quickChip} ${agentsInput.trim() === preset ? styles.modelChipActive : ''}`}
+                onClick={() => setAgentsInput(preset)}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+
           {skillOutput && <CodeBlock code={skillOutput} language="text" />}
         </div>
       </Section>

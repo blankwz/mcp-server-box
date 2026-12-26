@@ -47,6 +47,7 @@ import {
   PageHeader,
   RelativeTime,
 } from '../components/ui';
+import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { useNavigation } from '../utils/navigation';
 import styles from './devPages.module.css';
 import wbStyles from './plugins/pluginWorkbench.module.css';
@@ -808,6 +809,12 @@ export function SessionsPage() {
     });
   }, [sessions, sessionChip]);
 
+  const sessionNav = useListKeyboardNav({
+    items: filteredSessions,
+    enabled: activeTab === 'sessions' && !detailOpen,
+    onOpen: (row) => void openSessionDetail(row.session_key),
+  });
+
   return (
     <div className="mb-stack-16">
       <PageHeader
@@ -879,6 +886,7 @@ export function SessionsPage() {
                     resultUnit="个会话"
                     extra={
                       <Space size={8}>
+                        <span className="mb-text-xs mb-muted mb-mono">j/k · Enter 详情</span>
                         <span className="mb-text-xs mb-muted">排序：</span>
                         <Select
                           size="small"
@@ -901,6 +909,7 @@ export function SessionsPage() {
                     loading={sessionsLoading}
                     dataSource={filteredSessions}
                     columns={sessionColumns}
+                    rowClassName={(_, idx) => (idx === sessionNav.activeIndex ? 'mb-kbd-active' : '')}
                     size="small"
                     scroll={{ x: 960 }}
                     pagination={{ pageSize: 15, showSizeChanger: true }}

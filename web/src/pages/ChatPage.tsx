@@ -1571,6 +1571,25 @@ export function ChatPage() {
                   </Button>
                 )}
               </Space.Compact>
+              <div className="mb-row-between">
+                <span className="mb-text-xs mb-muted">
+                  Enter 发送 · Shift+Enter 换行 · 键入 @ 提及项目文件或任务
+                </span>
+                <div className="mb-row">
+                  {inputText.length > 0 && (
+                    <span className="mb-text-xs mb-muted mb-mono">{inputText.length} 字</span>
+                  )}
+                  {messages.length > 3 && (
+                    <Button
+                      size="small"
+                      type="text"
+                      onClick={() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' })}
+                    >
+                      滚动到底部
+                    </Button>
+                  )}
+                </div>
+              </div>
             </div>
           </Card>
         </div>

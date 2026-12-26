@@ -7,7 +7,7 @@ import {
   SaveOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
-import { Banner, ListSkeleton, Section, StatusChip, StickySaveBar } from '../../components/ui';
+import { Banner, CopyText, ListSkeleton, Section, StatusChip, StickySaveBar } from '../../components/ui';
 import styles from './settings.module.css';
 import wbStyles from '../plugins/pluginWorkbench.module.css';
 
@@ -41,6 +41,7 @@ export function MagpieSettingsTab() {
   const [models, setModels] = useState<MagpieModelItem[]>([]);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string; latencyMs?: number } | null>(null);
   const watchedDefaultModel = Form.useWatch('default_model', form) as string | undefined;
+  const watchedBaseUrl = Form.useWatch('base_url', form) as string | undefined;
 
   const loadConfig = useCallback(async () => {
     setLoading(true);
@@ -157,7 +158,10 @@ export function MagpieSettingsTab() {
         <Banner tone={testResult.ok ? 'info' : 'danger'}>{testResult.text}</Banner>
       )}
 
-      <Section title="Magpie 多模型调度网关">
+      <Section
+        title="Magpie 多模型调度网关"
+        actions={watchedBaseUrl ? <CopyText text={watchedBaseUrl} mono /> : undefined}
+      >
         <div className={styles.sectionCard}>
           <Form form={form} layout="vertical" onValuesChange={() => setDirty(true)}>
             <Form.Item name="enabled" label="启用 Magpie 多模型调度" valuePropName="checked">

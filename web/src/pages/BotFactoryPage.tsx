@@ -820,6 +820,18 @@ export function BotFactoryPage() {
         </Button>
       </div>
 
+      <div className={wbStyles.telemetryStrip}>
+        <MetricRow>
+          <MetricInline
+            label="当前账号已开启"
+            value={`${botsForAccount(selectedAccount.key).filter((b) => b.status === 'active').length}/${botsForAccount(selectedAccount.key).length}`}
+          />
+          <MetricInline label="巡检卡" value={cards.length} />
+          <MetricInline label="远端定时" value={accountRemoteSchedules.length} />
+        </MetricRow>
+        <span className="mb-text-xs mb-muted mb-mono">Esc 返回账号列表</span>
+      </div>
+
       {/* Step 1: Preset Bot Switches */}
       <div className={styles.stepCard}>
         <div className={styles.stepHeader}>

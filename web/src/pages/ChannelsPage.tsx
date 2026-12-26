@@ -46,6 +46,7 @@ import {
   MetricInline,
   MetricRow,
   PageHeader,
+  StatusChip,
   StatusDot,
 } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
@@ -709,6 +710,15 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
 
   const enabledChannelCount = useMemo(() => items.filter((c) => c.enabled).length, [items]);
   const autoReplyCount = useMemo(() => items.filter((c) => c.auto_reply).length, [items]);
+  const optionsJsonValid = useMemo(() => {
+    if (!optionsPlugin) return true;
+    try {
+      const parsed = JSON.parse(optionsText);
+      return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+    } catch {
+      return false;
+    }
+  }, [optionsPlugin, optionsText]);
 
   if (enteredPlugin && enteredPlugin.page_url && renderSandboxFrame) {
     return (
@@ -1168,6 +1178,16 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
         <div className="mb-stack-12">
           <Alert type="info" showIcon message={KIND_INFO[form.kind]?.hint} />
 
+          {editingId && (
+            <div className={wbStyles.previewPillBox}>
+              <span className="mb-text-xs mb-muted">入站 Webhook 回调地址：</span>
+              <CopyText
+                text={`${(overview?.public_origin || window.location.origin).replace(/\/$/, '')}/api/channels/webhook/${editingId}`}
+                mono
+              />
+            </div>
+          )}
+
           <Row gutter={12}>
             <Col span={12}>
               <span className="mb-text-xs mb-muted">渠道名称 *</span>
@@ -1423,19 +1443,46 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
         open={!!optionsPlugin}
         onCancel={() => setOptionsPlugin(null)}
         onOk={handleSavePluginOptions}
+        okButtonProps={{ disabled: !optionsJsonValid }}
         confirmLoading={savingOptions}
         okText="保存设置"
         cancelText="取消"
       >
         <div className="mb-stack-8">
-          <span className="mb-text-xs mb-muted">
-            编辑插件 Options（JSON 格式，保存后自动热重载）：
-          </span>
+          <div className="mb-row-between">
+            <span className="mb-text-xs mb-muted">
+              编辑插件 Options（JSON 格式，保存后自动热重载）：
+            </span>
+            <div className="mb-row">
+              <StatusChip tone={optionsJsonValid ? 'success' : 'danger'}>
+                {optionsJsonValid ? 'JSON 有效' : '语法错误'}
+              </StatusChip>
+              <Button
+                size="small"
+                type="text"
+                onClick={() => {
+                  try {
+                    setOptionsText(JSON.stringify(JSON.parse(optionsText), null, 2));
+                  } catch {
+                    message.error('JSON 语法错误，无法格式化');
+                  }
+                }}
+              >
+                格式化
+              </Button>
+            </div>
+          </div>
           <TextArea
             rows={8}
             className={styles.monoTextarea}
             value={optionsText}
             onChange={(e) => setOptionsText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && optionsJsonValid) {
+                e.preventDefault();
+                void handleSavePluginOptions();
+              }
+            }}
           />
         </div>
       </Modal>

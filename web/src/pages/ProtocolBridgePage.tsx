@@ -156,6 +156,20 @@ export function ProtocolBridgePage() {
   const [saving, setSaving] = useState(false);
   const [addingPresets, setAddingPresets] = useState(false);
   const [form] = Form.useForm();
+  const watchedId = Form.useWatch('id', form) as string | undefined;
+  const watchedUrlTpl = Form.useWatch('url_template', form) as string | undefined;
+  const watchedBodyTpl = Form.useWatch('body_template', form) as string | undefined;
+  const liveExtractedParams = useMemo(() => {
+    const set = new Set<string>();
+    const re = /\{([a-zA-Z0-9_]+)\}/g;
+    for (const src of [watchedUrlTpl || '', watchedBodyTpl || '']) {
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(src)) !== null) {
+        set.add(m[1]);
+      }
+    }
+    return Array.from(set);
+  }, [watchedUrlTpl, watchedBodyTpl]);
 
   const [testTarget, setTestTarget] = useState<RestBridgeItem | null>(null);
   const [testArgsJson, setTestArgsJson] = useState<string>('{}');
@@ -512,12 +526,7 @@ export function ProtocolBridgePage() {
                 <strong>{jsonlData.char_count.toLocaleString()}</strong> 字符，约{' '}
                 <strong>{jsonlData.estimated_tokens.toLocaleString()}</strong> tokens。
               </div>
-              <Input.TextArea
-                readOnly
-                rows={5}
-                value={jsonlData.prompt}
-                className="mb-mono mb-text-xs"
-              />
+              <CodeBlock code={jsonlData.prompt} language="json" />
             </div>
           )}
         </div>
@@ -848,6 +857,25 @@ export function ProtocolBridgePage() {
           <Form.Item name="body_template" label="JSON 请求体模板（可选，支持 {param} 替换）">
             <Input.TextArea rows={3} placeholder='{"message": "{msg}", "source": "mcp-server-box"}' />
           </Form.Item>
+          {(watchedId || liveExtractedParams.length > 0) && (
+            <div className={wbStyles.previewPillBox}>
+              <div className="mb-row-wrap">
+                {watchedId && <StatusChip tone="accent">MCP 工具名: rest__{watchedId}</StatusChip>}
+                {liveExtractedParams.length > 0 ? (
+                  <>
+                    <span className="mb-text-xs mb-muted">自动提取参数：</span>
+                    {liveExtractedParams.map((p) => (
+                      <StatusChip key={p} tone="neutral">
+                        {p}
+                      </StatusChip>
+                    ))}
+                  </>
+                ) : (
+                  <span className="mb-text-xs mb-muted">无路径/请求体占位符参数</span>
+                )}
+              </div>
+            </div>
+          )}
           <Space size={24}>
             <Form.Item name="enabled" label="启用" valuePropName="checked">
               <Switch />

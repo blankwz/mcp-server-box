@@ -821,6 +821,23 @@ export function GeminiWebPage() {
             />
 
             {testReply && <CodeBlock code={testReply} language="markdown" />}
+
+            <div className={styles.endpointRow}>
+              <span className={styles.fieldHint}>OpenAI 兼容 Base URL：</span>
+              <CopyText text={`${window.location.origin}${bridgePath}`} mono />
+              <Button
+                size="small"
+                type="text"
+                onClick={() => {
+                  const m = testModel.trim() || defaultModelInput.trim() || 'gemini-auto';
+                  const cmd = `curl -X POST '${window.location.origin}${bridgePath}/chat/completions' -H 'Content-Type: application/json' -H 'Authorization: Bearer <YOUR_MCP_TOKEN>' -d '{"model":"${m}","messages":[{"role":"user","content":"hello"}]}'`;
+                  void navigator.clipboard?.writeText(cmd);
+                  message.success('已复制 OpenAI 兼容 cURL 示例');
+                }}
+              >
+                复制 cURL 示例
+              </Button>
+            </div>
           </div>
         </Section>
       </div>
