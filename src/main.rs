@@ -968,6 +968,7 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
                 .layer(CorsLayer::permissive()),
         )
         .merge(port_preview::preview_router(Arc::clone(&state)))
+        .merge(tunnel::tunnel_proxy_router(Arc::clone(&state)))
         .merge(expose::expose_router(Arc::clone(&state)))
         .merge(gemini_web::bridge_router(Arc::clone(&state)))
         .merge(

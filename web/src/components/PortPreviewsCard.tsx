@@ -120,7 +120,7 @@ export function PortPreviewsCard() {
         ) : (
           <div className="mb-stack-8">
             {items.map((item) => (
-              <div key={item.id} className="mb-surface mb-row-between" style={{ padding: 12 }}>
+              <div key={item.id} className="mb-surface mb-row-between mb-pad-12">
                 <div className="mb-row-wrap">
                   <StatusChip tone="accent">:{item.port}</StatusChip>
                   <span className="mb-text-sm mb-fw-500">{item.label}</span>

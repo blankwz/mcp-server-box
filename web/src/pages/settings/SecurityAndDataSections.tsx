@@ -84,7 +84,7 @@ export function SecuritySettingsSections({
                 <Input.Password prefix={<LockOutlined />} placeholder="再次输入新密码" />
               </Form.Item>
               <Form.Item name="session_ttl_hours" label="登录会话有效期（小时）">
-                <InputNumber min={1} max={720} style={{ width: '100%' }} />
+                <InputNumber min={1} max={720} className="mb-w-full" />
               </Form.Item>
             </Form>
           </div>

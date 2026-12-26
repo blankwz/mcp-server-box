@@ -421,7 +421,7 @@ export function UpstreamMcpSection({
           </div>
           <div>
             <Select
-              style={{ width: '100%' }}
+              className="mb-w-full"
               value={defaultMode}
               options={UPSTREAM_MODE_OPTIONS}
               onChange={(val: UpstreamPolicyMode) =>

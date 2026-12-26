@@ -436,7 +436,7 @@ export function PolicyToolGroupsSection({
                       <div>
                         <div className={styles.fieldLabel}>最高桌面操控模式（策略上限）</div>
                         <Select
-                          style={{ width: '100%' }}
+                          className="mb-w-full"
                           value={dp.max_mode}
                           options={[
                             { value: 'dry_run', label: 'Dry-run（仅预演标注，不注入输入）' },

@@ -13,6 +13,7 @@ import {
   SyncOutlined,
 } from '@ant-design/icons';
 import { apiFetch, isSafeHttpUrl } from '../api';
+import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import {
   Banner,
   CodeBlock,
@@ -159,12 +160,14 @@ export function GeminiWebPage() {
     timeoutInput,
   ]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await apiFetch<GeminiWebStatus>('/api/admin/gemini-web/status');
       setStatus(data);
-      syncFromStatus(data);
+      if (!silent) {
+        syncFromStatus(data);
+      }
 
       if (data.reachable) {
         try {
@@ -177,15 +180,19 @@ export function GeminiWebPage() {
         setCatalog(null);
       }
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '加载 Gemini Web 桥接状态失败');
+      if (!silent) {
+        message.error(e instanceof Error ? e.message : '加载 Gemini Web 桥接状态失败');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [syncFromStatus]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useVisibilityPolling(() => load(true), 20_000, !isDirty);
 
   const handleInstall = async () => {
     setInstalling(true);

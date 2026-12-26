@@ -45,6 +45,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { apiFetch } from '../api';
+import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import {
   CodeBlock,
   EmptyState,
@@ -58,6 +59,7 @@ import {
 } from '../components/ui';
 import styles from './devPages.module.css';
 import wbStyles from './plugins/pluginWorkbench.module.css';
+import { OpsReportDetailDrawer, OpsScriptReviewModal } from './ops/OpsModalsAndDrawer';
 
 const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
@@ -289,27 +291,37 @@ export function OpsToolboxPage() {
   const [savingNotify, setSavingNotify] = useState(false);
   const [testingChannel, setTestingChannel] = useState<'email' | 'webhook' | null>(null);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
+  const loadOverview = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await apiFetch<OpsOverviewResp>('/api/admin/ops/overview');
       setOverview(data);
-      setSmtpForm(data.smtp);
-      setWebhookUrl(data.webhook_url || '');
-      setNotifyDirty(false);
+      if (!silent) {
+        setSmtpForm(data.smtp);
+        setWebhookUrl(data.webhook_url || '');
+        setNotifyDirty(false);
+      }
       // Keep review modal synced if open
       setReviewTask((prev) => (prev ? data.tasks.find((t) => t.id === prev.id) || null : null));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      message.error(`加载运维工具箱失败: ${msg}`);
+      if (!silent) {
+        const msg = err instanceof Error ? err.message : String(err);
+        message.error(`加载运维工具箱失败: ${msg}`);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useVisibilityPolling(
+    () => loadOverview(true),
+    20_000,
+    !taskModalOpen && !reviewTask && !notifyDirty && !runningId
+  );
 
   const openCreateModal = (preset?: Partial<TaskFormState>) => {
     setEditingTaskId(null);
@@ -1408,155 +1420,26 @@ export function OpsToolboxPage() {
         </div>
       </Modal>
 
-      {/* Script Review & Human Approval Modal */}
-      <Modal
-        title={
-          <Space>
-            <SafetyCertificateOutlined />
-            <span>脚本审核与人工审批 — {reviewTask?.name}</span>
-          </Space>
-        }
-        open={!!reviewTask}
-        onCancel={() => setReviewTask(null)}
-        width={760}
-        footer={
-          reviewTask ? (
-            <div className="mb-row-between">
-              <Button
-                icon={<RobotOutlined />}
-                loading={generatingId === reviewTask.id}
-                onClick={() => handleGenerateScript(reviewTask)}
-              >
-                {reviewTask.generated_script ? 'AI 重新生成脚本' : 'AI 生成脚本'}
-              </Button>
-              <Space>
-                <Button onClick={() => setReviewTask(null)}>关闭</Button>
-                {reviewTask.script_approved ? (
-                  <Button
-                    danger
-                    icon={<StopOutlined />}
-                    loading={approvingId === reviewTask.id}
-                    onClick={() => handleApproveScript(reviewTask, false)}
-                  >
-                    撤销批准
-                  </Button>
-                ) : (
-                  <Button
-                    type="primary"
-                    icon={<CheckCircleOutlined />}
-                    disabled={!reviewTask.generated_script.trim()}
-                    loading={approvingId === reviewTask.id}
-                    onClick={() => handleApproveScript(reviewTask, true)}
-                  >
-                    确认无误，人工批准启用
-                  </Button>
-                )}
-              </Space>
-            </div>
-          ) : null
-        }
-      >
-        {reviewTask && (
-          <div className="mb-stack-12">
-            <Alert
-              type={reviewTask.script_approved ? 'success' : 'warning'}
-              showIcon
-              message={
-                reviewTask.script_approved
-                  ? `该脚本已于 ${reviewTask.approved_at?.replace('T', ' ').slice(0, 19) || ''} 通过人工审批`
-                  : '安全拦截：脚本尚未通过人工审批，定时调度与 MCP 执行均会自动跳过'
-              }
-              description="请仔细逐行检查脚本中是否存在非预期的删除、网络外联或提权操作，确认安全后再点击「人工批准启用」。"
-            />
-            <div>
-              <span className="mb-text-xs mb-muted">
-                脚本语言：{reviewTask.script_lang} ｜ 作用范围：{reviewTask.scope || '全局主机'}
-              </span>
-              <CodeBlock
-                code={reviewTask.generated_script || '（尚未生成脚本，请点击左下角「AI 生成脚本」）'}
-                language={reviewTask.script_lang || 'text'}
-              />
-            </div>
-          </div>
-        )}
-      </Modal>
+      <OpsScriptReviewModal
+        task={reviewTask}
+        generatingId={generatingId}
+        approvingId={approvingId}
+        onClose={() => setReviewTask(null)}
+        onGenerateScript={() => {
+          if (reviewTask) void handleGenerateScript(reviewTask);
+        }}
+        onApproveScript={(approve) => {
+          if (reviewTask) void handleApproveScript(reviewTask, approve);
+        }}
+      />
 
-      {/* Report Detail Drawer */}
-      <Drawer
-        title={detailReport ? `运维报告 #${detailReport.id} — ${detailReport.task_name}` : '运维报告'}
-        open={!!detailReport}
+      <OpsReportDetailDrawer
+        report={detailReport}
         onClose={() => setDetailReport(null)}
-        extra={
-          detailReport ? (
-            <Button
-              size="small"
-              onClick={() => {
-                const lines = [
-                  `## 运维报告 #${detailReport.id} — ${detailReport.task_name}`,
-                  `- 时间: ${detailReport.created_at.replace('T', ' ').slice(0, 19)}`,
-                  `- 状态: ${detailReport.status} | 风险: ${detailReport.risk_level} | 耗时: ${detailReport.duration_ms} ms`,
-                  `- 摘要: ${detailReport.summary || '无'}`,
-                ];
-                if (detailReport.rows?.length) {
-                  lines.push('', '### 明细');
-                  for (const row of detailReport.rows.slice(0, 30)) {
-                    lines.push(`- [${row.severity}] ${row.category} / ${row.target}: ${row.detail}`);
-                  }
-                }
-                void navigator.clipboard?.writeText(lines.join('\n'));
-                message.success('已复制 Markdown 运维报告摘要');
-              }}
-            >
-              复制 Markdown 摘要
-            </Button>
-          ) : undefined
-        }
-        width={820}
-      >
-        {detailReport && (
-          <div className="mb-stack-16">
-            <Descriptions size="small" bordered column={2}>
-              <Descriptions.Item label="执行时间">
-                {detailReport.created_at.replace('T', ' ').slice(0, 19)}
-              </Descriptions.Item>
-              <Descriptions.Item label="风险 / 状态">
-                <Space>
-                  {severityTag(detailReport.risk_level)}
-                  {statusBadge(detailReport.status)}
-                </Space>
-              </Descriptions.Item>
-              <Descriptions.Item label="模式 / 来源">
-                {detailReport.task_kind} / {detailReport.trigger_source}
-              </Descriptions.Item>
-              <Descriptions.Item label="耗时 / 通知">
-                {detailReport.duration_ms} ms ｜ 邮件:{detailReport.notified_email ? '已发' : '未发'}{' '}
-                ｜ Webhook:{detailReport.notified_webhook ? '已推' : '未推'}
-              </Descriptions.Item>
-            </Descriptions>
-
-            <Card size="small" title="巡检摘要">
-              <Paragraph className={styles.m0}>{detailReport.summary}</Paragraph>
-            </Card>
-
-            <Card size="small" title={`结构化巡检明细 (${detailReport.rows?.length || 0} 条)`}>
-              <Table
-                rowKey={(_, idx) => String(idx)}
-                size="small"
-                dataSource={detailReport.rows || []}
-                columns={rowColumns}
-                pagination={false}
-                locale={{ emptyText: <Empty description="无明细条目" /> }}
-              />
-            </Card>
-
-            {detailReport.raw_output && (
-              <Card size="small" title="原始输出">
-                <CodeBlock code={detailReport.raw_output} language="text" />
-              </Card>
-            )}
-          </div>
-        )}
-      </Drawer>
+        rowColumns={rowColumns}
+        renderSeverityTag={severityTag}
+        renderStatusBadge={statusBadge}
+      />
 
       <StickySaveBar
         open={activeTab === 'notify' && notifyDirty}

@@ -31,6 +31,7 @@ import type { BotSyncState } from '../components/BotControlDiagram';
 import { Banner, CodeBlock, MetricInline, MetricRow, RelativeTime, StatusChip } from '../components/ui';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { useNavigation } from '../utils/navigation';
+import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import styles from './BotFactoryPage.module.css';
 import wbStyles from './plugins/pluginWorkbench.module.css';
 
@@ -166,8 +167,8 @@ export function BotFactoryPage() {
   const [quickCardWorkspace, setQuickCardWorkspace] = useState('');
   const [addingCard, setAddingCard] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [oauthRes, tokRes, wsRes, tplRes, botRes, syncRes, cardRes, workerRes] =
         await Promise.all([
@@ -230,13 +231,15 @@ export function BotFactoryPage() {
       setCards(cardRes.items || []);
       setWorkers(workerRes.items || []);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useVisibilityPolling(() => load(true), 20_000, !editingBot && !customOpen);
 
   const selectedAccount = useMemo(
     () => accounts.find((a) => a.key === selectedAccountKey) || null,

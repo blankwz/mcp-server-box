@@ -97,6 +97,8 @@
 .mb-mt-4 { margin-top: 4px; }
 .mb-mb-4 { margin-bottom: 4px; }
 .mb-mb-16 { margin-bottom: 16px; }
+.mb-pad-12 { padding: 12px; }
+.mb-pointer { cursor: pointer; }
 
 /* 2. Canonical v3 Layout & Interaction Utilities (strict spacing scale: 4/8/12/16/20/24/32/48) */
 .mb-stack-4 { display: flex; flex-direction: column; gap: 4px; }

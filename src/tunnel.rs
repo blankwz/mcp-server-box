@@ -101,12 +101,19 @@ pub fn backoff_delay_secs(attempt: u32) -> u64 {
 pub struct TunnelSidecarManager {
     runtime: Mutex<TunnelRuntime>,
     http: reqwest::Client,
+    proxy_http: reqwest::Client,
 }
 
 impl TunnelSidecarManager {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
+            .no_proxy()
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let proxy_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
             .no_proxy()
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -122,7 +129,26 @@ impl TunnelSidecarManager {
                 restart_attempts: 0,
             }),
             http,
+            proxy_http,
         }
+    }
+
+    /// Return active sidecar `(port, token)` when the managed child process is alive.
+    pub async fn active_proxy_target(&self) -> Option<(u16, String)> {
+        let mut rt = self.runtime.lock().await;
+        if let Some(child) = rt.child.as_mut() {
+            match child.try_wait() {
+                Ok(None) => {}
+                _ => {
+                    rt.child = None;
+                    rt.handshake = None;
+                    return None;
+                }
+            }
+        } else {
+            return None;
+        }
+        rt.handshake.as_ref().map(|h| (h.port, h.token.clone()))
     }
 
     /// Resolve effective data directory for tunnel-gui (defaults to `<config_dir>/tunnel-data`).
@@ -700,7 +726,8 @@ impl TunnelSidecarManager {
             local_port,
             pid: if running { hs.as_ref().map(|h| h.pid) } else { None },
             embed_url: if running {
-                hs.as_ref().map(|h| h.embed_url.clone())
+                hs.as_ref()
+                    .map(|h| build_proxied_embed_url(&h.embed_url, &h.token))
             } else {
                 None
             },
@@ -1077,6 +1104,345 @@ async fn notify_im_watchdog(state: &std::sync::Arc<crate::state::AppState>, text
     }
 }
 
+/// Rewrite a sidecar loopback `embed_url` (e.g. `http://127.0.0.1:9089/?embed=1&token=xyz`)
+/// into a same-origin proxied relative path (`/_tunnel/?embed=1&token=xyz`) so the Tunnel GUI
+/// loads cleanly across LAN, mobile, and HTTPS remote sessions without loopback or mixed-content blocks.
+pub fn build_proxied_embed_url(raw_embed_url: &str, sidecar_token: &str) -> String {
+    let trimmed = raw_embed_url.trim();
+    let suffix = if let Some(after_scheme) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    {
+        match after_scheme.find('/') {
+            Some(idx) => &after_scheme[idx..],
+            None => "/",
+        }
+    } else if trimmed.starts_with('/') {
+        trimmed
+    } else {
+        "/"
+    };
+
+    let (path_part, query_part) = match suffix.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (suffix, None),
+    };
+    let clean_path = if path_part.is_empty() {
+        "/"
+    } else {
+        path_part
+    };
+
+    let has_token = query_part
+        .map(|q| {
+            q.split('&')
+                .any(|pair| pair.split('=').next().unwrap_or("") == "token")
+        })
+        .unwrap_or(false);
+
+    let tok = sidecar_token.trim();
+    match (query_part, has_token, tok.is_empty()) {
+        (Some(q), true, _) if !q.is_empty() => format!("/_tunnel{}?{}", clean_path, q),
+        (Some(q), false, false) if !q.is_empty() => {
+            format!("/_tunnel{}?{}&token={}", clean_path, q, tok)
+        }
+        (Some(q), false, true) if !q.is_empty() => format!("/_tunnel{}?{}", clean_path, q),
+        (_, _, false) => format!("/_tunnel{}?embed=1&token={}", clean_path, tok),
+        _ => format!("/_tunnel{}", clean_path),
+    }
+}
+
+const TUNNEL_PROXY_COOKIE: &str = "mcp_tunnel_proxy";
+
+pub fn tunnel_proxy_router(state: std::sync::Arc<crate::state::AppState>) -> axum::Router {
+    use axum::routing::any;
+    axum::Router::new()
+        .route("/_tunnel", any(tunnel_proxy_root_handler))
+        .route("/_tunnel/", any(tunnel_proxy_slash_handler))
+        .route("/_tunnel/{*rest}", any(tunnel_proxy_path_handler))
+        .with_state(state)
+}
+
+#[derive(Deserialize)]
+struct TunnelProxyQuery {
+    token: Option<String>,
+}
+
+fn extract_tunnel_proxy_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
+    let raw = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim() == TUNNEL_PROXY_COOKIE {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
+    let raw = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
+    raw.strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn is_tunnel_hop_by_hop(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
+            | "host"
+            | "cookie"
+            | "authorization"
+    )
+}
+
+fn is_tunnel_https_request(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            s.split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("https")
+        })
+        .unwrap_or(false)
+}
+
+async fn tunnel_proxy_root_handler(
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::state::AppState>>,
+    axum::extract::Query(q): axum::extract::Query<TunnelProxyQuery>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::response::{IntoResponse, Redirect};
+    if let Some(raw_q) = req.uri().query() {
+        if !raw_q.is_empty() {
+            return Redirect::temporary(&format!("/_tunnel/?{}", raw_q)).into_response();
+        }
+    }
+    handle_tunnel_proxy_request(state, String::new(), q.token, req).await
+}
+
+async fn tunnel_proxy_slash_handler(
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::state::AppState>>,
+    axum::extract::Query(q): axum::extract::Query<TunnelProxyQuery>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    handle_tunnel_proxy_request(state, String::new(), q.token, req).await
+}
+
+async fn tunnel_proxy_path_handler(
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::state::AppState>>,
+    axum::extract::Path(rest): axum::extract::Path<String>,
+    axum::extract::Query(q): axum::extract::Query<TunnelProxyQuery>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    handle_tunnel_proxy_request(state, rest, q.token, req).await
+}
+
+async fn handle_tunnel_proxy_request(
+    state: std::sync::Arc<crate::state::AppState>,
+    rest: String,
+    query_token: Option<String>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::body::Body;
+    use axum::extract::{FromRequestParts, WebSocketUpgrade};
+    use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+    use axum::response::{IntoResponse, Response};
+
+    {
+        let cfg = state.config.read().await;
+        if let Err(e) = crate::security::check_kill_switch(&cfg) {
+            return (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response();
+        }
+        let trusted_host =
+            crate::security::extract_trusted_request_host(req.headers(), "127.0.0.1");
+        if let Err(e) = crate::security::check_allowed_host(&cfg.server.allowed_hosts, &trusted_host)
+        {
+            return (StatusCode::FORBIDDEN, e.to_string()).into_response();
+        }
+    }
+
+    let Some((port, sidecar_token)) = state.tunnel.active_proxy_target().await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Tunnel GUI sidecar is not running",
+        )
+            .into_response();
+    };
+
+    let mut set_cookie_header: Option<HeaderValue> = None;
+    let query_tok = query_token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let authed = if let Some(tok) = query_tok {
+        if crate::crypto::ct_eq(tok.as_bytes(), sidecar_token.as_bytes()) {
+            let secure_attr = if is_tunnel_https_request(req.headers()) {
+                "; Secure"
+            } else {
+                ""
+            };
+            let cookie = format!(
+                "{}={}; HttpOnly; SameSite=Lax{}; Path=/_tunnel",
+                TUNNEL_PROXY_COOKIE, sidecar_token, secure_attr
+            );
+            set_cookie_header = HeaderValue::from_str(&cookie).ok();
+            true
+        } else {
+            false
+        }
+    } else if let Some(cookie_tok) = extract_tunnel_proxy_cookie(req.headers()) {
+        crate::crypto::ct_eq(cookie_tok.as_bytes(), sidecar_token.as_bytes())
+    } else if let Some(bearer) = extract_bearer_token(req.headers()) {
+        crate::crypto::ct_eq(bearer.as_bytes(), sidecar_token.as_bytes())
+    } else {
+        false
+    };
+
+    if !authed {
+        return (
+            StatusCode::UNAUTHORIZED,
+            "Invalid or missing Tunnel GUI proxy authentication",
+        )
+            .into_response();
+    }
+
+    let clean_rest = rest.trim_start_matches('/');
+    let upstream_path = match req.uri().query() {
+        Some(q) if !q.is_empty() => format!("/{}?{}", clean_rest, q),
+        _ => format!("/{}", clean_rest),
+    };
+
+    let is_ws = req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false);
+
+    if is_ws {
+        if upstream_path
+            .bytes()
+            .any(|b| b < 0x20 || b == 0x7F || b == b' ')
+        {
+            return (StatusCode::BAD_REQUEST, "Invalid WebSocket path").into_response();
+        }
+        let (mut parts, _body) = req.into_parts();
+        return match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
+            Ok(ws) => ws
+                .on_upgrade(move |socket| {
+                    crate::port_preview::proxy_websocket_to_local(socket, port, upstream_path)
+                })
+                .into_response(),
+            Err(e) => (
+                StatusCode::BAD_REQUEST,
+                format!("WebSocket upgrade failed: {}", e),
+            )
+                .into_response(),
+        };
+    }
+
+    let method = req.method().clone();
+    let req_headers = req.headers().clone();
+    let upstream_url = format!("http://127.0.0.1:{}{}", port, upstream_path);
+
+    let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("Request body too large or unreadable: {}", e),
+            )
+                .into_response()
+        }
+    };
+
+    let reqwest_method = match reqwest::Method::from_bytes(method.as_str().as_bytes()) {
+        Ok(m) => m,
+        Err(_) => return (StatusCode::METHOD_NOT_ALLOWED, "Unsupported method").into_response(),
+    };
+    let mut upstream_req = state
+        .tunnel
+        .proxy_http
+        .request(reqwest_method, &upstream_url);
+    for (k, v) in &req_headers {
+        if is_tunnel_hop_by_hop(k.as_str()) {
+            continue;
+        }
+        upstream_req = upstream_req.header(k.as_str(), v.as_bytes());
+    }
+    if !sidecar_token.is_empty() {
+        upstream_req = upstream_req.bearer_auth(&sidecar_token);
+    }
+    if !body_bytes.is_empty() {
+        upstream_req = upstream_req.body(body_bytes);
+    }
+
+    let upstream_resp = match upstream_req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                format!("Failed to reach Tunnel GUI sidecar on port {}: {}", port, e),
+            )
+                .into_response()
+        }
+    };
+
+    let status = StatusCode::from_u16(upstream_resp.status().as_u16())
+        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut resp_headers = HeaderMap::new();
+    for (k, v) in upstream_resp.headers() {
+        let name = k.as_str().to_ascii_lowercase();
+        if is_tunnel_hop_by_hop(&name) || name == "set-cookie" || name == "x-frame-options" {
+            continue;
+        }
+        if name == "location" {
+            if let Ok(loc) = v.to_str() {
+                if loc.starts_with('/') && !loc.starts_with("//") && !loc.starts_with("/_tunnel") {
+                    let rewritten = format!("/_tunnel{}", loc);
+                    if let Ok(hv) = HeaderValue::from_str(&rewritten) {
+                        resp_headers.append(header::LOCATION, hv);
+                        continue;
+                    }
+                }
+            }
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(k.as_str().as_bytes()),
+            HeaderValue::from_bytes(v.as_bytes()),
+        ) {
+            resp_headers.append(hn, hv);
+        }
+    }
+
+    if let Some(cookie_val) = set_cookie_header {
+        resp_headers.append(header::SET_COOKIE, cookie_val);
+    }
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp_headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+
+    let mut response = Response::new(Body::from_stream(upstream_resp.bytes_stream()));
+    *response.status_mut() = status;
+    *response.headers_mut() = resp_headers;
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1098,5 +1464,25 @@ mod tests {
         assert_eq!(backoff_delay_secs(4), 30);
         assert_eq!(backoff_delay_secs(5), 60);
         assert_eq!(backoff_delay_secs(10), 60);
+    }
+
+    #[test]
+    fn builds_same_origin_proxied_embed_url() {
+        assert_eq!(
+            build_proxied_embed_url("http://127.0.0.1:9089/?embed=1&token=abc123", "abc123"),
+            "/_tunnel/?embed=1&token=abc123"
+        );
+        assert_eq!(
+            build_proxied_embed_url("http://127.0.0.1:9089/?embed=1", "abc123"),
+            "/_tunnel/?embed=1&token=abc123"
+        );
+        assert_eq!(
+            build_proxied_embed_url("http://127.0.0.1:9089", "abc123"),
+            "/_tunnel/?embed=1&token=abc123"
+        );
+        assert_eq!(
+            build_proxied_embed_url("/ui/?embed=1&token=xyz", "xyz"),
+            "/_tunnel/ui/?embed=1&token=xyz"
+        );
     }
 }

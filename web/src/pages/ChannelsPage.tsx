@@ -50,8 +50,10 @@ import {
   StatusDot,
 } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
+import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import styles from './devPages.module.css';
 import wbStyles from './plugins/pluginWorkbench.module.css';
+import { ChannelSecondaryModals } from './channels/ChannelSecondaryModals';
 
 const { Text } = Typography;
 const { TextArea } = Input;
@@ -250,15 +252,17 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
   const [optionsText, setOptionsText] = useState('{}');
   const [savingOptions, setSavingOptions] = useState(false);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
+  const loadOverview = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await apiFetch<ChannelsOverviewResp>('/api/admin/channels/overview');
       setOverview(data);
     } catch (err: unknown) {
-      message.error(`加载渠道概览失败: ${err instanceof Error ? err.message : String(err)}`);
+      if (!silent) {
+        message.error(`加载渠道概览失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -277,6 +281,12 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useVisibilityPolling(
+    () => loadOverview(true),
+    20_000,
+    !editOpen && !sendTargetChannel && !manualInstallOpen && !optionsPlugin
+  );
 
   useEffect(() => {
     if (activeTab === 'magpie' && !market) {
@@ -1395,115 +1405,29 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
         </div>
       </Modal>
 
-      {/* Test Send Modal */}
-      <Modal
-        title={`发送测试消息 — ${sendTargetChannel?.name || ''}`}
-        open={!!sendTargetChannel}
-        onCancel={() => setSendTargetChannel(null)}
-        onOk={handleSendTest}
-        confirmLoading={sending}
-        okText="发送"
-        cancelText="取消"
-      >
-        <div className="mb-stack-12">
-          <div>
-            <span className="mb-text-xs mb-muted">
-              临时目标覆盖（留空则使用渠道默认目标: {sendTargetChannel?.default_target || '无'}）
-            </span>
-            <Input
-              placeholder="可选 chat_id / channel_id / group:123"
-              value={sendOverrideTarget}
-              onChange={(e) => setSendOverrideTarget(e.target.value)}
-            />
-          </div>
-          <div>
-            <span className="mb-text-xs mb-muted">消息内容（Ctrl/Cmd+Enter 立即发送）</span>
-            <TextArea
-              rows={4}
-              value={sendText}
-              onChange={(e) => setSendText(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleSendTest();
-                }
-              }}
-            />
-          </div>
-        </div>
-      </Modal>
-
-      {/* Manual Install Magpie Plugin Modal */}
-      <Modal
-        title="手动安装 Magpie 渠道插件"
-        open={manualInstallOpen}
-        onCancel={() => setManualInstallOpen(false)}
-        onOk={() => handleInstallPlugin(manualSpec)}
-        confirmLoading={!!installingSpec}
-        okText="安装"
-        cancelText="取消"
-      >
-        <div className="mb-stack-8">
-          <span className="mb-text-xs mb-muted">
-            输入 npm 包名、@magpie-community/* 插件名、GitHub 仓库或本地插件目录路径：
-          </span>
-          <Input
-            placeholder="例如: @magpie-community/page-feishu-sidebar"
-            value={manualSpec}
-            onChange={(e) => setManualSpec(e.target.value)}
-          />
-        </div>
-      </Modal>
-
-      {/* Embedded Magpie Plugin Options Editor */}
-      <Modal
-        title={`插件设置 — ${optionsPlugin?.name || ''}`}
-        open={!!optionsPlugin}
-        onCancel={() => setOptionsPlugin(null)}
-        onOk={handleSavePluginOptions}
-        okButtonProps={{ disabled: !optionsJsonValid }}
-        confirmLoading={savingOptions}
-        okText="保存设置"
-        cancelText="取消"
-      >
-        <div className="mb-stack-8">
-          <div className="mb-row-between">
-            <span className="mb-text-xs mb-muted">
-              编辑插件 Options（JSON 格式，保存后自动热重载）：
-            </span>
-            <div className="mb-row">
-              <StatusChip tone={optionsJsonValid ? 'success' : 'danger'}>
-                {optionsJsonValid ? 'JSON 有效' : '语法错误'}
-              </StatusChip>
-              <Button
-                size="small"
-                type="text"
-                onClick={() => {
-                  try {
-                    setOptionsText(JSON.stringify(JSON.parse(optionsText), null, 2));
-                  } catch {
-                    message.error('JSON 语法错误，无法格式化');
-                  }
-                }}
-              >
-                格式化
-              </Button>
-            </div>
-          </div>
-          <TextArea
-            rows={8}
-            className={styles.monoTextarea}
-            value={optionsText}
-            onChange={(e) => setOptionsText(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && optionsJsonValid) {
-                e.preventDefault();
-                void handleSavePluginOptions();
-              }
-            }}
-          />
-        </div>
-      </Modal>
+      <ChannelSecondaryModals
+        sendTargetChannel={sendTargetChannel}
+        sendOverrideTarget={sendOverrideTarget}
+        sendText={sendText}
+        sending={sending}
+        onCloseSend={() => setSendTargetChannel(null)}
+        onChangeSendOverrideTarget={setSendOverrideTarget}
+        onChangeSendText={setSendText}
+        onSendTest={() => void handleSendTest()}
+        manualInstallOpen={manualInstallOpen}
+        manualSpec={manualSpec}
+        installingSpec={installingSpec}
+        onCloseManualInstall={() => setManualInstallOpen(false)}
+        onChangeManualSpec={setManualSpec}
+        onInstallPlugin={(spec) => void handleInstallPlugin(spec)}
+        optionsPlugin={optionsPlugin}
+        optionsText={optionsText}
+        optionsJsonValid={optionsJsonValid}
+        savingOptions={savingOptions}
+        onCloseOptions={() => setOptionsPlugin(null)}
+        onChangeOptionsText={setOptionsText}
+        onSavePluginOptions={() => void handleSavePluginOptions()}
+      />
     </div>
   );
 }

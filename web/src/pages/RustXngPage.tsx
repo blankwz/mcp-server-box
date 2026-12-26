@@ -9,6 +9,7 @@ import {
   StopOutlined,
 } from '@ant-design/icons';
 import { apiFetch, isSafeHttpUrl } from '../api';
+import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import {
   Banner,
   CopyText,
@@ -126,24 +127,30 @@ export function RustXngPage() {
     [testResults, engineFilter]
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await apiFetch<RustXngStatusResponse>('/api/admin/rustxng/status');
       setPluginEnabled(res.plugin_enabled);
-      setCfg(res.config);
-      setSavedCfg(res.config);
+      if (!silent) {
+        setCfg(res.config);
+        setSavedCfg(res.config);
+      }
       setStatus(res.status);
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '加载 RustXNG 状态失败');
+      if (!silent) {
+        message.error(e instanceof Error ? e.message : '加载 RustXNG 状态失败');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useVisibilityPolling(() => load(true), 20_000, !isDirty && !saving && !acting && !testing);
 
   const handleSave = async () => {
     setSaving(true);

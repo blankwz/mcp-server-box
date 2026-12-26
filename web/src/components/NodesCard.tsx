@@ -173,7 +173,7 @@ export function NodesCard({ hubBaseUrl }: NodesCardProps) {
                 <Tag
                   key={p.user_code}
                   color="processing"
-                  style={{ cursor: 'pointer' }}
+                  className="mb-pointer"
                   onClick={() => setUserCodeInput(p.user_code)}
                 >
                   待确认: {p.device_name} ({p.user_code})

@@ -496,7 +496,7 @@ fn build_upstream_path(rest: &str, query: Option<&str>) -> String {
 }
 
 /// Minimal pure-Rust RFC 6455 client-side WebSocket bridge to `127.0.0.1:<port>` (zero extra crates).
-async fn proxy_websocket_to_local(mut client_ws: WebSocket, port: u16, path: String) {
+pub(crate) async fn proxy_websocket_to_local(mut client_ws: WebSocket, port: u16, path: String) {
     let mut tcp = match TcpStream::connect(("127.0.0.1", port)).await {
         Ok(s) => s,
         Err(_) => {
