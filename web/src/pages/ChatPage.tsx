@@ -46,7 +46,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
-import { PageHeader, RelativeTime } from '../components/ui';
+import { CodeBlock, PageHeader, RelativeTime } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { useResponsive } from '../utils/responsive';
 import { ProjectTaskSummary, ProjectTasksResp } from './workspaces/ProjectTasksTab';
@@ -1314,13 +1314,13 @@ export function ChatPage() {
                                 {et.arguments && (
                                   <div>
                                     <div className="mb-text-xs mb-muted">参数：</div>
-                                    <pre className={styles.monoPreCompact}>{et.arguments}</pre>
+                                    <CodeBlock code={et.arguments} language="json" />
                                   </div>
                                 )}
                                 {et.preview && (
                                   <div>
                                     <div className="mb-text-xs mb-muted">返回预览：</div>
-                                    <pre className={styles.monoPreCompact}>{et.preview}</pre>
+                                    <CodeBlock code={et.preview} language="text" />
                                   </div>
                                 )}
                               </div>
@@ -1373,9 +1373,7 @@ export function ChatPage() {
                           description={
                             <div className="mb-stack-8">
                               <div>{m.pending_approval.risk_note}</div>
-                              <pre className={styles.monoPreCompact}>
-                                {m.pending_approval.arguments}
-                              </pre>
+                              <CodeBlock code={m.pending_approval.arguments} language="json" />
                               <Space>
                                 <Button
                                   size="small"

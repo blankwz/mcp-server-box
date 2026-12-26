@@ -45,7 +45,17 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { apiFetch } from '../api';
+import {
+  CodeBlock,
+  EmptyState,
+  FilterBar,
+  MetricInline,
+  MetricRow,
+  PageHeader,
+  StatusDot,
+} from '../components/ui';
 import styles from './devPages.module.css';
+import wbStyles from './plugins/pluginWorkbench.module.css';
 
 const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
@@ -253,6 +263,8 @@ export function OpsToolboxPage() {
   const [runningId, setRunningId] = useState<string | null>(null);
 
   // Reports filter & detail drawer
+  const [taskSearch, setTaskSearch] = useState('');
+  const [taskFilterChip, setTaskFilterChip] = useState<'all' | 'enabled' | 'prompt' | 'script' | 'pending_approval'>('all');
   const [reportTaskFilter, setReportTaskFilter] = useState<string>('all');
   const [detailReport, setDetailReport] = useState<OpsReportRecord | null>(null);
 
@@ -704,8 +716,66 @@ export function OpsToolboxPage() {
     { title: '处置建议', dataIndex: 'recommendation', key: 'recommendation' },
   ];
 
+  const filteredTasks = useMemo(() => {
+    const q = taskSearch.trim().toLowerCase();
+    return tasks.filter((t) => {
+      if (taskFilterChip === 'enabled' && !t.enabled) return false;
+      if (taskFilterChip === 'prompt' && t.kind !== 'prompt_analysis') return false;
+      if (taskFilterChip === 'script' && t.kind !== 'approved_script') return false;
+      if (taskFilterChip === 'pending_approval' && !(t.kind === 'approved_script' && !t.script_approved)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        t.name.toLowerCase().includes(q) ||
+        (t.description || '').toLowerCase().includes(q) ||
+        (t.scope || '').toLowerCase().includes(q)
+      );
+    });
+  }, [tasks, taskSearch, taskFilterChip]);
+
+  const enabledTaskCount = useMemo(() => tasks.filter((t) => t.enabled).length, [tasks]);
+  const approvedScriptCount = useMemo(
+    () => tasks.filter((t) => t.kind === 'approved_script' && t.script_approved).length,
+    [tasks]
+  );
+  const highRiskReportCount = useMemo(
+    () => reports.filter((r) => r.risk_level === 'high' || r.risk_level === 'critical').length,
+    [reports]
+  );
+
   return (
     <div className="mb-stack-16">
+      <PageHeader
+        title="运维工具箱"
+        description="定时巡检主机与项目日志，支持 AI 提示词分析与人工审批脚本双模式，自动渲染 HTML 邮件或 Webhook 告警。"
+        actions={
+          <>
+            <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void loadOverview()}>
+              刷新
+            </Button>
+            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => openCreateModal()}>
+              新建运维任务
+            </Button>
+          </>
+        }
+      />
+
+      <div className={wbStyles.telemetryStrip}>
+        <div className={wbStyles.telemetryLeft}>
+          <div className={wbStyles.statusHero}>
+            <StatusDot status={overview?.plugin_enabled !== false ? 'ok' : 'idle'} />
+            <span>{overview?.plugin_enabled !== false ? '调度器就绪' : '插件已停用'}</span>
+          </div>
+          <MetricRow>
+            <MetricInline label="已启用任务" value={`${enabledTaskCount}/${tasks.length}`} />
+            <MetricInline label="已审批脚本" value={approvedScriptCount} />
+            <MetricInline label="执行报告" value={reports.length} />
+            <MetricInline label="高危告警" value={highRiskReportCount} />
+          </MetricRow>
+        </div>
+      </div>
+
       {overview && !overview.plugin_enabled && (
         <Alert
           type="warning"
@@ -763,16 +833,61 @@ export function OpsToolboxPage() {
                     ))}
                   </div>
 
+                  <FilterBar
+                    searchValue={taskSearch}
+                    searchPlaceholder="搜索任务名称、描述或作用范围…"
+                    onSearchChange={setTaskSearch}
+                    chips={[
+                      { key: 'all', label: '全部', count: tasks.length },
+                      { key: 'enabled', label: '已启用', count: enabledTaskCount },
+                      {
+                        key: 'prompt',
+                        label: 'AI 分析',
+                        count: tasks.filter((t) => t.kind === 'prompt_analysis').length,
+                      },
+                      {
+                        key: 'script',
+                        label: '审批脚本',
+                        count: tasks.filter((t) => t.kind === 'approved_script').length,
+                      },
+                      {
+                        key: 'pending_approval',
+                        label: '待审批',
+                        count: tasks.filter((t) => t.kind === 'approved_script' && !t.script_approved).length,
+                      },
+                    ]}
+                    activeChip={taskFilterChip}
+                    onChipChange={(k) =>
+                      setTaskFilterChip(
+                        k as 'all' | 'enabled' | 'prompt' | 'script' | 'pending_approval'
+                      )
+                    }
+                    hasActiveFilter={taskFilterChip !== 'all' || Boolean(taskSearch.trim())}
+                    onClear={() => {
+                      setTaskFilterChip('all');
+                      setTaskSearch('');
+                    }}
+                    resultCount={filteredTasks.length}
+                    resultUnit="个任务"
+                  />
+
                   <Table
                     rowKey="id"
                     size="small"
                     loading={loading}
-                    dataSource={tasks}
+                    dataSource={filteredTasks}
                     columns={taskColumns}
                     pagination={{ pageSize: 10, hideOnSinglePage: true }}
                     locale={{
                       emptyText: (
-                        <Empty description="暂无运维任务，点击上方「新建运维任务」或预设模板快速创建" />
+                        <EmptyState
+                          title={tasks.length === 0 ? '暂无运维任务' : '没有匹配的运维任务'}
+                          description={
+                            tasks.length === 0
+                              ? '点击上方「新建运维任务」或预设模板快速创建。'
+                              : '试试清空筛选条件或调整搜索关键词。'
+                          }
+                        />
                       ),
                     }}
                   />
@@ -1236,9 +1351,10 @@ export function OpsToolboxPage() {
               <span className="mb-text-xs mb-muted">
                 脚本语言：{reviewTask.script_lang} ｜ 作用范围：{reviewTask.scope || '全局主机'}
               </span>
-              <pre className={styles.monoPreTall}>
-                {reviewTask.generated_script || '（尚未生成脚本，请点击左下角「AI 生成脚本」）'}
-              </pre>
+              <CodeBlock
+                code={reviewTask.generated_script || '（尚未生成脚本，请点击左下角「AI 生成脚本」）'}
+                language={reviewTask.script_lang || 'text'}
+              />
             </div>
           </div>
         )}
@@ -1289,7 +1405,7 @@ export function OpsToolboxPage() {
 
             {detailReport.raw_output && (
               <Card size="small" title="原始输出">
-                <pre className={styles.monoPreRaw}>{detailReport.raw_output}</pre>
+                <CodeBlock code={detailReport.raw_output} language="text" />
               </Card>
             )}
           </div>

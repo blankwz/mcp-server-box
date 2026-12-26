@@ -39,8 +39,18 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { DiscoverPluginItem, LoadedPlugin, apiFetch } from '../api';
+import {
+  CopyText,
+  EmptyState,
+  FilterBar,
+  MetricInline,
+  MetricRow,
+  PageHeader,
+  StatusDot,
+} from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import styles from './devPages.module.css';
+import wbStyles from './plugins/pluginWorkbench.module.css';
 
 const { Text } = Typography;
 const { TextArea } = Input;
@@ -661,6 +671,45 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
     },
   ];
 
+  const [channelSearch, setChannelSearch] = useState('');
+  const [channelChip, setChannelChip] = useState<'all' | 'enabled' | 'auto_reply' | 'error'>('all');
+  const [msgSearch, setMsgSearch] = useState('');
+  const [msgDirChip, setMsgDirChip] = useState<'all' | 'inbound' | 'outbound' | 'failed'>('all');
+
+  const filteredChannels = useMemo(() => {
+    const q = channelSearch.trim().toLowerCase();
+    return items.filter((c) => {
+      if (channelChip === 'enabled' && !c.enabled) return false;
+      if (channelChip === 'auto_reply' && !c.auto_reply) return false;
+      if (channelChip === 'error' && !c.last_error) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.kind.toLowerCase().includes(q) ||
+        (c.default_target || '').toLowerCase().includes(q)
+      );
+    });
+  }, [items, channelSearch, channelChip]);
+
+  const displayedMessages = useMemo(() => {
+    const q = msgSearch.trim().toLowerCase();
+    return filteredMessages.filter((m) => {
+      if (msgDirChip === 'inbound' && m.direction !== 'inbound') return false;
+      if (msgDirChip === 'outbound' && m.direction !== 'outbound') return false;
+      if (msgDirChip === 'failed' && m.status === 'ok' && !m.error_message) return false;
+      if (!q) return true;
+      return (
+        (m.content || '').toLowerCase().includes(q) ||
+        (m.sender_name || '').toLowerCase().includes(q) ||
+        (m.peer_id || '').toLowerCase().includes(q) ||
+        (m.channel_name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [filteredMessages, msgSearch, msgDirChip]);
+
+  const enabledChannelCount = useMemo(() => items.filter((c) => c.enabled).length, [items]);
+  const autoReplyCount = useMemo(() => items.filter((c) => c.auto_reply).length, [items]);
+
   if (enteredPlugin && enteredPlugin.page_url && renderSandboxFrame) {
     return (
       <div className="mb-stack-12">
@@ -692,6 +741,49 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
 
   return (
     <div className="mb-stack-16">
+      <PageHeader
+        title="渠道中心"
+        description="统一管理 Telegram / 飞书 / 钉钉 / 企业微信 / Discord / Slack / QQ 自有渠道与 Magpie 外部渠道插件。"
+        actions={
+          <>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={loading || marketLoading}
+              onClick={() => {
+                void loadOverview();
+                if (activeTab === 'magpie') void loadMarket();
+              }}
+            >
+              刷新
+            </Button>
+            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => openCreate('telegram')}>
+              新建渠道
+            </Button>
+          </>
+        }
+      />
+
+      <div className={wbStyles.telemetryStrip}>
+        <div className={wbStyles.telemetryLeft}>
+          <div className={wbStyles.statusHero}>
+            <StatusDot status={overview?.plugin_enabled !== false ? 'ok' : 'idle'} />
+            <span>{overview?.plugin_enabled !== false ? '网关在线' : '插件已停用'}</span>
+          </div>
+          <MetricRow>
+            <MetricInline label="已启用渠道" value={`${enabledChannelCount}/${items.length}`} />
+            <MetricInline label="自动回复" value={autoReplyCount} />
+            <MetricInline label="外部插件" value={installedPlugins.length} />
+            <MetricInline label="消息记录" value={messages.length} />
+          </MetricRow>
+        </div>
+        {overview?.public_origin && (
+          <div className={wbStyles.telemetryRight}>
+            <CopyText text={overview.public_origin} mono />
+          </div>
+        )}
+      </div>
+
       {overview && !overview.plugin_enabled && (
         <Alert
           type="warning"
@@ -752,16 +844,50 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
                     ))}
                   </div>
 
+                  <FilterBar
+                    searchValue={channelSearch}
+                    searchPlaceholder="搜索渠道名称、平台或目标…"
+                    onSearchChange={setChannelSearch}
+                    chips={[
+                      { key: 'all', label: '全部', count: items.length },
+                      { key: 'enabled', label: '已启用', count: enabledChannelCount },
+                      { key: 'auto_reply', label: '自动回复', count: autoReplyCount },
+                      {
+                        key: 'error',
+                        label: '有异常',
+                        count: items.filter((c) => Boolean(c.last_error)).length,
+                      },
+                    ]}
+                    activeChip={channelChip}
+                    onChipChange={(k) =>
+                      setChannelChip(k as 'all' | 'enabled' | 'auto_reply' | 'error')
+                    }
+                    hasActiveFilter={channelChip !== 'all' || Boolean(channelSearch.trim())}
+                    onClear={() => {
+                      setChannelChip('all');
+                      setChannelSearch('');
+                    }}
+                    resultCount={filteredChannels.length}
+                    resultUnit="个渠道"
+                  />
+
                   <Table
                     rowKey="id"
                     size="small"
                     loading={loading}
-                    dataSource={items}
+                    dataSource={filteredChannels}
                     columns={channelColumns}
                     pagination={{ pageSize: 10, hideOnSinglePage: true }}
                     locale={{
                       emptyText: (
-                        <Empty description="暂无自有渠道，点击上方平台按钮即可一键配置 Telegram / 飞书 / 钉钉 / 企微 / Discord / Slack / QQ" />
+                        <EmptyState
+                          title={items.length === 0 ? '暂无自有渠道' : '没有匹配的渠道'}
+                          description={
+                            items.length === 0
+                              ? '点击上方平台按钮即可一键配置 Telegram / 飞书 / 钉钉 / 企微 / Discord / Slack / QQ。'
+                              : '试试清空筛选条件或调整关键词。'
+                          }
+                        />
                       ),
                     }}
                   />
@@ -970,13 +1096,56 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
                       </Button>
                     </Popconfirm>
                   </div>
+                  <FilterBar
+                    searchValue={msgSearch}
+                    searchPlaceholder="搜索消息内容、发送者或会话 ID…"
+                    onSearchChange={setMsgSearch}
+                    chips={[
+                      { key: 'all', label: '全部', count: filteredMessages.length },
+                      {
+                        key: 'inbound',
+                        label: '入站',
+                        count: filteredMessages.filter((m) => m.direction === 'inbound').length,
+                      },
+                      {
+                        key: 'outbound',
+                        label: '出站',
+                        count: filteredMessages.filter((m) => m.direction === 'outbound').length,
+                      },
+                      {
+                        key: 'failed',
+                        label: '失败',
+                        count: filteredMessages.filter(
+                          (m) => m.status !== 'ok' || Boolean(m.error_message)
+                        ).length,
+                      },
+                    ]}
+                    activeChip={msgDirChip}
+                    onChipChange={(k) =>
+                      setMsgDirChip(k as 'all' | 'inbound' | 'outbound' | 'failed')
+                    }
+                    hasActiveFilter={msgDirChip !== 'all' || Boolean(msgSearch.trim())}
+                    onClear={() => {
+                      setMsgDirChip('all');
+                      setMsgSearch('');
+                    }}
+                    resultCount={displayedMessages.length}
+                    resultUnit="条记录"
+                  />
                   <Table
                     rowKey="id"
                     size="small"
-                    dataSource={filteredMessages}
+                    dataSource={displayedMessages}
                     columns={messageColumns}
                     pagination={{ pageSize: 15 }}
-                    locale={{ emptyText: <Empty description="暂无收发消息记录" /> }}
+                    locale={{
+                      emptyText: (
+                        <EmptyState
+                          title="暂无匹配的消息记录"
+                          description="渠道收发消息或发送测试消息后会实时记录于此。"
+                        />
+                      ),
+                    }}
                   />
                 </div>
               ),
@@ -1210,11 +1379,17 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
             />
           </div>
           <div>
-            <span className="mb-text-xs mb-muted">消息内容</span>
+            <span className="mb-text-xs mb-muted">消息内容（Ctrl/Cmd+Enter 立即发送）</span>
             <TextArea
               rows={4}
               value={sendText}
               onChange={(e) => setSendText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSendTest();
+                }
+              }}
             />
           </div>
         </div>

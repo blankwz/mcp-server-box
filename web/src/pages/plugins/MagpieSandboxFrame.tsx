@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button } from 'antd';
+import { Button, Spin } from 'antd';
 import { LoadedPlugin, apiFetch } from '../../api';
 import { Banner } from '../../components/ui';
 import { useThemeMode } from '../../theme/ThemeContext';
@@ -210,15 +210,23 @@ export function MagpieSandboxFrame({
   }
 
   return (
-    <iframe
-      key={`${plugin.id}-${src}-${plugin.page_token}-${reloadNonce}`}
-      ref={iframeRef}
-      title={title || plugin.name}
-      src={src}
-      sandbox="allow-scripts"
-      referrerPolicy="no-referrer"
-      className={isPanel ? styles.panelIframe : styles.pageIframe}
-      style={isPanel ? { height: panelHeight } : undefined}
-    />
+    <div className={styles.sandboxHost}>
+      {!frameReady && (
+        <div className={styles.sandboxLoadingOverlay}>
+          <Spin size="small" />
+          <span>正在连接「{title || plugin.name}」沙箱…</span>
+        </div>
+      )}
+      <iframe
+        key={`${plugin.id}-${src}-${plugin.page_token}-${reloadNonce}`}
+        ref={iframeRef}
+        title={title || plugin.name}
+        src={src}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        className={isPanel ? styles.panelIframe : styles.pageIframe}
+        style={isPanel ? { height: panelHeight } : undefined}
+      />
+    </div>
   );
 }

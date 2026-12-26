@@ -28,9 +28,11 @@ import {
 } from '@ant-design/icons';
 import { OAuthClientItem, TokenItem, WorkspaceItem, apiFetch } from '../api';
 import type { BotSyncState } from '../components/BotControlDiagram';
-import { Banner, RelativeTime, StatusChip } from '../components/ui';
+import { Banner, MetricInline, MetricRow, RelativeTime, StatusChip } from '../components/ui';
+import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { useNavigation } from '../utils/navigation';
 import styles from './BotFactoryPage.module.css';
+import wbStyles from './plugins/pluginWorkbench.module.css';
 
 interface BotTemplateItem {
   id: string;
@@ -643,6 +645,17 @@ export function BotFactoryPage() {
     }
   };
 
+  const accountNav = useListKeyboardNav({
+    items: accounts,
+    enabled: !selectedAccount && !customOpen,
+    onOpen: (acc) => setSelectedAccountKey(acc.key),
+  });
+
+  const activeBotCount = useMemo(
+    () => bots.filter((b) => b.status === 'active').length,
+    [bots]
+  );
+
   // ==================== Level 1: Authorized AI Accounts ====================
   if (!selectedAccount) {
     return (
@@ -659,6 +672,16 @@ export function BotFactoryPage() {
           </Button>
         </div>
 
+        <div className={wbStyles.telemetryStrip}>
+          <MetricRow>
+            <MetricInline label="已授权账号" value={accounts.length} />
+            <MetricInline label="运行中 Bot" value={`${activeBotCount}/${bots.length}`} />
+            <MetricInline label="巡检卡" value={cards.length} />
+            <MetricInline label="CLI Worker" value={workers.length} />
+          </MetricRow>
+          <span className="mb-text-xs mb-muted mb-mono">j / k 选择账号 · Enter 进入</span>
+        </div>
+
         {accounts.length === 0 ? (
           <div className={styles.emptyCard}>
             <RobotOutlined className="mb-accent" />
@@ -672,13 +695,13 @@ export function BotFactoryPage() {
           </div>
         ) : (
           <div className={styles.iosGroup}>
-            {accounts.map((acc) => {
+            {accounts.map((acc, idx) => {
               const accBots = botsForAccount(acc.key);
               const activeCount = accBots.filter((b) => b.status === 'active').length;
               return (
                 <div
                   key={acc.key}
-                  className={`${styles.iosRow} ${styles.iosRowClickable}`}
+                  className={`${styles.iosRow} ${styles.iosRowClickable} ${idx === accountNav.activeIndex ? 'mb-kbd-active' : ''}`}
                   role="button"
                   tabIndex={0}
                   onClick={() => setSelectedAccountKey(acc.key)}

@@ -1,13 +1,16 @@
-import { Button, Input, Modal, Switch } from 'antd';
+import { useMemo } from 'react';
+import { Button, Input, Modal, Switch, message } from 'antd';
 import {
   CloudDownloadOutlined,
   ExportOutlined,
   FolderOpenOutlined,
+  FormatPainterOutlined,
   LinkOutlined,
 } from '@ant-design/icons';
 import { LoadedPlugin, isSafeHttpUrl } from '../../api';
 import {
   Banner,
+  CopyText,
   DetailDrawer,
   DetailSkeleton,
   EmptyState,
@@ -106,6 +109,15 @@ export function PluginDetailModals({
   const matchedInstalled = detailTarget
     ? plugins.find((p) => p.spec === detailTarget.spec)
     : undefined;
+
+  const optionsJsonValid = useMemo(() => {
+    try {
+      const parsed = JSON.parse(optionsDraft);
+      return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+    } catch {
+      return false;
+    }
+  }, [optionsDraft]);
 
   return (
     <>
@@ -252,9 +264,7 @@ export function PluginDetailModals({
                           value: (
                             <div className="mb-row-wrap">
                               {detailData.tools.map((t) => (
-                                <StatusChip key={t.full_name} tone="accent">
-                                  {t.full_name}
-                                </StatusChip>
+                                <CopyText key={t.full_name} text={t.full_name} mono />
                               ))}
                             </div>
                           ),
@@ -266,7 +276,7 @@ export function PluginDetailModals({
             </div>
 
             <Section title="说明文档 (README)">
-              <div className="mb-surface" style={{ padding: 16 }}>
+              <div className={`mb-surface ${styles.readmeSurface}`}>
                 {detailLoading ? (
                   <DetailSkeleton />
                 ) : detailData?.readme ? (
@@ -336,14 +346,36 @@ export function PluginDetailModals({
         onCancel={onCloseOptions}
         onOk={onSaveOptions}
         okText="保存选项"
+        okButtonProps={{ disabled: !optionsJsonValid }}
         confirmLoading={savingOptions}
         width={560}
       >
         <div className="mb-stack-8">
-          <div className="mb-text-xs mb-muted">
-            对应 <code className="mb-mono">plugins.json</code> 中该插件的{' '}
-            <code className="mb-mono">options</code> 对象，页面插件可通过{' '}
-            <code className="mb-mono">magpie.options.get()</code> 读取。
+          <div className="mb-row-between">
+            <div className="mb-text-xs mb-muted">
+              对应 <code className="mb-mono">plugins.json</code> 中该插件的{' '}
+              <code className="mb-mono">options</code> 对象。
+            </div>
+            <div className="mb-row">
+              <StatusChip tone={optionsJsonValid ? 'success' : 'danger'}>
+                {optionsJsonValid ? 'JSON 有效' : '语法错误'}
+              </StatusChip>
+              <Button
+                size="small"
+                type="text"
+                icon={<FormatPainterOutlined />}
+                onClick={() => {
+                  try {
+                    const parsed = JSON.parse(optionsDraft);
+                    onOptionsDraftChange(JSON.stringify(parsed, null, 2));
+                  } catch {
+                    message.error('JSON 语法错误，无法格式化');
+                  }
+                }}
+              >
+                格式化
+              </Button>
+            </div>
           </div>
           <Input.TextArea
             rows={10}

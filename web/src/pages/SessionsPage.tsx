@@ -39,9 +39,17 @@ import {
   UnorderedListOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
-import { PageHeader, RelativeTime } from '../components/ui';
+import {
+  EmptyState,
+  FilterBar,
+  MetricInline,
+  MetricRow,
+  PageHeader,
+  RelativeTime,
+} from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import styles from './devPages.module.css';
+import wbStyles from './plugins/pluginWorkbench.module.css';
 
 interface TokenTotals {
   calls: number;
@@ -773,6 +781,33 @@ export function SessionsPage() {
     </Space>
   );
 
+  const [sessionChip, setSessionChip] = useState<'all' | 'errors' | 'high_cache' | 'with_tools'>('all');
+
+  const sessionMetrics = useMemo(() => {
+    let calls = 0;
+    let tokens = 0;
+    let cost = 0;
+    let toolCalls = 0;
+    let errors = 0;
+    for (const s of sessions) {
+      calls += s.totals.calls || 0;
+      tokens += withCache ? s.totals.all_tokens || 0 : s.totals.no_cache_tokens || 0;
+      cost += s.totals.cost_usd || 0;
+      toolCalls += s.mcp_tool_calls || 0;
+      errors += s.totals.errors || 0;
+    }
+    return { calls, tokens, cost, toolCalls, errors };
+  }, [sessions, withCache]);
+
+  const filteredSessions = useMemo(() => {
+    return sessions.filter((s) => {
+      if (sessionChip === 'errors') return (s.totals.errors || 0) > 0;
+      if (sessionChip === 'high_cache') return (s.totals.hit_rate ?? 0) >= 0.5;
+      if (sessionChip === 'with_tools') return (s.mcp_tool_calls || 0) > 0;
+      return true;
+    });
+  }, [sessions, sessionChip]);
+
   return (
     <div className="mb-stack-16">
       <PageHeader
@@ -780,6 +815,19 @@ export function SessionsPage() {
         description="仅统计通过本 MCP 连接与经 Magpie 调度的多模型会话；Token 与缓存命中率严格对齐 Magpie 互斥分桶口径"
         extra={globalToolbar}
       />
+
+      <div className={wbStyles.telemetryStrip}>
+        <MetricRow>
+          <MetricInline label="会话数" value={sessions.length} />
+          <MetricInline label="模型调用" value={sessionMetrics.calls} />
+          <MetricInline
+            label={withCache ? '总 Token (含缓存)' : '未缓存 Token'}
+            value={fmtTokens(sessionMetrics.tokens)}
+          />
+          <MetricInline label="MCP 工具调用" value={sessionMetrics.toolCalls} />
+          <MetricInline label="预估费用" value={fmtCost(sessionMetrics.cost)} />
+        </MetricRow>
+      </div>
 
       <Card>
         <Tabs
@@ -796,42 +844,76 @@ export function SessionsPage() {
               ),
               children: (
                 <div className="mb-stack-12">
-                  <div className="mb-row-between">
-                    <Input
-                      allowClear
-                      prefix={<SearchOutlined />}
-                      placeholder="搜索会话标题、session_key、模型..."
-                      className={styles.w280}
-                      value={keyword}
-                      onChange={(e) => setKeyword(e.target.value)}
-                    />
-                    <Space size={8}>
-                      <span className="mb-text-xs mb-muted">排序：</span>
-                      <Select
-                        value={sortBy}
-                        onChange={setSortBy}
-                        className={styles.w150}
-                        options={[
-                          { label: '最近活跃', value: 'recent' },
-                          { label: '按 Token 降序', value: 'tokens' },
-                          { label: '按命中率降序', value: 'hit_rate' },
-                          { label: '按费用降序', value: 'cost' },
-                        ]}
-                      />
-                    </Space>
-                  </div>
+                  <FilterBar
+                    searchValue={keyword}
+                    searchPlaceholder="搜索会话标题、session_key、模型…"
+                    onSearchChange={setKeyword}
+                    chips={[
+                      { key: 'all', label: '全部', count: sessions.length },
+                      {
+                        key: 'with_tools',
+                        label: '含 MCP 工具',
+                        count: sessions.filter((s) => (s.mcp_tool_calls || 0) > 0).length,
+                      },
+                      {
+                        key: 'high_cache',
+                        label: '高缓存命中',
+                        count: sessions.filter((s) => (s.totals.hit_rate ?? 0) >= 0.5).length,
+                      },
+                      {
+                        key: 'errors',
+                        label: '有错误',
+                        count: sessions.filter((s) => (s.totals.errors || 0) > 0).length,
+                      },
+                    ]}
+                    activeChip={sessionChip}
+                    onChipChange={(k) =>
+                      setSessionChip(k as 'all' | 'errors' | 'high_cache' | 'with_tools')
+                    }
+                    hasActiveFilter={sessionChip !== 'all' || Boolean(keyword.trim())}
+                    onClear={() => {
+                      setSessionChip('all');
+                      setKeyword('');
+                    }}
+                    resultCount={filteredSessions.length}
+                    resultUnit="个会话"
+                    extra={
+                      <Space size={8}>
+                        <span className="mb-text-xs mb-muted">排序：</span>
+                        <Select
+                          size="small"
+                          value={sortBy}
+                          onChange={setSortBy}
+                          className={styles.w150}
+                          options={[
+                            { label: '最近活跃', value: 'recent' },
+                            { label: '按 Token 降序', value: 'tokens' },
+                            { label: '按命中率降序', value: 'hit_rate' },
+                            { label: '按费用降序', value: 'cost' },
+                          ]}
+                        />
+                      </Space>
+                    }
+                  />
 
                   <Table
                     rowKey="session_key"
                     loading={sessionsLoading}
-                    dataSource={sessions}
+                    dataSource={filteredSessions}
                     columns={sessionColumns}
                     size="small"
                     scroll={{ x: 960 }}
                     pagination={{ pageSize: 15, showSizeChanger: true }}
                     locale={{
                       emptyText: (
-                        <Empty description="暂无 MCP 会话记录；在系统设置中开启 Magpie 后，主 AI 调用 model_ask 即可自动记录。" />
+                        <EmptyState
+                          title={sessions.length === 0 ? '暂无 MCP 会话记录' : '没有匹配的会话'}
+                          description={
+                            sessions.length === 0
+                              ? '开启 Magpie 网关后，主 AI 调用 model_ask 或 MCP 工具将自动汇总于此。'
+                              : '试试清空筛选条件或调整时间范围。'
+                          }
+                        />
                       ),
                     }}
                   />
