@@ -426,7 +426,7 @@ export function LocalClientSyncCard({
               <span className="mb-text-xs mb-muted">协议：</span>
               <Select
                 size="small"
-                style={{ width: 140 }}
+                className="mb-input-sm"
                 value={exportTransport}
                 options={[
                   { label: 'Streamable HTTP', value: 'http' },
@@ -442,7 +442,7 @@ export function LocalClientSyncCard({
               <span className="mb-text-xs mb-muted">工具分组 (可选)：</span>
               <Input
                 size="small"
-                style={{ width: 140 }}
+                className="mb-input-sm"
                 placeholder="如 coding"
                 value={exportGroup}
                 onChange={(e) => setExportGroup(e.target.value)}
@@ -477,7 +477,7 @@ export function LocalClientSyncCard({
                           复制命令
                         </Button>
                       </div>
-                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box mb-overflow-x">
                         {manifestBundle.claude_code_cli}
                       </pre>
                       <div className="mb-row-between">
@@ -490,7 +490,7 @@ export function LocalClientSyncCard({
                           复制 JSON
                         </Button>
                       </div>
-                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box mb-overflow-x">
                         {manifestBundle.claude_code_json}
                       </pre>
                       {manifestBundle.claude_desktop_stdio_json && (
@@ -512,7 +512,7 @@ export function LocalClientSyncCard({
                               复制 JSON
                             </Button>
                           </div>
-                          <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                          <pre className="mb-mono mb-text-xs mb-subtle-box mb-overflow-x">
                             {manifestBundle.claude_desktop_stdio_json}
                           </pre>
                         </>
@@ -537,7 +537,7 @@ export function LocalClientSyncCard({
                           复制 JSON
                         </Button>
                       </div>
-                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box mb-overflow-x">
                         {manifestBundle.cursor_json}
                       </pre>
                     </div>
@@ -558,7 +558,7 @@ export function LocalClientSyncCard({
                           复制 JSON
                         </Button>
                       </div>
-                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box mb-overflow-x">
                         {manifestBundle.vscode_json}
                       </pre>
                     </div>
@@ -581,7 +581,7 @@ export function LocalClientSyncCard({
                           复制 JSON
                         </Button>
                       </div>
-                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box mb-overflow-x">
                         {manifestBundle.gemini_extension}
                       </pre>
                     </div>
@@ -602,7 +602,7 @@ export function LocalClientSyncCard({
                           复制 JSON
                         </Button>
                       </div>
-                      <pre className="mb-mono mb-text-xs mb-subtle-box" style={{ overflowX: 'auto' }}>
+                      <pre className="mb-mono mb-text-xs mb-subtle-box mb-overflow-x">
                         {manifestBundle.mcp_registry}
                       </pre>
                     </div>
@@ -624,8 +624,7 @@ export function LocalClientSyncCard({
                         </Button>
                       </div>
                       <pre
-                        className="mb-mono mb-text-xs mb-subtle-box"
-                        style={{ whiteSpace: 'pre-wrap' }}
+                        className="mb-mono mb-text-xs mb-subtle-box mb-pre-wrap"
                       >
                         {manifestBundle.web_connector_guide}
                       </pre>

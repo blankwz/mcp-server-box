@@ -37,7 +37,10 @@ export default defineConfig({
           if (id.includes('react-dom') || id.includes('/react/') || id.includes('\\react\\')) {
             return 'react-vendor';
           }
-          if (id.includes('antd') || id.includes('@ant-design') || id.includes('rc-')) {
+          if (id.includes('@ant-design/icons-svg')) {
+            return 'antd-icons-svg';
+          }
+          if (id.includes('antd') || id.includes('@ant-design') || id.includes('rc-') || id.includes('@rc-component')) {
             return 'antd-vendor';
           }
           return undefined;

@@ -23,6 +23,7 @@ import {
   StatusDot,
 } from '../components/ui';
 import { readFoldPref, writeFoldPref } from '../utils/magpieUx';
+import { prefetchPluginPage } from '../utils/pagePrefetch';
 import { renderPluginIcon } from '../utils/pluginIcons';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { MagpieSandboxFrame } from './plugins/MagpieSandboxFrame';
@@ -213,6 +214,12 @@ export function PluginsPage() {
                       <div
                         key={p.id}
                         className={cardCls}
+                        onMouseEnter={() => {
+                          if (p.enabled) prefetchPluginPage(p.id);
+                        }}
+                        onFocus={() => {
+                          if (p.enabled) prefetchPluginPage(p.id);
+                        }}
                         onClick={() => {
                           if (p.enabled) {
                             ctrl.navigate('plugin', { id: p.id });

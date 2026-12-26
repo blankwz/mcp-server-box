@@ -72,7 +72,7 @@ export function GeneralSettingsSections({
           <div className={styles.sectionCard}>
             <div className={styles.identityPreview}>
               <img src={previewIconSrc} alt="MCP Icon Preview" className={styles.previewImg} />
-              <div className="mb-stack-4" style={{ minWidth: 0 }}>
+              <div className="mb-stack-4 mb-min-w-0">
                 <div className="mb-row-wrap">
                   <span className="mb-section-title">{mcpTitle.trim() || 'HomeMcpBox'}</span>
                   <StatusChip tone="accent">MCP 预览</StatusChip>
@@ -159,7 +159,7 @@ export function GeneralSettingsSections({
             </div>
 
             <div>
-              <div className="mb-row-wrap" style={{ marginBottom: 4 }}>
+              <div className="mb-row-wrap mb-mb-4">
                 <span className={styles.fieldLabel}>自定义图标来源</span>
                 {mcpIconUrl && !activePreset && !isExternalIconUrl && (
                   <StatusChip tone="success">已上传自定义图片</StatusChip>
@@ -177,7 +177,7 @@ export function GeneralSettingsSections({
                 }
                 onChange={(e) => onIconUrlChange(e.target.value)}
               />
-              <div className="mb-text-xs mb-muted" style={{ marginTop: 4 }}>
+              <div className="mb-text-xs mb-muted mb-mt-4">
                 上传图片会自动等比缩放为 128×128 紧凑图标保存至{' '}
                 <code className="mb-mono">config.toml</code>。
               </div>
@@ -218,10 +218,10 @@ export function GeneralSettingsSections({
                 label="监听端口（1 - 65535）"
                 rules={[{ required: true, message: '请输入端口号' }]}
               >
-                <InputNumber min={1} max={65535} style={{ width: '100%' }} />
+                <InputNumber min={1} max={65535} className="mb-w-full" />
               </Form.Item>
 
-              <div className="mb-row-wrap" style={{ marginBottom: 16 }}>
+              <div className="mb-row-wrap mb-mb-16">
                 <span className="mb-text-xs mb-muted">快捷端口：</span>
                 {[8787, 9090, 18787, 28787].map((p) => (
                   <Button
