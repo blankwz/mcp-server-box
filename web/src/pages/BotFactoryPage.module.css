@@ -218,6 +218,43 @@
   gap: 10px;
 }
 
+.verifyGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.verifyStep {
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.verifyStepHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.verifyStepTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mb-text);
+}
+
+.botMetaRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
 .emptyCard {
   background: var(--mb-bg-surface);
   border: 1px dashed var(--mb-border);

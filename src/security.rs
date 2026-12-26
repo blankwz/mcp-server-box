@@ -102,6 +102,27 @@ pub struct AuthenticatedClient {
     pub allowed_workspaces: Vec<String>,
 }
 
+/// Resolve the canonical Bot Factory `owner_account` key (`oauth:<client_id>` or `token:<id>`)
+/// from an authenticated MCP caller's `token_name` against current `AppConfig`.
+pub fn resolve_caller_account_key(
+    cfg: &AppConfig,
+    client: &AuthenticatedClient,
+) -> Option<String> {
+    let raw = client.token_name.trim();
+    if raw.is_empty() || raw == "unknown" || raw == "local_admin" {
+        return None;
+    }
+    if let Some(oauth_name) = raw.strip_prefix("oauth:") {
+        if let Some(oc) = cfg.oauth_clients.iter().find(|c| c.name == oauth_name) {
+            return Some(format!("oauth:{}", oc.client_id));
+        }
+    }
+    if let Some(tok) = cfg.tokens.iter().find(|t| !t.revoked && t.name == raw) {
+        return Some(format!("token:{}", tok.id));
+    }
+    None
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedPath {
     pub workspace_name: String,

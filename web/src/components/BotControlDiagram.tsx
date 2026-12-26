@@ -19,6 +19,18 @@ export interface BotHeartbeatMeta {
   total_heartbeats: number;
 }
 
+export interface BotAccountHeartbeat {
+  owner_account: string;
+  last_heartbeat_at?: string | null;
+  last_peer_client: string;
+  last_caller_account: string;
+  last_bot_ids: string;
+  last_verify_status: string;
+  last_verify_note: string;
+  total_heartbeats: number;
+  updated_at: string;
+}
+
 export interface RemoteScheduleItem {
   id: string;
   peer_client: string;
@@ -27,6 +39,8 @@ export interface RemoteScheduleItem {
   cadence: string;
   status: string;
   notes: string;
+  owner_account?: string;
+  bot_ids?: string;
   last_synced_at: string;
   created_at: string;
   updated_at: string;
@@ -40,6 +54,8 @@ export interface ScheduleDirectiveSummary {
   trigger_description: string;
   reason: string;
   status: string;
+  owner_account?: string;
+  bot_id?: string;
   ack_note?: string | null;
   created_at: string;
   acked_at?: string | null;
@@ -48,6 +64,7 @@ export interface ScheduleDirectiveSummary {
 export interface BotSyncState {
   server_time_utc: string;
   heartbeat_meta: BotHeartbeatMeta;
+  account_heartbeats?: BotAccountHeartbeat[];
   remote_schedules: RemoteScheduleItem[];
   pending_directives: ScheduleDirectiveSummary[];
   all_directives: ScheduleDirectiveSummary[];

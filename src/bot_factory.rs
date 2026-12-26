@@ -8,8 +8,8 @@
 
 use crate::config::ChannelConfig;
 use crate::db::{
-    AsyncQuestionRecord, BotBlueprintRecord, BotHeartbeatMeta, CliWorkerRecord, PatrolCardRecord,
-    RemoteScheduleRecord, ScheduleDirectiveRecord,
+    AsyncQuestionRecord, BotAccountHeartbeatRecord, BotBlueprintRecord, BotHeartbeatMeta,
+    CliWorkerRecord, PatrolCardRecord, RemoteScheduleRecord, ScheduleDirectiveRecord,
 };
 use crate::state::AppState;
 use anyhow::{bail, Result};
@@ -184,6 +184,7 @@ pub fn compute_recommended_cadence(min_cooldown_mins: Option<i64>) -> (&'static 
 pub struct BotSyncStatePayload {
     pub server_time_utc: String,
     pub heartbeat_meta: BotHeartbeatMeta,
+    pub account_heartbeats: Vec<BotAccountHeartbeatRecord>,
     pub remote_schedules: Vec<RemoteScheduleRecord>,
     pub pending_directives: Vec<ScheduleDirectiveRecord>,
     pub all_directives: Vec<ScheduleDirectiveRecord>,
@@ -210,6 +211,7 @@ pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
     let (rec_cron, rec_cadence) = compute_recommended_cadence(min_cooldown_mins);
 
     let heartbeat_meta = state.db.get_bot_heartbeat_meta()?;
+    let account_heartbeats = state.db.list_bot_account_heartbeats(100)?;
     let remote_schedules = state.db.list_remote_schedules(50)?;
     let all_directives = state.db.list_schedule_directives(None, 50)?;
     let pending_directives: Vec<ScheduleDirectiveRecord> = all_directives
@@ -254,6 +256,7 @@ pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
     Ok(BotSyncStatePayload {
         server_time_utc: now.to_rfc3339(),
         heartbeat_meta,
+        account_heartbeats,
         remote_schedules,
         pending_directives,
         all_directives,
@@ -294,8 +297,33 @@ pub struct StagedPublishEntry {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct BotHeartbeatIdentityCheck {
+    pub caller_account: String,
+    pub requested_owner_account: String,
+    pub effective_owner_account: String,
+    pub matched: bool,
+    pub mismatch_reason: String,
+    pub scoped_bot_ids: Vec<String>,
+    pub matched_bot_ids: Vec<String>,
+    pub verify_only: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BotHeartbeatOptions<'a> {
+    pub workspace: Option<&'a str>,
+    pub limit: usize,
+    pub peer_client: Option<&'a str>,
+    pub owner_account: Option<&'a str>,
+    pub caller_account: Option<&'a str>,
+    pub bot_ids: Vec<String>,
+    pub include_global: bool,
+    pub verify_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct BotHeartbeatPayload {
     pub server_time_utc: String,
+    pub identity_check: BotHeartbeatIdentityCheck,
     pub due_bots: Vec<BotBlueprintRecord>,
     pub staged_publish_bots: Vec<StagedPublishEntry>,
     pub active_patrol_cards: Vec<PatrolCardRecord>,
@@ -366,68 +394,245 @@ pub fn build_bot_heartbeat(
     peer_client: Option<&str>,
     owner_account: Option<&str>,
 ) -> Result<BotHeartbeatPayload> {
+    build_bot_heartbeat_scoped(
+        state,
+        BotHeartbeatOptions {
+            workspace,
+            limit,
+            peer_client,
+            owner_account,
+            caller_account: None,
+            bot_ids: Vec::new(),
+            include_global: false,
+            verify_only: false,
+        },
+    )
+}
+
+pub fn build_bot_heartbeat_scoped(
+    state: &Arc<AppState>,
+    opts: BotHeartbeatOptions<'_>,
+) -> Result<BotHeartbeatPayload> {
     let now = Utc::now();
-    let _ = state
-        .db
-        .record_bot_heartbeat_meta(peer_client.unwrap_or(""));
+    let peer = opts.peer_client.map(str::trim).unwrap_or("");
+    let requested_owner = opts.owner_account.map(str::trim).unwrap_or("");
+    let caller_account = opts.caller_account.map(str::trim).unwrap_or("");
+
+    let mut scoped_bot_ids: Vec<String> = opts
+        .bot_ids
+        .iter()
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    scoped_bot_ids.sort();
+    scoped_bot_ids.dedup();
+
+    // Strict cross-account mismatch detection: if caller authenticated as Account B
+    // but the timer prompt explicitly asks for Account A's bots, reject and alert!
+    if !requested_owner.is_empty()
+        && !caller_account.is_empty()
+        && requested_owner != caller_account
+    {
+        let mismatch_reason = format!(
+            "ACCOUNT_MISMATCH: 当前连接的 AI 授权账号 ({}) 与定时任务指定的 owner_account ({}) 不一致，已拒绝返回其他账号的 Bot 以防错乱。",
+            caller_account, requested_owner
+        );
+        let _ = state.db.record_bot_account_heartbeat(
+            requested_owner,
+            peer,
+            caller_account,
+            &scoped_bot_ids.join(","),
+            "account_mismatch",
+            &mismatch_reason,
+        );
+        return Ok(BotHeartbeatPayload {
+            server_time_utc: now.to_rfc3339(),
+            identity_check: BotHeartbeatIdentityCheck {
+                caller_account: caller_account.to_string(),
+                requested_owner_account: requested_owner.to_string(),
+                effective_owner_account: requested_owner.to_string(),
+                matched: false,
+                mismatch_reason: mismatch_reason.clone(),
+                scoped_bot_ids,
+                matched_bot_ids: Vec::new(),
+                verify_only: opts.verify_only,
+            },
+            due_bots: Vec::new(),
+            staged_publish_bots: Vec::new(),
+            active_patrol_cards: Vec::new(),
+            cooling_down_count: 0,
+            tripped_bots: Vec::new(),
+            pending_directives: Vec::new(),
+            answered_questions: Vec::new(),
+            active_workers: Vec::new(),
+            agent_instructions: format!(
+                "{} 请立即停止并提醒用户：当前会话登录的 AI 账号与 Bot 工厂里选中的账号不是同一个，请切回对应 AI 账号重新粘贴提示词。",
+                mismatch_reason
+            ),
+        });
+    }
+
+    let effective_owner = if !requested_owner.is_empty() {
+        requested_owner
+    } else if !caller_account.is_empty() {
+        caller_account
+    } else {
+        ""
+    };
+
+    let _ = state.db.record_bot_heartbeat_meta(peer);
+
     // Fetch full pool (up to 200) BEFORE FIFO sorting so SQL `ORDER BY updated_at DESC` never starves older bots
-    let owner_filter = owner_account.map(str::trim).filter(|s| !s.is_empty());
     let all_bots: Vec<BotBlueprintRecord> = state
         .db
-        .list_bot_blueprints(None, workspace, 200)?
+        .list_bot_blueprints(None, opts.workspace, 200)?
         .into_iter()
-        .filter(|b| match owner_filter {
-            Some(owner) => b.owner_account.trim().is_empty() || b.owner_account.trim() == owner,
-            None => true,
+        .filter(|b| {
+            let owner_ok = if !effective_owner.is_empty() {
+                if opts.include_global {
+                    b.owner_account.trim() == effective_owner || b.owner_account.trim().is_empty()
+                } else {
+                    b.owner_account.trim() == effective_owner
+                }
+            } else {
+                true
+            };
+            let id_ok = if scoped_bot_ids.is_empty() {
+                true
+            } else {
+                scoped_bot_ids.iter().any(|id| id == &b.id.to_ascii_uppercase())
+            };
+            owner_ok && id_ok
         })
         .collect();
-    let (due_bots, staged_publish_bots, cooling_down_count, tripped_bots) =
-        partition_heartbeat_bots(all_bots, now, limit);
 
-    let pending_directives = state.db.list_schedule_directives(Some("pending"), 50)?;
-    let active_patrol_cards = state.db.list_patrol_cards(Some("active"), workspace, 50)?;
-    let answered_questions = state.db.list_async_questions(Some("answered"), workspace, 20)?;
-    let active_workers = state.db.list_cli_workers(workspace, None, 10)?;
+    let mut matched_bot_ids: Vec<String> = all_bots
+        .iter()
+        .filter(|b| b.status == "active")
+        .map(|b| b.id.clone())
+        .collect();
+    matched_bot_ids.sort();
+
+    let (due_bots, staged_publish_bots, cooling_down_count, tripped_bots) =
+        partition_heartbeat_bots(all_bots, now, opts.limit.clamp(1, 100));
+
+    let verify_status = if opts.verify_only { "verified" } else { "ok" };
+    let verify_note = if opts.verify_only {
+        format!(
+            "自检握手成功，精准命中 {} 个活跃 Bot ({})",
+            matched_bot_ids.len(),
+            if matched_bot_ids.is_empty() {
+                "无活跃Bot".to_string()
+            } else {
+                matched_bot_ids.join(",")
+            }
+        )
+    } else {
+        String::new()
+    };
+    let _ = state.db.record_bot_account_heartbeat(
+        effective_owner,
+        peer,
+        caller_account,
+        &matched_bot_ids.join(","),
+        verify_status,
+        &verify_note,
+    );
+
+    // Strictly scope pending directives to this owner_account (and bot_id if scoped)
+    let pending_directives: Vec<ScheduleDirectiveRecord> = state
+        .db
+        .list_schedule_directives(Some("pending"), 50)?
+        .into_iter()
+        .filter(|d| {
+            let d_owner = d.owner_account.trim();
+            let owner_ok = if !effective_owner.is_empty() {
+                if !d_owner.is_empty() {
+                    d_owner == effective_owner
+                } else if !peer.is_empty() {
+                    d.target_schedule.contains(peer)
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+            let bot_ok = if !scoped_bot_ids.is_empty() && !d.bot_id.trim().is_empty() {
+                scoped_bot_ids
+                    .iter()
+                    .any(|id| id == &d.bot_id.trim().to_ascii_uppercase())
+            } else {
+                true
+            };
+            owner_ok && bot_ok
+        })
+        .collect();
+
+    let active_patrol_cards = state
+        .db
+        .list_patrol_cards(Some("active"), opts.workspace, 50)?;
+    let answered_questions = state
+        .db
+        .list_async_questions(Some("answered"), opts.workspace, 20)?;
+    let active_workers = state.db.list_cli_workers(opts.workspace, None, 10)?;
 
     let mut tips = Vec::new();
-    if !pending_directives.is_empty() {
+    if opts.verify_only {
         tips.push(format!(
-            "PRIORITY: {} reverse schedule directive(s) pending. Apply via your native schedule tools (create/update/pause/resume/delete/create_one_off), call `patrol_directive_ack`, and report the updated schedule via `bot_schedule_sync`.",
-            pending_directives.len()
+            "VERIFY_ONLY_OK: 账号归属校验通过（effective_owner='{}', 命中活跃 Bot: [{}]）。请勿执行耗时巡检，直接用 1 句话向用户确认该账号的 Bot 定时任务已成功开启并连通即可。",
+            if effective_owner.is_empty() { "global" } else { effective_owner },
+            matched_bot_ids.join(", ")
         ));
-    }
-    if !staged_publish_bots.is_empty() {
-        tips.push(format!(
-            "PUBLISH_QUEUE: {} Bot(s) have staged `pending_publish` payloads ready for lightweight delivery; flush them without re-reading raw diffs and clear with `bot_record_run(..., pending_publish=\"\")`.",
-            staged_publish_bots.len()
-        ));
-    }
-    if !due_bots.is_empty() {
-        tips.push(format!(
-            "{} due Bot(s) ready in FIFO order. Honor each Bot's `watermark` (incremental scan only), `active_window_hours`, `autonomy_level` (L1/L2/L3), and `notify_condition`, then update `watermark` via `bot_record_run`.",
-            due_bots.len()
-        ));
-    }
-    if !active_patrol_cards.is_empty() {
-        tips.push(format!(
-            "{} custom active patrol card(s) attached; inspect and record via `patrol_card_upsert(..., mark_checked=true)`.",
-            active_patrol_cards.len()
-        ));
-    }
-    if !tripped_bots.is_empty() {
-        tips.push(format!(
-            "ALERT: {} Bot(s) tripped circuit breaker after consecutive failures and need human review.",
-            tripped_bots.len()
-        ));
-    }
-    if tips.is_empty() {
-        tips.push("All bots are either cooling down or idle; keep your reply to a single quiet line (no pollution).".to_string());
     } else {
-        tips.push("Keep your response ultra-brief (1-2 lines) unless a Bot's notify_condition explicitly triggers.".to_string());
+        if !pending_directives.is_empty() {
+            tips.push(format!(
+                "PRIORITY: {} reverse schedule directive(s) pending for this account. Apply via your native schedule tools (create/update/pause/resume/delete/create_one_off), call `patrol_directive_ack`, and report the updated schedule via `bot_schedule_sync`.",
+                pending_directives.len()
+            ));
+        }
+        if !staged_publish_bots.is_empty() {
+            tips.push(format!(
+                "PUBLISH_QUEUE: {} Bot(s) have staged `pending_publish` payloads ready for lightweight delivery; flush them without re-reading raw diffs and clear with `bot_record_run(..., pending_publish=\"\")`.",
+                staged_publish_bots.len()
+            ));
+        }
+        if !due_bots.is_empty() {
+            tips.push(format!(
+                "{} due Bot(s) ready in FIFO order for this account. Honor each Bot's `watermark` (incremental scan only), `active_window_hours`, `autonomy_level` (L1/L2/L3), and `notify_condition`, then update `watermark` via `bot_record_run`.",
+                due_bots.len()
+            ));
+        }
+        if !active_patrol_cards.is_empty() {
+            tips.push(format!(
+                "{} custom active patrol card(s) attached; inspect and record via `patrol_card_upsert(..., mark_checked=true)`.",
+                active_patrol_cards.len()
+            ));
+        }
+        if !tripped_bots.is_empty() {
+            tips.push(format!(
+                "ALERT: {} Bot(s) tripped circuit breaker after consecutive failures and need human review.",
+                tripped_bots.len()
+            ));
+        }
+        if tips.is_empty() {
+            tips.push("All bots for this account are either cooling down or idle; keep your reply to a single quiet line (no pollution).".to_string());
+        } else {
+            tips.push("Keep your response ultra-brief (1-2 lines) unless a Bot's notify_condition explicitly triggers.".to_string());
+        }
     }
 
     Ok(BotHeartbeatPayload {
         server_time_utc: now.to_rfc3339(),
+        identity_check: BotHeartbeatIdentityCheck {
+            caller_account: caller_account.to_string(),
+            requested_owner_account: requested_owner.to_string(),
+            effective_owner_account: effective_owner.to_string(),
+            matched: true,
+            mismatch_reason: String::new(),
+            scoped_bot_ids,
+            matched_bot_ids,
+            verify_only: opts.verify_only,
+        },
         due_bots,
         staged_publish_bots,
         active_patrol_cards,
@@ -871,13 +1076,107 @@ mod tests {
         let hb_gem = build_bot_heartbeat(&state, None, 20, Some("Gemini"), Some("oauth:cid_gem")).unwrap();
         let gem_names: Vec<&str> = hb_gem.due_bots.iter().map(|b| b.name.as_str()).collect();
         assert!(gem_names.contains(&"Gem Bot"));
-        assert!(gem_names.contains(&"Global Bot"));
+        assert!(!gem_names.contains(&"Global Bot"));
         assert!(!gem_names.contains(&"Claude Bot"));
 
-        let hb_claude = build_bot_heartbeat(&state, None, 20, Some("Claude"), Some("oauth:cid_claude")).unwrap();
-        let claude_names: Vec<&str> = hb_claude.due_bots.iter().map(|b| b.name.as_str()).collect();
-        assert!(claude_names.contains(&"Claude Bot"));
-        assert!(claude_names.contains(&"Global Bot"));
-        assert!(!claude_names.contains(&"Gem Bot"));
+        let hb_gem_with_global = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: None,
+                limit: 20,
+                peer_client: Some("Gemini"),
+                owner_account: Some("oauth:cid_gem"),
+                caller_account: Some("oauth:cid_gem"),
+                bot_ids: Vec::new(),
+                include_global: true,
+                verify_only: false,
+            },
+        )
+        .unwrap();
+        let gem_global_names: Vec<&str> = hb_gem_with_global.due_bots.iter().map(|b| b.name.as_str()).collect();
+        assert!(gem_global_names.contains(&"Gem Bot"));
+        assert!(gem_global_names.contains(&"Global Bot"));
+        assert!(!gem_global_names.contains(&"Claude Bot"));
+
+        // Caller identity auto-isolation when owner_account is omitted
+        let hb_claude_auto = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: None,
+                limit: 20,
+                peer_client: Some("Claude"),
+                owner_account: None,
+                caller_account: Some("oauth:cid_claude"),
+                bot_ids: Vec::new(),
+                include_global: false,
+                verify_only: false,
+            },
+        )
+        .unwrap();
+        assert!(hb_claude_auto.identity_check.matched);
+        assert_eq!(hb_claude_auto.identity_check.effective_owner_account, "oauth:cid_claude");
+        let claude_names: Vec<&str> = hb_claude_auto.due_bots.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(claude_names, vec!["Claude Bot"]);
+
+        // Cross-account mismatch detection blocks returning other account's bots
+        let hb_mismatch = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: None,
+                limit: 20,
+                peer_client: Some("Claude"),
+                owner_account: Some("oauth:cid_gem"),
+                caller_account: Some("oauth:cid_claude"),
+                bot_ids: Vec::new(),
+                include_global: false,
+                verify_only: true,
+            },
+        )
+        .unwrap();
+        assert!(!hb_mismatch.identity_check.matched);
+        assert!(hb_mismatch.due_bots.is_empty());
+        assert!(hb_mismatch.identity_check.mismatch_reason.contains("ACCOUNT_MISMATCH"));
+
+        // Per-account heartbeat records remain isolated
+        let hbs = db.list_bot_account_heartbeats(20).unwrap();
+        let gem_hb = hbs.iter().find(|h| h.owner_account == "oauth:cid_gem").unwrap();
+        let claude_hb = hbs.iter().find(|h| h.owner_account == "oauth:cid_claude").unwrap();
+        assert_eq!(gem_hb.last_verify_status, "account_mismatch");
+        assert_eq!(claude_hb.last_verify_status, "ok");
+
+        // Per-account directive isolation & fine-grained bot_ids targeting
+        let b_gem2 = db
+            .upsert_bot_blueprint(None, "Gem Bot 2", "pm_guardian", "", "patrol-only", "L1", "p4", "", "1h", Some(60), None, Some(3), "active")
+            .unwrap();
+        db.set_bot_owner_account(&b_gem2.id, "oauth:cid_gem").unwrap();
+        db.create_schedule_directive_scoped("pause_schedule", "McpHome·Gemini", "", "", "", "pause gem", "oauth:cid_gem", &b_gem.id).unwrap();
+        db.create_schedule_directive_scoped("pause_schedule", "McpHome·Claude", "", "", "", "pause claude", "oauth:cid_claude", "").unwrap();
+
+        let hb_gem_single = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: None,
+                limit: 20,
+                peer_client: Some("Gemini"),
+                owner_account: Some("oauth:cid_gem"),
+                caller_account: Some("oauth:cid_gem"),
+                bot_ids: vec![b_gem.id.clone()],
+                include_global: false,
+                verify_only: true,
+            },
+        )
+        .unwrap();
+        assert!(hb_gem_single.identity_check.matched);
+        assert_eq!(hb_gem_single.identity_check.matched_bot_ids, vec![b_gem.id.clone()]);
+        assert_eq!(hb_gem_single.pending_directives.len(), 1);
+        assert_eq!(hb_gem_single.pending_directives[0].owner_account, "oauth:cid_gem");
+        assert!(hb_gem_single.agent_instructions.contains("VERIFY_ONLY_OK"));
+
+        // Per-account remote_schedules never collide even with same name
+        let rs1 = db.upsert_remote_schedule_scoped("Gemini", "", "McpHome 自动巡检", "*/10 * * * *", "active", "", "oauth:cid_gem", &b_gem.id).unwrap();
+        let rs2 = db.upsert_remote_schedule_scoped("Gemini", "", "McpHome 自动巡检", "0 * * * *", "active", "", "oauth:cid_claude", &b_claude.id).unwrap();
+        assert_ne!(rs1.id, rs2.id);
+        assert_eq!(rs1.owner_account, "oauth:cid_gem");
+        assert_eq!(rs2.owner_account, "oauth:cid_claude");
     }
 }

@@ -8628,6 +8628,8 @@ struct CreateDirectiveReq {
     trigger_description: Option<String>,
     query_override: Option<String>,
     reason: Option<String>,
+    owner_account: Option<String>,
+    bot_id: Option<String>,
 }
 
 async fn create_patrol_directive_api(
@@ -8638,13 +8640,15 @@ async fn create_patrol_directive_api(
         Ok(a) => a,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
     };
-    match state.db.create_schedule_directive(
+    match state.db.create_schedule_directive_scoped(
         &action,
         req.target_schedule.as_deref().unwrap_or("McpHome 总巡检").trim(),
         req.cron.as_deref().unwrap_or("").trim(),
         req.trigger_description.as_deref().unwrap_or("").trim(),
         req.query_override.as_deref().unwrap_or("").trim(),
         req.reason.as_deref().unwrap_or("").trim(),
+        req.owner_account.as_deref().unwrap_or("").trim(),
+        req.bot_id.as_deref().unwrap_or("").trim(),
     ) {
         Ok(rec) => Json(json!({ "ok": true, "directive": rec })).into_response(),
         Err(e) => (
@@ -8693,6 +8697,8 @@ struct UpsertRemoteScheduleReq {
     cadence: Option<String>,
     status: Option<String>,
     notes: Option<String>,
+    owner_account: Option<String>,
+    bot_ids: Option<String>,
 }
 
 async fn upsert_remote_schedule_api(
@@ -8713,13 +8719,15 @@ async fn upsert_remote_schedule_api(
         Ok(s) => s,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
     };
-    match state.db.upsert_remote_schedule(
+    match state.db.upsert_remote_schedule_scoped(
         req.peer_client.as_deref().unwrap_or("Web AI"),
         req.remote_id.as_deref().unwrap_or(""),
         name,
         req.cadence.as_deref().unwrap_or(""),
         &status,
         req.notes.as_deref().unwrap_or(""),
+        req.owner_account.as_deref().unwrap_or(""),
+        req.bot_ids.as_deref().unwrap_or(""),
     ) {
         Ok(rec) => Json(json!({ "ok": true, "schedule": rec })).into_response(),
         Err(e) => (

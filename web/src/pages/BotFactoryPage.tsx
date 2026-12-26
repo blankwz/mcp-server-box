@@ -23,11 +23,17 @@ import {
   ReloadOutlined,
   RightOutlined,
   RobotOutlined,
+  SafetyCertificateOutlined,
   SettingOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
 import { OAuthClientItem, TokenItem, WorkspaceItem, apiFetch } from '../api';
-import type { BotSyncState } from '../components/BotControlDiagram';
+import type {
+  BotAccountHeartbeat,
+  BotSyncState,
+  RemoteScheduleItem,
+  ScheduleDirectiveSummary,
+} from '../components/BotControlDiagram';
 import { Banner, CodeBlock, MetricInline, MetricRow, RelativeTime, StatusChip } from '../components/ui';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { useNavigation } from '../utils/navigation';
@@ -147,8 +153,11 @@ export function BotFactoryPage() {
   const [loading, setLoading] = useState(false);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [cadenceKey, setCadenceKey] = useState<CadenceKey>('10m');
+  const [scheduleScopeMode, setScheduleScopeMode] = useState<'account' | 'per_bot'>('account');
   const [mcpMention, setMcpMention] = useState('@McpHome');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copiedBotId, setCopiedBotId] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
   const [showPromptPreview, setShowPromptPreview] = useState(false);
   const [syncingAction, setSyncingAction] = useState<string | null>(null);
 
@@ -282,25 +291,145 @@ export function BotFactoryPage() {
     return currentAccountBots.filter((b) => !matchedIds.has(b.id));
   }, [currentAccountBots, primaryTemplateBots]);
 
-  const accountRemoteSchedules = useMemo(() => {
-    const all = syncState?.remote_schedules || [];
-    if (!selectedAccount || selectedAccount.key === '__legacy__') return all;
-    return all.filter(
-      (rs) =>
-        rs.peer_client === selectedAccount.name ||
-        rs.name.includes(selectedAccount.name)
-    );
-  }, [syncState, selectedAccount]);
+  const heartbeatForAccount = useCallback(
+    (accKey?: string): BotAccountHeartbeat | null => {
+      if (!accKey) return null;
+      const list = syncState?.account_heartbeats || [];
+      const targetKey = accKey === '__legacy__' ? '__global__' : accKey;
+      return list.find((h) => h.owner_account === targetKey) || null;
+    },
+    [syncState]
+  );
 
-  const accountPendingDirectives = useMemo(() => {
-    const all = syncState?.pending_directives || [];
-    if (!selectedAccount || selectedAccount.key === '__legacy__') return all;
-    return all.filter(
-      (d) =>
-        !d.target_schedule ||
-        d.target_schedule.includes(selectedAccount.name)
-    );
-  }, [syncState, selectedAccount]);
+  const remoteSchedulesForAccount = useCallback(
+    (acc: AIAccountOption | null): RemoteScheduleItem[] => {
+      const all = syncState?.remote_schedules || [];
+      if (!acc) return [];
+      if (acc.key === '__legacy__') {
+        return all.filter((rs) => !(rs.owner_account || '').trim());
+      }
+      return all.filter((rs) => {
+        const rsOwner = (rs.owner_account || '').trim();
+        if (rsOwner) return rsOwner === acc.key;
+        return rs.peer_client === acc.name || rs.name.includes(acc.name);
+      });
+    },
+    [syncState]
+  );
+
+  const directivesForAccount = useCallback(
+    (acc: AIAccountOption | null): ScheduleDirectiveSummary[] => {
+      const all = syncState?.pending_directives || [];
+      if (!acc) return [];
+      if (acc.key === '__legacy__') {
+        return all.filter((d) => !(d.owner_account || '').trim());
+      }
+      return all.filter((d) => {
+        const dOwner = (d.owner_account || '').trim();
+        if (dOwner) return dOwner === acc.key;
+        return !d.target_schedule || d.target_schedule.includes(acc.name);
+      });
+    },
+    [syncState]
+  );
+
+  const isBotCoveredBySchedules = useCallback(
+    (botId: string, schedules: RemoteScheduleItem[]): boolean => {
+      const upper = botId.toUpperCase();
+      return schedules.some((rs) => {
+        if (rs.status !== 'active') return false;
+        const raw = (rs.bot_ids || '').trim();
+        if (!raw) return true;
+        return raw
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .includes(upper);
+      });
+    },
+    []
+  );
+
+  const computeAccountHealth = useCallback(
+    (acc: AIAccountOption) => {
+      const hb = heartbeatForAccount(acc.key);
+      const schedules = remoteSchedulesForAccount(acc);
+      const activeRemoteCount = schedules.filter((rs) => rs.status === 'active').length;
+      const hasPausedRemote =
+        activeRemoteCount === 0 && schedules.some((rs) => rs.status === 'paused');
+
+      if (hb?.last_verify_status === 'account_mismatch') {
+        return {
+          status: 'mismatch' as const,
+          tone: 'danger' as const,
+          label: '检测到串号调用',
+          hb,
+          schedules,
+          activeRemoteCount,
+        };
+      }
+      if (hasPausedRemote) {
+        return {
+          status: 'paused' as const,
+          tone: 'warning' as const,
+          label: '远端定时已暂停',
+          hb,
+          schedules,
+          activeRemoteCount,
+        };
+      }
+      if (hb?.last_heartbeat_at) {
+        const ageMs = Date.now() - new Date(hb.last_heartbeat_at).getTime();
+        const isStale = Number.isFinite(ageMs) && ageMs > 26 * 60 * 60 * 1000;
+        if (isStale) {
+          return {
+            status: 'stale' as const,
+            tone: 'warning' as const,
+            label: '很久未收到巡检心跳',
+            hb,
+            schedules,
+            activeRemoteCount,
+          };
+        }
+        return {
+          status: 'active' as const,
+          tone: 'success' as const,
+          label: hb.last_verify_status === 'verified' ? '已校验连通' : '远端定时已连通',
+          hb,
+          schedules,
+          activeRemoteCount,
+        };
+      }
+      if (activeRemoteCount > 0) {
+        return {
+          status: 'registered' as const,
+          tone: 'accent' as const,
+          label: '定时已登记 · 待首次心跳',
+          hb,
+          schedules,
+          activeRemoteCount,
+        };
+      }
+      return {
+        status: 'unbound' as const,
+        tone: 'neutral' as const,
+        label: '等待远端首次启动',
+        hb,
+        schedules,
+        activeRemoteCount,
+      };
+    },
+    [heartbeatForAccount, remoteSchedulesForAccount]
+  );
+
+  const accountRemoteSchedules = useMemo(
+    () => remoteSchedulesForAccount(selectedAccount),
+    [remoteSchedulesForAccount, selectedAccount]
+  );
+
+  const accountPendingDirectives = useMemo(
+    () => directivesForAccount(selectedAccount),
+    [directivesForAccount, selectedAccount]
+  );
 
   // Auto-sync cadence selector with the selected account's active Bots
   useEffect(() => {
@@ -354,11 +483,16 @@ export function BotFactoryPage() {
     const hasActiveRemote = accountRemoteSchedules.some((rs) => rs.status === 'active');
     if (!hasActiveRemote) return;
     try {
+      const ownerVal = selectedAccount.key === '__legacy__' ? '' : selectedAccount.key;
+      const targetName =
+        accountRemoteSchedules.find((rs) => rs.status === 'active')?.name ||
+        `McpHome·${selectedAccount.name}`;
       await apiFetch('/api/admin/patrol/directives', {
         method: 'POST',
         body: JSON.stringify({
           action: 'pause_schedule',
-          target_schedule: `McpHome 自动巡检（${selectedAccount.name}）`,
+          target_schedule: targetName,
+          owner_account: ownerVal,
           cron: '',
           trigger_description: '',
           reason: '该账号下所有 Bot 均已关闭，自动通知远端暂停定时',
@@ -509,46 +643,116 @@ export function BotFactoryPage() {
     }
   };
 
-  const buildStartPrompt = () => {
+  const buildStartPrompt = (singleBot?: BotBlueprintItem) => {
     const mention = mcpMention.trim() || '@McpHome';
     const peerName = selectedAccount ? selectedAccount.name : 'AI 助手';
-    const scheduleTitle = `McpHome 自动巡检（${peerName}）`;
+    const isScopedAccount = Boolean(selectedAccount && selectedAccount.key !== '__legacy__');
+    const ownerArg = isScopedAccount ? `, owner_account="${selectedAccount!.key}"` : '';
+
+    const targetBots = singleBot ? [singleBot] : activeAccountBots;
+    const targetIds = targetBots.map((b) => b.id);
+    const botScopeArg =
+      singleBot
+        ? `, bot_id="${singleBot.id}"`
+        : targetIds.length > 0
+          ? `, bot_ids=${JSON.stringify(targetIds)}`
+          : '';
+    const syncBotIdsArg = targetIds.length > 0 ? `, bot_ids=${JSON.stringify(targetIds)}` : '';
+
+    const scheduleTitle = singleBot
+      ? `McpHome·${peerName}·${singleBot.name}(${singleBot.id})`
+      : targetIds.length > 0
+        ? `McpHome·${peerName}·${targetIds.join('+')}`
+        : `McpHome·${peerName}`;
+
     const activeNames =
-      activeAccountBots.length > 0
-        ? activeAccountBots.map((b) => `「${b.name}」`).join('、')
+      targetBots.length > 0
+        ? targetBots.map((b) => `「${b.name}」(${b.id})`).join('、')
         : '当前已开启的 Bot';
 
-    const ownerArg =
-      selectedAccount && selectedAccount.key !== '__legacy__'
-        ? `, owner_account="${selectedAccount.key}"`
-        : '';
+    const botCadenceLabel = singleBot
+      ? CADENCE_OPTIONS.find((c) => c.mins === singleBot.cooldown_mins)?.label ||
+        singleBot.cadence_hint ||
+        cadenceInfo.label
+      : cadenceInfo.label;
+    const botCadenceCron = singleBot
+      ? CADENCE_OPTIONS.find((c) => c.mins === singleBot.cooldown_mins)?.cron || cadenceInfo.cron
+      : cadenceInfo.cron;
 
     return [
-      `${mention} 请为我创建（或更新）1 个后台定时任务「${scheduleTitle}」：`,
-      `- 定时频率：${cadenceInfo.label}（参考 cron：${cadenceInfo.cron}，如平台不支持该间隔则取最接近的频率）`,
-      `- 本次启用的 Bot：${activeNames}`,
-      `- 每次定时触发时：调用 bot_heartbeat(peer_client="${peerName}"${ownerArg})；若有待同步指令先执行并回执；只执行已到点的 Bot，没事就回复 1 行静默确认，有异常再详细提醒我。`,
-      `- 建好定时后，请立即调用 bot_schedule_sync(peer_client="${peerName}", name="${scheduleTitle}", cadence="${cadenceInfo.cron}", status="active") 同步状态回本机，最后只回复 1 句确认即可。`,
+      `${mention} 请为我创建（或更新）1 个专属后台定时任务「${scheduleTitle}」：`,
+      `- 定时频率：${botCadenceLabel}（参考 cron：${botCadenceCron}，如平台不支持该间隔则取最接近的频率）`,
+      `- 精确绑定范围：仅限本 AI 账号（${peerName}）下的 ${activeNames}，不要跑其他账号或其他 Bot`,
+      `- 每次定时触发时：必须调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${botScopeArg})；若有待同步指令先执行并回执；只执行本账号已到点的目标 Bot 并调用 bot_record_run 回写结果，没事就回复 1 行静默确认，有异常再详细提醒我。`,
+      `- 【开启自检两步走】建好定时后，请立即连续执行以下 2 步完成连通校验：`,
+      `  1) 调用 bot_schedule_sync(peer_client="${peerName}"${ownerArg}, name="${scheduleTitle}", cadence="${botCadenceCron}", status="active"${syncBotIdsArg}) 登记本账号定时状态；`,
+      `  2) 调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${botScopeArg}, verify_only=true) 做一次归属握手自检（若返回 ACCOUNT_MISMATCH 请立刻提醒我切错 AI 账号了）；`,
+      `- 完成后只需用 1 句话告诉我「已开启并校验通过（命中 Bot ID）」即可。`,
     ].join('\n');
   };
 
-  const handleCopyStartPrompt = async () => {
-    const text = buildStartPrompt();
+  const buildVerifyProbePrompt = () => {
+    const mention = mcpMention.trim() || '@McpHome';
+    const peerName = selectedAccount ? selectedAccount.name : 'AI 助手';
+    const isScopedAccount = Boolean(selectedAccount && selectedAccount.key !== '__legacy__');
+    const ownerArg = isScopedAccount ? `, owner_account="${selectedAccount!.key}"` : '';
+    const targetIds = activeAccountBots.map((b) => b.id);
+    const botScopeArg = targetIds.length > 0 ? `, bot_ids=${JSON.stringify(targetIds)}` : '';
+    return [
+      `${mention} 请帮我立刻检测当前 AI 账号（${peerName}）的 Bot 定时是否已成功开启并准确绑定：`,
+      `1) 查看你当前账号下所有 McpHome 相关定时任务，调用 bot_schedule_sync(peer_client="${peerName}"${ownerArg}, schedules=[...]) 同步回来；`,
+      `2) 调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${botScopeArg}, verify_only=true) 验证账号归属与命中的 Bot ID（不跑耗时巡检）；`,
+      `3) 用 1-2 句话告诉我：定时任务是否存在且运行中、归属校验是否通过（如提示 ACCOUNT_MISMATCH 请明确指出）。`,
+    ].join('\n');
+  };
+
+  const handleCopyStartPrompt = async (singleBot?: BotBlueprintItem) => {
+    const text = buildStartPrompt(singleBot);
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedPrompt(true);
-      message.success('已复制启动提示词，去远端 AI 新建会话粘贴发送即可');
-      window.setTimeout(() => setCopiedPrompt(false), 2000);
+      if (singleBot) {
+        setCopiedBotId(singleBot.id);
+        message.success(`已复制「${singleBot.name}」(${singleBot.id}) 专属定时提示词`);
+        window.setTimeout(() => setCopiedBotId((cur) => (cur === singleBot.id ? null : cur)), 2000);
+      } else {
+        setCopiedPrompt(true);
+        message.success('已复制启动提示词（含开启自检握手），去远端 AI 新建会话粘贴发送即可');
+        window.setTimeout(() => setCopiedPrompt(false), 2000);
+      }
     } catch {
       setShowPromptPreview(true);
       message.info('已展开提示词，请手动复制');
     }
   };
 
+  const handleCopyVerifyProbe = async () => {
+    const text = buildVerifyProbePrompt();
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success('已复制自检探针，发给远端 AI 几秒内即可回传连通与归属结果');
+    } catch {
+      message.error('复制失败');
+    }
+  };
+
+  const handleVerifyNow = async () => {
+    setVerifying(true);
+    try {
+      await load(true);
+      message.success('已刷新最新连通与归属校验状态');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
   const handleCopyPullPrompt = async () => {
     const mention = mcpMention.trim() || '@McpHome';
     const peerName = selectedAccount ? selectedAccount.name : 'AI 助手';
-    const text = `${mention} 请查看你当前账号下所有与 McpHome 相关的定时任务，调用 bot_schedule_sync(peer_client="${peerName}", schedules=[...]) 同步回来，最后用 1 句话告诉我已同步几条即可。`;
+    const ownerArg =
+      selectedAccount && selectedAccount.key !== '__legacy__'
+        ? `, owner_account="${selectedAccount.key}"`
+        : '';
+    const text = `${mention} 请查看你当前账号下所有与 McpHome 相关的定时任务，调用 bot_schedule_sync(peer_client="${peerName}"${ownerArg}, schedules=[...]) 同步回来，最后用 1 句话告诉我已同步几条即可。`;
     try {
       await navigator.clipboard.writeText(text);
       message.success('已复制拉取提示词，发给远端 AI 即可同步状态');
@@ -564,11 +768,16 @@ export function BotFactoryPage() {
     if (!selectedAccount) return;
     setSyncingAction(action);
     try {
+      const ownerVal = selectedAccount.key === '__legacy__' ? '' : selectedAccount.key;
+      const targetName =
+        accountRemoteSchedules.find((rs) => rs.status === 'active')?.name ||
+        `McpHome·${selectedAccount.name}`;
       await apiFetch('/api/admin/patrol/directives', {
         method: 'POST',
         body: JSON.stringify({
           action,
-          target_schedule: `McpHome 自动巡检（${selectedAccount.name}）`,
+          target_schedule: targetName,
+          owner_account: ownerVal,
           cron: action === 'update_schedule' ? cadenceInfo.cron : '',
           trigger_description: action === 'update_schedule' ? cadenceInfo.label : '',
           reason,
@@ -576,8 +785,8 @@ export function BotFactoryPage() {
       });
       message.success(
         action === 'pause_schedule'
-          ? '已下发暂停指令，远端 AI 下次巡检时会自动暂停定时'
-          : `已下发改频指令（${cadenceInfo.label}），远端 AI 下次巡检时自动生效`
+          ? '已下发本账号专属暂停指令，远端 AI 下次巡检时会自动暂停定时'
+          : `已下发本账号专属改频指令（${cadenceInfo.label}），远端 AI 下次巡检时自动生效`
       );
       await load();
     } catch (e: unknown) {
@@ -717,6 +926,7 @@ export function BotFactoryPage() {
             {accounts.map((acc, idx) => {
               const accBots = botsForAccount(acc.key);
               const activeCount = accBots.filter((b) => b.status === 'active').length;
+              const accHealth = computeAccountHealth(acc);
               return (
                 <div
                   key={acc.key}
@@ -742,13 +952,30 @@ export function BotFactoryPage() {
                         <span className={styles.iosTitle}>{acc.name}</span>
                         {acc.accountNote && <Tag>{acc.accountNote}</Tag>}
                       </div>
-                      <div className={styles.iosDesc}>{acc.appName}</div>
+                      <div className={styles.iosDesc}>
+                        {acc.appName}
+                        {accHealth.hb?.last_heartbeat_at && (
+                          <>
+                            {' · 最近心跳 '}
+                            <RelativeTime value={accHealth.hb.last_heartbeat_at} />
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <div className={styles.iosRight}>
-                    {activeCount > 0 ? (
-                      <StatusChip tone="success" dot>
-                        已开启 {activeCount} 个 Bot
+                    {accHealth.status === 'mismatch' ? (
+                      <StatusChip tone="danger" dot>
+                        检测到串号
+                      </StatusChip>
+                    ) : activeCount > 0 ? (
+                      <StatusChip
+                        tone={accHealth.status === 'active' ? 'success' : 'warning'}
+                        dot
+                      >
+                        {accHealth.status === 'active'
+                          ? `已连通 · ${activeCount} 个 Bot`
+                          : `已开 ${activeCount} 个 · 待验证`}
                       </StatusChip>
                     ) : (
                       <span className="mb-text-xs mb-muted">未开启 Bot</span>
@@ -765,29 +992,17 @@ export function BotFactoryPage() {
   }
 
   // ==================== Level 2: Inside Selected AI Account ====================
-  const hasActiveRemoteForAcc = accountRemoteSchedules.some((rs) => rs.status === 'active');
-  const hasPausedRemoteForAcc =
-    !hasActiveRemoteForAcc && accountRemoteSchedules.some((rs) => rs.status === 'paused');
-  const lastPeerMatched =
-    selectedAccount.key === '__legacy__' ||
-    syncState?.heartbeat_meta?.last_peer_client === selectedAccount.name;
-  const accountLastHeartbeat = lastPeerMatched ? syncState?.heartbeat_meta?.last_heartbeat_at : null;
-  const health = hasPausedRemoteForAcc
-    ? 'paused'
-    : hasActiveRemoteForAcc || (lastPeerMatched && syncState?.loop_health === 'active')
-      ? 'active'
-      : lastPeerMatched && syncState?.loop_health === 'stale'
-        ? 'stale'
-        : 'unbound';
-  const healthTone = health === 'active' ? 'success' : health === 'paused' ? 'warning' : 'neutral';
-  const healthLabel =
-    health === 'active'
-      ? '远端定时已连通'
-      : health === 'paused'
-        ? '远端定时已暂停'
-        : health === 'stale'
-          ? '很久未收到巡检心跳'
-          : '等待远端首次启动';
+  const accountHealth = computeAccountHealth(selectedAccount);
+  const accountHb = accountHealth.hb;
+  const accountLastHeartbeat = accountHb?.last_heartbeat_at || null;
+  const healthTone = accountHealth.tone;
+  const healthLabel = accountHealth.label;
+  const activeBotIds = activeAccountBots.map((b) => b.id);
+  const coveredBotCount = activeAccountBots.filter((b) =>
+    isBotCoveredBySchedules(b.id, accountRemoteSchedules)
+  ).length;
+  const allActiveCovered =
+    activeAccountBots.length > 0 && coveredBotCount === activeAccountBots.length;
 
   return (
     <div className={styles.page}>
@@ -811,10 +1026,13 @@ export function BotFactoryPage() {
             <div className={styles.accountSub}>
               {accountLastHeartbeat ? (
                 <>
-                  最近一次自动巡检：<RelativeTime value={accountLastHeartbeat} />
+                  本账号最近心跳：<RelativeTime value={accountLastHeartbeat} />
+                  {accountHb && accountHb.total_heartbeats > 0
+                    ? `（累计 ${accountHb.total_heartbeats} 次）`
+                    : ''}
                 </>
               ) : (
-                '打开下方 Bot 开关并复制提示词发给远端 AI 后，这里会自动显示连通状态'
+                '打开下方 Bot 开关并复制提示词发给远端 AI 后，这里会自动显示本账号专属的连通校验结果'
               )}
             </div>
           </div>
@@ -828,13 +1046,113 @@ export function BotFactoryPage() {
         <MetricRow>
           <MetricInline
             label="当前账号已开启"
-            value={`${botsForAccount(selectedAccount.key).filter((b) => b.status === 'active').length}/${botsForAccount(selectedAccount.key).length}`}
+            value={`${activeAccountBots.length}/${currentAccountBots.length}`}
           />
-          <MetricInline label="巡检卡" value={cards.length} />
-          <MetricInline label="远端定时" value={accountRemoteSchedules.length} />
+          <MetricInline label="本账号远端定时" value={accountHealth.activeRemoteCount} />
+          <MetricInline label="本账号心跳" value={accountHb?.total_heartbeats || 0} />
         </MetricRow>
         <span className="mb-text-xs mb-muted mb-mono">Esc 返回账号列表</span>
       </div>
+
+      {accountHealth.status === 'mismatch' && (
+        <Banner tone="danger">
+          {accountHb?.last_verify_note ||
+            '检测到其他 AI 账号误用了本账号的启动提示词，后端已自动拦截防串跑。请切回当前 AI 账号重新粘贴发送。'}
+        </Banner>
+      )}
+
+      {/* Activation Verification Strip */}
+      {(activeAccountBots.length > 0 || accountHealth.activeRemoteCount > 0 || Boolean(accountHb)) && (
+        <div className={styles.stepCard}>
+          <div className={styles.stepHeader}>
+            <div>
+              <div className={styles.stepTitleRow}>
+                <SafetyCertificateOutlined className="mb-accent" />
+                <span className={styles.stepTitle}>开启状态与归属检测</span>
+              </div>
+              <div className={styles.iosDesc}>
+                每项均严格按当前 AI 账号隔离校验，确保远端定时器只找到本账号的 Bot，不与其他账号错乱。
+              </div>
+            </div>
+            <div className={styles.actionRow}>
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={verifying}
+                onClick={() => void handleVerifyNow()}
+              >
+                立即检测
+              </Button>
+              <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopyVerifyProbe()}>
+                复制自检探针
+              </Button>
+            </div>
+          </div>
+
+          <div className={styles.verifyGrid}>
+            <div className={styles.verifyStep}>
+              <div className={styles.verifyStepHeader}>
+                <span className={styles.verifyStepTitle}>1. 本地 Bot 开关</span>
+                <StatusChip tone={activeAccountBots.length > 0 ? 'success' : 'neutral'} dot>
+                  {activeAccountBots.length > 0 ? `已开 ${activeAccountBots.length} 个` : '未开启'}
+                </StatusChip>
+              </div>
+              <div className={styles.iosDesc}>
+                {activeBotIds.length > 0
+                  ? `锁定 ID：${activeBotIds.join('、')}`
+                  : '请先在下方打开至少 1 个 Bot'}
+              </div>
+            </div>
+
+            <div className={styles.verifyStep}>
+              <div className={styles.verifyStepHeader}>
+                <span className={styles.verifyStepTitle}>2. 远端定时回执</span>
+                <StatusChip
+                  tone={
+                    allActiveCovered
+                      ? 'success'
+                      : accountHealth.activeRemoteCount > 0
+                        ? 'warning'
+                        : 'neutral'
+                  }
+                  dot
+                >
+                  {allActiveCovered
+                    ? '已登记并覆盖'
+                    : accountHealth.activeRemoteCount > 0
+                      ? `已覆盖 ${coveredBotCount}/${activeAccountBots.length}`
+                      : '未收到回执'}
+                </StatusChip>
+              </div>
+              <div className={styles.iosDesc}>
+                {accountHealth.activeRemoteCount > 0
+                  ? `已绑定 ${accountHealth.activeRemoteCount} 条本账号专属定时`
+                  : '发完启动提示词后，AI 会自动回传定时状态'}
+              </div>
+            </div>
+
+            <div className={styles.verifyStep}>
+              <div className={styles.verifyStepHeader}>
+                <span className={styles.verifyStepTitle}>3. 心跳归属校验</span>
+                <StatusChip tone={healthTone} dot>
+                  {accountHealth.status === 'mismatch'
+                    ? '串号已拦截'
+                    : accountHealth.status === 'active'
+                      ? '归属一致'
+                      : '等待握手'}
+                </StatusChip>
+              </div>
+              <div className={styles.iosDesc}>
+                {accountHealth.status === 'mismatch'
+                  ? `误用账号：${accountHb?.last_caller_account || '未知'}`
+                  : accountLastHeartbeat
+                    ? `命中：${accountHb?.last_bot_ids || '本账号全部活跃 Bot'}`
+                    : '复制「自检探针」发给远端 AI 可立刻验证连通'}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Step 1: Preset Bot Switches */}
       <div className={styles.stepCard}>
@@ -859,20 +1177,45 @@ export function BotFactoryPage() {
             const existing = primaryTemplateBots.get(tpl.id);
             const isOn = existing?.status === 'active';
             const isTripped = existing?.status === 'tripped';
+            const isCovered = existing ? isBotCoveredBySchedules(existing.id, accountRemoteSchedules) : false;
             return (
               <div key={tpl.id} className={styles.iosRow}>
                 <div className={styles.iosMain}>
                   <div className={styles.iosTitleLine}>
                     <span className={styles.iosTitle}>{copy.title}</span>
+                    {existing && <Tag className="mb-mono">{existing.id}</Tag>}
                     {existing?.workspace && <Tag>{existing.workspace}</Tag>}
+                    {isOn && isCovered && (
+                      <StatusChip tone="success" dot>
+                        已绑定定时
+                      </StatusChip>
+                    )}
                     {isTripped && <StatusChip tone="danger">连续失败已暂停，重新打开可恢复</StatusChip>}
                   </div>
                   <div className={styles.iosDesc}>{copy.desc}</div>
-                  {existing?.last_summary && (
-                    <div className="mb-text-xs mb-muted">最近结果：{existing.last_summary}</div>
+                  {existing && (existing.last_run_at || existing.last_summary) && (
+                    <div className={styles.botMetaRow}>
+                      {existing.last_run_at && (
+                        <span className="mb-text-xs mb-muted">
+                          最近运行：<RelativeTime value={existing.last_run_at} />
+                        </span>
+                      )}
+                      {existing.last_summary && (
+                        <span className="mb-text-xs mb-muted">结果：{existing.last_summary}</span>
+                      )}
+                    </div>
                   )}
                 </div>
                 <div className={styles.iosRight}>
+                  {existing && isOn && scheduleScopeMode === 'per_bot' && (
+                    <Button
+                      size="small"
+                      icon={copiedBotId === existing.id ? <CheckOutlined /> : <CopyOutlined />}
+                      onClick={() => void handleCopyStartPrompt(existing)}
+                    >
+                      {copiedBotId === existing.id ? '已复制' : '单独定时'}
+                    </Button>
+                  )}
                   {existing && (
                     <Button
                       size="small"
@@ -895,17 +1238,45 @@ export function BotFactoryPage() {
 
           {extraAccountBots.map((bot) => {
             const isOn = bot.status === 'active';
+            const isCovered = isBotCoveredBySchedules(bot.id, accountRemoteSchedules);
             return (
               <div key={bot.id} className={styles.iosRow}>
                 <div className={styles.iosMain}>
                   <div className={styles.iosTitleLine}>
                     <span className={styles.iosTitle}>{bot.name}</span>
+                    <Tag className="mb-mono">{bot.id}</Tag>
                     <Tag>自定义</Tag>
                     {bot.workspace && <Tag>{bot.workspace}</Tag>}
+                    {isOn && isCovered && (
+                      <StatusChip tone="success" dot>
+                        已绑定定时
+                      </StatusChip>
+                    )}
                   </div>
                   <div className={styles.iosDesc}>{bot.prompt}</div>
+                  {(bot.last_run_at || bot.last_summary) && (
+                    <div className={styles.botMetaRow}>
+                      {bot.last_run_at && (
+                        <span className="mb-text-xs mb-muted">
+                          最近运行：<RelativeTime value={bot.last_run_at} />
+                        </span>
+                      )}
+                      {bot.last_summary && (
+                        <span className="mb-text-xs mb-muted">结果：{bot.last_summary}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className={styles.iosRight}>
+                  {isOn && scheduleScopeMode === 'per_bot' && (
+                    <Button
+                      size="small"
+                      icon={copiedBotId === bot.id ? <CheckOutlined /> : <CopyOutlined />}
+                      onClick={() => void handleCopyStartPrompt(bot)}
+                    >
+                      {copiedBotId === bot.id ? '已复制' : '单独定时'}
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     type="text"
@@ -940,47 +1311,103 @@ export function BotFactoryPage() {
         ) : (
           <>
             <div>
-              <div className={styles.fieldLabel}>希望远端 AI 多久巡检一次？</div>
+              <div className={styles.fieldLabel}>定时拆分粒度（防错乱）</div>
               <Segmented
                 block
-                value={cadenceKey}
-                onChange={(v) => void handleChangeCadence(v as CadenceKey)}
-                options={CADENCE_OPTIONS.map((c) => ({ label: c.label, value: c.value }))}
+                value={scheduleScopeMode}
+                onChange={(v) => setScheduleScopeMode(v as 'account' | 'per_bot')}
+                options={[
+                  { label: '合并 1 个定时（锁定本账号全部已开 Bot）', value: 'account' },
+                  { label: '单 Bot 独立定时（1 对 1 细分）', value: 'per_bot' },
+                ]}
               />
             </div>
 
-            <ol className={styles.guideList}>
-              <li>打开你的远端 AI（如 Gemini 网页版、ChatGPT 或 Claude），新建一个空白会话。</li>
-              <li>点击下方按钮复制提示词，直接粘贴发给它（当前已包含已开启的 {activeAccountBots.length} 个 Bot 与「{cadenceInfo.label}」定时）。</li>
-              <li>等 AI 回复「已开启」后就可以关闭会话，后续它会在后台自动巡检，正常不打扰、有事才通知。</li>
-            </ol>
-
-            <div className={styles.actionRow}>
-              <Button
-                type="primary"
-                icon={copiedPrompt ? <CheckOutlined /> : <CopyOutlined />}
-                onClick={() => void handleCopyStartPrompt()}
-              >
-                {copiedPrompt ? '已复制启动提示词' : '一键复制启动提示词'}
-              </Button>
-              <Button size="small" onClick={() => setShowPromptPreview((v) => !v)}>
-                {showPromptPreview ? '收起提示词预览' : '查看提示词内容'}
-              </Button>
-            </div>
-
-            {showPromptPreview && (
-              <div className="mb-stack-8">
+            {scheduleScopeMode === 'account' ? (
+              <>
                 <div>
-                  <div className={styles.fieldLabel}>远端 AI 中的 MCP 呼出名（默认 @McpHome）</div>
-                  <Input
-                    className="mb-w-full"
-                    size="small"
-                    value={mcpMention}
-                    onChange={(e) => setMcpMention(e.target.value)}
-                    placeholder="@McpHome"
+                  <div className={styles.fieldLabel}>希望远端 AI 多久巡检一次？</div>
+                  <Segmented
+                    block
+                    value={cadenceKey}
+                    onChange={(v) => void handleChangeCadence(v as CadenceKey)}
+                    options={CADENCE_OPTIONS.map((c) => ({ label: c.label, value: c.value }))}
                   />
                 </div>
-                <CodeBlock code={buildStartPrompt()} language="text" />
+
+                <ol className={styles.guideList}>
+                  <li>打开对应的远端 AI 账号（{selectedAccount.name}），新建一个空白会话。</li>
+                  <li>
+                    点击下方按钮复制启动提示词（已锁死本账号归属与精确 Bot ID：{activeBotIds.join('、')}），粘贴发给它。
+                  </li>
+                  <li>
+                    AI 建好定时后会自动执行回执登记与归属握手，上方「开启状态与归属检测」3 项全部变绿即确认开启成功。
+                  </li>
+                </ol>
+
+                <div className={styles.actionRow}>
+                  <Button
+                    type="primary"
+                    icon={copiedPrompt ? <CheckOutlined /> : <CopyOutlined />}
+                    onClick={() => void handleCopyStartPrompt()}
+                  >
+                    {copiedPrompt ? '已复制启动提示词' : '一键复制启动提示词'}
+                  </Button>
+                  <Button size="small" onClick={() => setShowPromptPreview((v) => !v)}>
+                    {showPromptPreview ? '收起提示词预览' : '查看提示词内容'}
+                  </Button>
+                </div>
+
+                {showPromptPreview && (
+                  <div className="mb-stack-8">
+                    <div>
+                      <div className={styles.fieldLabel}>远端 AI 中的 MCP 呼出名（默认 @McpHome）</div>
+                      <Input
+                        className="mb-w-full"
+                        size="small"
+                        value={mcpMention}
+                        onChange={(e) => setMcpMention(e.target.value)}
+                        placeholder="@McpHome"
+                      />
+                    </div>
+                    <CodeBlock code={buildStartPrompt()} language="text" />
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="mb-stack-8">
+                <div className={styles.iosDesc}>
+                  每个开启的 Bot 各自拥有独立定时名、独立 Bot ID 锁定与独立归属握手，彻底隔离互不干扰。点下面对应按钮复制后，分别发给「{selectedAccount.name}」即可：
+                </div>
+                <div className={styles.iosGroup}>
+                  {activeAccountBots.map((bot) => {
+                    const covered = isBotCoveredBySchedules(bot.id, accountRemoteSchedules);
+                    return (
+                      <div key={bot.id} className={styles.iosRow}>
+                        <div className={styles.iosMain}>
+                          <div className={styles.iosTitleLine}>
+                            <span className={styles.iosTitle}>{bot.name}</span>
+                            <Tag className="mb-mono">{bot.id}</Tag>
+                            <StatusChip tone={covered ? 'success' : 'neutral'} dot>
+                              {covered ? '已登记定时' : '待启动'}
+                            </StatusChip>
+                          </div>
+                          <div className={styles.iosDesc}>
+                            专属任务名：McpHome·{selectedAccount.name}·{bot.name}({bot.id})
+                          </div>
+                        </div>
+                        <Button
+                          type="primary"
+                          size="small"
+                          icon={copiedBotId === bot.id ? <CheckOutlined /> : <CopyOutlined />}
+                          onClick={() => void handleCopyStartPrompt(bot)}
+                        >
+                          {copiedBotId === bot.id ? '已复制' : '复制本 Bot 提示词'}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </>
@@ -1084,6 +1511,7 @@ export function BotFactoryPage() {
                               </span>
                               <Tag>{rs.peer_client}</Tag>
                               {rs.cadence && <Tag>{rs.cadence}</Tag>}
+                              {rs.bot_ids && <Tag className="mb-mono">{rs.bot_ids}</Tag>}
                               <StatusChip tone={rs.status === 'active' ? 'success' : 'neutral'}>
                                 {rs.status === 'active' ? '运行中' : '已暂停'}
                               </StatusChip>

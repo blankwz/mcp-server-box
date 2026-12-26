@@ -885,6 +885,7 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                     "memory_notes": { "type": "string", "description": "Persistent Bot memory notes" },
                     "watermark": { "type": "string", "description": "Incremental patrol cursor" },
                     "active_window_hours": { "type": "integer", "description": "Lookback hours (0 = unlimited)" },
+                    "owner_account": { "type": "string", "description": "Optional bound AI authorization account key (defaults to current caller account)" },
                     "status": { "type": "string", "description": "active, paused, or tripped" }
                 }
             }),
@@ -892,12 +893,13 @@ fn build_all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "bot_list",
-            "[Plugin: bot-factory] List configured Bot Blueprints with autonomy level, cooldown, circuit breaker state, and last run summary.",
+            "[Plugin: bot-factory] List configured Bot Blueprints scoped to the current AI account (or pass owner_account='all' for all accounts).",
             json!({
                 "type": "object",
                 "properties": {
                     "status": { "type": "string", "description": "Optional status filter: active, paused, tripped, or all" },
                     "workspace": { "type": "string", "description": "Optional workspace filter" },
+                    "owner_account": { "type": "string", "description": "Optional bound AI account key (defaults to authenticated caller account; pass 'all' to inspect all accounts)" },
                     "limit": { "type": "integer", "description": "Max bots to return (1-200, default: 50)" }
                 }
             }),
@@ -905,14 +907,18 @@ fn build_all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "bot_heartbeat",
-            "[Plugin: bot-factory] Smart plugin heartbeat for any scheduled Web AI client (Gemini, ChatGPT Tasks, Claude, etc.): returns ONLY active Bots whose cooldown has elapsed, plus tripped circuit-breaker Bots, pending reverse schedule directives, answered questions, and active workers.",
+            "[Plugin: bot-factory] Smart account-isolated heartbeat for any scheduled Web AI client (Gemini, ChatGPT Tasks, Claude, etc.): strictly matches the authenticated AI account (and optional bot_id/bot_ids) with cross-account mismatch protection and verify_only activation probe.",
             json!({
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional workspace filter" },
                     "limit": { "type": "integer", "description": "Max bots to inspect (1-100, default: 50)" },
                     "peer_client": { "type": "string", "description": "Optional name of the calling Web AI scheduler (e.g. 'Gemini', 'ChatGPT', 'Claude')" },
-                    "owner_account": { "type": "string", "description": "Optional bound AI authorization account key (e.g. 'oauth:mcp_cid_...'), returning bots owned by this account plus unbound global bots" }
+                    "owner_account": { "type": "string", "description": "Bound AI authorization account key (e.g. 'oauth:mcp_cid_...'); defaults to current authenticated caller account and rejects cross-account mismatches" },
+                    "bot_id": { "type": "string", "description": "Optional single Bot ID (e.g. 'B-001') for 1-to-1 per-Bot timer targeting" },
+                    "bot_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of Bot IDs (e.g. ['B-001','B-002']) to strictly scope this timer" },
+                    "include_global": { "type": "boolean", "description": "Whether to also include unbound global bots (default: false for strict account isolation)" },
+                    "verify_only": { "type": "boolean", "description": "Activation handshake probe: verifies account identity & matched bots and records heartbeat without running heavy checks" }
                 }
             }),
             ann_readonly(false),
@@ -941,6 +947,8 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "peer_client": { "type": "string", "description": "Name of the Web AI scheduler (e.g. 'Gemini', 'ChatGPT', 'Claude', 'Web AI')" },
+                    "owner_account": { "type": "string", "description": "Bound AI authorization account key (defaults to current authenticated caller account; rejects cross-account mismatches)" },
+                    "bot_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of Bot IDs bound to this remote schedule" },
                     "schedules": {
                         "type": "array",
                         "description": "List of remote schedules to upsert",
@@ -951,7 +959,8 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                                 "name": { "type": "string", "description": "Schedule title/name" },
                                 "cadence": { "type": "string", "description": "Cron or human-readable cadence (e.g. '0 * * * *' or '每小时一次')" },
                                 "status": { "type": "string", "description": "Schedule status: active, paused, deleted, or unknown" },
-                                "notes": { "type": "string", "description": "Optional short note or next-run hint" }
+                                "notes": { "type": "string", "description": "Optional short note or next-run hint" },
+                                "bot_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional Bot IDs bound to this schedule" }
                             },
                             "required": ["name"]
                         }
@@ -1763,8 +1772,8 @@ pub async fn dispatch_tool(
         "bot_create" => tool_bot_create(state, client, args).await?,
         "bot_list" => tool_bot_list(state, client, args).await?,
         "bot_heartbeat" => tool_bot_heartbeat(state, client, args).await?,
-        "bot_record_run" => tool_bot_record_run(state, args).await?,
-        "bot_schedule_sync" => tool_bot_schedule_sync(state, args).await?,
+        "bot_record_run" => tool_bot_record_run(state, client, args).await?,
+        "bot_schedule_sync" => tool_bot_schedule_sync(state, client, args).await?,
         "fs_batch_search" => tool_fs_batch_search(state, args).await?,
         "fs_quick_outline" => tool_fs_quick_outline(state, args).await?,
         "fs_patch" => tool_fs_patch(state, &client.token_name, args).await?,
@@ -7134,7 +7143,52 @@ async fn tool_bot_create(
             rec = updated;
         }
     }
+    let caller_account = {
+        let cfg = state.config.read().await;
+        crate::security::resolve_caller_account_key(&cfg, client)
+    };
+    let explicit_owner = arg_str(args, "owner_account")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let target_owner = explicit_owner.or(caller_account.as_deref());
+    if let Some(owner) = target_owner {
+        if bot_id.is_none() || explicit_owner.is_some() {
+            if let Some(updated) = state.db.set_bot_owner_account(&rec.id, owner)? {
+                rec = updated;
+            }
+        }
+    }
     Ok(serde_json::to_string_pretty(&rec)?)
+}
+
+fn parse_bot_ids_value(val: Option<&serde_json::Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    match val {
+        Some(serde_json::Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    for part in s.split(',') {
+                        let t = part.trim().to_ascii_uppercase();
+                        if !t.is_empty() {
+                            out.push(t);
+                        }
+                    }
+                }
+            }
+        }
+        Some(serde_json::Value::String(s)) => {
+            for part in s.split(',') {
+                let t = part.trim().to_ascii_uppercase();
+                if !t.is_empty() {
+                    out.push(t);
+                }
+            }
+        }
+        _ => {}
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 async fn tool_bot_list(
@@ -7153,14 +7207,32 @@ async fn tool_bot_list(
         };
         check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
     }
+    let caller_account = {
+        let cfg = state.config.read().await;
+        crate::security::resolve_caller_account_key(&cfg, client)
+    };
+    let explicit_owner = arg_str(args, "owner_account")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
         .map(|n| n as usize)
         .unwrap_or(50);
-    let items = state.db.list_bot_blueprints(status, workspace, limit)?;
+    let mut items = state.db.list_bot_blueprints(status, workspace, 200)?;
+    let effective_owner = match explicit_owner {
+        Some("all") | Some("*") => None,
+        Some(o) => Some(o.to_string()),
+        None => caller_account.clone(),
+    };
+    if let Some(ref owner) = effective_owner {
+        items.retain(|b| b.owner_account.trim() == owner.as_str());
+    }
+    items.truncate(limit.clamp(1, 200));
     Ok(serde_json::to_string_pretty(&json!({
         "count": items.len(),
+        "caller_account": caller_account.unwrap_or_default(),
+        "effective_owner_account": effective_owner.unwrap_or_else(|| "all".to_string()),
         "items": items,
     }))?)
 }
@@ -7191,17 +7263,47 @@ async fn tool_bot_heartbeat(
     let owner_account = arg_str(args, "owner_account")
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let payload = crate::bot_factory::build_bot_heartbeat(
+    let caller_account = {
+        let cfg = state.config.read().await;
+        crate::security::resolve_caller_account_key(&cfg, client)
+    };
+    let mut bot_ids = parse_bot_ids_value(args.get("bot_ids"));
+    if let Some(single_id) = arg_str(args, "bot_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        bot_ids.push(single_id.to_ascii_uppercase());
+    }
+    let include_global = args
+        .get("include_global")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let verify_only = args
+        .get("verify_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let payload = crate::bot_factory::build_bot_heartbeat_scoped(
         state,
-        workspace,
-        limit,
-        peer_client,
-        owner_account,
+        crate::bot_factory::BotHeartbeatOptions {
+            workspace,
+            limit,
+            peer_client,
+            owner_account,
+            caller_account: caller_account.as_deref(),
+            bot_ids,
+            include_global,
+            verify_only,
+        },
     )?;
     Ok(serde_json::to_string_pretty(&payload)?)
 }
 
-async fn tool_bot_record_run(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+async fn tool_bot_record_run(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     let bot_id = arg_str(args, "bot_id")
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -7214,6 +7316,26 @@ async fn tool_bot_record_run(state: &Arc<AppState>, args: &JsonObject) -> Result
     let memory_notes = arg_str(args, "memory_notes");
     let watermark = arg_str(args, "watermark");
     let pending_publish = arg_str(args, "pending_publish");
+
+    // Cross-account write protection: prevent Account B from recording runs on Account A's Bot
+    let caller_account = {
+        let cfg = state.config.read().await;
+        crate::security::resolve_caller_account_key(&cfg, client)
+    };
+    if let Some(ref caller) = caller_account {
+        if let Some(existing) = state.db.get_bot_blueprint(&bot_id.to_ascii_uppercase())? {
+            let b_owner = existing.owner_account.trim();
+            if !b_owner.is_empty() && b_owner != caller.as_str() {
+                bail!(
+                    "ACCOUNT_MISMATCH: Bot '{}' 属于 AI 账号 '{}'，当前连接账号 '{}' 无权回写其运行记录，避免跨账号错乱。",
+                    existing.id,
+                    b_owner,
+                    caller
+                );
+            }
+        }
+    }
+
     match crate::bot_factory::record_run_and_alert_if_tripped(
         state,
         bot_id,
@@ -7238,13 +7360,39 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-async fn tool_bot_schedule_sync(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+async fn tool_bot_schedule_sync(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     const MAX_SYNC_ITEMS: usize = 50;
     let default_peer_raw = arg_str(args, "peer_client")
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Web AI");
     let default_peer = truncate_chars(default_peer_raw, 64);
+
+    let caller_account = {
+        let cfg = state.config.read().await;
+        crate::security::resolve_caller_account_key(&cfg, client)
+    };
+    let explicit_owner = arg_str(args, "owner_account")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (Some(req_owner), Some(ref caller)) = (explicit_owner, &caller_account) {
+        if req_owner != caller.as_str() {
+            bail!(
+                "ACCOUNT_MISMATCH: 当前连接的 AI 授权账号 ({}) 与 bot_schedule_sync 指定的 owner_account ({}) 不一致，已拒绝写入错误账号。",
+                caller,
+                req_owner
+            );
+        }
+    }
+    let effective_owner = explicit_owner
+        .map(str::to_string)
+        .or(caller_account.clone())
+        .unwrap_or_default();
+    let default_bot_ids = parse_bot_ids_value(args.get("bot_ids")).join(",");
 
     let mut synced = Vec::new();
     if let Some(arr) = args.get("schedules").and_then(|v| v.as_array()) {
@@ -7303,9 +7451,24 @@ async fn tool_bot_schedule_sync(state: &Arc<AppState>, args: &JsonObject) -> Res
                     .trim(),
                 500,
             );
-            let rec = state
-                .db
-                .upsert_remote_schedule(&peer, &remote_id, &name, &cadence, &status, &notes)?;
+            let item_bot_ids = {
+                let parsed = parse_bot_ids_value(obj.get("bot_ids")).join(",");
+                if parsed.is_empty() {
+                    default_bot_ids.clone()
+                } else {
+                    parsed
+                }
+            };
+            let rec = state.db.upsert_remote_schedule_scoped(
+                &peer,
+                &remote_id,
+                &name,
+                &cadence,
+                &status,
+                &notes,
+                &effective_owner,
+                &item_bot_ids,
+            )?;
             synced.push(rec);
         }
     } else if let Some(name_raw) = arg_str(args, "name")
@@ -7319,9 +7482,16 @@ async fn tool_bot_schedule_sync(state: &Arc<AppState>, args: &JsonObject) -> Res
             arg_str(args, "status").unwrap_or("active"),
         )?;
         let notes = truncate_chars(arg_str(args, "notes").unwrap_or("").trim(), 500);
-        let rec = state
-            .db
-            .upsert_remote_schedule(&default_peer, &remote_id, &name, &cadence, &status, &notes)?;
+        let rec = state.db.upsert_remote_schedule_scoped(
+            &default_peer,
+            &remote_id,
+            &name,
+            &cadence,
+            &status,
+            &notes,
+            &effective_owner,
+            &default_bot_ids,
+        )?;
         synced.push(rec);
     } else {
         bail!("missing required argument: provide either `schedules` array or top-level `name`");
@@ -7329,6 +7499,7 @@ async fn tool_bot_schedule_sync(state: &Arc<AppState>, args: &JsonObject) -> Res
 
     Ok(serde_json::to_string_pretty(&json!({
         "ok": true,
+        "owner_account": effective_owner,
         "synced_count": synced.len(),
         "items": synced,
     }))?)

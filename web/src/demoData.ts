@@ -452,6 +452,7 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
         last_peer_client: 'Web AI',
         total_heartbeats: 12,
       },
+      account_heartbeats: [],
       remote_schedules: [
         {
           id: 'S-001',
@@ -461,6 +462,8 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
           cadence: '0 * * * *',
           status: 'active',
           notes: 'Demo synthetic schedule',
+          owner_account: '',
+          bot_ids: '',
           last_synced_at: now,
           created_at: now,
           updated_at: now,

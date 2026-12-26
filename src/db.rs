@@ -230,7 +230,9 @@ CREATE TABLE IF NOT EXISTS schedule_directives (
     status              TEXT NOT NULL DEFAULT 'pending',
     ack_note            TEXT,
     created_at          TEXT NOT NULL,
-    acked_at            TEXT
+    acked_at            TEXT,
+    owner_account       TEXT NOT NULL DEFAULT '',
+    bot_id              TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_schedule_directives_status ON schedule_directives(status, created_at DESC);
@@ -292,7 +294,9 @@ CREATE TABLE IF NOT EXISTS remote_schedules (
     notes          TEXT NOT NULL DEFAULT '',
     last_synced_at TEXT NOT NULL,
     created_at     TEXT NOT NULL,
-    updated_at     TEXT NOT NULL
+    updated_at     TEXT NOT NULL,
+    owner_account  TEXT NOT NULL DEFAULT '',
+    bot_ids        TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_remote_schedules_status ON remote_schedules(status, updated_at DESC);
@@ -302,6 +306,18 @@ CREATE TABLE IF NOT EXISTS bot_heartbeat_meta (
     last_heartbeat_at TEXT NOT NULL DEFAULT '',
     last_peer_client  TEXT NOT NULL DEFAULT '',
     total_heartbeats  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS bot_account_heartbeats (
+    owner_account       TEXT PRIMARY KEY,
+    last_heartbeat_at   TEXT NOT NULL DEFAULT '',
+    last_peer_client    TEXT NOT NULL DEFAULT '',
+    last_caller_account TEXT NOT NULL DEFAULT '',
+    last_bot_ids        TEXT NOT NULL DEFAULT '',
+    last_verify_status  TEXT NOT NULL DEFAULT 'ok',
+    last_verify_note    TEXT NOT NULL DEFAULT '',
+    total_heartbeats    INTEGER NOT NULL DEFAULT 0,
+    updated_at          TEXT NOT NULL DEFAULT ''
 );
 "#;
 
@@ -350,6 +366,10 @@ pub struct ScheduleDirectiveRecord {
     pub ack_note: Option<String>,
     pub created_at: String,
     pub acked_at: Option<String>,
+    #[serde(default)]
+    pub owner_account: String,
+    #[serde(default)]
+    pub bot_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +432,10 @@ pub struct RemoteScheduleRecord {
     pub last_synced_at: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub owner_account: String,
+    #[serde(default)]
+    pub bot_ids: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -419,6 +443,19 @@ pub struct BotHeartbeatMeta {
     pub last_heartbeat_at: Option<String>,
     pub last_peer_client: String,
     pub total_heartbeats: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BotAccountHeartbeatRecord {
+    pub owner_account: String,
+    pub last_heartbeat_at: Option<String>,
+    pub last_peer_client: String,
+    pub last_caller_account: String,
+    pub last_bot_ids: String,
+    pub last_verify_status: String,
+    pub last_verify_note: String,
+    pub total_heartbeats: i64,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -923,6 +960,48 @@ impl Database {
                     "ALTER TABLE bot_blueprints ADD COLUMN owner_account TEXT NOT NULL DEFAULT ''",
                     [],
                 )?;
+            }
+        }
+        // Migrate schedule_directives (owner_account, bot_id)
+        if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(schedule_directives)") {
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .collect();
+            if !cols.is_empty() {
+                if !cols.iter().any(|c| c == "owner_account") {
+                    conn.execute(
+                        "ALTER TABLE schedule_directives ADD COLUMN owner_account TEXT NOT NULL DEFAULT ''",
+                        [],
+                    )?;
+                }
+                if !cols.iter().any(|c| c == "bot_id") {
+                    conn.execute(
+                        "ALTER TABLE schedule_directives ADD COLUMN bot_id TEXT NOT NULL DEFAULT ''",
+                        [],
+                    )?;
+                }
+            }
+        }
+        // Migrate remote_schedules (owner_account, bot_ids)
+        if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(remote_schedules)") {
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .collect();
+            if !cols.is_empty() {
+                if !cols.iter().any(|c| c == "owner_account") {
+                    conn.execute(
+                        "ALTER TABLE remote_schedules ADD COLUMN owner_account TEXT NOT NULL DEFAULT ''",
+                        [],
+                    )?;
+                }
+                if !cols.iter().any(|c| c == "bot_ids") {
+                    conn.execute(
+                        "ALTER TABLE remote_schedules ADD COLUMN bot_ids TEXT NOT NULL DEFAULT ''",
+                        [],
+                    )?;
+                }
             }
         }
         Ok(())
@@ -3068,15 +3147,41 @@ impl Database {
         query_override: &str,
         reason: &str,
     ) -> Result<ScheduleDirectiveRecord> {
+        self.create_schedule_directive_scoped(
+            action,
+            target_schedule,
+            cron,
+            trigger_description,
+            query_override,
+            reason,
+            "",
+            "",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_schedule_directive_scoped(
+        &self,
+        action: &str,
+        target_schedule: &str,
+        cron: &str,
+        trigger_description: &str,
+        query_override: &str,
+        reason: &str,
+        owner_account: &str,
+        bot_id: &str,
+    ) -> Result<ScheduleDirectiveRecord> {
         let now = Utc::now().to_rfc3339();
+        let owner = owner_account.trim();
+        let bid = bot_id.trim().to_ascii_uppercase();
         let conn = self.write_conn();
-        // Deduplicate identical pending directives (same action + target_schedule + cron)
+        // Deduplicate identical pending directives (same owner_account + bot_id + action + target_schedule + cron)
         let existing_pending: Option<String> = conn
             .query_row(
                 "SELECT id FROM schedule_directives
-                 WHERE status = 'pending' AND action = ?1 AND lower(target_schedule) = lower(?2) AND cron = ?3
+                 WHERE status = 'pending' AND owner_account = ?1 AND bot_id = ?2 AND action = ?3 AND lower(target_schedule) = lower(?4) AND cron = ?5
                  ORDER BY created_at DESC LIMIT 1",
-                params![action, target_schedule, cron],
+                params![owner, bid, action, target_schedule, cron],
                 |r| r.get(0),
             )
             .ok();
@@ -3094,8 +3199,8 @@ impl Database {
         } else {
             let new_id = Self::next_seq_id(&conn, "schedule_directives", "D")?;
             conn.execute(
-                "INSERT INTO schedule_directives (id, action, target_schedule, cron, trigger_description, query_override, reason, status, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+                "INSERT INTO schedule_directives (id, action, target_schedule, cron, trigger_description, query_override, reason, status, created_at, owner_account, bot_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10)",
                 params![
                     new_id,
                     action,
@@ -3104,13 +3209,15 @@ impl Database {
                     trigger_description,
                     query_override,
                     reason,
-                    now
+                    now,
+                    owner,
+                    bid
                 ],
             )?;
             new_id
         };
         let mut stmt = conn.prepare(
-            "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at
+            "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at, owner_account, bot_id
              FROM schedule_directives WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![id], map_schedule_directive_row)?)
@@ -3124,7 +3231,7 @@ impl Database {
         let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
-            "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at FROM schedule_directives WHERE 1=1",
+            "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at, owner_account, bot_id FROM schedule_directives WHERE 1=1",
         );
         let mut binds: Vec<String> = Vec::new();
         if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
@@ -3159,7 +3266,7 @@ impl Database {
             return Ok(None);
         }
         let mut stmt = conn.prepare(
-            "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at
+            "SELECT id, action, target_schedule, cron, trigger_description, query_override, reason, status, ack_note, created_at, acked_at, owner_account, bot_id
              FROM schedule_directives WHERE id = ?1",
         )?;
         Ok(Some(stmt.query_row(params![id], map_schedule_directive_row)?))
@@ -3210,6 +3317,75 @@ impl Database {
         }
     }
 
+    pub fn record_bot_account_heartbeat(
+        &self,
+        owner_account: &str,
+        peer_client: &str,
+        caller_account: &str,
+        bot_ids: &str,
+        verify_status: &str,
+        verify_note: &str,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let key = if owner_account.trim().is_empty() {
+            "__global__"
+        } else {
+            owner_account.trim()
+        };
+        let peer = peer_client.trim();
+        let caller = caller_account.trim();
+        let bids = bot_ids.trim();
+        let vst = if verify_status.trim().is_empty() {
+            "ok"
+        } else {
+            verify_status.trim()
+        };
+        let vnote = verify_note.trim();
+        let conn = self.write_conn();
+        conn.execute(
+            "INSERT INTO bot_account_heartbeats
+               (owner_account, last_heartbeat_at, last_peer_client, last_caller_account, last_bot_ids, last_verify_status, last_verify_note, total_heartbeats, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?2)
+             ON CONFLICT(owner_account) DO UPDATE SET
+               last_heartbeat_at = excluded.last_heartbeat_at,
+               last_peer_client = CASE WHEN excluded.last_peer_client != '' THEN excluded.last_peer_client ELSE bot_account_heartbeats.last_peer_client END,
+               last_caller_account = CASE WHEN excluded.last_caller_account != '' THEN excluded.last_caller_account ELSE bot_account_heartbeats.last_caller_account END,
+               last_bot_ids = excluded.last_bot_ids,
+               last_verify_status = excluded.last_verify_status,
+               last_verify_note = excluded.last_verify_note,
+               total_heartbeats = bot_account_heartbeats.total_heartbeats + 1,
+               updated_at = excluded.updated_at",
+            params![key, now, peer, caller, bids, vst, vnote],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_bot_account_heartbeats(&self, limit: usize) -> Result<Vec<BotAccountHeartbeatRecord>> {
+        let conn = self.write_conn();
+        let lim = limit.clamp(1, 200) as i64;
+        let mut stmt = conn.prepare(
+            "SELECT owner_account, last_heartbeat_at, last_peer_client, last_caller_account, last_bot_ids, last_verify_status, last_verify_note, total_heartbeats, updated_at
+             FROM bot_account_heartbeats ORDER BY updated_at DESC LIMIT ?1",
+        )?;
+        let mut rows = stmt.query(params![lim])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let ts: String = r.get(1)?;
+            out.push(BotAccountHeartbeatRecord {
+                owner_account: r.get(0)?,
+                last_heartbeat_at: if ts.trim().is_empty() { None } else { Some(ts) },
+                last_peer_client: r.get(2)?,
+                last_caller_account: r.get(3)?,
+                last_bot_ids: r.get(4)?,
+                last_verify_status: r.get(5)?,
+                last_verify_note: r.get(6)?,
+                total_heartbeats: r.get(7)?,
+                updated_at: r.get(8)?,
+            });
+        }
+        Ok(out)
+    }
+
     pub fn upsert_remote_schedule(
         &self,
         peer_client: &str,
@@ -3218,6 +3394,21 @@ impl Database {
         cadence: &str,
         status: &str,
         notes: &str,
+    ) -> Result<RemoteScheduleRecord> {
+        self.upsert_remote_schedule_scoped(peer_client, remote_id, name, cadence, status, notes, "", "")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_remote_schedule_scoped(
+        &self,
+        peer_client: &str,
+        remote_id: &str,
+        name: &str,
+        cadence: &str,
+        status: &str,
+        notes: &str,
+        owner_account: &str,
+        bot_ids: &str,
     ) -> Result<RemoteScheduleRecord> {
         let now = Utc::now().to_rfc3339();
         let peer = if peer_client.trim().is_empty() {
@@ -3234,27 +3425,29 @@ impl Database {
             status.trim()
         };
         let nt = notes.trim();
+        let owner = owner_account.trim();
+        let bids = bot_ids.trim();
         let conn = self.write_conn();
 
         let existing_id: Option<String> = if !rid.is_empty() {
             conn.query_row(
-                "SELECT id FROM remote_schedules WHERE remote_id = ?1 LIMIT 1",
-                params![rid],
+                "SELECT id FROM remote_schedules WHERE remote_id = ?1 AND owner_account = ?2 LIMIT 1",
+                params![rid, owner],
                 |r| r.get(0),
             )
             .ok()
             .or_else(|| {
                 conn.query_row(
-                    "SELECT id FROM remote_schedules WHERE lower(peer_client) = lower(?1) AND lower(name) = lower(?2) LIMIT 1",
-                    params![peer, nm],
+                    "SELECT id FROM remote_schedules WHERE owner_account = ?1 AND lower(peer_client) = lower(?2) AND lower(name) = lower(?3) LIMIT 1",
+                    params![owner, peer, nm],
                     |r| r.get(0),
                 )
                 .ok()
             })
         } else {
             conn.query_row(
-                "SELECT id FROM remote_schedules WHERE lower(peer_client) = lower(?1) AND lower(name) = lower(?2) LIMIT 1",
-                params![peer, nm],
+                "SELECT id FROM remote_schedules WHERE owner_account = ?1 AND lower(peer_client) = lower(?2) AND lower(name) = lower(?3) LIMIT 1",
+                params![owner, peer, nm],
                 |r| r.get(0),
             )
             .ok()
@@ -3269,24 +3462,26 @@ impl Database {
                    cadence = CASE WHEN ?4 != '' THEN ?4 ELSE cadence END,
                    status = ?5,
                    notes = CASE WHEN ?6 != '' THEN ?6 ELSE notes END,
-                   last_synced_at = ?7,
-                   updated_at = ?7
-                 WHERE id = ?8",
-                params![peer, rid, nm, cad, st, nt, now, eid],
+                   owner_account = CASE WHEN ?7 != '' THEN ?7 ELSE owner_account END,
+                   bot_ids = CASE WHEN ?8 != '' THEN ?8 ELSE bot_ids END,
+                   last_synced_at = ?9,
+                   updated_at = ?9
+                 WHERE id = ?10",
+                params![peer, rid, nm, cad, st, nt, owner, bids, now, eid],
             )?;
             eid
         } else {
             let new_id = Self::next_seq_id(&conn, "remote_schedules", "S")?;
             conn.execute(
-                "INSERT INTO remote_schedules (id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8)",
-                params![new_id, peer, rid, nm, cad, st, nt, now],
+                "INSERT INTO remote_schedules (id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at, owner_account, bot_ids)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, ?9, ?10)",
+                params![new_id, peer, rid, nm, cad, st, nt, now, owner, bids],
             )?;
             new_id
         };
 
         let mut stmt = conn.prepare(
-            "SELECT id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at
+            "SELECT id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at, owner_account, bot_ids
              FROM remote_schedules WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![target_id], map_remote_schedule_row)?)
@@ -3296,7 +3491,7 @@ impl Database {
         let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut stmt = conn.prepare(
-            "SELECT id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at
+            "SELECT id, peer_client, remote_id, name, cadence, status, notes, last_synced_at, created_at, updated_at, owner_account, bot_ids
              FROM remote_schedules ORDER BY updated_at DESC LIMIT ?1",
         )?;
         let mut rows = stmt.query(params![lim])?;
@@ -3746,6 +3941,8 @@ fn map_schedule_directive_row(
         ack_note: row.get(8)?,
         created_at: row.get(9)?,
         acked_at: row.get(10)?,
+        owner_account: row.get(11).unwrap_or_default(),
+        bot_id: row.get(12).unwrap_or_default(),
     })
 }
 
@@ -3763,6 +3960,8 @@ fn map_remote_schedule_row(
         last_synced_at: row.get(7)?,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
+        owner_account: row.get(10).unwrap_or_default(),
+        bot_ids: row.get(11).unwrap_or_default(),
     })
 }
 
