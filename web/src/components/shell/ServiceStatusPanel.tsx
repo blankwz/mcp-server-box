@@ -109,8 +109,18 @@ export function ServiceStatusPanel({
   useEffect(() => {
     setExtraSecs(0);
     if (!status?.uptime_secs) return;
-    const id = window.setInterval(() => setExtraSecs((s) => s + 30), 30_000);
-    return () => window.clearInterval(id);
+    const baseAt = Date.now();
+    const syncElapsed = () => {
+      if (document.visibilityState === 'visible') {
+        setExtraSecs(Math.max(0, Math.floor((Date.now() - baseAt) / 1000)));
+      }
+    };
+    const id = window.setInterval(syncElapsed, 30_000);
+    document.addEventListener('visibilitychange', syncElapsed);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', syncElapsed);
+    };
   }, [status?.uptime_secs]);
 
   const paused = !!status?.kill_switch;

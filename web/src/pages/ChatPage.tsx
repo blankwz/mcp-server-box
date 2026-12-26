@@ -1734,9 +1734,15 @@ export function ChatPage() {
             rows={4}
             maxLength={512}
             showCount
-            placeholder="例如：优先用中文简洁回答，先给结论再列要点；修改代码前先说明影响范围。"
+            placeholder="例如：优先用中文简洁回答，先给结论再列要点；修改代码前先说明影响范围。（Ctrl/Cmd+Enter 保存）"
             value={instDraft}
             onChange={(e) => setInstDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !savingInst) {
+                e.preventDefault();
+                void handleSaveInstructions();
+              }
+            }}
           />
         </div>
       </Modal>

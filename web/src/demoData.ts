@@ -11,12 +11,12 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
   }
 
   if (cleanPath === '/api/admin/auth-status') {
-    return { initialized: true, username: 'demo-admin', version: '0.35.0-demo' };
+    return { initialized: true, username: 'demo-admin', version: '0.43.29-demo' };
   }
 
   if (cleanPath === '/api/admin/status') {
     return {
-      version: '0.35.0-demo',
+      version: '0.43.29-demo',
       dev_mode: false,
       bind: '127.0.0.1:8787',
       started_at: new Date(Date.now() - 3600 * 4 * 1000).toISOString(),
@@ -26,8 +26,21 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
       workspace_count: 2,
       active_token_count: 3,
       running_processes: 1,
-      enabled_plugins: ['builtin:bot-factory', 'builtin:ops-toolbox'],
-      plugin_count: 2,
+      enabled_plugins: [
+        'builtin:ai-chat',
+        'builtin:sessions-usage',
+        'builtin:magpie-gateway',
+        'builtin:quick-phrases',
+        'builtin:tunnel',
+        'builtin:protocol-bridge',
+        'builtin:rustxng',
+        'builtin:ops-toolbox',
+        'builtin:channels',
+        'builtin:bot-factory',
+        'builtin:gemini-api',
+        'builtin:gemini-web',
+      ],
+      plugin_count: 12,
       tunnel: {
         running: true,
         auto_start: true,
@@ -212,8 +225,195 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
     return { sessions: [] };
   }
 
+  if (cleanPath === '/api/admin/sessions/usage') {
+    return {
+      totals: {
+        calls: 0,
+        errors: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read: 0,
+        cache_write: 0,
+        cache_write_1h: 0,
+        reasoning_tokens: 0,
+        all_tokens: 0,
+        no_cache_tokens: 0,
+        cache_covered_calls: 0,
+        cache_unknown_calls: 0,
+        hit_rate: null,
+        cost_usd: 0,
+      },
+      by_model: [],
+      by_day: [],
+    };
+  }
+
+  if (cleanPath === '/api/admin/sessions/requests') {
+    return { items: [], total: 0 };
+  }
+
   if (cleanPath === '/api/admin/plugins') {
-    return { plugins: [] };
+    const mkBuiltin = (id: string, name: string, summary_zh: string, kind = 'page') => ({
+      id,
+      spec: `builtin:${id}`,
+      name,
+      version: '0.43.29',
+      description: summary_zh,
+      summary_zh,
+      kind,
+      builtin: true,
+      enabled: true,
+      icon: null,
+      page: { path: `/${id}`, title: name },
+      panels: [],
+      panel_urls: [],
+      permissions: [],
+      options: {},
+      default_options: {},
+      page_token: null,
+      page_url: null,
+      tools: [],
+      source_type: 'builtin',
+      load_error: null,
+    });
+    return {
+      plugins: [
+        mkBuiltin('ai-chat', 'AI 对话', '多模型对话与工具调用工作台'),
+        mkBuiltin('sessions-usage', '会话与用量', 'MCP 会话树与 Token 费用统计'),
+        mkBuiltin('magpie-gateway', 'Magpie 网关', '本地多模型路由与额度网关', 'provider'),
+        mkBuiltin('quick-phrases', '快捷短语', '全局热键与常用指令短语展开'),
+        mkBuiltin('tunnel', '内网穿透', 'Cloudflare 隧道、端口预览与外链分享'),
+        mkBuiltin('protocol-bridge', '协议桥接', 'OpenAPI / REST 与 SSE 协议桥接'),
+        mkBuiltin('rustxng', 'RustXNG 搜索', '本地自托管多引擎聚合搜索边车', 'tools'),
+        mkBuiltin('ops-toolbox', '运维工具箱', 'AI 巡检任务、人工审批脚本与报告中心'),
+        mkBuiltin('channels', 'IM 渠道', 'Telegram、飞书、钉钉、企业微信双向消息渠道'),
+        mkBuiltin('bot-factory', 'Bot 工厂', '多角色巡检蓝图与定时调度中心'),
+        mkBuiltin('gemini-api', 'Gemini API CLI', '本地 Gemini 官方 CLI 与媒体生成'),
+        mkBuiltin('gemini-web', 'Gemini Web 桥接', '本地 Gemini Web 多账号桥接边车', 'provider'),
+      ],
+    };
+  }
+
+  if (cleanPath === '/api/admin/plugins/meta') {
+    return { plugins_dir: '/demo/plugins', plugin_count: 12 };
+  }
+
+  if (cleanPath === '/api/admin/plugins/discover') {
+    return { items: [] };
+  }
+
+  if (cleanPath === '/api/admin/plugins/local-magpie') {
+    return { found: false, plugins: [] };
+  }
+
+  if (cleanPath === '/api/admin/ops/overview') {
+    return {
+      tasks: [],
+      reports: [],
+      smtp: {
+        enabled: false,
+        host: '',
+        port: 587,
+        username: '',
+        password: '',
+        has_password: false,
+        from_email: '',
+        default_to: '',
+        use_starttls: true,
+      },
+      webhook_url: '',
+      magpie_configured: false,
+      models: [],
+    };
+  }
+
+  if (cleanPath === '/api/admin/channels/overview') {
+    return {
+      channels: [],
+      messages: [],
+      magpie_channel_plugins: [],
+    };
+  }
+
+  if (cleanPath === '/api/admin/channels/market') {
+    return { items: [], installed_specs: [] };
+  }
+
+  if (cleanPath === '/api/admin/rustxng/status') {
+    return {
+      plugin_enabled: true,
+      config: {
+        enabled: false,
+        port: 18080,
+        auto_start: false,
+        bin_path: '',
+        external_url: '',
+        timeout_secs: 15,
+      },
+      status: {
+        running: false,
+        reachable: false,
+        url: 'http://127.0.0.1:18080',
+        pid: null,
+        resolved_bin: null,
+        last_error: null,
+      },
+    };
+  }
+
+  if (cleanPath === '/api/admin/gemini-web/status') {
+    return {
+      plugin_enabled: true,
+      running: false,
+      reachable: false,
+      port: 18007,
+      external_url: '',
+      configured_bin_path: '',
+      resolved_bin_path: null,
+      default_model: '',
+      default_thinking_level: '',
+      context_limit: null,
+      continue_session: true,
+      auto_start: false,
+      cdp_address: '127.0.0.1:9222',
+      timeout_secs: 180,
+      accounts: [],
+      last_error: null,
+    };
+  }
+
+  if (cleanPath === '/api/admin/gemini-api/status') {
+    return {
+      plugin_enabled: true,
+      installed: false,
+      version: null,
+      binary_path: null,
+      api_key_configured: false,
+      default_model: 'gemini-2.5-flash',
+      timeout_secs: 120,
+    };
+  }
+
+  if (cleanPath === '/api/admin/protocol-bridge/rest-tools') {
+    return [];
+  }
+
+  if (cleanPath === '/api/admin/quick-phrases') {
+    return { enabled: true, hotkey: 'Ctrl+Alt+Space', items: [] };
+  }
+
+  if (cleanPath === '/api/admin/magpie/config') {
+    return {
+      enabled: false,
+      base_url: 'http://127.0.0.1:8080',
+      api_key_set: false,
+      default_model: '',
+      allowed_models: [],
+    };
+  }
+
+  if (cleanPath === '/api/admin/chat/providers') {
+    return { providers: [], default_provider: '' };
   }
 
   if (

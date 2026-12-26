@@ -48,12 +48,23 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
       ? AbortSignal.timeout(30_000)
       : undefined);
-  const resp = await fetch(path, {
-    ...init,
-    credentials: init?.credentials ?? 'same-origin',
-    signal,
-    headers,
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(path, {
+      ...init,
+      credentials: init?.credentials ?? 'same-origin',
+      signal,
+      headers,
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      throw new Error('请求超时，请检查本地服务或网络连接状态');
+    }
+    if (err instanceof TypeError) {
+      throw new Error('无法连接到管理服务，请确认 mcp-server-box 正在运行');
+    }
+    throw err;
+  }
   if (resp.status === 401) {
     setAdminToken(null);
     if (typeof window !== 'undefined') {

@@ -67,6 +67,8 @@ struct TunnelRuntime {
     effective_protocol: String,
     fallback_to_http2: bool,
     restart_attempts: u32,
+    #[cfg(test)]
+    test_proxy_override: Option<(u16, String)>,
 }
 
 pub fn normalize_tunnel_protocol(raw: &str) -> &'static str {
@@ -127,6 +129,8 @@ impl TunnelSidecarManager {
                 effective_protocol: "auto".to_string(),
                 fallback_to_http2: false,
                 restart_attempts: 0,
+                #[cfg(test)]
+                test_proxy_override: None,
             }),
             http,
             proxy_http,
@@ -136,6 +140,10 @@ impl TunnelSidecarManager {
     /// Return active sidecar `(port, token)` when the managed child process is alive.
     pub async fn active_proxy_target(&self) -> Option<(u16, String)> {
         let mut rt = self.runtime.lock().await;
+        #[cfg(test)]
+        if let Some(ref pair) = rt.test_proxy_override {
+            return Some(pair.clone());
+        }
         if let Some(child) = rt.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => {}
@@ -1483,6 +1491,120 @@ mod tests {
         assert_eq!(
             build_proxied_embed_url("/ui/?embed=1&token=xyz", "xyz"),
             "/_tunnel/ui/?embed=1&token=xyz"
+        );
+    }
+
+    #[tokio::test]
+    async fn tunnel_proxy_authenticates_sets_cookie_and_rewrites_location() {
+        use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::Router;
+
+        let upstream = Router::new()
+            .route(
+                "/",
+                get(|headers: HeaderMap| async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let mut resp = (StatusCode::OK, format!("ok:{}", auth)).into_response();
+                    resp.headers_mut().insert(
+                        header::X_FRAME_OPTIONS,
+                        HeaderValue::from_static("DENY"),
+                    );
+                    resp
+                }),
+            )
+            .route(
+                "/redir",
+                get(|| async {
+                    let mut resp = StatusCode::FOUND.into_response();
+                    resp.headers_mut().insert(
+                        header::LOCATION,
+                        HeaderValue::from_static("/dashboard"),
+                    );
+                    resp
+                }),
+            );
+
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = up_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(up_listener, upstream).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("config.toml");
+        let db_path = tmp.path().join("state.sqlite");
+        let cfg = crate::config::AppConfig::new_default("admin", "tok", tmp.path());
+        let db = std::sync::Arc::new(crate::db::Database::open(&db_path).unwrap());
+        let state = crate::state::AppState::new(cfg_path, cfg, db);
+        {
+            let mut rt = state.tunnel.runtime.lock().await;
+            rt.test_proxy_override = Some((up_port, "sidecar-secret".to_string()));
+        }
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let app = tunnel_proxy_router(std::sync::Arc::clone(&state));
+        tokio::spawn(async move {
+            let _ = axum::serve(proxy_listener, app).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .unwrap();
+        let base = format!("http://{}", proxy_addr);
+
+        // 1. Missing token -> 401
+        let r1 = client.get(format!("{}/_tunnel/", base)).send().await.unwrap();
+        assert_eq!(r1.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 2. Wrong token -> 401
+        let r2 = client
+            .get(format!("{}/_tunnel/?token=wrong", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 3. Valid token -> 200, sets HttpOnly cookie, injects Bearer to upstream, strips X-Frame-Options
+        let r3 = client
+            .get(format!("{}/_tunnel/?embed=1&token=sidecar-secret", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r3.status(), reqwest::StatusCode::OK);
+        let set_cookie = r3
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        assert!(set_cookie.contains("mcp_tunnel_proxy=sidecar-secret"));
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(r3.headers().get(reqwest::header::X_FRAME_OPTIONS).is_none());
+        let body3 = r3.text().await.unwrap();
+        assert_eq!(body3, "ok:Bearer sidecar-secret");
+
+        // 4. Subsequent request using Cookie only -> 302 with rewritten Location under /_tunnel
+        let r4 = client
+            .get(format!("{}/_tunnel/redir", base))
+            .header(reqwest::header::COOKIE, "mcp_tunnel_proxy=sidecar-secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r4.status(), reqwest::StatusCode::FOUND);
+        assert_eq!(
+            r4.headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/_tunnel/dashboard")
         );
     }
 }

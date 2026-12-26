@@ -403,10 +403,13 @@ pub async fn static_handler(uri: Uri, req_headers: HeaderMap) -> Response {
         return serve_embedded_file(target, file, &req_headers);
     }
 
-    // SPA fallback to index.html for client-side routes (skip /api/*, /mcp*, and /.well-known/*)
+    // SPA fallback to index.html for client-side routes (skip API, MCP, proxy, and well-known prefixes)
     if !target.starts_with("api/")
         && !target.starts_with("mcp")
         && !target.starts_with(".well-known/")
+        && !target.starts_with("_tunnel")
+        && !target.starts_with("_magpie/")
+        && !target.starts_with("p/")
     {
         if let Some(index) = WebAssets::get("index.html") {
             return serve_embedded_file("index.html", index, &req_headers);

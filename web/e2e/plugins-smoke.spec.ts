@@ -68,6 +68,9 @@ test.describe('mcp-server-box built-in plugins ?demo=1 smoke suite', () => {
 
     for (const url of mobileTargets) {
       await page.goto(url, { waitUntil: 'domcontentloaded' });
+      await expect(page.locator('body')).toContainText(/插件|运维|渠道|Bot|搜索|Gemini|内网穿透|演示/i, {
+        timeout: 15_000,
+      });
       await page.waitForTimeout(300);
       const overflowPx = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth

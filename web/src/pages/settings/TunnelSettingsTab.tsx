@@ -100,6 +100,7 @@ export function TunnelSettingsTab() {
   }, [formDirty]);
 
   const tunnelIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [iframeNonce, setIframeNonce] = useState(0);
 
   useEffect(() => {
     void loadStatus(true);
@@ -514,7 +515,38 @@ export function TunnelSettingsTab() {
 
       {status?.running && status.embed_url ? (
         <div className={styles.tunnelFrameBox}>
+          <div className="mb-row-between mb-pad-12">
+            <div className="mb-row">
+              <StatusDot
+                status="ok"
+                label={
+                  status.embed_url.startsWith('/_tunnel')
+                    ? '同源代理已启用（支持局域网 / 手机 / HTTPS 远程访问）'
+                    : 'Tunnel GUI 本地嵌入'
+                }
+              />
+            </div>
+            <div className="mb-row">
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                onClick={() => setIframeNonce((n) => n + 1)}
+              >
+                重载面板
+              </Button>
+              <Button
+                size="small"
+                icon={<ExportOutlined />}
+                onClick={() =>
+                  window.open(status.embed_url!, '_blank', 'noopener,noreferrer')
+                }
+              >
+                新标签页打开
+              </Button>
+            </div>
+          </div>
           <iframe
+            key={iframeNonce}
             ref={tunnelIframeRef}
             title="Tunnel GUI 内网穿透设置"
             src={status.embed_url}
