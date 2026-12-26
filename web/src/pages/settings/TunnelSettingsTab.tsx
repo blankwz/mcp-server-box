@@ -9,7 +9,7 @@ import {
   SaveOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { apiFetch, isSafeHttpUrl } from '../../api';
+import { apiFetch, isSafeHttpUrl, isSafeNavigableUrl } from '../../api';
 import { ExposeSharesCard } from '../../components/ExposeSharesCard';
 import { PortPreviewsCard } from '../../components/PortPreviewsCard';
 import {
@@ -537,9 +537,12 @@ export function TunnelSettingsTab() {
               <Button
                 size="small"
                 icon={<ExportOutlined />}
-                onClick={() =>
-                  window.open(status.embed_url!, '_blank', 'noopener,noreferrer')
-                }
+                disabled={!isSafeNavigableUrl(status.embed_url)}
+                onClick={() => {
+                  if (isSafeNavigableUrl(status.embed_url)) {
+                    window.open(status.embed_url!, '_blank', 'noopener,noreferrer');
+                  }
+                }}
               >
                 新标签页打开
               </Button>

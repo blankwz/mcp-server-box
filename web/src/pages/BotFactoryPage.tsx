@@ -34,6 +34,7 @@ import { useNavigation } from '../utils/navigation';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import styles from './BotFactoryPage.module.css';
 import wbStyles from './plugins/pluginWorkbench.module.css';
+import { BotEditorDrawerAndModal } from './bots/BotEditorDrawerAndModal';
 
 interface BotTemplateItem {
   id: string;
@@ -1225,143 +1226,28 @@ export function BotFactoryPage() {
         ]}
       />
 
-      {/* Simple Drawer for fine-tuning a single Bot */}
-      <Drawer
-        title={editingBot ? `微调 · ${editingBot.name}` : '微调 Bot'}
-        open={editingBot !== null}
-        onClose={() => setEditingBot(null)}
-        width={440}
-        extra={
-          <div className="mb-row">
-            {editingBot && (
-              <Popconfirm
-                title={`确认删除「${editingBot.name}」？`}
-                onConfirm={() => void handleDeleteBot(editingBot)}
-              >
-                <Button size="small" danger icon={<DeleteOutlined />}>
-                  删除
-                </Button>
-              </Popconfirm>
-            )}
-            <Button type="primary" size="small" loading={savingEdit} onClick={() => void handleSaveEdit()}>
-              保存
-            </Button>
-          </div>
-        }
-      >
-        {editingBot && (
-          <div className="mb-stack-12">
-            <div>
-              <div className={styles.fieldLabel}>名称</div>
-              <Input
-                className="mb-w-full"
-                value={editingBot.name}
-                onChange={(e) => setEditingBot({ ...editingBot, name: e.target.value })}
-              />
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>归属 AI 账号（留空表示所有 AI 通用）</div>
-              <Select
-                className="mb-w-full"
-                allowClear
-                popupMatchSelectWidth={false}
-                value={editingBot.owner_account || undefined}
-                onChange={(v) => setEditingBot({ ...editingBot, owner_account: v || '' })}
-                placeholder="不限账号（通用）"
-                options={accounts
-                  .filter((a) => a.kind !== 'legacy')
-                  .map((a) => ({ label: a.name, value: a.key }))}
-              />
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>限定项目（留空表示所有项目）</div>
-              <Select
-                className="mb-w-full"
-                allowClear
-                popupMatchSelectWidth={false}
-                value={editingBot.workspace || undefined}
-                onChange={(v) => setEditingBot({ ...editingBot, workspace: v || '' })}
-                placeholder="全部项目"
-                options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
-              />
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>最短触发间隔</div>
-              <Select
-                className="mb-w-full"
-                popupMatchSelectWidth={false}
-                value={editingBot.cooldown_mins}
-                onChange={(v) => setEditingBot({ ...editingBot, cooldown_mins: v })}
-                options={CADENCE_OPTIONS.map((c) => ({ label: c.label, value: c.mins }))}
-              />
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>什么时候通知我</div>
-              <Input
-                className="mb-w-full"
-                value={editingBot.notify_condition}
-                onChange={(e) =>
-                  setEditingBot({ ...editingBot, notify_condition: e.target.value })
-                }
-              />
-            </div>
-            <div>
-              <div className={styles.fieldLabel}>具体检查要求</div>
-              <Input.TextArea
-                className="mb-w-full"
-                rows={4}
-                value={editingBot.prompt}
-                onChange={(e) => setEditingBot({ ...editingBot, prompt: e.target.value })}
-              />
-            </div>
-          </div>
-        )}
-      </Drawer>
-
-      {/* Simple Modal for adding a custom Bot */}
-      <Modal
-        title={`给「${selectedAccount.name}」添加自定义巡检`}
-        open={customOpen}
-        onCancel={() => setCustomOpen(false)}
-        onOk={() => void handleCreateCustomBot()}
-        confirmLoading={savingCustom}
-        okText="添加并开启"
-        cancelText="取消"
-      >
-        <div className="mb-stack-12">
-          <div>
-            <div className={styles.fieldLabel}>起个名字</div>
-            <Input
-              className="mb-w-full"
-              value={customName}
-              onChange={(e) => setCustomName(e.target.value)}
-              placeholder="例如：每日备份检查"
-            />
-          </div>
-          <div>
-            <div className={styles.fieldLabel}>关联项目（可选）</div>
-            <Select
-              className="mb-w-full"
-              allowClear
-              popupMatchSelectWidth={false}
-              value={customWorkspace || undefined}
-              onChange={(v) => setCustomWorkspace(v || '')}
-              placeholder="不限项目"
-              options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
-            />
-          </div>
-          <div>
-            <div className={styles.fieldLabel}>想让 AI 定期帮你检查什么？</div>
-            <Input.TextArea
-              className="mb-w-full"
-              rows={3}
-              value={customPrompt}
-              onChange={(e) => setCustomPrompt(e.target.value)}
-              placeholder="用大白话写清楚即可，例如：检查今天有没有新的报错日志，如果有就总结原因发给我。"
-            />
-          </div>
-        </div>
-      </Modal>
+      <BotEditorDrawerAndModal
+        editingBot={editingBot}
+        savingEdit={savingEdit}
+        accounts={accounts}
+        workspaces={workspaces}
+        cadenceOptions={CADENCE_OPTIONS}
+        onCloseEdit={() => setEditingBot(null)}
+        onChangeEditingBot={setEditingBot}
+        onSaveEdit={() => void handleSaveEdit()}
+        onDeleteBot={(bot) => void handleDeleteBot(bot)}
+        customOpen={customOpen}
+        selectedAccountName={selectedAccount.name}
+        customName={customName}
+        customWorkspace={customWorkspace}
+        customPrompt={customPrompt}
+        savingCustom={savingCustom}
+        onCloseCustom={() => setCustomOpen(false)}
+        onChangeCustomName={setCustomName}
+        onChangeCustomWorkspace={setCustomWorkspace}
+        onChangeCustomPrompt={setCustomPrompt}
+        onCreateCustomBot={() => void handleCreateCustomBot()}
+      />
     </div>
   );
 }

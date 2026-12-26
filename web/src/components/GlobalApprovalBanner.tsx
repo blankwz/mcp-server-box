@@ -101,8 +101,17 @@ export function GlobalApprovalBanner(props: GlobalApprovalBannerProps) {
   useEffect(() => {
     if (pending.length === 0) return;
     setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    const syncNow = () => {
+      if (document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+      }
+    };
+    const id = window.setInterval(syncNow, 1000);
+    document.addEventListener('visibilitychange', syncNow);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', syncNow);
+    };
   }, [pending.length]);
 
   if (pending.length === 0) return null;

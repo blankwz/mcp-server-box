@@ -144,7 +144,8 @@ impl TunnelSidecarManager {
         if let Some(ref pair) = rt.test_proxy_override {
             return Some(pair.clone());
         }
-        if let Some(child) = rt.child.as_mut() {
+        {
+            let child = rt.child.as_mut()?;
             match child.try_wait() {
                 Ok(None) => {}
                 _ => {
@@ -153,8 +154,6 @@ impl TunnelSidecarManager {
                     return None;
                 }
             }
-        } else {
-            return None;
         }
         rt.handshake.as_ref().map(|h| (h.port, h.token.clone()))
     }
@@ -1436,6 +1435,12 @@ async fn handle_tunnel_proxy_request(
     if let Some(cookie_val) = set_cookie_header {
         resp_headers.append(header::SET_COOKIE, cookie_val);
     }
+    if clean_rest.starts_with("api/") {
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        );
+    }
     resp_headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -1606,5 +1611,17 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("/_tunnel/dashboard")
         );
+
+        // 5. Stopped sidecar -> 503 Service Unavailable
+        {
+            let mut rt = state.tunnel.runtime.lock().await;
+            rt.test_proxy_override = None;
+        }
+        let r5 = client
+            .get(format!("{}/_tunnel/?token=sidecar-secret", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r5.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
     }
 }

@@ -29,6 +29,17 @@ export function isSafeHttpUrl(raw?: string | null): boolean {
   return /^https?:\/\//i.test(trimmed);
 }
 
+/**
+ * Allows `http(s)://` URLs as well as strictly single-slash same-origin paths (e.g. `/_tunnel/...`),
+ * rejecting protocol-relative (`//evil.com`) and dangerous schemes (`javascript:`, `data:`).
+ */
+export function isSafeNavigableUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  return trimmed.startsWith('/') && !trimmed.startsWith('//');
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   if (isDemoMode()) {
     const { resolveDemoApiResponse } = await import('./demoData');

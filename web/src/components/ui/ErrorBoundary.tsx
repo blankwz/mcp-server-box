@@ -1,6 +1,6 @@
 import React from 'react';
-import { Button } from 'antd';
-import { HomeOutlined, ReloadOutlined, WarningOutlined } from '@ant-design/icons';
+import { Button, message } from 'antd';
+import { CopyOutlined, HomeOutlined, ReloadOutlined, WarningOutlined } from '@ant-design/icons';
 import styles from './ui.module.css';
 
 interface ErrorBoundaryProps {
@@ -60,6 +60,17 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           >
             {isChunkError ? '立即刷新' : '重试加载'}
           </Button>
+          {!isChunkError && (
+            <Button
+              icon={<CopyOutlined />}
+              onClick={() => {
+                void navigator.clipboard?.writeText(this.state.errorMessage);
+                message.success('已复制错误信息');
+              }}
+            >
+              复制错误
+            </Button>
+          )}
           {this.props.onGoHome && (
             <Button
               icon={<HomeOutlined />}

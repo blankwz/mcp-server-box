@@ -14,7 +14,7 @@ import {
   SwapOutlined,
 } from '@ant-design/icons';
 import { LoadedPlugin, apiFetch } from '../api';
-import { EmptyState, ListSkeleton, StatusChip, StatusDot } from '../components/ui';
+import { EmptyState, ErrorBoundary, ListSkeleton, StatusChip, StatusDot } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { renderPluginIcon } from '../utils/pluginIcons';
 import { ExternalPluginWorkbench } from './plugins/ExternalPluginWorkbench';
@@ -269,7 +269,12 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
             </Button>
           </div>
         </div>
-        <Suspense fallback={<ListSkeleton rows={5} />}>{body}</Suspense>
+        <ErrorBoundary
+          resetKey={`${plugin.id}:${reloadNonce}`}
+          onGoHome={() => navigate('plugins')}
+        >
+          <Suspense fallback={<ListSkeleton rows={5} />}>{body}</Suspense>
+        </ErrorBoundary>
       </div>
     );
 

@@ -11,12 +11,12 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
   }
 
   if (cleanPath === '/api/admin/auth-status') {
-    return { initialized: true, username: 'demo-admin', version: '0.43.29-demo' };
+    return { initialized: true, username: 'demo-admin', version: '0.43.30-demo' };
   }
 
   if (cleanPath === '/api/admin/status') {
     return {
-      version: '0.43.29-demo',
+      version: '0.43.30-demo',
       dev_mode: false,
       bind: '127.0.0.1:8787',
       started_at: new Date(Date.now() - 3600 * 4 * 1000).toISOString(),
@@ -257,7 +257,7 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
       id,
       spec: `builtin:${id}`,
       name,
-      version: '0.43.29',
+      version: '0.43.30',
       description: summary_zh,
       summary_zh,
       kind,

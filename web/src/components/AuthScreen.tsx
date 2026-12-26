@@ -53,13 +53,22 @@ export function AuthScreen({
       setRemainingSecs(0);
       return;
     }
+    let id: number | null = null;
     const tick = () => {
       const rem = Math.max(0, Math.ceil((lockoutUntil - Date.now()) / 1000));
       setRemainingSecs(rem);
+      if (rem === 0 && id !== null) {
+        window.clearInterval(id);
+        id = null;
+      }
     };
     tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
+    if (lockoutUntil > Date.now()) {
+      id = window.setInterval(tick, 1000);
+    }
+    return () => {
+      if (id !== null) window.clearInterval(id);
+    };
   }, [lockoutUntil]);
 
   const handlePasswordKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
