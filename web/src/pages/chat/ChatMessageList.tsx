@@ -53,6 +53,42 @@ export interface ChatMessageListProps {
   onApproveModeUpgrade: (originalPrompt: string) => void;
 }
 
+function ThoughtChainBox({
+  items,
+  isActiveStreaming,
+}: {
+  items: ThoughtChainItem[];
+  isActiveStreaming: boolean;
+}) {
+  const [expandedKeys, setExpandedKeys] = useState<string[]>(() =>
+    isActiveStreaming ? ['reasoning', 'tool-live'] : []
+  );
+
+  useEffect(() => {
+    if (isActiveStreaming) {
+      setExpandedKeys((prev) => {
+        const next = new Set(prev);
+        next.add('reasoning');
+        next.add('tool-live');
+        return Array.from(next);
+      });
+    }
+  }, [isActiveStreaming]);
+
+  return (
+    <div className={styles.thoughtBox}>
+      <ThoughtChain
+        size="small"
+        collapsible={{
+          expandedKeys,
+          onExpand: (keys) => setExpandedKeys(Array.isArray(keys) ? keys : []),
+        }}
+        items={items}
+      />
+    </div>
+  );
+}
+
 export function ChatMessageList({
   messages,
   sending,
@@ -299,15 +335,10 @@ export function ChatMessageList({
                   )}
 
                 {thoughtItems.length > 0 && (
-                  <div className={styles.thoughtBox}>
-                    <ThoughtChain
-                      size="small"
-                      collapsible={{
-                        expandedKeys: isActiveStreaming ? ['reasoning', 'tool-live'] : undefined,
-                      }}
-                      items={thoughtItems}
-                    />
-                  </div>
+                  <ThoughtChainBox
+                    items={thoughtItems}
+                    isActiveStreaming={isActiveStreaming}
+                  />
                 )}
 
                 {isUser && editingId === m.id ? (
