@@ -1399,7 +1399,8 @@ async fn handle_tunnel_proxy_request(
         .proxy_http
         .request(reqwest_method, &upstream_url);
     for (k, v) in &req_headers {
-        if is_tunnel_hop_by_hop(k.as_str()) {
+        let lower = k.as_str().to_ascii_lowercase();
+        if is_tunnel_hop_by_hop(&lower) || lower == "accept-encoding" {
             continue;
         }
         upstream_req = upstream_req.header(k.as_str(), v.as_bytes());
@@ -1464,10 +1465,79 @@ async fn handle_tunnel_proxy_request(
         HeaderValue::from_static("no-referrer"),
     );
 
+    let is_html = upstream_resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.to_ascii_lowercase().starts_with("text/html"))
+        .unwrap_or(false);
+
+    if is_html {
+        resp_headers.remove(header::CONTENT_LENGTH);
+        resp_headers.remove(header::CONTENT_ENCODING);
+        let raw_bytes = match upstream_resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("Failed to read Tunnel GUI HTML body: {}", e),
+                )
+                    .into_response()
+            }
+        };
+        let html = String::from_utf8_lossy(&raw_bytes);
+        let rewritten = rewrite_tunnel_html(&html);
+        let mut response = Response::new(Body::from(rewritten));
+        *response.status_mut() = status;
+        *response.headers_mut() = resp_headers;
+        return response;
+    }
+
     let mut response = Response::new(Body::from_stream(upstream_resp.bytes_stream()));
     *response.status_mut() = status;
     *response.headers_mut() = resp_headers;
     response
+}
+
+const TUNNEL_PREFIX_SHIM: &str = r#"<script>(function(){var P="/_tunnel";function rw(u){if(typeof u!=="string")return u;if(u.indexOf(P+"/")===0||u===P)return u;if(u.charAt(0)==="/"&&u.charAt(1)!=="/")return P+u;try{var p=new URL(u,location.href);if(p.origin===location.origin&&p.pathname.charAt(0)==="/"&&p.pathname.indexOf(P+"/")!==0&&p.pathname!==P){p.pathname=P+p.pathname;return p.toString();}}catch(e){}return u;}if(window.fetch){var _f=window.fetch.bind(window);window.fetch=function(i,init){if(typeof i==="string")return _f(rw(i),init);if(i&&typeof i.url==="string"){var nu=rw(i.url);if(nu!==i.url)return _f(new Request(nu,i),init);}return _f(i,init);};}if(window.XMLHttpRequest){var _o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var a=Array.prototype.slice.call(arguments);a[1]=rw(u);return _o.apply(this,a);};}if(window.EventSource){var _E=window.EventSource;window.EventSource=function(u,c){return new _E(rw(u),c);};window.EventSource.prototype=_E.prototype;}if(window.WebSocket){var _W=window.WebSocket;window.WebSocket=function(u,p){return p!==undefined?new _W(rw(u),p):new _W(rw(u));};window.WebSocket.prototype=_W.prototype;}})();</script>"#;
+
+fn rewrite_root_attr(input: &str, attr_prefix: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 64);
+    let mut rest = input;
+    while let Some(idx) = rest.find(attr_prefix) {
+        let after_idx = idx + attr_prefix.len();
+        out.push_str(&rest[..after_idx]);
+        let tail = &rest[after_idx..];
+        if tail.starts_with('/') && !tail.starts_with("//") && !tail.starts_with("/_tunnel") {
+            out.push_str("/_tunnel");
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
+pub(crate) fn rewrite_tunnel_html(html: &str) -> String {
+    let mut out = html.to_string();
+    for attr in [
+        "src=\"",
+        "src='",
+        "href=\"",
+        "href='",
+        "action=\"",
+        "action='",
+    ] {
+        out = rewrite_root_attr(&out, attr);
+    }
+    if !out.contains("var P=\"/_tunnel\";") {
+        if let Some(pos) = out.to_ascii_lowercase().find("<head>") {
+            let insert_at = pos + "<head>".len();
+            out.insert_str(insert_at, TUNNEL_PREFIX_SHIM);
+        } else {
+            out = format!("{}{}", TUNNEL_PREFIX_SHIM, out);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1517,6 +1587,19 @@ mod tests {
             build_proxied_embed_url("/ui/?embed=1&token=xyz", "xyz"),
             "/_tunnel/ui/?embed=1&token=xyz"
         );
+    }
+
+    #[test]
+    fn rewrites_tunnel_html_assets_and_injects_prefix_shim() {
+        let html = r#"<!doctype html><html><head><script type="module" crossorigin src="/assets/index-CP-QEsic.js"></script><link rel="stylesheet" crossorigin href="/assets/index-CunH7iYf.css"><link rel="icon" href="/_tunnel/favicon.ico"><script src="https://cdn.example.com/a.js"></script><script src="//cdn.example.com/b.js"></script></head><body></body></html>"#;
+        let out = rewrite_tunnel_html(html);
+        assert!(out.contains(r#"src="/_tunnel/assets/index-CP-QEsic.js""#));
+        assert!(out.contains(r#"href="/_tunnel/assets/index-CunH7iYf.css""#));
+        assert!(out.contains(r#"href="/_tunnel/favicon.ico""#));
+        assert!(!out.contains(r#"/_tunnel/_tunnel/"#));
+        assert!(out.contains(r#"src="https://cdn.example.com/a.js""#));
+        assert!(out.contains(r#"src="//cdn.example.com/b.js""#));
+        assert!(out.contains(r#"var P="/_tunnel";"#));
     }
 
     #[tokio::test]
