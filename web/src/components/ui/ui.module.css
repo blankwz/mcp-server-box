@@ -228,12 +228,16 @@
 
 /* MetricInline & StatCard */
 .metricRow {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
   gap: 12px;
+  min-width: 0;
 }
 
 .metricBox {
+  flex: 1 1 160px;
+  min-width: 140px;
   background: var(--mb-bg-surface);
   border: 1px solid var(--mb-border);
   border-radius: var(--mb-radius-surface);
