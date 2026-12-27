@@ -39,7 +39,8 @@ pub const ALL_BUILTINS: &[&str] = &[
 ];
 
 /// Built-in plugins temporarily hidden outside `dev` mode until testing completes.
-pub const DEV_ONLY_BUILTINS: &[&str] = &[BUILTIN_AI_CHAT, BUILTIN_OPS_TOOLBOX, BUILTIN_CHANNELS];
+/// All built-in plugins (including AI Chat, Ops Toolbox, and Channels) are now generally available.
+pub const DEV_ONLY_BUILTINS: &[&str] = &[];
 
 /// Returns true if the given plugin id or spec is restricted to `dev` mode.
 pub fn is_dev_only_plugin(id_or_spec: &str) -> bool {
