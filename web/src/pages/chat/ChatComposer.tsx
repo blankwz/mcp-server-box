@@ -6,8 +6,13 @@ import {
   SearchOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
+import type { WorkspaceItem } from '../../api';
 import type { ProjectTaskSummary } from '../workspaces/ProjectTasksTab';
-import { SLASH_COMMANDS, type SlashCommandItem } from './chatTypes';
+import {
+  ComposerModelSelector,
+  ComposerProjectSelector,
+} from './ComposerSelectors';
+import { SLASH_COMMANDS, type MagpieModelItem, type SlashCommandItem } from './chatTypes';
 import styles from './chatWorkspace.module.css';
 
 export interface ChatComposerProps {
@@ -29,6 +34,20 @@ export interface ChatComposerProps {
   fileSearchQuery: string;
   onFileSearchChange: (q: string) => void;
   onInlineAtQueryChange: (q: string | null) => void;
+  workspaces: WorkspaceItem[];
+  workspace: string;
+  onChangeWorkspace: (nextWorkspace: string) => void;
+  models: MagpieModelItem[];
+  selectedModel: string;
+  onChangeModel: (nextModel: string) => void;
+  compareMode: boolean;
+  compareModels: string[];
+  onChangeCompareModels: (nextModels: string[]) => void;
+  magpieEnabled: boolean;
+  refreshingModels: boolean;
+  onRefreshModels: () => void;
+  onManageWorkspaces: () => void;
+  onOpenMagpieSettings: () => void;
 }
 
 type InlineMentionCandidate =
@@ -54,7 +73,25 @@ export function ChatComposer({
   fileSearchQuery,
   onFileSearchChange,
   onInlineAtQueryChange,
+  workspaces,
+  workspace,
+  onChangeWorkspace,
+  models,
+  selectedModel,
+  onChangeModel,
+  compareMode,
+  compareModels,
+  onChangeCompareModels,
+  magpieEnabled,
+  refreshingModels,
+  onRefreshModels,
+  onManageWorkspaces,
+  onOpenMagpieSettings,
 }: ChatComposerProps) {
+  const activeWorkspaceObj = useMemo(
+    () => workspaces.find((w) => w.name === workspace) || null,
+    [workspaces, workspace]
+  );
   const [inlineAtRange, setInlineAtRange] = useState<{
     start: number;
     end: number;
@@ -361,37 +398,95 @@ export function ChatComposer({
           </div>
         )}
 
+        {/* Lody-style top context pill row: Project Switcher right above the composer */}
+        <div className={styles.composerTopRow}>
+          <div className={styles.composerTopLeft}>
+            <ComposerProjectSelector
+              workspaces={workspaces}
+              value={workspace}
+              onChange={onChangeWorkspace}
+              onManageWorkspaces={onManageWorkspaces}
+            />
+            {activeWorkspaceObj?.path && (
+              <span className={`mb-mono ${styles.composerTopPathHint}`} title={activeWorkspaceObj.path}>
+                {activeWorkspaceObj.path}
+              </span>
+            )}
+          </div>
+          {hasMentions && (
+            <span className="mb-text-xs mb-muted">
+              已挂载 {mentionFiles.length + mentionTasks.length} 项上下文
+            </span>
+          )}
+        </div>
+
         <Sender
           value={value}
           loading={sending}
           disabled={disabled}
           header={senderHeader}
+          actions={false}
           placeholder={
             disabled
               ? 'Magpie 网关未启用，请先点击上方「一键启用」或前往「系统设置 → Magpie 网关」开启'
               : '输入消息（键入 @ 挂载文件/任务，键入 / 使用快捷指令；Enter 发送，Shift+Enter 换行）'
           }
-          prefix={
-            <Space size={4}>
-              <Popover content={mentionPopover} trigger="click" placement="topLeft">
-                <Tooltip title="@提及项目文件或任务">
-                  <Button type="text" size="small" icon={<FileTextOutlined />}>
-                    @
-                  </Button>
-                </Tooltip>
-              </Popover>
-              <Tooltip title="快捷指令模板（/review, /fix, /refactor...）">
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<ThunderboltOutlined />}
-                  onClick={() => setSlashOpen((v) => !v)}
-                >
-                  /
-                </Button>
-              </Tooltip>
-            </Space>
-          }
+          footer={({ components }) => {
+            const { SendButton, LoadingButton } = components;
+            return (
+              <div className={styles.composerFooterBar}>
+                <div className={styles.composerFooterLeft}>
+                  <Popover content={mentionPopover} trigger="click" placement="topLeft">
+                    <Tooltip
+                      title={
+                        workspace
+                          ? '@提及项目文件或任务'
+                          : '请先在上方绑定项目以挂载文件或任务'
+                      }
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        disabled={!workspace}
+                        icon={<FileTextOutlined />}
+                      >
+                        @
+                      </Button>
+                    </Tooltip>
+                  </Popover>
+                  <Tooltip title="快捷指令模板（/review, /fix, /refactor...）">
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<ThunderboltOutlined />}
+                      onClick={() => setSlashOpen((v) => !v)}
+                    >
+                      /
+                    </Button>
+                  </Tooltip>
+                  <span className={styles.footerDivider} aria-hidden="true" />
+                  <ComposerModelSelector
+                    models={models}
+                    value={selectedModel}
+                    onChange={onChangeModel}
+                    compareMode={compareMode}
+                    compareModels={compareModels}
+                    onChangeCompareModels={onChangeCompareModels}
+                    magpieEnabled={magpieEnabled}
+                    refreshing={refreshingModels}
+                    onRefresh={onRefreshModels}
+                    onOpenSettings={onOpenMagpieSettings}
+                  />
+                </div>
+                <div className={styles.composerFooterRight}>
+                  {value.length > 0 && (
+                    <span className="mb-mono mb-text-xs mb-tertiary">{value.length} 字</span>
+                  )}
+                  {sending ? <LoadingButton type="default" /> : <SendButton type="primary" />}
+                </div>
+              </div>
+            );
+          }}
           onChange={(nextVal) => {
             onChange(nextVal);
             detectTriggers(nextVal);
@@ -460,8 +555,7 @@ export function ChatComposer({
         />
 
         <div className={styles.composerFooterHint}>
-          <span>Enter 发送 · Shift+Enter 换行 · @ 提及文件/任务 · / 快捷指令</span>
-          {value.length > 0 && <span className="mb-mono">{value.length} 字</span>}
+          <span>Enter 发送 · Shift+Enter 换行 · 对话中可随时在输入框切换项目与模型</span>
         </div>
       </div>
     </div>

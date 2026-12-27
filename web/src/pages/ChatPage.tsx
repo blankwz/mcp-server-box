@@ -28,7 +28,6 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   PlusOutlined,
-  ReloadOutlined,
   SettingOutlined,
   SplitCellsOutlined,
   ThunderboltOutlined,
@@ -340,7 +339,7 @@ export function ChatPage() {
     setSessionKey(s.sessionKey || '');
     setThreadId(s.threadId || '');
     setMessages(s.messages || []);
-    if (s.workspace) setWorkspace(s.workspace);
+    setWorkspace(s.workspace || '');
     if (s.mode) setMode(s.mode);
     if (s.model) setSelectedModel(s.model);
     setPresetId(s.presetId || 'general');
@@ -961,16 +960,27 @@ export function ChatPage() {
     [workspaces, workspace]
   );
 
-  const modelOptions = useMemo(() => {
-    const opts = models.map((m) => ({
-      value: m.id,
-      label: m.magpie_label ? `${m.id} (${m.magpie_label})` : m.id,
-    }));
-    if (selectedModel && !opts.some((o) => o.value === selectedModel)) {
-      opts.unshift({ value: selectedModel, label: `${selectedModel} (当前选中)` });
+  const handleWorkspaceChange = useCallback((nextWorkspace: string) => {
+    setWorkspace(nextWorkspace);
+    setMentionFiles([]);
+    setMentionTasks([]);
+    if (nextWorkspace) {
+      message.success(`已切换项目至「${nextWorkspace}」`);
+    } else {
+      message.info('已切换为纯聊天模式（未绑定项目）');
     }
-    return opts;
-  }, [models, selectedModel]);
+  }, []);
+
+  const handleModelChange = useCallback(
+    (nextModel: string) => {
+      setSelectedModel(nextModel);
+      if (messages.length > 0) {
+        const found = models.find((m) => m.id === nextModel);
+        message.success(`已切换模型为 ${found?.display_name || nextModel}`);
+      }
+    },
+    [messages.length, models]
+  );
 
   const toggleWorkspaceFile = (relPath: string) => {
     setMentionFiles((prev) =>
@@ -1139,44 +1149,6 @@ export function ChatPage() {
                   },
                 ]}
               />
-              {compareMode ? (
-                <Select
-                  size="small"
-                  mode="multiple"
-                  maxCount={4}
-                  maxTagCount="responsive"
-                  disabled={!magpieEnabled}
-                  placeholder="选择 2~4 个对比模型"
-                  className={styles.w280}
-                  value={compareModels}
-                  onChange={(vals) => setCompareModels(vals)}
-                  options={modelOptions}
-                />
-              ) : (
-                <Select
-                  size="small"
-                  showSearch
-                  disabled={!magpieEnabled}
-                  placeholder={magpieEnabled ? '选择 Magpie 模型' : 'Magpie 未启用'}
-                  className={styles.w220}
-                  value={selectedModel || undefined}
-                  onChange={setSelectedModel}
-                  options={modelOptions}
-                />
-              )}
-              <Select
-                size="small"
-                placeholder="工作区"
-                className={styles.w150}
-                value={workspace || undefined}
-                onChange={(v) => {
-                  setWorkspace(v || '');
-                  setMentionFiles([]);
-                  setMentionTasks([]);
-                }}
-                suffixIcon={<FolderOutlined />}
-                options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
-              />
               <Popover
                 content={presetPopoverContent}
                 trigger="click"
@@ -1187,15 +1159,6 @@ export function ChatPage() {
                   {activePreset.badge} · T={temperature.toFixed(1)}
                 </Button>
               </Popover>
-              <Tooltip title="刷新 Magpie 模型列表">
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<ReloadOutlined />}
-                  loading={refreshingModels}
-                  onClick={() => void loadProviders()}
-                />
-              </Tooltip>
             </Space>
 
             <Space size={6} wrap>
@@ -1404,6 +1367,20 @@ export function ChatPage() {
             fileSearchQuery={fileInput}
             onFileSearchChange={setFileInput}
             onInlineAtQueryChange={setInlineAtQuery}
+            workspaces={workspaces}
+            workspace={workspace}
+            onChangeWorkspace={handleWorkspaceChange}
+            models={models}
+            selectedModel={selectedModel}
+            onChangeModel={handleModelChange}
+            compareMode={compareMode}
+            compareModels={compareModels}
+            onChangeCompareModels={setCompareModels}
+            magpieEnabled={magpieEnabled}
+            refreshingModels={refreshingModels}
+            onRefreshModels={() => void loadProviders()}
+            onManageWorkspaces={() => navigate('workspaces')}
+            onOpenMagpieSettings={() => navigate('settings', { tab: 'magpie' })}
           />
         </main>
 
