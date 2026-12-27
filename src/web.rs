@@ -410,8 +410,9 @@ pub async fn static_handler(uri: Uri, req_headers: HeaderMap) -> Response {
         return serve_embedded_file(target, file, &req_headers);
     }
 
-    // SPA fallback to index.html for client-side routes (skip API, MCP, proxy, and well-known prefixes)
+    // SPA fallback to index.html for client-side routes (skip API, MCP, assets, proxy, and well-known prefixes)
     if !target.starts_with("api/")
+        && !target.starts_with("assets/")
         && !target.starts_with("mcp")
         && !target.starts_with(".well-known/")
         && !target.starts_with("_tunnel")
@@ -498,7 +499,7 @@ fn serve_embedded_file(
         headers.insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
-                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
             ),
         );
     }
@@ -543,9 +544,8 @@ mod tests {
             .expect("CSP missing")
             .to_str()
             .unwrap();
-        assert!(
-            csp.contains("frame-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*")
-        );
+        assert!(csp.contains("frame-src 'self' http://127.0.0.1:* http://localhost:*"));
+        assert!(!csp.contains("http://[::1]:*"));
 
         let mut cond_headers = HeaderMap::new();
         cond_headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());

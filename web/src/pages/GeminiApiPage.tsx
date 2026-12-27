@@ -288,10 +288,17 @@ export function GeminiApiPage() {
           </div>
         }
       >
-        <div className={styles.surfaceCard}>
+        <form
+          className={styles.surfaceCard}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (isDirty && !saving) void handleSaveConfig(false);
+          }}
+        >
           <div className={styles.formField}>
             <span className={styles.fieldLabel}>GEMINI_API_KEY</span>
             <Input.Password
+              autoComplete="new-password"
               value={apiKeyInput}
               onChange={(e) => setApiKeyInput(e.target.value)}
               placeholder={
@@ -342,7 +349,7 @@ export function GeminiApiPage() {
               />
             </div>
           </div>
-        </div>
+        </form>
       </Section>
 
       <Section
