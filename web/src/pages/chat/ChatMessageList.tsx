@@ -19,6 +19,7 @@ import {
   CloseCircleOutlined,
   CopyOutlined,
   DeleteOutlined,
+  DownOutlined,
   EditOutlined,
   FileTextOutlined,
   LoadingOutlined,
@@ -27,6 +28,7 @@ import {
   SafetyCertificateOutlined,
   ThunderboltOutlined,
   ToolOutlined,
+  UpOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { CodeBlock } from '../../components/ui';
@@ -56,35 +58,104 @@ export interface ChatMessageListProps {
 function ThoughtChainBox({
   items,
   isActiveStreaming,
+  reasoningChars,
+  toolCount,
+  streamingToolName,
 }: {
   items: ThoughtChainItem[];
   isActiveStreaming: boolean;
+  reasoningChars: number;
+  toolCount: number;
+  streamingToolName: string | null;
 }) {
-  const [expandedKeys, setExpandedKeys] = useState<string[]>(() =>
-    isActiveStreaming ? ['reasoning', 'tool-live'] : []
-  );
+  const [open, setOpen] = useState(false);
+  const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
 
-  useEffect(() => {
-    if (isActiveStreaming) {
-      setExpandedKeys((prev) => {
-        const next = new Set(prev);
-        next.add('reasoning');
-        next.add('tool-live');
-        return Array.from(next);
-      });
-    }
-  }, [isActiveStreaming]);
+  const summaryParts: string[] = [];
+  if (reasoningChars > 0) summaryParts.push(`思考 ${reasoningChars} 字`);
+  if (toolCount > 0) summaryParts.push(`工具 ${toolCount} 次`);
+  if (isActiveStreaming && streamingToolName) {
+    summaryParts.push(`执行 ${streamingToolName}...`);
+  } else if (isActiveStreaming && summaryParts.length === 0) {
+    summaryParts.push('思考中...');
+  }
 
   return (
-    <div className={styles.thoughtBox}>
-      <ThoughtChain
-        size="small"
-        collapsible={{
-          expandedKeys,
-          onExpand: (keys) => setExpandedKeys(Array.isArray(keys) ? keys : []),
-        }}
-        items={items}
-      />
+    <div className={styles.thoughtCompactWrap}>
+      <button
+        type="button"
+        className={styles.thoughtSummaryBtn}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Space size={6}>
+          {isActiveStreaming ? <LoadingOutlined className="mb-accent" /> : <BulbOutlined className="mb-muted" />}
+          <span>{summaryParts.join(' · ') || '过程详情'}</span>
+        </Space>
+        <span className={styles.thoughtToggleHint}>
+          {open ? (
+            <>
+              收起 <UpOutlined />
+            </>
+          ) : (
+            <>
+              展开 <DownOutlined />
+            </>
+          )}
+        </span>
+      </button>
+      {open && (
+        <div className={styles.thoughtBox}>
+          <ThoughtChain
+            size="small"
+            collapsible={{
+              expandedKeys,
+              onExpand: (keys) => setExpandedKeys(Array.isArray(keys) ? keys : []),
+            }}
+            items={items}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CollapsibleAssistantBody({
+  content,
+  isActiveStreaming,
+}: {
+  content: string;
+  isActiveStreaming: boolean;
+}) {
+  const lineCount = content ? content.split('\n').length : 0;
+  const isLong = content.length > 520 || lineCount > 12;
+  const [expanded, setExpanded] = useState(false);
+
+  const shouldCollapse = !isActiveStreaming && isLong && !expanded;
+
+  return (
+    <div className={styles.assistantBodyWrap}>
+      <div
+        className={
+          shouldCollapse
+            ? `${styles.assistantBodyContent} ${styles.assistantBodyCollapsed}`
+            : styles.assistantBodyContent
+        }
+      >
+        <ChatMarkdown content={content} />
+        {shouldCollapse && <div className={styles.assistantFadeMask} />}
+      </div>
+      {!isActiveStreaming && isLong && (
+        <div className={styles.collapseToggleRow}>
+          <Button
+            size="small"
+            type="link"
+            icon={expanded ? <UpOutlined /> : <DownOutlined />}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? '收起回复' : `展开全文（约 ${content.length} 字）`}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -344,6 +415,9 @@ export function ChatMessageList({
                   <ThoughtChainBox
                     items={thoughtItems}
                     isActiveStreaming={isActiveStreaming}
+                    reasoningChars={m.reasoning?.length || 0}
+                    toolCount={m.executed_tools?.length || 0}
+                    streamingToolName={isActiveStreaming ? streamingToolName : null}
                   />
                 )}
 
@@ -374,7 +448,10 @@ export function ChatMessageList({
                 ) : isUser ? (
                   <div className={styles.userBubbleContent}>{m.content}</div>
                 ) : m.content ? (
-                  <ChatMarkdown content={m.content} />
+                  <CollapsibleAssistantBody
+                    content={m.content}
+                    isActiveStreaming={isActiveStreaming}
+                  />
                 ) : isActiveStreaming && thoughtItems.length === 0 ? (
                   <span className="mb-text-xs mb-muted">正在思考与生成中...</span>
                 ) : null}

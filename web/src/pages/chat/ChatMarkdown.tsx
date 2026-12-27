@@ -140,8 +140,8 @@ function MermaidBlock({ rawCode }: { rawCode: string }) {
 function CodeFence({ lang, rawCode, children }: CodeFenceProps) {
   const [copied, setCopied] = useState(false);
   const lineCount = useMemo(() => (rawCode ? rawCode.split('\n').length : 0), [rawCode]);
-  const isLong = lineCount > 24;
-  const [collapsed, setCollapsed] = useState(false);
+  const isLong = lineCount > 12;
+  const [collapsed, setCollapsed] = useState(() => lineCount > 12);
 
   if (lang.toLowerCase() === 'mermaid') {
     return <MermaidBlock rawCode={rawCode} />;

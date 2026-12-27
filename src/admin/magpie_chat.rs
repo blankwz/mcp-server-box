@@ -1044,7 +1044,7 @@ pub(super) async fn chat_send_api(
 
     if messages.is_empty() {
         let mut sys = format!(
-            "You are the built-in AI assistant inside mcp-server-box (mode: {}). Workspace: '{}'. Be concise, accurate, and reply in the user's language.",
+            "You are the built-in AI assistant inside mcp-server-box (mode: {}). Workspace: '{}'. Reply in the user's language. Be ultra-concise, direct, and conclusion-first: avoid long preambles, repetition, or filler.",
             mode,
             if workspace.is_empty() { "none" } else { &workspace }
         );
@@ -1235,7 +1235,7 @@ pub(super) async fn chat_stream_api(
 
         if messages.is_empty() {
             let mut sys = format!(
-                "You are the built-in AI assistant inside mcp-server-box (mode: {}). Workspace: '{}'. Be concise, accurate, and reply in the user's language.",
+                "You are the built-in AI assistant inside mcp-server-box (mode: {}). Workspace: '{}'. Reply in the user's language. Be ultra-concise, direct, and conclusion-first: avoid long preambles, repetition, or filler.",
                 mode,
                 if workspace.is_empty() { "none" } else { &workspace }
             );
