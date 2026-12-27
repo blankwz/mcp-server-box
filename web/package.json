@@ -1,7 +1,7 @@
 {
   "name": "mcp-server-box-web",
   "private": true,
-  "version": "0.43.34",
+  "version": "0.43.35",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,9 +13,14 @@
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.2",
+    "@ant-design/x": "^1.6.1",
     "antd": "^5.22.5",
+    "highlight.js": "^11.13.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@types/react": "^18.3.12",

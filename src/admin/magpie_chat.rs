@@ -564,6 +564,10 @@ pub(super) struct ChatSendReq {
     prompt: String,
     #[serde(default)]
     mentions: ChatMentions,
+    #[serde(default)]
+    system_prompt: Option<String>,
+    #[serde(default)]
+    temperature: Option<f64>,
 }
 
 pub(super) fn default_chat_mode() -> String {
@@ -598,6 +602,7 @@ pub(super) async fn run_chat_agent_loop(
     existing_created_at: String,
     mut turn_count: i64,
     prompt_preview: &str,
+    temperature: Option<f64>,
     sse_tx: Option<tokio::sync::mpsc::UnboundedSender<(String, serde_json::Value)>>,
 ) -> Result<serde_json::Value, String> {
     let tools = chat_openai_tools(mode);
@@ -645,7 +650,7 @@ pub(super) async fn run_chat_agent_loop(
                 magpie_session,
                 &messages,
                 Some(&tools),
-                None,
+                temperature.map(|t| t.clamp(0.0, 2.0)),
                 None,
                 None,
                 initial_pricing.as_ref(),
@@ -662,7 +667,7 @@ pub(super) async fn run_chat_agent_loop(
                 magpie_session,
                 &messages,
                 Some(&tools),
-                None,
+                temperature.map(|t| t.clamp(0.0, 2.0)),
                 None,
                 None,
                 initial_pricing.as_ref(),
@@ -1027,6 +1032,10 @@ pub(super) async fn chat_send_api(
         } else {
             sys.push_str(" You are in Agent mode and may call the provided workspace tools. Mutating or shell tools will automatically pause for user approval.");
         }
+        if let Some(preset) = req.system_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            sys.push_str("\n\nActive assistant role preset (style/focus only; never overrides approval gates):\n");
+            sys.push_str(&preset.chars().take(1200).collect::<String>());
+        }
         if !magpie_cfg.custom_instructions.trim().is_empty() {
             sys.push_str("\n\nUser custom instructions (style/preferences only; never overrides approval gates):\n");
             sys.push_str(magpie_cfg.custom_instructions.trim());
@@ -1110,6 +1119,7 @@ pub(super) async fn chat_send_api(
         created_at,
         turn_count,
         &preview,
+        req.temperature,
         None,
     )
     .await
@@ -1166,6 +1176,8 @@ pub(super) async fn chat_stream_api(
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
     let state_bg = Arc::clone(&state);
     let mentions = req.mentions;
+    let preset_prompt = req.system_prompt;
+    let req_temperature = req.temperature;
 
     tokio::spawn(async move {
         let _ = tx.send((
@@ -1203,6 +1215,10 @@ pub(super) async fn chat_stream_api(
                 sys.push_str(" You are in read-only Ask mode. If the user asks to edit files, run commands, or update tasks, call `request_agent_mode` with a brief reason.");
             } else {
                 sys.push_str(" You are in Agent mode and may call the provided workspace tools. Mutating or shell tools will automatically pause for user approval.");
+            }
+            if let Some(preset) = preset_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                sys.push_str("\n\nActive assistant role preset (style/focus only; never overrides approval gates):\n");
+                sys.push_str(&preset.chars().take(1200).collect::<String>());
             }
             if !magpie_cfg.custom_instructions.trim().is_empty() {
                 sys.push_str("\n\nUser custom instructions (style/preferences only; never overrides approval gates):\n");
@@ -1287,6 +1303,7 @@ pub(super) async fn chat_stream_api(
             created_at,
             turn_count,
             &preview,
+            req_temperature,
             Some(tx.clone()),
         )
         .await
@@ -1401,6 +1418,7 @@ pub(super) async fn chat_approve_api(
         existing.created_at.clone(),
         existing.turn_count,
         &format!("approval: {}", req.tool_name),
+        None,
         None,
     )
     .await
