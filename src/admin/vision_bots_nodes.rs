@@ -8,9 +8,10 @@ pub(super) async fn get_workspace_vision_api(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let (ws_opt, magpie_enabled) = {
+    let magpie_enabled = state.is_magpie_enabled().await;
+    let ws_opt = {
         let cfg = state.config.read().await;
-        (cfg.find_workspace(&name).cloned(), cfg.magpie.enabled)
+        cfg.find_workspace(&name).cloned()
     };
     let Some(ws) = ws_opt else {
         return (

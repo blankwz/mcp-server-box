@@ -156,6 +156,13 @@ pub(super) async fn toggle_plugin_enabled_api(
             if plugin.spec == crate::plugins::BUILTIN_QUICK_PHRASES {
                 crate::tray::reload_quick_phrase_hotkey();
             }
+            if plugin.spec == crate::plugins::BUILTIN_MAGPIE_GATEWAY {
+                {
+                    let mut cfg = state.config.write().await;
+                    cfg.magpie.enabled = plugin.enabled;
+                }
+                let _ = state.persist_config().await;
+            }
             Json(json!({ "saved": true, "plugin": plugin })).into_response()
         }
         Err(e) => (

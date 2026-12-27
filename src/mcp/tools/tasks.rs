@@ -385,12 +385,12 @@ pub(super) async fn tool_agent_log(
 }
 
 pub(super) async fn tool_model_list(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
-    let magpie_cfg = state.config.read().await.magpie.clone();
-    if !magpie_cfg.enabled {
+    if !state.is_magpie_enabled().await {
         return Err(anyhow!(
-            "Magpie 网关未启用。请在 Web 管理台「系统设置 → Magpie 网关」中开启并配置网关地址。"
+            "Magpie 网关未启用。请在 Web 管理台「系统设置 → Magpie 网关」或插件中心开启并配置网关地址。"
         ));
     }
+    let magpie_cfg = state.config.read().await.magpie.clone();
     let query = arg_str(args, "query")
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty());
@@ -504,12 +504,12 @@ pub(super) async fn tool_model_ask(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("missing required argument: prompt"))?;
 
-    let magpie_cfg = state.config.read().await.magpie.clone();
-    if !magpie_cfg.enabled {
+    if !state.is_magpie_enabled().await {
         return Err(anyhow!(
-            "Magpie 网关未启用。请在 Web 管理台「系统设置 → Magpie 网关」中开启并配置网关地址。"
+            "Magpie 网关未启用。请在 Web 管理台「系统设置 → Magpie 网关」或插件中心开启并配置网关地址。"
         ));
     }
+    let magpie_cfg = state.config.read().await.magpie.clone();
 
     let continuation_id_arg = arg_str(args, "continuation_id")
         .map(str::trim)

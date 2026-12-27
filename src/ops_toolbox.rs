@@ -102,11 +102,11 @@ pub async fn generate_script_via_magpie(
     script_lang: &str,
     model_override: &str,
 ) -> Result<(String, String)> {
+    if !state.is_magpie_enabled().await {
+        bail!("Magpie 网关未启用，请先在「系统设置 → Magpie 网关」或插件中心开启本地 Magpie 服务。");
+    }
     let (magpie_cfg, blocked_patterns) = {
         let cfg = state.config.read().await;
-        if !cfg.magpie.enabled {
-            bail!("Magpie 网关未启用，请先在「插件 → Magpie 网关」配置并启用本地 Magpie 服务。");
-        }
         (
             cfg.magpie.clone(),
             cfg.security.blocked_command_patterns.clone(),

@@ -14,6 +14,7 @@ export interface ChatComposerProps {
   value: string;
   onChange: (val: string) => void;
   sending: boolean;
+  disabled?: boolean;
   onSubmit: (text?: string, overrideMode?: 'ask' | 'agent') => void;
   onCancel: () => void;
   onNewChat: () => void;
@@ -38,6 +39,7 @@ export function ChatComposer({
   value,
   onChange,
   sending,
+  disabled = false,
   onSubmit,
   onCancel,
   onNewChat,
@@ -362,8 +364,13 @@ export function ChatComposer({
         <Sender
           value={value}
           loading={sending}
+          disabled={disabled}
           header={senderHeader}
-          placeholder="输入消息（键入 @ 挂载文件/任务，键入 / 使用快捷指令；Enter 发送，Shift+Enter 换行）"
+          placeholder={
+            disabled
+              ? 'Magpie 网关未启用，请先点击上方「一键启用」或前往「系统设置 → Magpie 网关」开启'
+              : '输入消息（键入 @ 挂载文件/任务，键入 / 使用快捷指令；Enter 发送，Shift+Enter 换行）'
+          }
           prefix={
             <Space size={4}>
               <Popover content={mentionPopover} trigger="click" placement="topLeft">

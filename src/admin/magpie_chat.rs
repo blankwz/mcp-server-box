@@ -14,10 +14,11 @@ pub(super) fn resolve_range_since(range: Option<&str>) -> Option<String> {
 }
 
 pub(super) async fn get_magpie_config_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let effective_enabled = state.is_magpie_enabled().await;
     let cfg = state.config.read().await;
     let m = &cfg.magpie;
     Json(json!({
-        "enabled": m.enabled,
+        "enabled": effective_enabled,
         "base_url": m.base_url,
         "has_api_key": !m.api_key.trim().is_empty(),
         "default_model": m.default_model,
@@ -106,6 +107,10 @@ pub(super) async fn update_magpie_config_api(
         )
             .into_response();
     }
+    let _ = state
+        .plugins
+        .set_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY, req.enabled)
+        .await;
     Json(json!({
         "saved": true,
         "has_api_key": has_api_key,
@@ -432,19 +437,28 @@ pub(super) fn detect_local_cli_providers() -> Vec<serde_json::Value> {
 pub(super) async fn get_chat_providers_api(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
+    let magpie_enabled = state.is_magpie_enabled().await;
     let magpie_cfg = state.config.read().await.magpie.clone();
     let cli_providers = tokio::task::spawn_blocking(detect_local_cli_providers)
         .await
         .unwrap_or_default();
-    let (magpie_ok, magpie_error, models) = match crate::magpie::list_models(&magpie_cfg).await {
-        Ok(list) => (true, None, list),
-        Err(e) => {
-            let fallback = state.get_magpie_models_cached(&magpie_cfg).await;
-            (false, Some(e.to_string()), fallback)
+    let (magpie_ok, magpie_error, models) = if !magpie_enabled {
+        (
+            false,
+            Some("Magpie 网关当前未启用，请先在「系统设置 → Magpie 网关」或插件中心开启。".to_string()),
+            Vec::new(),
+        )
+    } else {
+        match crate::magpie::list_models(&magpie_cfg).await {
+            Ok(list) => (true, None, list),
+            Err(e) => {
+                let fallback = state.get_magpie_models_cached(&magpie_cfg).await;
+                (false, Some(e.to_string()), fallback)
+            }
         }
     };
     Json(json!({
-        "magpie_enabled": magpie_cfg.enabled,
+        "magpie_enabled": magpie_enabled,
         "magpie_ok": magpie_ok,
         "magpie_error": magpie_error,
         "base_url": magpie_cfg.base_url,
@@ -977,6 +991,13 @@ pub(super) async fn chat_send_api(
         )
             .into_response();
     }
+    if !state.is_magpie_enabled().await {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Magpie 网关当前未启用，请先在「系统设置 → Magpie 网关」或插件中心开启" })),
+        )
+            .into_response();
+    }
     let magpie_cfg = state.config.read().await.magpie.clone();
     let model = if !req.model.trim().is_empty() {
         req.model.trim().to_string()
@@ -1141,6 +1162,13 @@ pub(super) async fn chat_stream_api(
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "消息内容不能为空" })),
+        )
+            .into_response();
+    }
+    if !state.is_magpie_enabled().await {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Magpie 网关当前未启用，请先在「系统设置 → Magpie 网关」或插件中心开启" })),
         )
             .into_response();
     }
@@ -1351,6 +1379,13 @@ pub(super) async fn chat_approve_api(
         )
             .into_response();
     };
+    if !state.is_magpie_enabled().await {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Magpie 网关当前未启用，请先在「系统设置 → Magpie 网关」或插件中心开启" })),
+        )
+            .into_response();
+    }
     let magpie_cfg = state.config.read().await.magpie.clone();
     let workspace = if !req.workspace.trim().is_empty() {
         req.workspace.trim().to_string()

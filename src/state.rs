@@ -228,6 +228,17 @@ impl AppState {
         )
     }
 
+    /// Unified single source of truth for Magpie availability across AI Chat, MCP model_* tools,
+    /// Ops Toolbox, Channels AI summaries, Project Vision, and Plugin Bridge.
+    pub async fn is_magpie_enabled(&self) -> bool {
+        let cfg_enabled = self.config.read().await.magpie.enabled;
+        cfg_enabled
+            && self
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+                .await
+    }
+
     /// Best-effort cached fetch of Magpie `/v1/models` (5-minute TTL per base_url) for pricing lookup.
     pub async fn get_magpie_models_cached(
         &self,

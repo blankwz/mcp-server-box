@@ -252,7 +252,13 @@ export function ChatMessageList({
             );
 
             const footerNode = (
-              <div className={styles.bubbleFooter}>
+              <div
+                className={
+                  isLast
+                    ? `${styles.bubbleFooter} ${styles.bubbleFooterVisible}`
+                    : styles.bubbleFooter
+                }
+              >
                 <Space size={2}>
                   {m.content && (
                     <Tooltip title="复制内容">
@@ -431,21 +437,22 @@ export function ChatMessageList({
             );
 
             return (
-              <Bubble
-                key={m.id}
-                placement={isUser ? 'end' : 'start'}
-                loading={isActiveStreaming && !m.content && thoughtItems.length === 0}
-                avatar={
-                  <Avatar
-                    icon={isUser ? <UserOutlined /> : <RobotOutlined />}
-                    className={isUser ? styles.avatarUser : styles.avatarAssistant}
-                  />
-                }
-                header={headerNode}
-                content={contentNode}
-                footer={footerNode}
-                variant={isUser ? 'filled' : 'outlined'}
-              />
+              <div key={m.id} className={styles.bubbleRow}>
+                <Bubble
+                  placement={isUser ? 'end' : 'start'}
+                  loading={isActiveStreaming && !m.content && thoughtItems.length === 0}
+                  avatar={
+                    <Avatar
+                      icon={isUser ? <UserOutlined /> : <RobotOutlined />}
+                      className={isUser ? styles.avatarUser : styles.avatarAssistant}
+                    />
+                  }
+                  header={headerNode}
+                  content={contentNode}
+                  footer={footerNode}
+                  variant={isUser ? 'filled' : 'borderless'}
+                />
+              </div>
             );
           })}
           <div ref={bottomRef} />

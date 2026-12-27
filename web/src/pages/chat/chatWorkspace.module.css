@@ -5,11 +5,12 @@
   display: flex;
   gap: var(--mb-space-12);
   align-items: stretch;
-  min-height: calc(100vh - 180px);
+  height: calc(100vh - 108px);
+  min-height: 540px;
 }
 
 .sidebarCol {
-  width: 264px;
+  width: 260px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -17,7 +18,7 @@
   border: 1px solid var(--mb-border);
   border-radius: var(--mb-radius-surface);
   padding: var(--mb-space-12);
-  max-height: calc(100vh - 176px);
+  height: 100%;
   overflow: hidden;
 }
 
@@ -36,14 +37,14 @@
   background: var(--mb-bg-surface);
   border: 1px solid var(--mb-border);
   border-radius: var(--mb-radius-surface);
-  max-height: calc(100vh - 176px);
+  height: 100%;
   overflow: hidden;
 }
 
 .rightCol {
   width: 272px;
   flex-shrink: 0;
-  max-height: calc(100vh - 176px);
+  height: 100%;
   overflow-y: auto;
 }
 
@@ -53,26 +54,51 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--mb-space-8);
-  padding: var(--mb-space-12) var(--mb-space-16);
+  padding: var(--mb-space-8) var(--mb-space-16);
   border-bottom: 1px solid var(--mb-border);
+  background: var(--mb-bg-surface);
+}
+
+.statusBanner {
+  padding: var(--mb-space-8) var(--mb-space-16) 0;
   background: var(--mb-bg-surface);
 }
 
 .messagesStage {
   position: relative;
   flex: 1;
-  min-height: 360px;
+  min-height: 280px;
   overflow-y: auto;
-  padding: var(--mb-space-16) var(--mb-space-20);
-  background: var(--mb-bg-app);
+  padding: var(--mb-space-20) var(--mb-space-24);
+  background: var(--mb-bg-surface);
 }
 
 .messagesInner {
-  max-width: 880px;
+  max-width: 840px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: var(--mb-space-16);
+  gap: var(--mb-space-20);
+}
+
+.bubbleRow {
+  transition: opacity var(--mb-dur-fast) var(--mb-ease);
+}
+
+.bubbleFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mb-space-8);
+  margin-top: var(--mb-space-4);
+  flex-wrap: wrap;
+  opacity: 0.25;
+  transition: opacity var(--mb-dur-fast) var(--mb-ease);
+}
+
+.bubbleRow:hover .bubbleFooter,
+.bubbleFooterVisible {
+  opacity: 1;
 }
 
 .welcomeWrap {
@@ -155,13 +181,13 @@
 
 .composerDock {
   position: relative;
-  padding: var(--mb-space-12) var(--mb-space-16) var(--mb-space-12);
+  padding: var(--mb-space-12) var(--mb-space-20) var(--mb-space-12);
   border-top: 1px solid var(--mb-border);
   background: var(--mb-bg-surface);
 }
 
 .composerInner {
-  max-width: 880px;
+  max-width: 840px;
   margin: 0 auto;
   position: relative;
 }

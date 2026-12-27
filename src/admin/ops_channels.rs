@@ -147,13 +147,13 @@ pub(super) async fn get_ops_overview_api(State(state): State<Arc<AppState>>) -> 
         .plugins
         .is_enabled(crate::plugins::BUILTIN_OPS_TOOLBOX)
         .await;
-    let (tasks, smtp, webhook_url, magpie_enabled, magpie_default_model) = {
+    let magpie_enabled = state.is_magpie_enabled().await;
+    let (tasks, smtp, webhook_url, magpie_default_model) = {
         let cfg = state.config.read().await;
         (
             cfg.ops_toolbox.tasks.clone(),
             cfg.ops_toolbox.smtp.clone(),
             cfg.ops_toolbox.webhook_url.clone(),
-            cfg.magpie.enabled,
             cfg.magpie.default_model.clone(),
         )
     };
@@ -684,11 +684,11 @@ pub(super) async fn get_channels_overview_api(
         .plugins
         .is_enabled(crate::plugins::BUILTIN_CHANNELS)
         .await;
-    let (items, magpie_enabled, magpie_default_model, bind_addr, transfer_base) = {
+    let magpie_enabled = state.is_magpie_enabled().await;
+    let (items, magpie_default_model, bind_addr, transfer_base) = {
         let cfg = state.config.read().await;
         (
             cfg.channels.items.clone(),
-            cfg.magpie.enabled,
             cfg.magpie.default_model.clone(),
             cfg.server.bind.clone(),
             cfg.transfer.public_base_url.clone(),

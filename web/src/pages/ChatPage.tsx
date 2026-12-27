@@ -22,8 +22,11 @@ import {
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
+  EllipsisOutlined,
   FolderOutlined,
   HistoryOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   PlusOutlined,
   ReloadOutlined,
   SettingOutlined,
@@ -31,7 +34,6 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
-import { PageHeader } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { useResponsive } from '../utils/responsive';
 import { ProjectTaskSummary, ProjectTasksResp } from './workspaces/ProjectTasksTab';
@@ -72,9 +74,13 @@ export function ChatPage() {
   const [historySearch, setHistorySearch] = useState('');
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   const [leftTab, setLeftTab] = useState<'files' | 'history'>('history');
-  const [showRightPanel, setShowRightPanel] = useState(true);
+  const [showLeftSidebar, setShowLeftSidebar] = useState(true);
+  const [showRightPanel, setShowRightPanel] = useState(false);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [streamingToolName, setStreamingToolName] = useState<string | null>(null);
+  const [magpieEnabled, setMagpieEnabled] = useState<boolean>(true);
+  const [magpieBaseUrl, setMagpieBaseUrl] = useState<string>('http://127.0.0.1:3425');
+  const [enablingMagpie, setEnablingMagpie] = useState<boolean>(false);
 
   const [mode, setMode] = useState<'ask' | 'agent'>(initialSession?.mode || 'agent');
   const [compareMode, setCompareMode] = useState(false);
@@ -156,14 +162,19 @@ export function ChatPage() {
     setRefreshingModels(true);
     try {
       const res = await apiFetch<ChatProvidersResp>('/api/admin/chat/providers');
+      setMagpieEnabled(res.magpie_enabled);
+      if (res.base_url) setMagpieBaseUrl(res.base_url);
       setMagpieOk(res.magpie_ok);
       setMagpieError(res.magpie_error || null);
       setCliProviders(res.cli_providers || []);
       setCustomInstructions(res.custom_instructions || '');
-      if (res.models && res.models.length > 0) {
+      if (!res.magpie_enabled) {
+        setModels([]);
+      } else if (res.models && res.models.length > 0) {
         setModels(res.models);
       }
       setSelectedModel((prev) => {
+        if (!res.magpie_enabled) return prev;
         if (prev) return prev;
         if (res.default_model) return res.default_model;
         return res.models?.[0]?.id || '';
@@ -175,6 +186,25 @@ export function ChatPage() {
       setRefreshingModels(false);
     }
   }, []);
+
+  const handleQuickEnableMagpie = async () => {
+    setEnablingMagpie(true);
+    try {
+      await apiFetch('/api/admin/magpie/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: true,
+          base_url: magpieBaseUrl || 'http://127.0.0.1:3425',
+        }),
+      });
+      message.success('已统一启用 Magpie 网关并同步至插件中心');
+      await loadProviders();
+    } catch (e: any) {
+      message.error(`启用失败：${e.message}`);
+    } finally {
+      setEnablingMagpie(false);
+    }
+  };
 
   const syncServerThreads = useCallback(async (showToast?: boolean) => {
     setSyncingThreads(true);
@@ -1017,356 +1047,391 @@ export function ChatPage() {
 
   return (
     <XProvider>
-      <div className="mb-stack-12">
-        <PageHeader
-          title="AI 聊天"
-          description="基于 Ant Design X + Markdown 代码高亮重构 · ThoughtChain 思考与工具链 · @文件/任务与 / 快捷指令"
-          extra={
-            <Space wrap size={8}>
-              {isMobile && (
-                <>
-                  <Button icon={<FolderOutlined />} onClick={() => setHistoryDrawerOpen(true)}>
-                    文件 / 历史
-                  </Button>
-                  <Button icon={<AppstoreOutlined />} onClick={() => setRightDrawerOpen(true)}>
-                    工具面板
-                  </Button>
-                </>
+      <div className={styles.workspaceShell}>
+        {!isMobile && showLeftSidebar && (
+          <aside className={styles.sidebarCol}>
+            <Segmented
+              block
+              size="small"
+              value={leftTab}
+              onChange={(v) => setLeftTab(v as 'files' | 'history')}
+              options={[
+                {
+                  label: (
+                    <Space size={4}>
+                      <HistoryOutlined />
+                      <span>对话 ({sessions.length})</span>
+                    </Space>
+                  ),
+                  value: 'history',
+                },
+                {
+                  label: (
+                    <Space size={4}>
+                      <FolderOutlined />
+                      <span>文件树</span>
+                    </Space>
+                  ),
+                  value: 'files',
+                },
+              ]}
+            />
+            <div className={styles.sidebarBody}>
+              {leftTab === 'files' ? (
+                <WorkspaceFileTree
+                  workspace={workspace}
+                  selectedFiles={mentionFiles}
+                  onToggleFile={toggleWorkspaceFile}
+                />
+              ) : (
+                historyListNode
               )}
-              <Button type="primary" icon={<PlusOutlined />} onClick={startNewChat}>
-                新对话
-              </Button>
-              {messages.length > 0 && (
-                <>
-                  <Dropdown
-                    menu={{
-                      items: [
-                        { key: 'copy-md', label: '复制全文 Markdown', icon: <CopyOutlined /> },
-                        { key: 'dl-md', label: '下载 .md 文件', icon: <DownloadOutlined /> },
-                        { key: 'dl-json', label: '下载 .json 记录', icon: <DownloadOutlined /> },
-                      ],
-                      onClick: ({ key }) => {
-                        const md = exportSessionMarkdown({
-                          title: activeSessionTitle,
-                          workspace,
-                          model: selectedModel,
-                          messages,
-                        });
-                        const safeName =
-                          activeSessionTitle.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 32) || 'chat';
-                        if (key === 'copy-md') {
-                          void navigator.clipboard?.writeText(md);
-                          message.success(`已复制当前对话 Markdown（${messages.length} 条消息）`);
-                        } else if (key === 'dl-md') {
-                          triggerTextDownload(`${safeName}.md`, md);
-                        } else if (key === 'dl-json') {
-                          triggerTextDownload(
-                            `${safeName}.json`,
-                            JSON.stringify(
-                              { title: activeSessionTitle, workspace, model: selectedModel, messages },
-                              null,
-                              2
-                            ),
-                            'application/json;charset=utf-8'
-                          );
-                        }
-                      },
-                    }}
-                  >
-                    <Button icon={<DownloadOutlined />}>导出</Button>
-                  </Dropdown>
-                  <Popconfirm
-                    title="清空当前对话并开启新会话？"
-                    okText="确认清空"
-                    cancelText="取消"
-                    onConfirm={startNewChat}
-                  >
-                    <Button icon={<DeleteOutlined />}>清空</Button>
-                  </Popconfirm>
-                </>
-              )}
-              {!isMobile && (
-                <Button
-                  icon={<AppstoreOutlined />}
-                  type={showRightPanel ? 'default' : 'dashed'}
-                  onClick={() => setShowRightPanel((v) => !v)}
-                >
-                  {showRightPanel ? '收起工具栏' : '展开工具栏'}
-                </Button>
-              )}
-              <Button
-                icon={<CloudSyncOutlined />}
-                loading={syncingThreads}
-                onClick={() => void syncServerThreads(true)}
-              >
-                同步历史
-              </Button>
-              <Button
-                icon={<EditOutlined />}
-                onClick={() => {
-                  setInstDraft(customInstructions);
-                  setInstModalOpen(true);
-                }}
-              >
-                自定义指令
-              </Button>
-              <Button
-                icon={<SettingOutlined />}
-                onClick={() => navigate('settings', { tab: 'magpie' })}
-              >
-                Magpie 设置
-              </Button>
-            </Space>
-          }
-        />
-
-        {!magpieOk && (
-          <Alert
-            type="warning"
-            showIcon
-            message="当前未能连接到本机 Magpie 网关（已保留上次模型列表）"
-            description={
-              magpieError ||
-              '请确认本机 Magpie 已启动并在「系统设置 → Magpie 网关」配置正确地址。'
-            }
-          />
+            </div>
+          </aside>
         )}
 
-        <div className={styles.workspaceShell}>
-          {!isMobile && (
-            <aside className={styles.sidebarCol}>
+        <main className={styles.mainCol}>
+          <div className={styles.controlBar}>
+            <Space wrap size={6}>
+              {isMobile ? (
+                <Button
+                  size="small"
+                  icon={<FolderOutlined />}
+                  onClick={() => setHistoryDrawerOpen(true)}
+                />
+              ) : (
+                <Tooltip title={showLeftSidebar ? '收起侧边栏' : '展开侧边栏'}>
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={showLeftSidebar ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+                    onClick={() => setShowLeftSidebar((v) => !v)}
+                  />
+                </Tooltip>
+              )}
               <Segmented
-                block
                 size="small"
-                value={leftTab}
-                onChange={(v) => setLeftTab(v as 'files' | 'history')}
+                value={compareMode ? 'compare' : mode}
+                onChange={(v) => {
+                  if (v === 'compare') {
+                    setCompareMode(true);
+                    if (compareModels.length < 2 && models.length >= 2) {
+                      const first = selectedModel || models[0].id;
+                      const second = models.find((m) => m.id !== first)?.id || models[1].id;
+                      setCompareModels([first, second]);
+                    }
+                  } else {
+                    setCompareMode(false);
+                    setMode(v as 'ask' | 'agent');
+                  }
+                }}
                 options={[
+                  { label: 'Ask', value: 'ask' },
+                  { label: 'Agent', value: 'agent' },
                   {
                     label: (
                       <Space size={4}>
-                        <HistoryOutlined />
-                        <span>对话 ({sessions.length})</span>
+                        <SplitCellsOutlined />
+                        <span>对比</span>
                       </Space>
                     ),
-                    value: 'history',
-                  },
-                  {
-                    label: (
-                      <Space size={4}>
-                        <FolderOutlined />
-                        <span>文件树</span>
-                      </Space>
-                    ),
-                    value: 'files',
+                    value: 'compare',
                   },
                 ]}
               />
-              <div className={styles.sidebarBody}>
-                {leftTab === 'files' ? (
-                  <WorkspaceFileTree
-                    workspace={workspace}
-                    selectedFiles={mentionFiles}
-                    onToggleFile={toggleWorkspaceFile}
-                  />
-                ) : (
-                  historyListNode
-                )}
-              </div>
-            </aside>
-          )}
-
-          <main className={styles.mainCol}>
-            <div className={styles.controlBar}>
-              <Space wrap size={8}>
-                <Segmented
-                  size="small"
-                  value={compareMode ? 'compare' : mode}
-                  onChange={(v) => {
-                    if (v === 'compare') {
-                      setCompareMode(true);
-                      if (compareModels.length < 2 && models.length >= 2) {
-                        const first = selectedModel || models[0].id;
-                        const second = models.find((m) => m.id !== first)?.id || models[1].id;
-                        setCompareModels([first, second]);
-                      }
-                    } else {
-                      setCompareMode(false);
-                      setMode(v as 'ask' | 'agent');
-                    }
-                  }}
-                  options={[
-                    { label: 'Ask 问答', value: 'ask' },
-                    { label: 'Agent 工具', value: 'agent' },
-                    {
-                      label: (
-                        <Space size={4}>
-                          <SplitCellsOutlined />
-                          <span>多模型对比</span>
-                        </Space>
-                      ),
-                      value: 'compare',
-                    },
-                  ]}
-                />
+              {compareMode ? (
                 <Select
                   size="small"
-                  placeholder="选择项目空间"
-                  className={styles.w150}
-                  value={workspace || undefined}
-                  onChange={(v) => {
-                    setWorkspace(v || '');
-                    setMentionFiles([]);
-                    setMentionTasks([]);
-                  }}
-                  suffixIcon={<FolderOutlined />}
-                  options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
+                  mode="multiple"
+                  maxCount={4}
+                  maxTagCount="responsive"
+                  disabled={!magpieEnabled}
+                  placeholder="选择 2~4 个对比模型"
+                  className={styles.w280}
+                  value={compareModels}
+                  onChange={(vals) => setCompareModels(vals)}
+                  options={modelOptions}
                 />
-                {compareMode ? (
-                  <Select
-                    size="small"
-                    mode="multiple"
-                    maxCount={4}
-                    maxTagCount="responsive"
-                    placeholder="选择 2~4 个对比模型"
-                    className={styles.w280}
-                    value={compareModels}
-                    onChange={(vals) => setCompareModels(vals)}
-                    options={modelOptions}
-                  />
-                ) : (
-                  <Select
-                    size="small"
-                    showSearch
-                    placeholder="选择 Magpie 模型"
-                    className={styles.w220}
-                    value={selectedModel || undefined}
-                    onChange={setSelectedModel}
-                    options={modelOptions}
-                  />
-                )}
-                <Tooltip title="刷新 Magpie 模型列表">
-                  <Button
-                    size="small"
-                    icon={<ReloadOutlined />}
-                    loading={refreshingModels}
-                    onClick={() => void loadProviders()}
-                  />
-                </Tooltip>
-                <Popover
-                  content={presetPopoverContent}
-                  trigger="click"
-                  placement="bottomLeft"
-                  title="助手预设与参数"
-                >
-                  <Button size="small" icon={<ControlOutlined />}>
-                    {activePreset.badge} · T={temperature.toFixed(1)}
-                  </Button>
-                </Popover>
-              </Space>
-
-              <Space size={6} wrap>
-                {sessionStats.totalTokens > 0 && (
-                  <Tooltip title="当前对话累计消耗（点击前往会话与用量详情）">
-                    <Tag
-                      color="geekblue"
-                      icon={<ThunderboltOutlined />}
-                      className={styles.pointerTag}
-                      onClick={() => navigate('sessions')}
-                    >
-                      {fmtTokens(sessionStats.totalTokens)} tok
-                      {sessionStats.avgHitRate !== null
-                        ? ` · 命中 ${(sessionStats.avgHitRate * 100).toFixed(0)}%`
-                        : ''}
-                      {sessionStats.totalCost > 0
-                        ? ` · $${sessionStats.totalCost.toFixed(4)}`
-                        : ''}
-                    </Tag>
-                  </Tooltip>
-                )}
-              </Space>
-            </div>
-
-            {compareMode ? (
-              <ChatCompareView
-                prompt={comparePrompt}
-                runs={compareRuns}
-                onAdoptRun={handleAdoptCompareRun}
-              />
-            ) : (
-              <ChatMessageList
-                messages={messages}
-                sending={sending}
-                streamingToolName={streamingToolName}
-                mode={mode}
-                onQuickPrompt={(p, m) => void sendMessage(p, m)}
-                onResendUser={(p, m) => void sendMessage(p, m, true)}
-                onEditAndResend={handleEditAndResend}
-                onRegenerateAssistant={handleRegenerateAssistant}
-                onDeleteMessage={handleDeleteMessage}
-                onApproveTool={(msgId, approval, ok) => void handleApproveTool(msgId, approval, ok)}
-                onApproveModeUpgrade={(origPrompt) => {
-                  setMode('agent');
-                  void sendMessage(origPrompt, 'agent', true);
+              ) : (
+                <Select
+                  size="small"
+                  showSearch
+                  disabled={!magpieEnabled}
+                  placeholder={magpieEnabled ? '选择 Magpie 模型' : 'Magpie 未启用'}
+                  className={styles.w220}
+                  value={selectedModel || undefined}
+                  onChange={setSelectedModel}
+                  options={modelOptions}
+                />
+              )}
+              <Select
+                size="small"
+                placeholder="工作区"
+                className={styles.w150}
+                value={workspace || undefined}
+                onChange={(v) => {
+                  setWorkspace(v || '');
+                  setMentionFiles([]);
+                  setMentionTasks([]);
                 }}
+                suffixIcon={<FolderOutlined />}
+                options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
               />
-            )}
+              <Popover
+                content={presetPopoverContent}
+                trigger="click"
+                placement="bottomLeft"
+                title="助手预设与参数"
+              >
+                <Button size="small" icon={<ControlOutlined />}>
+                  {activePreset.badge} · T={temperature.toFixed(1)}
+                </Button>
+              </Popover>
+              <Tooltip title="刷新 Magpie 模型列表">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<ReloadOutlined />}
+                  loading={refreshingModels}
+                  onClick={() => void loadProviders()}
+                />
+              </Tooltip>
+            </Space>
 
-            <ChatComposer
-              value={inputText}
-              onChange={setInputText}
-              sending={sending}
-              onSubmit={(msg, overrideMode) => {
-                if (compareMode) {
-                  void runCompareMessage(msg);
-                } else {
-                  void sendMessage(msg, overrideMode);
+            <Space size={6} wrap>
+              {sessionStats.totalTokens > 0 && (
+                <Tooltip title="当前对话累计消耗（点击前往会话与用量详情）">
+                  <Tag
+                    color="geekblue"
+                    icon={<ThunderboltOutlined />}
+                    className={styles.pointerTag}
+                    onClick={() => navigate('sessions')}
+                  >
+                    {fmtTokens(sessionStats.totalTokens)} tok
+                    {sessionStats.avgHitRate !== null
+                      ? ` · ${(sessionStats.avgHitRate * 100).toFixed(0)}%`
+                      : ''}
+                  </Tag>
+                </Tooltip>
+              )}
+              <Tooltip title="新建对话">
+                <Button size="small" icon={<PlusOutlined />} onClick={startNewChat} />
+              </Tooltip>
+              <Tooltip title={showRightPanel ? '收起工具面板' : '展开工具面板'}>
+                <Button
+                  size="small"
+                  type={showRightPanel ? 'primary' : 'default'}
+                  ghost={showRightPanel}
+                  icon={<AppstoreOutlined />}
+                  onClick={() =>
+                    isMobile ? setRightDrawerOpen(true) : setShowRightPanel((v) => !v)
+                  }
+                />
+              </Tooltip>
+              {messages.length > 0 && (
+                <Popconfirm
+                  title="清空当前对话并开启新会话？"
+                  okText="确认清空"
+                  cancelText="取消"
+                  onConfirm={startNewChat}
+                >
+                  <Tooltip title="清空当前对话">
+                    <Button size="small" type="text" icon={<DeleteOutlined />} />
+                  </Tooltip>
+                </Popconfirm>
+              )}
+              <Dropdown
+                menu={{
+                  items: [
+                    ...(messages.length > 0
+                      ? [
+                          { key: 'copy-md', label: '复制全文 Markdown', icon: <CopyOutlined /> },
+                          { key: 'dl-md', label: '下载 .md 文件', icon: <DownloadOutlined /> },
+                          { key: 'dl-json', label: '下载 .json 记录', icon: <DownloadOutlined /> },
+                          { type: 'divider' as const },
+                        ]
+                      : []),
+                    { key: 'sync', label: '同步 SQLite 历史对话', icon: <CloudSyncOutlined /> },
+                    { key: 'inst', label: '本机自定义指令', icon: <EditOutlined /> },
+                    { key: 'magpie', label: 'Magpie 网关设置', icon: <SettingOutlined /> },
+                  ],
+                  onClick: ({ key }) => {
+                    const md = exportSessionMarkdown({
+                      title: activeSessionTitle,
+                      workspace,
+                      model: selectedModel,
+                      messages,
+                    });
+                    const safeName =
+                      activeSessionTitle.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 32) || 'chat';
+                    if (key === 'copy-md') {
+                      void navigator.clipboard?.writeText(md);
+                      message.success(`已复制当前对话 Markdown（${messages.length} 条消息）`);
+                    } else if (key === 'dl-md') {
+                      triggerTextDownload(`${safeName}.md`, md);
+                    } else if (key === 'dl-json') {
+                      triggerTextDownload(
+                        `${safeName}.json`,
+                        JSON.stringify(
+                          { title: activeSessionTitle, workspace, model: selectedModel, messages },
+                          null,
+                          2
+                        ),
+                        'application/json;charset=utf-8'
+                      );
+                    } else if (key === 'sync') {
+                      void syncServerThreads(true);
+                    } else if (key === 'inst') {
+                      setInstDraft(customInstructions);
+                      setInstModalOpen(true);
+                    } else if (key === 'magpie') {
+                      navigate('settings', { tab: 'magpie' });
+                    }
+                  },
+                }}
+              >
+                <Button size="small" type="text" icon={<EllipsisOutlined />} />
+              </Dropdown>
+            </Space>
+          </div>
+
+          {!magpieEnabled ? (
+            <div className={styles.statusBanner}>
+              <Alert
+                type="warning"
+                showIcon
+                message="Magpie 网关当前未启用"
+                description="AI 聊天、MCP 多模型调度、运维脚本生成、项目愿景与通知摘要均统一受 Magpie 网关开关控制。开启后将同步生效。"
+                action={
+                  <Space size={6}>
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={enablingMagpie}
+                      onClick={() => void handleQuickEnableMagpie()}
+                    >
+                      一键启用 Magpie
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() => navigate('settings', { tab: 'magpie' })}
+                    >
+                      网关设置
+                    </Button>
+                  </Space>
                 }
+              />
+            </div>
+          ) : !magpieOk ? (
+            <div className={styles.statusBanner}>
+              <Alert
+                type="warning"
+                showIcon
+                message="当前未能连接到本机 Magpie 网关（已保留上次模型列表）"
+                description={
+                  magpieError ||
+                  '请确认本机 Magpie 已启动并在「系统设置 → Magpie 网关」配置正确地址。'
+                }
+                action={
+                  <Button size="small" onClick={() => navigate('settings', { tab: 'magpie' })}>
+                    检查配置
+                  </Button>
+                }
+              />
+            </div>
+          ) : null}
+
+          {compareMode ? (
+            <ChatCompareView
+              prompt={comparePrompt}
+              runs={compareRuns}
+              onAdoptRun={handleAdoptCompareRun}
+            />
+          ) : (
+            <ChatMessageList
+              messages={messages}
+              sending={sending}
+              streamingToolName={streamingToolName}
+              mode={mode}
+              onQuickPrompt={(p, m) => {
+                if (!magpieEnabled) {
+                  message.warning('请先启用 Magpie 网关');
+                  return;
+                }
+                void sendMessage(p, m);
               }}
-              onCancel={handleStopSending}
-              onNewChat={startNewChat}
+              onResendUser={(p, m) => void sendMessage(p, m, true)}
+              onEditAndResend={handleEditAndResend}
+              onRegenerateAssistant={handleRegenerateAssistant}
+              onDeleteMessage={handleDeleteMessage}
+              onApproveTool={(msgId, approval, ok) => void handleApproveTool(msgId, approval, ok)}
+              onApproveModeUpgrade={(origPrompt) => {
+                setMode('agent');
+                void sendMessage(origPrompt, 'agent', true);
+              }}
+            />
+          )}
+
+          <ChatComposer
+            value={inputText}
+            onChange={setInputText}
+            sending={sending}
+            disabled={!magpieEnabled}
+            onSubmit={(msg, overrideMode) => {
+              if (!magpieEnabled) {
+                message.warning('请先启用 Magpie 网关');
+                return;
+              }
+              if (compareMode) {
+                void runCompareMessage(msg);
+              } else {
+                void sendMessage(msg, overrideMode);
+              }
+            }}
+            onCancel={handleStopSending}
+            onNewChat={startNewChat}
+            mentionFiles={mentionFiles}
+            mentionTasks={mentionTasks}
+            onToggleFile={toggleWorkspaceFile}
+            onToggleTask={toggleWorkspaceTask}
+            onClearMentions={() => {
+              setMentionFiles([]);
+              setMentionTasks([]);
+            }}
+            wsFiles={wsFiles}
+            wsTasks={wsTasks}
+            loadingFiles={loadingFiles}
+            fileSearchQuery={fileInput}
+            onFileSearchChange={setFileInput}
+            onInlineAtQueryChange={setInlineAtQuery}
+          />
+        </main>
+
+        {!isMobile && showRightPanel && (
+          <aside className={styles.rightCol}>
+            <ChatToolsPanel
+              mode={mode}
+              workspaceObj={currentWorkspaceObj}
               mentionFiles={mentionFiles}
               mentionTasks={mentionTasks}
-              onToggleFile={toggleWorkspaceFile}
-              onToggleTask={toggleWorkspaceTask}
+              onRemoveFile={(f) => setMentionFiles((p) => p.filter((x) => x !== f))}
+              onRemoveTask={(t) => setMentionTasks((p) => p.filter((x) => x !== t))}
               onClearMentions={() => {
                 setMentionFiles([]);
                 setMentionTasks([]);
               }}
-              wsFiles={wsFiles}
-              wsTasks={wsTasks}
-              loadingFiles={loadingFiles}
-              fileSearchQuery={fileInput}
-              onFileSearchChange={setFileInput}
-              onInlineAtQueryChange={setInlineAtQuery}
+              toolCallCounts={toolCallCounts}
+              sessionStats={sessionStats}
+              cliProviders={cliProviders}
+              onQuickPrompt={(p, targetMode) => void sendMessage(p, targetMode)}
+              onOpenInstructions={() => {
+                setInstDraft(customInstructions);
+                setInstModalOpen(true);
+              }}
+              onNavigate={(page, navParams) => navigate(page, navParams)}
             />
-          </main>
-
-          {!isMobile && showRightPanel && (
-            <aside className={styles.rightCol}>
-              <ChatToolsPanel
-                mode={mode}
-                workspaceObj={currentWorkspaceObj}
-                mentionFiles={mentionFiles}
-                mentionTasks={mentionTasks}
-                onRemoveFile={(f) => setMentionFiles((p) => p.filter((x) => x !== f))}
-                onRemoveTask={(t) => setMentionTasks((p) => p.filter((x) => x !== t))}
-                onClearMentions={() => {
-                  setMentionFiles([]);
-                  setMentionTasks([]);
-                }}
-                toolCallCounts={toolCallCounts}
-                sessionStats={sessionStats}
-                cliProviders={cliProviders}
-                onQuickPrompt={(p, targetMode) => void sendMessage(p, targetMode)}
-                onOpenInstructions={() => {
-                  setInstDraft(customInstructions);
-                  setInstModalOpen(true);
-                }}
-                onNavigate={(page, navParams) => navigate(page, navParams)}
-              />
-            </aside>
-          )}
-        </div>
+          </aside>
+        )}
 
         <ChatOverlays
           historyDrawerOpen={historyDrawerOpen}

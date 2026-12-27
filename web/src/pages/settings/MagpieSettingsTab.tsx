@@ -150,8 +150,8 @@ export function MagpieSettingsTab() {
   return (
     <div className={styles.pluginTabWrap}>
       <Banner tone="info">
-        开启后，远端 AI 可通过 <code className="mb-mono">model_list</code> /{' '}
-        <code className="mb-mono">model_ask</code> 工具调度本机 Magpie 中的其他模型与路由组。
+        全局统一开关（与插件中心「Magpie 网关」双向同步）：开启后，内置「AI 聊天」、MCP 工具{' '}
+        <code className="mb-mono">model_list</code> / <code className="mb-mono">model_ask</code>、运维工具箱脚本生成、项目愿景与通知渠道 AI 摘要将统一使用此 Magpie 网关；关闭后以上全部入口同步停用。
       </Banner>
 
       {testResult && (
