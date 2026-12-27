@@ -1,6 +1,6 @@
 use crate::config::SecurityMode;
 use crate::crypto::ct_eq;
-use crate::security::{check_allowed_host, check_kill_switch, extract_trusted_request_host, is_mcpignored};
+use crate::security::{check_allowed_host_for_request, check_kill_switch, is_mcpignored};
 use crate::state::AppState;
 use crate::transfer::resolve_transfer_base_url;
 use anyhow::{anyhow, bail, Result};
@@ -43,7 +43,10 @@ impl ShareMode {
             "folder" | "dir" => Ok(ShareMode::Folder),
             "site" | "static" => Ok(ShareMode::Site),
             "port" => Ok(ShareMode::Port),
-            other => bail!("INVALID_SHARE_MODE: unsupported mode '{}' (use file | folder | site | port)", other),
+            other => bail!(
+                "INVALID_SHARE_MODE: unsupported mode '{}' (use file | folder | site | port)",
+                other
+            ),
         }
     }
 
@@ -124,7 +127,7 @@ impl ExposeManager {
         let now = Utc::now();
         let expires_at = now + Duration::seconds(ttl as i64);
 
-        let mut map = self.entries.lock().unwrap();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, e| e.expires_at > now);
         if map.len() >= MAX_ACTIVE_SHARES {
             bail!(
@@ -176,7 +179,7 @@ impl ExposeManager {
         let now = Utc::now();
         let expires_at = now + Duration::seconds(ttl as i64);
 
-        let mut map = self.entries.lock().unwrap();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, e| e.expires_at > now);
         let id = format!("sh_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let token = format!("port_{}", port_preview_id);
@@ -290,7 +293,10 @@ pub async fn build_share_view(state: &Arc<AppState>, entry: &ShareEntry) -> Shar
 /// Parse single byte-range header `Range: bytes=start-end` (RFC 9110).
 /// Returns `Ok(Some((start, end_inclusive)))`, `Ok(None)` if no Range header,
 /// or `Err(())` if unsatisfiable (416).
-pub fn parse_http_range(range_header: Option<&str>, total_len: u64) -> std::result::Result<Option<(u64, u64)>, ()> {
+pub fn parse_http_range(
+    range_header: Option<&str>,
+    total_len: u64,
+) -> std::result::Result<Option<(u64, u64)>, ()> {
     let Some(raw) = range_header.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -373,7 +379,8 @@ pub async fn serve_file_with_range(
     let range = match parse_http_range(range_hdr, total_len) {
         Ok(r) => r,
         Err(()) => {
-            let mut resp = (StatusCode::RANGE_NOT_SATISFIABLE, "Range Not Satisfiable").into_response();
+            let mut resp =
+                (StatusCode::RANGE_NOT_SATISFIABLE, "Range Not Satisfiable").into_response();
             if let Ok(v) = HeaderValue::from_str(&format!("bytes */{}", total_len)) {
                 resp.headers_mut().insert(header::CONTENT_RANGE, v);
             }
@@ -389,7 +396,9 @@ pub async fn serve_file_with_range(
 
     let mut file = match tokio::fs::File::open(path).await {
         Ok(f) => f,
-        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to open file").into_response(),
+        Err(_) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to open file").into_response()
+        }
     };
     if start > 0 && file.seek(io::SeekFrom::Start(start)).await.is_err() {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Seek failed").into_response();
@@ -495,13 +504,19 @@ pub fn stream_directory_as_zip(dir_path: PathBuf, archive_name: &str) -> Respons
                 if rel_str.is_empty() {
                     continue;
                 }
-                if is_mcpignored(&dir_path, p, entry.file_type().map(|t| t.is_dir()).unwrap_or(false)) {
+                if is_mcpignored(
+                    &dir_path,
+                    p,
+                    entry.file_type().map(|t| t.is_dir()).unwrap_or(false),
+                ) {
                     continue;
                 }
                 if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
                     file_count += 1;
                     if file_count > MAX_ZIP_FILES {
-                        return Err(io::Error::other("ZIP archive exceeds maximum file count limit (10,000)"));
+                        return Err(io::Error::other(
+                            "ZIP archive exceeds maximum file count limit (10,000)",
+                        ));
                     }
                     zip_writer
                         .start_file(&rel_str, options)
@@ -513,7 +528,9 @@ pub fn stream_directory_as_zip(dir_path: PathBuf, archive_name: &str) -> Respons
                                 Ok(n) => {
                                     total_bytes += n as u64;
                                     if total_bytes > MAX_ZIP_TOTAL_BYTES {
-                                        return Err(io::Error::other("ZIP archive exceeds maximum 1 GiB size limit"));
+                                        return Err(io::Error::other(
+                                            "ZIP archive exceeds maximum 1 GiB size limit",
+                                        ));
                                     }
                                     zip_writer.write_all(&io_buf[..n])?;
                                 }
@@ -558,9 +575,10 @@ pub fn stream_directory_as_zip(dir_path: PathBuf, archive_name: &str) -> Respons
         let _ = std::fs::remove_file(&tmp_path);
     });
 
-    let body_stream = stream::unfold(rx, |mut r| async move {
-        r.recv().await.map(|item| (item, r))
-    });
+    let body_stream = stream::unfold(
+        rx,
+        |mut r| async move { r.recv().await.map(|item| (item, r)) },
+    );
     let safe_name = archive_name.replace('"', "_");
     Response::builder()
         .status(StatusCode::OK)
@@ -622,13 +640,28 @@ fn render_file_preview_html(
         )
     };
     let nav_parent = parent_url
-        .map(|u| format!("<a class=\"btn\" href=\"{}\">Back to Folder</a>", html_escape(u)))
+        .map(|u| {
+            format!(
+                "<a class=\"btn\" href=\"{}\">Back to Folder</a>",
+                html_escape(u)
+            )
+        })
         .unwrap_or_default();
     let nav_prev = prev_url
-        .map(|u| format!("<a id=\"prev\" class=\"btn\" href=\"{}\">&larr; Prev</a>", html_escape(u)))
+        .map(|u| {
+            format!(
+                "<a id=\"prev\" class=\"btn\" href=\"{}\">&larr; Prev</a>",
+                html_escape(u)
+            )
+        })
         .unwrap_or_default();
     let nav_next = next_url
-        .map(|u| format!("<a id=\"next\" class=\"btn\" href=\"{}\">Next &rarr;</a>", html_escape(u)))
+        .map(|u| {
+            format!(
+                "<a id=\"next\" class=\"btn\" href=\"{}\">Next &rarr;</a>",
+                html_escape(u)
+            )
+        })
         .unwrap_or_default();
     let _ = token;
     format!(
@@ -661,7 +694,10 @@ fn render_folder_html(token: &str, sub_rel: &str, dir_path: &Path) -> String {
             entries.push((name, is_dir, size));
         }
     }
-    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    entries.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
 
     let prefix = if sub_rel.is_empty() {
         format!("/share/{}/", token)
@@ -678,7 +714,11 @@ fn render_folder_html(token: &str, sub_rel: &str, dir_path: &Path) -> String {
     for (name, is_dir, size) in entries {
         let href = format!("{}{}", prefix, urlencoding_segment(&name));
         let kind = if is_dir { "DIR" } else { "FILE" };
-        let size_s = if is_dir { "-".to_string() } else { format!("{} B", size) };
+        let size_s = if is_dir {
+            "-".to_string()
+        } else {
+            format!("{} B", size)
+        };
         rows.push_str(&format!(
             "<tr><td>{}</td><td><a href=\"{}\">{}</a></td><td>{}</td></tr>",
             kind,
@@ -746,8 +786,16 @@ async fn handle_share_inner(
         if check_kill_switch(&cfg).is_err() {
             return (StatusCode::SERVICE_UNAVAILABLE, "Kill switch active").into_response();
         }
-        let host = extract_trusted_request_host(&headers, "127.0.0.1");
-        if check_allowed_host(&cfg.server.allowed_hosts, &host).is_err() {
+        let active_tunnel = state.tunnel.try_cached_tray_info().1;
+        if check_allowed_host_for_request(
+            &cfg.server.allowed_hosts,
+            &cfg.server.bind,
+            active_tunnel.as_deref(),
+            &headers,
+            "127.0.0.1",
+        )
+        .is_err()
+        {
             return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
         }
     }
@@ -814,7 +862,8 @@ async fn handle_share_inner(
                 return Html(render_folder_html(&token, &subpath, &target)).into_response();
             }
             if target.is_file() {
-                if q.raw == Some(1) || q.download == Some(1) || headers.contains_key(header::RANGE) {
+                if q.raw == Some(1) || q.download == Some(1) || headers.contains_key(header::RANGE)
+                {
                     return serve_file_with_range(&target, &headers, q.download == Some(1)).await;
                 }
                 let raw_url = format!("/share/{}/{}?raw=1", token, subpath.trim_start_matches('/'));
@@ -880,7 +929,11 @@ fn compute_sibling_nav(
             )
         }
     };
-    let prev = if pos > 0 { Some(make_url(&files[pos - 1])) } else { None };
+    let prev = if pos > 0 {
+        Some(make_url(&files[pos - 1]))
+    } else {
+        None
+    };
     let next = if pos + 1 < files.len() {
         Some(make_url(&files[pos + 1]))
     } else {
@@ -909,8 +962,16 @@ async fn handle_share_upload(
             )
                 .into_response();
         }
-        let host = extract_trusted_request_host(&headers, "127.0.0.1");
-        if check_allowed_host(&cfg.server.allowed_hosts, &host).is_err() {
+        let active_tunnel = state.tunnel.try_cached_tray_info().1;
+        if check_allowed_host_for_request(
+            &cfg.server.allowed_hosts,
+            &cfg.server.bind,
+            active_tunnel.as_deref(),
+            &headers,
+            "127.0.0.1",
+        )
+        .is_err()
+        {
             return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
         }
     }
@@ -934,11 +995,7 @@ async fn handle_share_upload(
         let raw_name = q
             .filename
             .as_deref()
-            .or_else(|| {
-                headers
-                    .get("x-filename")
-                    .and_then(|v| v.to_str().ok())
-            })
+            .or_else(|| headers.get("x-filename").and_then(|v| v.to_str().ok()))
             .unwrap_or("uploaded.bin");
         if raw_name.contains('\0') || raw_name.contains(':') {
             return (StatusCode::BAD_REQUEST, "Invalid filename").into_response();
@@ -956,7 +1013,11 @@ async fn handle_share_upload(
         // Reject existing or dangling symlinks at target path before resolving ancestors
         if let Ok(meta) = std::fs::symlink_metadata(&joined) {
             if meta.file_type().is_symlink() {
-                return (StatusCode::FORBIDDEN, "Symlink upload destination is forbidden").into_response();
+                return (
+                    StatusCode::FORBIDDEN,
+                    "Symlink upload destination is forbidden",
+                )
+                    .into_response();
             }
         }
         // Verify nearest existing ancestor cannot symlink-escape out of canon_root
@@ -964,12 +1025,18 @@ async fn handle_share_upload(
         while !ancestor.exists() {
             if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
                 if meta.file_type().is_symlink() {
-                    return (StatusCode::FORBIDDEN, "Symlink in upload destination is forbidden").into_response();
+                    return (
+                        StatusCode::FORBIDDEN,
+                        "Symlink in upload destination is forbidden",
+                    )
+                        .into_response();
                 }
             }
             match ancestor.parent() {
                 Some(p) => ancestor = p,
-                None => return (StatusCode::FORBIDDEN, "Invalid upload destination").into_response(),
+                None => {
+                    return (StatusCode::FORBIDDEN, "Invalid upload destination").into_response()
+                }
             }
         }
         match dunce::canonicalize(ancestor) {
@@ -1036,7 +1103,10 @@ pub fn resolve_share_target(
     let canon = dunce::canonicalize(&candidate)
         .map_err(|_| anyhow!("SHARE_PATH_NOT_FOUND: '{}' does not exist", rel_path))?;
     if !canon.starts_with(&canon_ws) {
-        bail!("PATH_TRAVERSAL_BLOCKED: '{}' escapes workspace root", rel_path);
+        bail!(
+            "PATH_TRAVERSAL_BLOCKED: '{}' escapes workspace root",
+            rel_path
+        );
     }
     match mode {
         ShareMode::File if !canon.is_file() => bail!("EXPECTED_FILE: '{}' is not a file", rel_path),
@@ -1064,7 +1134,10 @@ mod tests {
         assert_eq!(parse_http_range(Some("bytes=0-9"), 100), Ok(Some((0, 9))));
         assert_eq!(parse_http_range(Some("bytes=50-"), 100), Ok(Some((50, 99))));
         assert_eq!(parse_http_range(Some("bytes=-10"), 100), Ok(Some((90, 99))));
-        assert_eq!(parse_http_range(Some("bytes=50-500"), 100), Ok(Some((50, 99))));
+        assert_eq!(
+            parse_http_range(Some("bytes=50-500"), 100),
+            Ok(Some((50, 99)))
+        );
         assert!(parse_http_range(Some("bytes=100-120"), 100).is_err());
         assert!(parse_http_range(Some("bytes=20-10"), 100).is_err());
     }
@@ -1084,7 +1157,9 @@ mod tests {
             "bytes 4-9/16"
         );
         assert_eq!(resp.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
-        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         assert_eq!(&bytes[..], b"456789");
     }
 
@@ -1097,12 +1172,18 @@ mod tests {
 
         let resp = stream_directory_as_zip(dir.path().to_path_buf(), "demo");
         assert_eq!(resp.status(), StatusCode::OK);
-        let zip_bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap();
+        let zip_bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
         let cursor = std::io::Cursor::new(zip_bytes);
         let mut archive = zip::ZipArchive::new(cursor).unwrap();
         assert_eq!(archive.len(), 2);
         let mut content = String::new();
-        archive.by_name("sub/b.txt").unwrap().read_to_string(&mut content).unwrap();
+        archive
+            .by_name("sub/b.txt")
+            .unwrap()
+            .read_to_string(&mut content)
+            .unwrap();
         assert_eq!(content, "nested content");
     }
 }

@@ -702,7 +702,10 @@ pub async fn clipboard_read() -> Result<String> {
         for (bin, args) in candidates {
             if let Ok(Ok(out)) = tokio::time::timeout(
                 Duration::from_secs(5),
-                Command::new(bin).args(*args).stdout(Stdio::piped()).output(),
+                Command::new(bin)
+                    .args(*args)
+                    .stdout(Stdio::piped())
+                    .output(),
             )
             .await
             {
@@ -869,7 +872,10 @@ pub async fn launch_whitelisted_app(path: &str, args: &[String]) -> Result<Optio
     }
     let target = std::path::PathBuf::from(trimmed);
     if !target.exists() {
-        bail!("APP_PATH_NOT_FOUND: configured executable '{}' does not exist", trimmed);
+        bail!(
+            "APP_PATH_NOT_FOUND: configured executable '{}' does not exist",
+            trimmed
+        );
     }
     #[cfg(not(target_os = "macos"))]
     if !target.is_file() {
@@ -996,7 +1002,10 @@ $wins | ConvertTo-Json -Compress
     {
         if let Ok(Ok(out)) = tokio::time::timeout(
             Duration::from_secs(5),
-            Command::new("wmctrl").args(["-lp"]).stdout(Stdio::piped()).output(),
+            Command::new("wmctrl")
+                .args(["-lp"])
+                .stdout(Stdio::piped())
+                .output(),
         )
         .await
         {
@@ -1021,9 +1030,7 @@ pub async fn close_desktop_window(opts: CloseWindowOptions) -> Result<CloseWindo
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if title_filter.is_none() && opts.pid.is_none() && proc_filter.is_none() {
-        bail!(
-            "INVALID_ARGUMENT: provide at least one of 'window_title', 'pid', or 'process_name'"
-        );
+        bail!("INVALID_ARGUMENT: provide at least one of 'window_title', 'pid', or 'process_name'");
     }
 
     let (self_pid, parent_pid) = current_self_and_parent_pid();
@@ -1326,6 +1333,8 @@ return "ok"
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = wait_ms;
-        bail!("UNSUPPORTED_OS: desktop_close_window graceful close is supported on Windows and macOS")
+        bail!(
+            "UNSUPPORTED_OS: desktop_close_window graceful close is supported on Windows and macOS"
+        )
     }
 }

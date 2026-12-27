@@ -102,7 +102,11 @@ impl RestBridgeToolConfig {
             "properties": props,
         });
         let desc = if self.description.trim().is_empty() {
-            format!("REST Bridge: {} {}", self.method.to_uppercase(), self.url_template)
+            format!(
+                "REST Bridge: {} {}",
+                self.method.to_uppercase(),
+                self.url_template
+            )
         } else {
             format!(
                 "{} [REST Bridge: {} {}]",
@@ -178,8 +182,13 @@ fn substitute_url_template(template: &str, args: &JsonObject) -> Result<String> 
         let encoded = percent_encode_param(&raw_val);
         out = out.replace(&format!("{{{}}}", k), &encoded);
     }
-    let parsed = url::Url::parse(&out)
-        .map_err(|e| anyhow!("INVALID_URL: rendered REST bridge URL '{}' is invalid: {}", out, e))?;
+    let parsed = url::Url::parse(&out).map_err(|e| {
+        anyhow!(
+            "INVALID_URL: rendered REST bridge URL '{}' is invalid: {}",
+            out,
+            e
+        )
+    })?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(anyhow!(
             "INVALID_URL_SCHEME: REST bridge only allows http:// or https:// (got '{}')",
@@ -260,7 +269,10 @@ pub fn openapi_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/openapi/docs", get(openapi_docs_html))
         .route("/api/openapi/openapi.json", get(openapi_spec_handler))
-        .route("/api/openapi/tools/{tool_name}", post(openapi_call_tool_handler))
+        .route(
+            "/api/openapi/tools/{tool_name}",
+            post(openapi_call_tool_handler),
+        )
         .with_state(state)
 }
 
@@ -289,10 +301,17 @@ async fn authenticate_openapi(
     let bearer = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")));
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        });
     let cfg = state.config.read().await;
-    verify_mcp_bearer(&cfg, bearer, &client_ip)
-        .map_err(|e| (StatusCode::UNAUTHORIZED, Json(json!({ "error": e.to_string() }))))
+    verify_mcp_bearer(&cfg, bearer, &client_ip).map_err(|e| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })
 }
 
 async fn openapi_spec_handler(
@@ -451,7 +470,10 @@ async fn openapi_call_tool_handler(
         {
             let cfg = state.config.read().await;
             if let Err(e) = crate::security::check_kill_switch(&cfg) {
-                return (StatusCode::FORBIDDEN, Json(json!({ "error": e.to_string() })))
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": e.to_string() })),
+                )
                     .into_response();
             }
             if cfg.security.mode == SecurityMode::Readonly && !rb.read_only_hint {
@@ -483,18 +505,22 @@ async fn openapi_call_tool_handler(
                 .await
             {
                 let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = state.db.insert_audit_with_context(
-                    &client.token_name,
-                    &client.client_ip,
-                    "openapi:protocol-bridge",
-                    "",
-                    "OpenAPI Bridge",
-                    &tool_name,
-                    &args_summary,
-                    dur,
-                    "blocked",
-                    Some(&msg),
-                ) {
+                if let Ok(rec) = state
+                    .db
+                    .insert_audit_with_context_async(
+                        &client.token_name,
+                        &client.client_ip,
+                        "openapi:protocol-bridge",
+                        "",
+                        "OpenAPI Bridge",
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "blocked",
+                        Some(&msg),
+                    )
+                    .await
+                {
                     state.emit_audit(rec);
                 }
                 return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
@@ -510,18 +536,22 @@ async fn openapi_call_tool_handler(
                     args_summary.clone()
                 };
                 let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = state.db.insert_audit_with_context(
-                    &client.token_name,
-                    &client.client_ip,
-                    "openapi:protocol-bridge",
-                    "",
-                    "OpenAPI Bridge",
-                    &tool_name,
-                    &final_summary,
-                    dur,
-                    "ok",
-                    None,
-                ) {
+                if let Ok(rec) = state
+                    .db
+                    .insert_audit_with_context_async(
+                        &client.token_name,
+                        &client.client_ip,
+                        "openapi:protocol-bridge",
+                        "",
+                        "OpenAPI Bridge",
+                        &tool_name,
+                        &final_summary,
+                        dur,
+                        "ok",
+                        None,
+                    )
+                    .await
+                {
                     state.emit_audit(rec);
                 }
                 return Json(json!({
@@ -536,32 +566,37 @@ async fn openapi_call_tool_handler(
             Err(e) => {
                 let msg = e.to_string();
                 let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = state.db.insert_audit_with_context(
-                    &client.token_name,
-                    &client.client_ip,
-                    "openapi:protocol-bridge",
-                    "",
-                    "OpenAPI Bridge",
-                    &tool_name,
-                    &args_summary,
-                    dur,
-                    "error",
-                    Some(&msg),
-                ) {
+                if let Ok(rec) = state
+                    .db
+                    .insert_audit_with_context_async(
+                        &client.token_name,
+                        &client.client_ip,
+                        "openapi:protocol-bridge",
+                        "",
+                        "OpenAPI Bridge",
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "error",
+                        Some(&msg),
+                    )
+                    .await
+                {
                     state.emit_audit(rec);
                 }
-                return (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg })))
-                    .into_response();
+                return (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response();
             }
         }
     }
 
     // Plugin gate for built-in Magpie Gateway tools
-    if matches!(tool_name.as_str(), "model_list" | "model_ask" | "session_list")
-        && !state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
-            .await
+    if matches!(
+        tool_name.as_str(),
+        "model_list" | "model_ask" | "session_list"
+    ) && !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+        .await
     {
         return (
             StatusCode::FORBIDDEN,
@@ -588,18 +623,22 @@ async fn openapi_call_tool_handler(
     if let Err(e) = gate_res {
         let msg = e.to_string();
         let dur = started.elapsed().as_millis() as i64;
-        if let Ok(rec) = state.db.insert_audit_with_context(
-            &client.token_name,
-            &client.client_ip,
-            &audit_ws,
-            "",
-            "OpenAPI Bridge",
-            &tool_name,
-            &args_summary,
-            dur,
-            "blocked",
-            Some(&msg),
-        ) {
+        if let Ok(rec) = state
+            .db
+            .insert_audit_with_context_async(
+                &client.token_name,
+                &client.client_ip,
+                &audit_ws,
+                "",
+                "OpenAPI Bridge",
+                &tool_name,
+                &args_summary,
+                dur,
+                "blocked",
+                Some(&msg),
+            )
+            .await
+        {
             state.emit_audit(rec);
         }
         return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
@@ -626,18 +665,22 @@ async fn openapi_call_tool_handler(
             .await
         {
             let dur = started.elapsed().as_millis() as i64;
-            if let Ok(rec) = state.db.insert_audit_with_context(
-                &client.token_name,
-                &client.client_ip,
-                &audit_ws,
-                "",
-                "OpenAPI Bridge",
-                &tool_name,
-                &args_summary,
-                dur,
-                "blocked",
-                Some(&msg),
-            ) {
+            if let Ok(rec) = state
+                .db
+                .insert_audit_with_context_async(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_ws,
+                    "",
+                    "OpenAPI Bridge",
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                )
+                .await
+            {
                 state.emit_audit(rec);
             }
             return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
@@ -649,18 +692,22 @@ async fn openapi_call_tool_handler(
             let redaction_cfg = state.config.read().await.security.redaction.clone();
             let hits = crate::redaction::redact_contents(&mut contents, &redaction_cfg);
             let dur = started.elapsed().as_millis() as i64;
-            if let Ok(rec) = state.db.insert_audit_with_context(
-                &client.token_name,
-                &client.client_ip,
-                &audit_ws,
-                "",
-                "OpenAPI Bridge",
-                &tool_name,
-                &args_summary,
-                dur,
-                "ok",
-                None,
-            ) {
+            if let Ok(rec) = state
+                .db
+                .insert_audit_with_context_async(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_ws,
+                    "",
+                    "OpenAPI Bridge",
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "ok",
+                    None,
+                )
+                .await
+            {
                 state.emit_audit(rec);
             }
             Json(json!({
@@ -675,18 +722,22 @@ async fn openapi_call_tool_handler(
         Err(e) => {
             let msg = e.to_string();
             let dur = started.elapsed().as_millis() as i64;
-            if let Ok(rec) = state.db.insert_audit_with_context(
-                &client.token_name,
-                &client.client_ip,
-                &audit_ws,
-                "",
-                "OpenAPI Bridge",
-                &tool_name,
-                &args_summary,
-                dur,
-                "error",
-                Some(&msg),
-            ) {
+            if let Ok(rec) = state
+                .db
+                .insert_audit_with_context_async(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_ws,
+                    "",
+                    "OpenAPI Bridge",
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "error",
+                    Some(&msg),
+                )
+                .await
+            {
                 state.emit_audit(rec);
             }
             (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
@@ -831,8 +882,7 @@ mod tests {
     fn url_template_encodes_traversal_and_blocks_non_http_schemes() {
         let mut args = JsonObject::new();
         args.insert("id".to_string(), json!("../../admin/secret?x=1"));
-        let rendered =
-            substitute_url_template("http://127.0.0.1:8080/items/{id}", &args).unwrap();
+        let rendered = substitute_url_template("http://127.0.0.1:8080/items/{id}", &args).unwrap();
         assert!(!rendered.contains("/../"));
         assert!(rendered.contains("%2F"));
 
@@ -847,10 +897,7 @@ mod tests {
             "title".to_string(),
             json!("hi\", \"role\": \"admin\", \"x\": \"y"),
         );
-        let body = substitute_json_body_template(
-            r#"{"title": "{title}", "role": "user"}"#,
-            &args,
-        );
+        let body = substitute_json_body_template(r#"{"title": "{title}", "role": "user"}"#, &args);
         let parsed: Value = serde_json::from_str(&body).expect("must remain valid JSON");
         assert_eq!(parsed["role"], "user");
         assert_eq!(parsed["title"], "hi\", \"role\": \"admin\", \"x\": \"y");
@@ -872,7 +919,11 @@ mod tests {
             "required": ["path"]
         });
         let schema_obj = schema.as_object().cloned().unwrap();
-        let tool = Tool::new("fs_read", "Read file lines from workspace", Arc::new(schema_obj));
+        let tool = Tool::new(
+            "fs_read",
+            "Read file lines from workspace",
+            Arc::new(schema_obj),
+        );
         let bytes = estimate_tool_schema_bytes(&tool);
         let tokens = estimate_tokens_from_bytes(bytes);
         assert!(bytes > 40);
@@ -936,7 +987,9 @@ pub fn compile_jsonl_tool_prompt(tools: &[Tool], server_title: &str) -> String {
     ));
     out.push_str("When you need to invoke a tool, emit ONE single-line JSON object per call inside a ```jsonl fenced block (never split a JSON object across multiple lines):\n");
     out.push_str("```jsonl\n");
-    out.push_str("{\"type\":\"tool_call\",\"id\":\"c1\",\"name\":\"<tool_name>\",\"arguments\":{...}}\n");
+    out.push_str(
+        "{\"type\":\"tool_call\",\"id\":\"c1\",\"name\":\"<tool_name>\",\"arguments\":{...}}\n",
+    );
     out.push_str("```\n");
     out.push_str("Rules:\n");
     out.push_str("- Only call tools listed below; parameters marked with `*` are required.\n");
@@ -1129,11 +1182,18 @@ async fn authenticate_sse(
     let header_bearer = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")));
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        });
     let token = header_bearer.or_else(|| query_token.map(str::trim).filter(|s| !s.is_empty()));
     let cfg = state.config.read().await;
-    verify_mcp_bearer(&cfg, token, &client_ip)
-        .map_err(|e| (StatusCode::UNAUTHORIZED, Json(json!({ "error": e.to_string() }))))
+    verify_mcp_bearer(&cfg, token, &client_ip).map_err(|e| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })
 }
 
 async fn sse_connect_root(
@@ -1190,7 +1250,9 @@ async fn sse_connect_impl(
     {
         let mut hub = sse_sessions().lock().await;
         // Opportunistically prune closed or stale (>6h) sessions
-        hub.retain(|_, s| !s.tx.is_closed() && s.created_at.elapsed() < Duration::from_secs(21_600));
+        hub.retain(|_, s| {
+            !s.tx.is_closed() && s.created_at.elapsed() < Duration::from_secs(21_600)
+        });
         hub.insert(
             session_id.clone(),
             SseSession {
@@ -1214,7 +1276,8 @@ async fn sse_connect_impl(
             }
             match rx.recv().await {
                 Some(payload) => {
-                    let ev = Ok::<Event, Infallible>(Event::default().event("message").data(payload));
+                    let ev =
+                        Ok::<Event, Infallible>(Event::default().event("message").data(payload));
                     Some((ev, (None, rx, sid)))
                 }
                 None => {
@@ -1226,7 +1289,11 @@ async fn sse_connect_impl(
     );
 
     Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(20)).text("ping"))
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(20))
+                .text("ping"),
+        )
         .into_response()
 }
 
@@ -1286,7 +1353,8 @@ async fn sse_message_handler(
         }
         "ping" => json!({ "jsonrpc": "2.0", "id": rpc_id, "result": {} }),
         "tools/list" => {
-            let tools_list = collect_sse_tools_for_client(&state, &client, group_id.as_deref()).await;
+            let tools_list =
+                collect_sse_tools_for_client(&state, &client, group_id.as_deref()).await;
             let serialized: Vec<Value> = tools_list
                 .into_iter()
                 .map(|t| {
@@ -1314,7 +1382,9 @@ async fn sse_message_handler(
                 .get("arguments")
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
-            match execute_sse_tool_call(&state, &client, group_id.as_deref(), &tool_name, &args).await {
+            match execute_sse_tool_call(&state, &client, group_id.as_deref(), &tool_name, &args)
+                .await
+            {
                 Ok(contents) => json!({
                     "jsonrpc": "2.0",
                     "id": rpc_id,
@@ -1401,7 +1471,9 @@ async fn collect_sse_tools_for_client(
         if !cfg.is_tool_enabled_for_policy(&client.policy_id, name) {
             continue;
         }
-        if !token_profile.is_empty() && !crate::config::tool_allowed_by_profile(&token_profile, name) {
+        if !token_profile.is_empty()
+            && !crate::config::tool_allowed_by_profile(&token_profile, name)
+        {
             continue;
         }
         if let Some(ref g) = group_cfg {
@@ -1412,9 +1484,15 @@ async fn collect_sse_tools_for_client(
         out.push(t);
     }
 
-    for t in state.upstream_pool.list_tools_for_policy(&cfg, &client.policy_id).await {
+    for t in state
+        .upstream_pool
+        .list_tools_for_policy(&cfg, &client.policy_id)
+        .await
+    {
         let name = t.name.as_ref();
-        if !token_profile.is_empty() && !crate::config::tool_allowed_by_profile(&token_profile, name) {
+        if !token_profile.is_empty()
+            && !crate::config::tool_allowed_by_profile(&token_profile, name)
+        {
             continue;
         }
         if let Some(ref g) = group_cfg {
@@ -1472,7 +1550,10 @@ async fn execute_sse_tool_call(
         let cfg = state.config.read().await;
         if let Some(g) = cfg.tool_groups.iter().find(|g| g.id == gid && g.enabled) {
             if !g.matches_tool(tool_name) {
-                return Err(format!("GROUP_DENIED: tool '{}' is not permitted in group '{}'", tool_name, gid));
+                return Err(format!(
+                    "GROUP_DENIED: tool '{}' is not permitted in group '{}'",
+                    tool_name, gid
+                ));
             }
         }
     }
@@ -1577,18 +1658,22 @@ async fn execute_sse_tool_call(
     let redaction_cfg = state.config.read().await.security.redaction.clone();
     crate::redaction::redact_contents(&mut contents, &redaction_cfg);
     let dur = started.elapsed().as_millis() as i64;
-    if let Ok(rec) = state.db.insert_audit_with_context(
-        &client.token_name,
-        &client.client_ip,
-        &audit_ws,
-        "",
-        "Legacy SSE Bridge",
-        tool_name,
-        &args_summary,
-        dur,
-        "ok",
-        None,
-    ) {
+    if let Ok(rec) = state
+        .db
+        .insert_audit_with_context_async(
+            &client.token_name,
+            &client.client_ip,
+            &audit_ws,
+            "",
+            "Legacy SSE Bridge",
+            tool_name,
+            &args_summary,
+            dur,
+            "ok",
+            None,
+        )
+        .await
+    {
         state.emit_audit(rec);
     }
     serde_json::to_value(contents).map_err(|e| e.to_string())

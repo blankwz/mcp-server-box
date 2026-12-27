@@ -117,8 +117,7 @@ impl McpBoxHandler {
             .into_iter()
             .filter(|t| {
                 let name = t.name.as_ref();
-                if !magpie_plugin_on
-                    && matches!(name, "model_list" | "model_ask" | "session_list")
+                if !magpie_plugin_on && matches!(name, "model_list" | "model_ask" | "session_list")
                 {
                     return false;
                 }
@@ -188,16 +187,8 @@ impl McpBoxHandler {
             ) {
                 continue;
             }
-            let schema_map = pt
-                .input_schema
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            let mut t = rmcp::model::Tool::new(
-                pt.full_name,
-                pt.description,
-                Arc::new(schema_map),
-            );
+            let schema_map = pt.input_schema.as_object().cloned().unwrap_or_default();
+            let mut t = rmcp::model::Tool::new(pt.full_name, pt.description, Arc::new(schema_map));
             tools::sanitize_tool_schema_for_gemini(&mut t);
             filtered.push(t);
         }
@@ -236,11 +227,7 @@ impl McpBoxHandler {
         }
 
         if let Some(gid) = group_id {
-            if let Some(group) = cfg
-                .tool_groups
-                .iter()
-                .find(|g| g.id == gid && g.enabled)
-            {
+            if let Some(group) = cfg.tool_groups.iter().find(|g| g.id == gid && g.enabled) {
                 filtered.retain(|t| group.matches_tool(t.name.as_ref()));
             }
         }
@@ -342,7 +329,13 @@ impl ServerHandler for McpBoxHandler {
         info.server_info = Implementation::new("mcp-server-box", env!("CARGO_PKG_VERSION"));
         let instructions = String::from(workflows::SLIM_SERVER_INSTRUCTIONS);
         if let Ok(cfg) = self.state.config.try_read() {
-            if let Some(title) = cfg.server.mcp_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(title) = cfg
+                .server
+                .mcp_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 info.server_info.title = Some(title.to_string());
             }
             let mut icons: Vec<Icon> = Vec::new();
@@ -364,6 +357,7 @@ impl ServerHandler for McpBoxHandler {
                                 && !h.eq_ignore_ascii_case("localhost")
                                 && !h.starts_with("localhost:")
                                 && !h.starts_with("127.0.0.1")
+                                && *h != "::1"
                                 && !h.starts_with("[::1]")
                         })
                         .map(|h| {
@@ -459,11 +453,7 @@ impl ServerHandler for McpBoxHandler {
         }
         let group_id = extract_tool_group(&context);
         if let Some(ref gid) = group_id {
-            if let Some(group) = cfg
-                .tool_groups
-                .iter()
-                .find(|g| g.id == *gid && g.enabled)
-            {
+            if let Some(group) = cfg.tool_groups.iter().find(|g| g.id == *gid && g.enabled) {
                 if group.lazy_mode {
                     return Ok(ListToolsResult::with_all_items(lazy_meta_tools()));
                 }
@@ -573,11 +563,7 @@ impl ServerHandler for McpBoxHandler {
                             format!("- {}: {}", t.name, desc)
                         })
                         .collect();
-                    let out = format!(
-                        "Available tools ({}):\n{}",
-                        lines.len(),
-                        lines.join("\n")
-                    );
+                    let out = format!("Available tools ({}):\n{}", lines.len(), lines.join("\n"));
                     return Ok(CallToolResult::success(vec![Content::text(out)]));
                 }
 
@@ -727,18 +713,23 @@ impl ServerHandler for McpBoxHandler {
 
             if let Err(msg) = upstream_gate {
                 let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = self.state.db.insert_audit_with_context(
-                    &client.token_name,
-                    &client.client_ip,
-                    &format!("upstream:{}", upstream_cfg.id),
-                    &route_info.request_host,
-                    &route_info.forward_via,
-                    &tool_name,
-                    &args_summary,
-                    dur,
-                    "blocked",
-                    Some(&msg),
-                ) {
+                if let Ok(rec) = self
+                    .state
+                    .db
+                    .insert_audit_with_context_async(
+                        &client.token_name,
+                        &client.client_ip,
+                        &format!("upstream:{}", upstream_cfg.id),
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "blocked",
+                        Some(&msg),
+                    )
+                    .await
+                {
                     self.state.emit_audit(rec);
                 }
                 return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -766,18 +757,23 @@ impl ServerHandler for McpBoxHandler {
                     .await
                 {
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        &format!("upstream:{}", upstream_cfg.id),
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &args_summary,
-                        dur,
-                        "blocked",
-                        Some(&msg),
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            &format!("upstream:{}", upstream_cfg.id),
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &args_summary,
+                            dur,
+                            "blocked",
+                            Some(&msg),
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -797,8 +793,10 @@ impl ServerHandler for McpBoxHandler {
                     };
                     let redacted_hits =
                         crate::redaction::redact_contents(&mut contents, &redaction_cfg);
-                    let truncated_budget =
-                        crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                    let truncated_budget = crate::security::enforce_output_budget_contents(
+                        &mut contents,
+                        max_output_bytes,
+                    );
                     let mut final_summary = if redacted_hits > 0 {
                         format!("{} [redacted:{}]", args_summary, redacted_hits)
                     } else {
@@ -808,18 +806,23 @@ impl ServerHandler for McpBoxHandler {
                         final_summary.push_str(" [truncated]");
                     }
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        &format!("upstream:{}", upstream_cfg.id),
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &final_summary,
-                        dur,
-                        "ok",
-                        None,
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            &format!("upstream:{}", upstream_cfg.id),
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &final_summary,
+                            dur,
+                            "ok",
+                            None,
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::success(contents));
@@ -827,18 +830,23 @@ impl ServerHandler for McpBoxHandler {
                 Err(err) => {
                     let msg = err.to_string();
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        &format!("upstream:{}", upstream_cfg.id),
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &args_summary,
-                        dur,
-                        "error",
-                        Some(&msg),
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            &format!("upstream:{}", upstream_cfg.id),
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &args_summary,
+                            dur,
+                            "error",
+                            Some(&msg),
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -847,12 +855,14 @@ impl ServerHandler for McpBoxHandler {
         }
 
         // Plugin gate for built-in Magpie Gateway tools
-        if matches!(tool_name.as_str(), "model_list" | "model_ask" | "session_list")
-            && !self
-                .state
-                .plugins
-                .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
-                .await
+        if matches!(
+            tool_name.as_str(),
+            "model_list" | "model_ask" | "session_list"
+        ) && !self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+            .await
         {
             return Ok(CallToolResult::error(vec![Content::text(
                 "PLUGIN_DISABLED: 插件「Magpie 网关」已停用，请在 Web 控制台插件中心开启后再调用。",
@@ -971,18 +981,23 @@ impl ServerHandler for McpBoxHandler {
                         final_summary.push_str(" [truncated]");
                     }
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        "ops-toolbox",
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &final_summary,
-                        dur,
-                        "ok",
-                        None,
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            "ops-toolbox",
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &final_summary,
+                            dur,
+                            "ok",
+                            None,
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::success(contents));
@@ -990,18 +1005,23 @@ impl ServerHandler for McpBoxHandler {
                 Err(e) => {
                     let msg = e.to_string();
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        "ops-toolbox",
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &args_summary,
-                        dur,
-                        "error",
-                        Some(&msg),
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            "ops-toolbox",
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &args_summary,
+                            dur,
+                            "error",
+                            Some(&msg),
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1089,8 +1109,10 @@ impl ServerHandler for McpBoxHandler {
                             })
                             .collect()
                     };
-                    Ok(serde_json::to_string_pretty(&serde_json::json!({ "channels": items }))
-                        .unwrap_or_default())
+                    Ok(
+                        serde_json::to_string_pretty(&serde_json::json!({ "channels": items }))
+                            .unwrap_or_default(),
+                    )
                 }
                 "channel_send" => {
                     let cid = args
@@ -1120,7 +1142,9 @@ impl ServerHandler for McpBoxHandler {
                     };
                     match ch_opt {
                         None => Err(anyhow::anyhow!("渠道 '{}' 不存在", cid)),
-                        Some(ch) if !ch.enabled => Err(anyhow::anyhow!("渠道 '{}' 已禁用", ch.name)),
+                        Some(ch) if !ch.enabled => {
+                            Err(anyhow::anyhow!("渠道 '{}' 已禁用", ch.name))
+                        }
                         Some(ch) => crate::channels::send_channel_message(
                             &self.state,
                             &ch,
@@ -1159,8 +1183,10 @@ impl ServerHandler for McpBoxHandler {
                 Ok(out) => {
                     let mut contents = vec![Content::text(out)];
                     let hits = crate::redaction::redact_contents(&mut contents, &redaction_cfg);
-                    let truncated_budget =
-                        crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                    let truncated_budget = crate::security::enforce_output_budget_contents(
+                        &mut contents,
+                        max_output_bytes,
+                    );
                     let mut final_summary = if hits > 0 {
                         format!("{} [redacted:{}]", args_summary, hits)
                     } else {
@@ -1169,36 +1195,46 @@ impl ServerHandler for McpBoxHandler {
                     if truncated_budget {
                         final_summary.push_str(" [truncated]");
                     }
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        "channels",
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &final_summary,
-                        duration_ms,
-                        "ok",
-                        None,
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            "channels",
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &final_summary,
+                            duration_ms,
+                            "ok",
+                            None,
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     Ok(CallToolResult::success(contents))
                 }
                 Err(e) => {
                     let err_str = e.to_string();
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        "channels",
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &args_summary,
-                        duration_ms,
-                        "error",
-                        Some(&err_str),
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            "channels",
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &args_summary,
+                            duration_ms,
+                            "error",
+                            Some(&err_str),
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     Ok(CallToolResult::error(vec![Content::text(err_str)]))
@@ -1281,8 +1317,10 @@ impl ServerHandler for McpBoxHandler {
                 Ok(raw_text) => {
                     let mut contents = vec![Content::text(raw_text)];
                     let hits = crate::redaction::redact_contents(&mut contents, &redaction_cfg);
-                    let truncated_budget =
-                        crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                    let truncated_budget = crate::security::enforce_output_budget_contents(
+                        &mut contents,
+                        max_output_bytes,
+                    );
                     let mut final_summary = if hits > 0 {
                         format!("{} [redacted:{}]", args_summary, hits)
                     } else {
@@ -1292,18 +1330,23 @@ impl ServerHandler for McpBoxHandler {
                         final_summary.push_str(" [truncated]");
                     }
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        "rustxng",
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &final_summary,
-                        dur,
-                        "ok",
-                        None,
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            "rustxng",
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &final_summary,
+                            dur,
+                            "ok",
+                            None,
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::success(contents));
@@ -1311,18 +1354,23 @@ impl ServerHandler for McpBoxHandler {
                 Err(e) => {
                     let msg = e.to_string();
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        "rustxng",
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &args_summary,
-                        dur,
-                        "error",
-                        Some(&msg),
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            "rustxng",
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &args_summary,
+                            dur,
+                            "error",
+                            Some(&msg),
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1394,8 +1442,10 @@ impl ServerHandler for McpBoxHandler {
                         };
                         let mut contents = vec![Content::text(raw_text)];
                         let hits = crate::redaction::redact_contents(&mut contents, &redaction_cfg);
-                        let truncated_budget =
-                            crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                        let truncated_budget = crate::security::enforce_output_budget_contents(
+                            &mut contents,
+                            max_output_bytes,
+                        );
                         let mut final_summary = if hits > 0 {
                             format!("{} [redacted:{}]", args_summary, hits)
                         } else {
@@ -1405,18 +1455,23 @@ impl ServerHandler for McpBoxHandler {
                             final_summary.push_str(" [truncated]");
                         }
                         let dur = started.elapsed().as_millis() as i64;
-                        if let Ok(rec) = self.state.db.insert_audit_with_context(
-                            &client.token_name,
-                            &client.client_ip,
-                            "protocol-bridge",
-                            &route_info.request_host,
-                            &route_info.forward_via,
-                            &tool_name,
-                            &final_summary,
-                            dur,
-                            "ok",
-                            None,
-                        ) {
+                        if let Ok(rec) = self
+                            .state
+                            .db
+                            .insert_audit_with_context_async(
+                                &client.token_name,
+                                &client.client_ip,
+                                "protocol-bridge",
+                                &route_info.request_host,
+                                &route_info.forward_via,
+                                &tool_name,
+                                &final_summary,
+                                dur,
+                                "ok",
+                                None,
+                            )
+                            .await
+                        {
                             self.state.emit_audit(rec);
                         }
                         return Ok(CallToolResult::success(contents));
@@ -1424,18 +1479,23 @@ impl ServerHandler for McpBoxHandler {
                     Err(e) => {
                         let msg = e.to_string();
                         let dur = started.elapsed().as_millis() as i64;
-                        if let Ok(rec) = self.state.db.insert_audit_with_context(
-                            &client.token_name,
-                            &client.client_ip,
-                            "protocol-bridge",
-                            &route_info.request_host,
-                            &route_info.forward_via,
-                            &tool_name,
-                            &args_summary,
-                            dur,
-                            "error",
-                            Some(&msg),
-                        ) {
+                        if let Ok(rec) = self
+                            .state
+                            .db
+                            .insert_audit_with_context_async(
+                                &client.token_name,
+                                &client.client_ip,
+                                "protocol-bridge",
+                                &route_info.request_host,
+                                &route_info.forward_via,
+                                &tool_name,
+                                &args_summary,
+                                dur,
+                                "error",
+                                Some(&msg),
+                            )
+                            .await
+                        {
                             self.state.emit_audit(rec);
                         }
                         return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1469,18 +1529,23 @@ impl ServerHandler for McpBoxHandler {
                     .await
                 {
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        &audit_workspace,
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &args_summary,
-                        dur,
-                        "blocked",
-                        Some(&msg),
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            &audit_workspace,
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &args_summary,
+                            dur,
+                            "blocked",
+                            Some(&msg),
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1488,7 +1553,12 @@ impl ServerHandler for McpBoxHandler {
             }
 
             let args_val = serde_json::Value::Object(args.clone());
-            match self.state.plugins.call_external_tool(&tool_name, &args_val).await {
+            match self
+                .state
+                .plugins
+                .call_external_tool(&tool_name, &args_val)
+                .await
+            {
                 Ok(res) => {
                     let result_val = res.get("result").cloned().unwrap_or(res);
                     let raw_text = if let Some(s) = result_val.as_str() {
@@ -1503,8 +1573,10 @@ impl ServerHandler for McpBoxHandler {
                     let mut contents = vec![Content::text(raw_text)];
                     let redacted_hits =
                         crate::redaction::redact_contents(&mut contents, &redaction_cfg);
-                    let truncated_budget =
-                        crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                    let truncated_budget = crate::security::enforce_output_budget_contents(
+                        &mut contents,
+                        max_output_bytes,
+                    );
                     let mut final_summary = if redacted_hits > 0 {
                         format!("{} [redacted:{}]", args_summary, redacted_hits)
                     } else {
@@ -1514,18 +1586,23 @@ impl ServerHandler for McpBoxHandler {
                         final_summary.push_str(" [truncated]");
                     }
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        &audit_workspace,
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &final_summary,
-                        dur,
-                        "ok",
-                        None,
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            &audit_workspace,
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &final_summary,
+                            dur,
+                            "ok",
+                            None,
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::success(contents));
@@ -1533,18 +1610,23 @@ impl ServerHandler for McpBoxHandler {
                 Err(e) => {
                     let msg = e.to_string();
                     let dur = started.elapsed().as_millis() as i64;
-                    if let Ok(rec) = self.state.db.insert_audit_with_context(
-                        &client.token_name,
-                        &client.client_ip,
-                        &audit_workspace,
-                        &route_info.request_host,
-                        &route_info.forward_via,
-                        &tool_name,
-                        &args_summary,
-                        dur,
-                        "error",
-                        Some(&msg),
-                    ) {
+                    if let Ok(rec) = self
+                        .state
+                        .db
+                        .insert_audit_with_context_async(
+                            &client.token_name,
+                            &client.client_ip,
+                            &audit_workspace,
+                            &route_info.request_host,
+                            &route_info.forward_via,
+                            &tool_name,
+                            &args_summary,
+                            dur,
+                            "error",
+                            Some(&msg),
+                        )
+                        .await
+                    {
                         self.state.emit_audit(rec);
                     }
                     return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1565,18 +1647,23 @@ impl ServerHandler for McpBoxHandler {
                 tool_name
             );
             let dur = started.elapsed().as_millis() as i64;
-            if let Ok(rec) = self.state.db.insert_audit_with_context(
-                &client.token_name,
-                &client.client_ip,
-                &audit_workspace,
-                &route_info.request_host,
-                &route_info.forward_via,
-                &tool_name,
-                &args_summary,
-                dur,
-                "blocked",
-                Some(&msg),
-            ) {
+            if let Ok(rec) = self
+                .state
+                .db
+                .insert_audit_with_context_async(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                )
+                .await
+            {
                 self.state.emit_audit(rec);
             }
             return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1595,18 +1682,23 @@ impl ServerHandler for McpBoxHandler {
                 tool_name
             );
             let dur = started.elapsed().as_millis() as i64;
-            if let Ok(rec) = self.state.db.insert_audit_with_context(
-                &client.token_name,
-                &client.client_ip,
-                &audit_workspace,
-                &route_info.request_host,
-                &route_info.forward_via,
-                &tool_name,
-                &args_summary,
-                dur,
-                "blocked",
-                Some(&msg),
-            ) {
+            if let Ok(rec) = self
+                .state
+                .db
+                .insert_audit_with_context_async(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                )
+                .await
+            {
                 self.state.emit_audit(rec);
             }
             return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1627,18 +1719,23 @@ impl ServerHandler for McpBoxHandler {
                 tool_name
             );
             let dur = started.elapsed().as_millis() as i64;
-            if let Ok(rec) = self.state.db.insert_audit_with_context(
-                &client.token_name,
-                &client.client_ip,
-                &audit_workspace,
-                &route_info.request_host,
-                &route_info.forward_via,
-                &tool_name,
-                &args_summary,
-                dur,
-                "blocked",
-                Some(&msg),
-            ) {
+            if let Ok(rec) = self
+                .state
+                .db
+                .insert_audit_with_context_async(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                )
+                .await
+            {
                 self.state.emit_audit(rec);
             }
             return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1663,18 +1760,23 @@ impl ServerHandler for McpBoxHandler {
         if let Err(err) = gate_res {
             let msg = err.to_string();
             let dur = started.elapsed().as_millis() as i64;
-            if let Ok(rec) = self.state.db.insert_audit_with_context(
-                &client.token_name,
-                &client.client_ip,
-                &audit_workspace,
-                &route_info.request_host,
-                &route_info.forward_via,
-                &tool_name,
-                &args_summary,
-                dur,
-                "blocked",
-                Some(&msg),
-            ) {
+            if let Ok(rec) = self
+                .state
+                .db
+                .insert_audit_with_context_async(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                )
+                .await
+            {
                 self.state.emit_audit(rec);
             }
             return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1711,18 +1813,23 @@ impl ServerHandler for McpBoxHandler {
                 .await
             {
                 let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = self.state.db.insert_audit_with_context(
-                    &client.token_name,
-                    &client.client_ip,
-                    &audit_workspace,
-                    &route_info.request_host,
-                    &route_info.forward_via,
-                    &tool_name,
-                    &args_summary,
-                    dur,
-                    "blocked",
-                    Some(&msg),
-                ) {
+                if let Ok(rec) = self
+                    .state
+                    .db
+                    .insert_audit_with_context_async(
+                        &client.token_name,
+                        &client.client_ip,
+                        &audit_workspace,
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        "blocked",
+                        Some(&msg),
+                    )
+                    .await
+                {
                     self.state.emit_audit(rec);
                 }
                 return Ok(CallToolResult::error(vec![Content::text(msg)]));
@@ -1757,8 +1864,10 @@ impl ServerHandler for McpBoxHandler {
                 };
                 let redacted_hits =
                     crate::redaction::redact_contents(&mut contents, &redaction_cfg);
-                let truncated_budget =
-                    crate::security::enforce_output_budget_contents(&mut contents, max_output_bytes);
+                let truncated_budget = crate::security::enforce_output_budget_contents(
+                    &mut contents,
+                    max_output_bytes,
+                );
                 let mut final_summary = if redacted_hits > 0 {
                     format!("{} [redacted:{}]", args_summary, redacted_hits)
                 } else {
@@ -1775,20 +1884,25 @@ impl ServerHandler for McpBoxHandler {
                     .iter()
                     .map(|c| serde_json::to_string(c).map(|s| s.len()).unwrap_or(0))
                     .sum();
-                if let Ok(rec) = self.state.db.insert_audit_with_payload(
-                    &client.token_name,
-                    &client.client_ip,
-                    &audit_workspace,
-                    &route_info.request_host,
-                    &route_info.forward_via,
-                    &tool_name,
-                    &final_summary,
-                    dur,
-                    "ok",
-                    None,
-                    req_bytes,
-                    resp_bytes,
-                ) {
+                if let Ok(rec) = self
+                    .state
+                    .db
+                    .insert_audit_with_payload_async(
+                        &client.token_name,
+                        &client.client_ip,
+                        &audit_workspace,
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &final_summary,
+                        dur,
+                        "ok",
+                        None,
+                        req_bytes,
+                        resp_bytes,
+                    )
+                    .await
+                {
                     self.state.emit_audit(rec);
                 }
                 Ok(CallToolResult::success(contents))
@@ -1797,18 +1911,23 @@ impl ServerHandler for McpBoxHandler {
                 let raw_msg = err.to_string();
                 let (msg, err_meta) = error::format_agent_error(&raw_msg);
                 let dur = started.elapsed().as_millis() as i64;
-                if let Ok(rec) = self.state.db.insert_audit_with_context(
-                    &client.token_name,
-                    &client.client_ip,
-                    &audit_workspace,
-                    &route_info.request_host,
-                    &route_info.forward_via,
-                    &tool_name,
-                    &args_summary,
-                    dur,
-                    err_meta.audit_status,
-                    Some(&raw_msg),
-                ) {
+                if let Ok(rec) = self
+                    .state
+                    .db
+                    .insert_audit_with_context_async(
+                        &client.token_name,
+                        &client.client_ip,
+                        &audit_workspace,
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        &tool_name,
+                        &args_summary,
+                        dur,
+                        err_meta.audit_status,
+                        Some(&raw_msg),
+                    )
+                    .await
+                {
                     self.state.emit_audit(rec);
                 }
                 Ok(CallToolResult::error(vec![Content::text(msg)]))
@@ -1917,7 +2036,10 @@ impl ServerHandler for McpBoxHandler {
                     uri: "mcpbox://workspaces".to_string(),
                     name: "Authorized Workspaces".to_string(),
                     title: Some("已授权项目工作区列表".to_string()),
-                    description: Some("JSON overview of authorized project workspaces and permissions".to_string()),
+                    description: Some(
+                        "JSON overview of authorized project workspaces and permissions"
+                            .to_string(),
+                    ),
                     mime_type: Some("application/json".to_string()),
                     size: None,
                     icons: None,
@@ -1930,7 +2052,9 @@ impl ServerHandler for McpBoxHandler {
                     uri: "mcpbox://audits/recent".to_string(),
                     name: "Recent Audit Logs".to_string(),
                     title: Some("最近 20 条工具审计记录".to_string()),
-                    description: Some("Recent MCP tool invocations and statuses (redacted)".to_string()),
+                    description: Some(
+                        "Recent MCP tool invocations and statuses (redacted)".to_string(),
+                    ),
                     mime_type: Some("application/json".to_string()),
                     size: None,
                     icons: None,
@@ -2023,15 +2147,19 @@ impl ServerHandler for McpBoxHandler {
                     || client.allowed_workspaces.iter().any(|w| w == ws_name);
                 if !allowed {
                     return Err(McpError::invalid_request(
-                        format!("WORKSPACE_FORBIDDEN: workspace '{}' not allowed for token", ws_name),
+                        format!(
+                            "WORKSPACE_FORBIDDEN: workspace '{}' not allowed for token",
+                            ws_name
+                        ),
                         None,
                     ));
                 }
                 let ws = cfg.find_workspace(ws_name).ok_or_else(|| {
                     McpError::invalid_params(format!("workspace '{}' not found", ws_name), None)
                 })?;
-                let tasks = crate::tasks::list_workspace_tasks(std::path::Path::new(&ws.path), None)
-                    .unwrap_or_default();
+                let tasks =
+                    crate::tasks::list_workspace_tasks(std::path::Path::new(&ws.path), None)
+                        .unwrap_or_default();
                 serde_json::to_string_pretty(&tasks).unwrap_or_else(|_| "[]".to_string())
             } else {
                 return Err(McpError::invalid_params(
@@ -2097,7 +2225,13 @@ fn infer_public_origin_from_headers(headers: &http::HeaderMap) -> Option<String>
     let scheme = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or("").trim().to_ascii_lowercase())
+        .map(|s| {
+            s.split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
         .filter(|s| s == "http" || s == "https")
         .unwrap_or_else(|| "https".to_string());
     Some(format!("{}://{}", scheme, host))
@@ -2156,11 +2290,17 @@ pub async fn mcp_auth_middleware(
     let client_ip = extract_client_ip(req.headers(), &peer_ip);
     let route_info = extract_request_route_info(req.headers(), &peer_ip);
 
-    // DNS Rebinding defense: enforce `server.allowed_hosts` on `/mcp` using trusted host extraction
+    // DNS Rebinding defense: enforce `server.allowed_hosts` (and default loopback host guard) on `/mcp`
     {
         let cfg = state.config.read().await;
-        let trusted_host = crate::security::extract_trusted_request_host(req.headers(), &peer_ip);
-        if let Err(err) = crate::security::check_allowed_host(&cfg.server.allowed_hosts, &trusted_host) {
+        let active_tunnel_url = state.tunnel.try_cached_tray_info().1;
+        if let Err(err) = crate::security::check_allowed_host_for_request(
+            &cfg.server.allowed_hosts,
+            &cfg.server.bind,
+            active_tunnel_url.as_deref(),
+            req.headers(),
+            &peer_ip,
+        ) {
             return (
                 StatusCode::FORBIDDEN,
                 axum::Json(serde_json::json!({
@@ -2201,10 +2341,14 @@ pub async fn mcp_auth_middleware(
         .and_then(|v| v.to_str().ok());
 
     let (cred_token, cred_source): (Option<String>, crate::security::McpAuthSource) =
-        if let Some(bearer) = auth_header_str
-            .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
-        {
-            (Some(bearer.to_string()), crate::security::McpAuthSource::Bearer)
+        if let Some(bearer) = auth_header_str.and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        }) {
+            (
+                Some(bearer.to_string()),
+                crate::security::McpAuthSource::Bearer,
+            )
         } else if let Some(basic_secret) =
             auth_header_str.and_then(crate::security::extract_basic_auth_secret)
         {
@@ -2261,9 +2405,7 @@ pub async fn mcp_auth_middleware(
             if let Some(gid) = group_from_path.or(group_from_query) {
                 let exists = {
                     let cfg = state.config.read().await;
-                    cfg.tool_groups
-                        .iter()
-                        .any(|g| g.id == gid && g.enabled)
+                    cfg.tool_groups.iter().any(|g| g.id == gid && g.enabled)
                 };
                 if !exists {
                     return (
@@ -2352,77 +2494,86 @@ pub async fn mcp_auth_middleware(
                 None
             };
 
-            let hdr = |name: &str| -> Option<String> {
-                req.headers()
-                    .get(name)
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_string())
-            };
-            let auth_header_desc = match req.headers().get(http::header::AUTHORIZATION) {
-                None => "missing".to_string(),
-                Some(v) => match v.to_str() {
-                    Ok(s) => {
-                        let scheme = s.split_whitespace().next().unwrap_or("unknown");
-                        format!("{} (len={})", scheme, s.len())
-                    }
-                    Err(_) => "non-utf8".to_string(),
-                },
-            };
-            let hint = if inferred_origin.starts_with("http://127.0.0.1")
-                || inferred_origin.starts_with("http://localhost")
-            {
-                Some("推断出的公网地址仍是本机 http://127.0.0.1/localhost；若通过反代/隧道接入云端 AI（如 Gemini 网页版），请确认隧道透传了原始 Host 或 X-Forwarded-Host 与 X-Forwarded-Proto=https")
-            } else if auth_header_desc == "missing" {
-                Some("客户端首次探测未携带 Authorization（OAuth 2.1 握手第一步属正常现象）；若客户端随后仍提示不支持，请检查隧道是否正确转发 /.well-known/oauth-protected-resource 与 /.well-known/oauth-authorization-server")
-            } else {
-                None
-            };
+            let (diag_json, is_oauth_probe, audit_status) = {
+                let hdr = |name: &str| -> Option<String> {
+                    req.headers()
+                        .get(name)
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.to_string())
+                };
+                let auth_header_desc = match req.headers().get(http::header::AUTHORIZATION) {
+                    None => "missing".to_string(),
+                    Some(v) => match v.to_str() {
+                        Ok(s) => {
+                            let scheme = s.split_whitespace().next().unwrap_or("unknown");
+                            format!("{} (len={})", scheme, s.len())
+                        }
+                        Err(_) => "non-utf8".to_string(),
+                    },
+                };
+                let hint = if inferred_origin.starts_with("http://127.0.0.1")
+                    || inferred_origin.starts_with("http://localhost")
+                {
+                    Some("推断出的公网地址仍是本机 http://127.0.0.1/localhost；若通过反代/隧道接入云端 AI（如 Gemini 网页版），请确认隧道透传了原始 Host 或 X-Forwarded-Host 与 X-Forwarded-Proto=https")
+                } else if auth_header_desc == "missing" {
+                    Some("客户端首次探测未携带 Authorization（OAuth 2.1 握手第一步属正常现象）；若客户端随后仍提示不支持，请检查隧道是否正确转发 /.well-known/oauth-protected-resource 与 /.well-known/oauth-authorization-server")
+                } else {
+                    None
+                };
 
-            let diag_json = serde_json::json!({
-                "method": req.method().as_str(),
-                "path": req.uri().path(),
-                "query": req.uri().query().unwrap_or(""),
-                "http_status": code.as_u16(),
-                "host": hdr("host"),
-                "x_forwarded_host": hdr("x-forwarded-host"),
-                "x_forwarded_proto": hdr("x-forwarded-proto"),
-                "forwarded": hdr("forwarded"),
-                "origin": hdr("origin"),
-                "user_agent": hdr("user-agent"),
-                "accept": hdr("accept"),
-                "content_type": hdr("content-type"),
-                "mcp_protocol_version": hdr("mcp-protocol-version"),
-                "auth_header": auth_header_desc,
-                "inferred_origin": inferred_origin,
-                "www_authenticate": www_auth,
-                "hint": hint,
-            })
-            .to_string();
+                let diag_json = serde_json::json!({
+                    "method": req.method().as_str(),
+                    "path": req.uri().path(),
+                    "query": req.uri().query().unwrap_or(""),
+                    "http_status": code.as_u16(),
+                    "host": hdr("host"),
+                    "x_forwarded_host": hdr("x-forwarded-host"),
+                    "x_forwarded_proto": hdr("x-forwarded-proto"),
+                    "forwarded": hdr("forwarded"),
+                    "origin": hdr("origin"),
+                    "user_agent": hdr("user-agent"),
+                    "accept": hdr("accept"),
+                    "content_type": hdr("content-type"),
+                    "mcp_protocol_version": hdr("mcp-protocol-version"),
+                    "auth_header": auth_header_desc,
+                    "inferred_origin": inferred_origin,
+                    "www_authenticate": www_auth,
+                    "hint": hint,
+                })
+                .to_string();
 
-            let is_oauth_probe = code == StatusCode::UNAUTHORIZED && auth_header_desc == "missing";
-            let audit_status = if is_oauth_probe { "challenge" } else { "blocked" };
+                let is_oauth_probe =
+                    code == StatusCode::UNAUTHORIZED && auth_header_desc == "missing";
+                let audit_status = if is_oauth_probe {
+                    "challenge"
+                } else {
+                    "blocked"
+                };
 
-            if is_oauth_probe {
-                tracing::debug!(
-                    method = %req.method(),
-                    path = %req.uri().path(),
-                    status = %code.as_u16(),
-                    client_ip = %client_ip,
-                    inferred_origin = %inferred_origin,
-                    "MCP HTTP OAuth discovery challenge"
-                );
-            } else {
-                tracing::warn!(
-                    method = %req.method(),
-                    path = %req.uri().path(),
-                    status = %code.as_u16(),
-                    client_ip = %client_ip,
-                    inferred_origin = %inferred_origin,
-                    auth_header = %auth_header_desc,
-                    error = %msg,
-                    "MCP HTTP auth blocked"
-                );
-            }
+                if is_oauth_probe {
+                    tracing::debug!(
+                        method = %req.method(),
+                        path = %req.uri().path(),
+                        status = %code.as_u16(),
+                        client_ip = %client_ip,
+                        inferred_origin = %inferred_origin,
+                        "MCP HTTP OAuth discovery challenge"
+                    );
+                } else {
+                    tracing::warn!(
+                        method = %req.method(),
+                        path = %req.uri().path(),
+                        status = %code.as_u16(),
+                        client_ip = %client_ip,
+                        inferred_origin = %inferred_origin,
+                        auth_header = %auth_header_desc,
+                        error = %msg,
+                        "MCP HTTP auth blocked"
+                    );
+                }
+                (diag_json, is_oauth_probe, audit_status)
+            };
+            let _ = is_oauth_probe;
 
             // Throttle unauthenticated 401 audit writes per IP (30/min) so scanner traffic
             // over Cloudflare Tunnel cannot saturate SQLite writes or bloat audit_logs.
@@ -2431,25 +2582,30 @@ pub async fn mcp_auth_middleware(
                 .check_token_rpm(&format!("unauth_audit:{}", client_ip), 30)
                 .is_ok()
             {
-                if let Ok(rec) = state.db.insert_audit_with_context(
-                    "unauthenticated",
-                    &client_ip,
-                    "",
-                    &route_info.request_host,
-                    &route_info.forward_via,
-                    "mcp_http_auth",
-                    &diag_json,
-                    0,
-                    audit_status,
-                    Some(&msg),
-                ) {
+                if let Ok(rec) = state
+                    .db
+                    .insert_audit_with_context_async(
+                        "unauthenticated",
+                        &client_ip,
+                        "",
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        "mcp_http_auth",
+                        &diag_json,
+                        0,
+                        audit_status,
+                        Some(&msg),
+                    )
+                    .await
+                {
                     state.emit_audit(rec);
                 }
             }
             let mut resp = (code, axum::Json(serde_json::json!({ "error": msg }))).into_response();
             if let Some(www) = www_auth {
                 if let Ok(val) = http::HeaderValue::from_str(&www) {
-                    resp.headers_mut().insert(http::header::WWW_AUTHENTICATE, val);
+                    resp.headers_mut()
+                        .insert(http::header::WWW_AUTHENTICATE, val);
                 }
             }
             resp
@@ -2548,7 +2704,9 @@ mod human_only_tests {
             allowed_workspaces: vec![],
         };
         let cfg_guard = state.config.read().await;
-        let visible = handler.collect_visible_tools(&client, &cfg_guard, None).await;
+        let visible = handler
+            .collect_visible_tools(&client, &cfg_guard, None)
+            .await;
         let names: Vec<&str> = visible.iter().map(|t| t.name.as_ref()).collect();
 
         assert!(names.contains(&"fs_read"));

@@ -38,12 +38,12 @@ pub fn oauth_router(state: Arc<AppState>) -> Router {
             get(authorization_server_metadata),
         )
         .route("/oauth/register", post(dynamic_client_register))
-        .route(
-            "/oauth/authorize",
-            get(authorize_get).post(authorize_post),
-        )
+        .route("/oauth/authorize", get(authorize_get).post(authorize_post))
         .route("/oauth/device/code", post(device_code_endpoint))
-        .route("/oauth/device", get(device_verify_get).post(device_verify_post))
+        .route(
+            "/oauth/device",
+            get(device_verify_get).post(device_verify_post),
+        )
         .route("/oauth/token", post(token_endpoint))
         .route("/oauth/revoke", post(revoke_endpoint))
         .with_state(state)
@@ -82,8 +82,8 @@ fn parse_forwarded_param(headers: &HeaderMap, key: &str) -> Option<String> {
 
 /// Infer the public origin (scheme + host) from reverse-proxy headers (Cloudflare Tunnel / Nginx) or Host header.
 pub fn infer_origin(headers: &HeaderMap, fallback_bind: &str) -> String {
-    let forwarded_host = parse_forwarded_param(headers, "host")
-        .filter(|s| crate::web::is_valid_host_authority(s));
+    let forwarded_host =
+        parse_forwarded_param(headers, "host").filter(|s| crate::web::is_valid_host_authority(s));
     let host_owned = headers
         .get("x-forwarded-host")
         .and_then(|v| v.to_str().ok())
@@ -124,7 +124,11 @@ pub fn infer_origin(headers: &HeaderMap, fallback_bind: &str) -> String {
                 .get("cf-visitor")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-                .and_then(|val| val.get("scheme").and_then(|s| s.as_str()).and_then(normalize_proto))
+                .and_then(|val| {
+                    val.get("scheme")
+                        .and_then(|s| s.as_str())
+                        .and_then(normalize_proto)
+                })
         })
         .unwrap_or_else(|| {
             if is_local_host(host) {
@@ -262,7 +266,10 @@ const MAX_OAUTH_CLIENTS: usize = 100;
 
 fn is_safe_oauth_redirect_uri(uri: &str) -> bool {
     let trimmed = uri.trim();
-    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return false;
     }
     let Ok(parsed) = url::Url::parse(trimmed) else {
@@ -304,7 +311,10 @@ async fn dynamic_client_register(
             .into_response();
     }
     if req.redirect_uris.len() > 10
-        || req.redirect_uris.iter().any(|u| !is_safe_oauth_redirect_uri(u))
+        || req
+            .redirect_uris
+            .iter()
+            .any(|u| !is_safe_oauth_redirect_uri(u))
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -461,7 +471,10 @@ fn redirect_uri_matches(registered: &str, requested: &str) -> bool {
     if registered == requested {
         return true;
     }
-    let (Ok(reg), Ok(req)) = (reqwest::Url::parse(registered), reqwest::Url::parse(requested)) else {
+    let (Ok(reg), Ok(req)) = (
+        reqwest::Url::parse(registered),
+        reqwest::Url::parse(requested),
+    ) else {
         return false;
     };
     if reg.scheme() == "http" && req.scheme() == "http" {
@@ -491,7 +504,11 @@ async fn authorize_get(
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
     if !q.response_type.is_empty() && q.response_type != "code" {
-        return (StatusCode::BAD_REQUEST, "unsupported response_type (expected 'code')").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            "unsupported response_type (expected 'code')",
+        )
+            .into_response();
     }
 
     let q_client_id = q.client_id.trim();
@@ -540,8 +557,18 @@ async fn authorize_get(
             Some(q.code_challenge_method.clone())
         };
         {
+            const MAX_PENDING_OAUTH_CODES: usize = 500;
             let mut codes = state.oauth_codes.write().await;
             codes.retain(|_, rec| rec.expires_at > now);
+            if codes.len() >= MAX_PENDING_OAUTH_CODES {
+                if let Some(oldest_key) = codes
+                    .iter()
+                    .min_by_key(|(_, rec)| rec.expires_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    codes.remove(&oldest_key);
+                }
+            }
             codes.insert(
                 code.clone(),
                 OAuthAuthCode {
@@ -714,7 +741,10 @@ async fn authorize_post(
         .filter(|s| !s.is_empty());
     let redirect_uri = form.get("redirect_uri").cloned().unwrap_or_default();
     let oauth_state = form.get("state").cloned().unwrap_or_default();
-    let code_challenge = form.get("code_challenge").cloned().filter(|s| !s.is_empty());
+    let code_challenge = form
+        .get("code_challenge")
+        .cloned()
+        .filter(|s| !s.is_empty());
     let code_challenge_method = form
         .get("code_challenge_method")
         .cloned()
@@ -722,7 +752,10 @@ async fn authorize_post(
     let decision = form.get("decision").cloned().unwrap_or_default();
     let password = form.get("password").cloned().unwrap_or_default();
     let totp_code = form.get("totp_code").cloned().unwrap_or_default();
-    let requested_policy = form.get("policy_id").cloned().unwrap_or_else(|| "low".to_string());
+    let requested_policy = form
+        .get("policy_id")
+        .cloned()
+        .unwrap_or_else(|| "low".to_string());
 
     let (bind, expected_pw_hash, totp_enabled, totp_secret_enc, client_opt, policy_exists) = {
         let cfg = state.config.read().await;
@@ -844,8 +877,18 @@ async fn authorize_post(
     let code = generate_secret("mcp_code_", 24);
     let now = Utc::now();
     {
+        const MAX_PENDING_OAUTH_CODES: usize = 500;
         let mut codes = state.oauth_codes.write().await;
         codes.retain(|_, rec| rec.expires_at > now);
+        if codes.len() >= MAX_PENDING_OAUTH_CODES {
+            if let Some(oldest_key) = codes
+                .iter()
+                .min_by_key(|(_, rec)| rec.expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                codes.remove(&oldest_key);
+            }
+        }
         codes.insert(
             code.clone(),
             OAuthAuthCode {
@@ -871,7 +914,10 @@ fn extract_basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let raw = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Basic ").or_else(|| v.strip_prefix("basic ")))?;
+        .and_then(|v| {
+            v.strip_prefix("Basic ")
+                .or_else(|| v.strip_prefix("basic "))
+        })?;
     let decoded = STANDARD.decode(raw.trim()).ok()?;
     let text = String::from_utf8(decoded).ok()?;
     let (id, secret) = text.split_once(':')?;
@@ -932,7 +978,11 @@ fn oauth_token_error(
     );
     let args_json = json!({ "grant_type": grant_type, "error": error }).to_string();
     let _ = state.db.insert_audit(
-        if client_id.is_empty() { "oauth_unknown" } else { client_id },
+        if client_id.is_empty() {
+            "oauth_unknown"
+        } else {
+            client_id
+        },
         "",
         "oauth_flow",
         &args_json,
@@ -983,7 +1033,11 @@ async fn token_endpoint(
 
     // RFC 8628 Device Authorization Grant (used by `mcp-server-box agent`)
     if grant_type == "urn:ietf:params:oauth:grant-type:device_code" {
-        let device_code = params.get("device_code").map(String::as_str).unwrap_or("").trim();
+        let device_code = params
+            .get("device_code")
+            .map(String::as_str)
+            .unwrap_or("")
+            .trim();
         if device_code.is_empty() {
             return oauth_token_response(
                 StatusCode::BAD_REQUEST,
@@ -1066,7 +1120,7 @@ async fn token_endpoint(
 
     let Some(client) = client_opt else {
         return oauth_token_error(
-                    &state,
+            &state,
             StatusCode::UNAUTHORIZED,
             &client_id,
             grant_type,
@@ -1083,7 +1137,7 @@ async fn token_endpoint(
             .unwrap_or(false);
         if !provided_ok {
             return oauth_token_error(
-                    &state,
+                &state,
                 StatusCode::UNAUTHORIZED,
                 &client.client_id,
                 grant_type,
@@ -1143,9 +1197,13 @@ async fn token_endpoint(
                 );
             }
             if let Some(challenge) = &record.code_challenge {
-                if !verify_pkce(&code_verifier, challenge, record.code_challenge_method.as_deref()) {
+                if !verify_pkce(
+                    &code_verifier,
+                    challenge,
+                    record.code_challenge_method.as_deref(),
+                ) {
                     return oauth_token_error(
-                    &state,
+                        &state,
                         StatusCode::BAD_REQUEST,
                         &client.client_id,
                         grant_type,
@@ -1159,7 +1217,13 @@ async fn token_endpoint(
         "refresh_token" => {
             let rt = params.get("refresh_token").cloned().unwrap_or_default();
             let rt_hash = sha256_hex(&rt);
-            let rec_opt = state.db.get_oauth_refresh(&rt_hash).ok().flatten();
+            let rt_hash_db = rt_hash.clone();
+            let rec_opt = state
+                .db
+                .run(move |db| db.get_oauth_refresh(&rt_hash_db))
+                .await
+                .ok()
+                .flatten();
             let Some(rec) = rec_opt else {
                 return oauth_token_error(
                     &state,
@@ -1185,13 +1249,19 @@ async fn token_endpoint(
             }
             // Enforce 300s rotation grace period for concurrent Gemini Task subagents
             if let Some(replaced_at_str) = &rec.replaced_at {
-                let grace_secs = state.config.read().await.security.refresh_token_grace_secs.max(0);
+                let grace_secs = state
+                    .config
+                    .read()
+                    .await
+                    .security
+                    .refresh_token_grace_secs
+                    .max(0);
                 let within_grace = chrono::DateTime::parse_from_rfc3339(replaced_at_str)
                     .map(|dt| (Utc::now() - dt.with_timezone(&Utc)).num_seconds() <= grace_secs)
                     .unwrap_or(false);
                 if !within_grace {
                     return oauth_token_error(
-                    &state,
+                        &state,
                         StatusCode::BAD_REQUEST,
                         &client.client_id,
                         grant_type,
@@ -1202,7 +1272,10 @@ async fn token_endpoint(
             }
             old_refresh_hash = Some(rt_hash);
             // Always honor the latest policy/workspaces configured on the merged OAuth client card
-            (client.default_policy_id.clone(), client.allowed_workspaces.clone())
+            (
+                client.default_policy_id.clone(),
+                client.allowed_workspaces.clone(),
+            )
         }
         "client_credentials" => {
             // Zero-callback M2M token exchange: strictly requires a confidential client with client_secret.
@@ -1217,11 +1290,14 @@ async fn token_endpoint(
                     Some("client_credentials requires a confidential client with client_secret"),
                 );
             }
-            (client.default_policy_id.clone(), client.allowed_workspaces.clone())
+            (
+                client.default_policy_id.clone(),
+                client.allowed_workspaces.clone(),
+            )
         }
         _ => {
             return oauth_token_error(
-                    &state,
+                &state,
                 StatusCode::BAD_REQUEST,
                 &client.client_id,
                 grant_type,
@@ -1281,18 +1357,26 @@ async fn token_endpoint(
     if let Some(ref rt) = refresh_token {
         let new_refresh_hash = sha256_hex(rt);
         let refresh_exp = (now + Duration::days(30)).to_rfc3339();
-        let _ = state.db.insert_oauth_refresh(
-            &new_refresh_hash,
-            &client.client_id,
-            &policy_id,
-            &allowed_workspaces,
-            &refresh_exp,
-        );
-        if let Some(old_hash) = old_refresh_hash {
-            let _ = state
-                .db
-                .mark_oauth_refresh_replaced(&old_hash, &new_refresh_hash, &now.to_rfc3339());
-        }
+        let cid_db = client.client_id.clone();
+        let pid_db = policy_id.clone();
+        let ws_db = allowed_workspaces.clone();
+        let now_str = now.to_rfc3339();
+        let _ = state
+            .db
+            .run(move |db| {
+                let _ = db.insert_oauth_refresh(
+                    &new_refresh_hash,
+                    &cid_db,
+                    &pid_db,
+                    &ws_db,
+                    &refresh_exp,
+                );
+                if let Some(old_hash) = old_refresh_hash {
+                    let _ = db.mark_oauth_refresh_replaced(&old_hash, &new_refresh_hash, &now_str);
+                }
+                Ok(())
+            })
+            .await;
     }
 
     tracing::info!(
@@ -1316,10 +1400,7 @@ async fn token_endpoint(
     oauth_token_response(StatusCode::OK, payload)
 }
 
-async fn revoke_endpoint(
-    State(state): State<Arc<AppState>>,
-    body: Bytes,
-) -> impl IntoResponse {
+async fn revoke_endpoint(State(state): State<Arc<AppState>>, body: Bytes) -> impl IntoResponse {
     let params = parse_form_urlencoded(&body);
     if let Some(tok) = params.get("token") {
         let digest = sha256_hex(tok);
@@ -1333,7 +1414,10 @@ async fn revoke_endpoint(
                 }
             }
         }
-        let _ = state.db.delete_oauth_refresh(&digest);
+        let _ = state
+            .db
+            .run(move |db| db.delete_oauth_refresh(&digest))
+            .await;
         if changed {
             let _ = state.persist_config().await;
         }
@@ -1579,7 +1663,10 @@ async fn device_verify_post(
         }
         Err(e) => (
             StatusCode::BAD_REQUEST,
-            Html(format!("<h3>操作失败：{}</h3>", html_escape(&e.to_string()))),
+            Html(format!(
+                "<h3>操作失败：{}</h3>",
+                html_escape(&e.to_string())
+            )),
         ),
     }
 }
@@ -1592,29 +1679,62 @@ mod tests {
     #[test]
     fn infer_origin_prefers_x_forwarded_proto_and_cf_visitor_and_https_for_public_host() {
         let mut h = HeaderMap::new();
-        h.insert(http::header::HOST, HeaderValue::from_static("mcp.example.com"));
-        assert_eq!(infer_origin(&h, "127.0.0.1:8787"), "https://mcp.example.com");
+        h.insert(
+            http::header::HOST,
+            HeaderValue::from_static("mcp.example.com"),
+        );
+        assert_eq!(
+            infer_origin(&h, "127.0.0.1:8787"),
+            "https://mcp.example.com"
+        );
 
         let mut cf = HeaderMap::new();
-        cf.insert(http::header::HOST, HeaderValue::from_static("mcp.example.com"));
-        cf.insert("cf-visitor", HeaderValue::from_static(r#"{"scheme":"https"}"#));
-        assert_eq!(infer_origin(&cf, "127.0.0.1:8787"), "https://mcp.example.com");
+        cf.insert(
+            http::header::HOST,
+            HeaderValue::from_static("mcp.example.com"),
+        );
+        cf.insert(
+            "cf-visitor",
+            HeaderValue::from_static(r#"{"scheme":"https"}"#),
+        );
+        assert_eq!(
+            infer_origin(&cf, "127.0.0.1:8787"),
+            "https://mcp.example.com"
+        );
 
         let mut xfp = HeaderMap::new();
-        xfp.insert("x-forwarded-host", HeaderValue::from_static("tunnel.example.com"));
+        xfp.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("tunnel.example.com"),
+        );
         xfp.insert("x-forwarded-proto", HeaderValue::from_static("https, http"));
-        assert_eq!(infer_origin(&xfp, "127.0.0.1:8787"), "https://tunnel.example.com");
+        assert_eq!(
+            infer_origin(&xfp, "127.0.0.1:8787"),
+            "https://tunnel.example.com"
+        );
 
         let mut local = HeaderMap::new();
-        local.insert(http::header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
-        assert_eq!(infer_origin(&local, "127.0.0.1:8787"), "http://127.0.0.1:8787");
+        local.insert(
+            http::header::HOST,
+            HeaderValue::from_static("127.0.0.1:8787"),
+        );
+        assert_eq!(
+            infer_origin(&local, "127.0.0.1:8787"),
+            "http://127.0.0.1:8787"
+        );
     }
 
     #[test]
     fn oauth_token_response_sets_no_store_headers() {
         let resp = oauth_token_response(StatusCode::OK, json!({ "ok": true }));
-        assert_eq!(resp.headers().get(http::header::CACHE_CONTROL).unwrap(), "no-store");
-        assert_eq!(resp.headers().get(http::header::PRAGMA).unwrap(), "no-cache");
+        assert_eq!(
+            resp.headers().get(http::header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            resp.headers().get(http::header::PRAGMA).unwrap(),
+            "no-cache"
+        );
     }
 
     #[test]
@@ -1636,13 +1756,20 @@ mod tests {
         assert!(redirect_uri_allowed(&client, "http://localhost:8787/cb"));
         assert!(redirect_uri_allowed(&client, "http://127.0.0.1:3000/cb"));
         assert!(redirect_uri_allowed(&client, "https://example.com/cb"));
-        assert!(!redirect_uri_allowed(&client, "http://localhost.evil.com/cb"));
-        assert!(!redirect_uri_allowed(&client, "http://127.0.0.1.evil.com/cb"));
+        assert!(!redirect_uri_allowed(
+            &client,
+            "http://localhost.evil.com/cb"
+        ));
+        assert!(!redirect_uri_allowed(
+            &client,
+            "http://127.0.0.1.evil.com/cb"
+        ));
         assert!(!redirect_uri_allowed(&client, "javascript:alert(1)"));
     }
 
     fn build_test_oauth_state(clients: Vec<OAuthClientConfig>) -> Arc<AppState> {
-        let dir = std::env::temp_dir().join(format!("mcp_oauth_test_{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("mcp_oauth_test_{}", uuid::Uuid::new_v4().simple()));
         let _ = std::fs::create_dir_all(&dir);
         let cfg_path = dir.join("config.toml");
         let db_path = dir.join("state.db");
@@ -1694,7 +1821,10 @@ mod tests {
         let req = Request::builder()
             .method("POST")
             .uri("/oauth/token")
-            .header(http::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(
+                http::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
             .body(Body::from(format!(
                 "grant_type=client_credentials&client_id=mcp_cid_conf&client_secret={}",
                 secret
@@ -1702,9 +1832,14 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
         let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(val["access_token"].as_str().unwrap_or("").starts_with("mcp_oa_"));
+        assert!(val["access_token"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("mcp_oa_"));
         assert_eq!(val["token_type"], "Bearer");
         assert_eq!(val["scope"], "mcp:medium");
         assert!(val.get("refresh_token").is_none());
@@ -1713,7 +1848,10 @@ mod tests {
         let bad_req = Request::builder()
             .method("POST")
             .uri("/oauth/token")
-            .header(http::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(
+                http::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
             .body(Body::from(
                 "grant_type=client_credentials&client_id=mcp_cid_conf&client_secret=wrong_sec",
             ))
@@ -1725,7 +1863,10 @@ mod tests {
         let pub_req = Request::builder()
             .method("POST")
             .uri("/oauth/token")
-            .header(http::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(
+                http::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
             .body(Body::from(
                 "grant_type=client_credentials&client_id=mcp_cid_pub",
             ))
@@ -1781,7 +1922,12 @@ mod tests {
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert!(resp.status().is_redirection());
-        let loc = resp.headers().get(http::header::LOCATION).unwrap().to_str().unwrap();
+        let loc = resp
+            .headers()
+            .get(http::header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert!(loc.starts_with("http://127.0.0.1:9999/cb?"));
         assert!(loc.contains("code=mcp_code_"));
         assert!(loc.contains("state=xyz123"));

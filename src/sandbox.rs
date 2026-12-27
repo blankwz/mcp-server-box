@@ -178,7 +178,8 @@ pub fn detect_sandbox_capabilities(
     proxy_addr: Option<String>,
 ) -> SandboxCapabilities {
     let os = std::env::consts::OS.to_string();
-    let seatbelt_available = cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").is_file();
+    let seatbelt_available =
+        cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").is_file();
     let bwrap_available = cfg!(target_os = "linux") && find_in_path("bwrap").is_some();
     let bin = if srt_binary.trim().is_empty() {
         "srt"
@@ -361,10 +362,14 @@ pub fn check_protected_write_path(cfg: &SandboxConfig, rel_path: &str) -> Result
             || norm.starts_with(&format!("{}/", pat_trimmed))
             || norm.ends_with(&format!("/{}", pat_trimmed))
         {
-            let reason = format!("Path matches user-configured protected rule '{}'.", extra.trim());
+            let reason = format!(
+                "Path matches user-configured protected rule '{}'.",
+                extra.trim()
+            );
             let hint = "Remove this path from security.sandbox.extra_protected_paths in Web UI if writes are intended.";
             if cfg.structured_violation_feedback {
-                let tag = format_sandbox_violation("PROTECTED_ESCAPE_PATH", rel_path, &reason, hint);
+                let tag =
+                    format_sandbox_violation("PROTECTED_ESCAPE_PATH", rel_path, &reason, hint);
                 bail!(
                     "PROTECTED_ESCAPE_PATH: write to '{}' is blocked ({})\n{}",
                     rel_path,
@@ -599,7 +604,9 @@ pub fn generate_macos_seatbelt_profile(
 
     // Network isolation: when built-in outbound proxy is active, force all outbound traffic through it
     if let Some(port) = proxy_port {
-        lines.push(";; Force all outbound TCP traffic through mcp-server-box loopback proxy".to_string());
+        lines.push(
+            ";; Force all outbound TCP traffic through mcp-server-box loopback proxy".to_string(),
+        );
         lines.push("(deny network-outbound)".to_string());
         lines.push(format!(
             "(allow network-outbound (remote ip \"localhost:{}\"))",
@@ -744,12 +751,8 @@ pub fn build_sandboxed_command(
                 ctx.extra_allowed_domains,
             );
             let settings_str = serde_json::to_string_pretty(&settings)?;
-            let settings_path = write_sandbox_artifact(
-                ctx.profile_dir,
-                "srt-settings",
-                "json",
-                &settings_str,
-            )?;
+            let settings_path =
+                write_sandbox_artifact(ctx.profile_dir, "srt-settings", "json", &settings_str)?;
             let mut c = Command::new(srt_bin);
             c.arg("--settings")
                 .arg(&settings_path)
@@ -872,9 +875,11 @@ mod tests {
 
     #[test]
     fn allow_git_config_write_and_extra_protected_paths_work() {
-        let mut cfg = SandboxConfig::default();
-        cfg.allow_git_config_write = true;
-        cfg.extra_protected_paths = vec!["deploy/prod.key".to_string(), "secrets/**".to_string()];
+        let cfg = SandboxConfig {
+            allow_git_config_write: true,
+            extra_protected_paths: vec!["deploy/prod.key".to_string(), "secrets/**".to_string()],
+            ..SandboxConfig::default()
+        };
 
         assert!(check_protected_write_path(&cfg, ".git/config").is_ok());
         assert!(check_protected_write_path(&cfg, ".git/hooks/pre-push").is_err());
@@ -897,14 +902,23 @@ mod tests {
     fn srt_settings_generation_includes_mandatory_denies_and_merged_domains() {
         let cfg = SandboxConfig::default();
         let ws = Path::new("/workspace/demo");
-        let val = generate_srt_settings_json(&cfg, Some(ws), true, &["api.example.com".to_string()]);
+        let val =
+            generate_srt_settings_json(&cfg, Some(ws), true, &["api.example.com".to_string()]);
         let allow_write = val["filesystem"]["allowWrite"].as_array().unwrap();
-        assert!(allow_write.iter().any(|v| v.as_str() == Some("/workspace/demo")));
+        assert!(allow_write
+            .iter()
+            .any(|v| v.as_str() == Some("/workspace/demo")));
         let deny_write = val["filesystem"]["denyWrite"].as_array().unwrap();
-        assert!(deny_write.iter().any(|v| v.as_str().unwrap().ends_with("/.git/hooks")));
-        assert!(deny_write.iter().any(|v| v.as_str().unwrap().ends_with("/.mcp.json")));
+        assert!(deny_write
+            .iter()
+            .any(|v| v.as_str().unwrap().ends_with("/.git/hooks")));
+        assert!(deny_write
+            .iter()
+            .any(|v| v.as_str().unwrap().ends_with("/.mcp.json")));
         let allowed_domains = val["network"]["allowedDomains"].as_array().unwrap();
-        assert!(allowed_domains.iter().any(|v| v.as_str() == Some("api.example.com")));
+        assert!(allowed_domains
+            .iter()
+            .any(|v| v.as_str() == Some("api.example.com")));
     }
 
     #[test]
@@ -918,7 +932,8 @@ mod tests {
         assert!(sb.contains("(deny network-outbound)"));
         assert!(sb.contains("localhost:54321"));
 
-        let bwrap = build_linux_bwrap_args(&cfg, Some(ws), true, "echo", &["hi".to_string()], false);
+        let bwrap =
+            build_linux_bwrap_args(&cfg, Some(ws), true, "echo", &["hi".to_string()], false);
         assert!(bwrap.contains(&"--ro-bind".to_string()));
         assert!(bwrap.contains(&"--bind".to_string()));
         assert!(bwrap.contains(&"--ro-bind-try".to_string()));

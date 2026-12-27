@@ -1,5 +1,5 @@
 use crate::crypto::{ct_eq, derive_transfer_signing_key, hmac_sha256_hex};
-use crate::security::{check_allowed_host, check_kill_switch, extract_trusted_request_host};
+use crate::security::{check_allowed_host_for_request, check_kill_switch};
 use crate::state::AppState;
 use crate::transfer::resolve_transfer_base_url;
 use anyhow::{bail, Result};
@@ -119,7 +119,7 @@ impl PortPreviewManager {
         let now = Utc::now();
         let expires_at = now + Duration::seconds(ttl as i64);
 
-        let mut map = self.entries.lock().unwrap();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, e| e.expires_at > now);
 
         // Reuse existing entry for the same port if already active (refresh TTL & label)
@@ -160,7 +160,7 @@ impl PortPreviewManager {
 
     pub fn list(&self, base_url: &str) -> Vec<PortPreviewView> {
         let now = Utc::now();
-        let mut map = self.entries.lock().unwrap();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, e| e.expires_at > now);
         let base = base_url.trim_end_matches('/');
         let mut out: Vec<PortPreviewView> = map
@@ -181,12 +181,15 @@ impl PortPreviewManager {
     }
 
     pub fn revoke(&self, id: &str) -> Option<PortPreviewEntry> {
-        self.entries.lock().unwrap().remove(id)
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
     }
 
     pub fn verify_access(&self, id: &str, candidate_token: &str) -> Option<PortPreviewEntry> {
         let now = Utc::now();
-        let mut map = self.entries.lock().unwrap();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, e| e.expires_at > now);
         let entry = map.get(id)?;
         if ct_eq(entry.token.as_bytes(), candidate_token.as_bytes()) {
@@ -298,7 +301,13 @@ fn is_https_request(headers: &HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"))
+        .map(|s| {
+            s.split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("https")
+        })
         .unwrap_or(false)
 }
 
@@ -324,16 +333,30 @@ async fn handle_preview_request(
         if let Err(e) = check_kill_switch(&cfg) {
             return (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response();
         }
-        let trusted_host = extract_trusted_request_host(req.headers(), "127.0.0.1");
-        if let Err(e) = check_allowed_host(&cfg.server.allowed_hosts, &trusted_host) {
+        let active_tunnel = state.tunnel.try_cached_tray_info().1;
+        if let Err(e) = check_allowed_host_for_request(
+            &cfg.server.allowed_hosts,
+            &cfg.server.bind,
+            active_tunnel.as_deref(),
+            req.headers(),
+            "127.0.0.1",
+        ) {
             return (StatusCode::FORBIDDEN, e.to_string()).into_response();
         }
     }
 
     // 1. Token in query string -> verify, set HttpOnly scoped Cookie, and 302 strip token from URL
-    if let Some(tok) = query_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(tok) = query_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let Some(entry) = state.port_previews.verify_access(&id, tok) else {
-            return (StatusCode::UNAUTHORIZED, "Invalid or expired port preview token").into_response();
+            return (
+                StatusCode::UNAUTHORIZED,
+                "Invalid or expired port preview token",
+            )
+                .into_response();
         };
         let remaining = (entry.expires_at - Utc::now()).num_seconds().max(1);
         let secure_attr = if is_https_request(req.headers()) {
@@ -369,10 +392,18 @@ async fn handle_preview_request(
 
     // 2. Authenticate via preview-scoped HttpOnly Cookie
     let Some(cookie_tok) = extract_preview_cookie(req.headers(), &id) else {
-        return (StatusCode::UNAUTHORIZED, "Missing port preview authentication").into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            "Missing port preview authentication",
+        )
+            .into_response();
     };
     let Some(entry) = state.port_previews.verify_access(&id, &cookie_tok) else {
-        return (StatusCode::UNAUTHORIZED, "Invalid or expired port preview session").into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            "Invalid or expired port preview session",
+        )
+            .into_response();
     };
 
     // 3. Check for WebSocket upgrade
@@ -397,7 +428,11 @@ async fn handle_preview_request(
             Ok(ws) => ws
                 .on_upgrade(move |socket| proxy_websocket_to_local(socket, port, target_path))
                 .into_response(),
-            Err(e) => (StatusCode::BAD_REQUEST, format!("WebSocket upgrade failed: {}", e)).into_response(),
+            Err(e) => (
+                StatusCode::BAD_REQUEST,
+                format!("WebSocket upgrade failed: {}", e),
+            )
+                .into_response(),
         };
     }
 
@@ -422,7 +457,10 @@ async fn handle_preview_request(
         Ok(m) => m,
         Err(_) => return (StatusCode::METHOD_NOT_ALLOWED, "Unsupported method").into_response(),
     };
-    let mut upstream_req = state.port_previews.http.request(reqwest_method, &upstream_url);
+    let mut upstream_req = state
+        .port_previews
+        .http
+        .request(reqwest_method, &upstream_url);
     for (k, v) in &req_headers {
         if is_hop_by_hop(k.as_str()) {
             continue;
@@ -444,8 +482,8 @@ async fn handle_preview_request(
         }
     };
 
-    let status = StatusCode::from_u16(upstream_resp.status().as_u16())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut resp_headers = HeaderMap::new();
     for (k, v) in upstream_resp.headers() {
         let name = k.as_str().to_ascii_lowercase();
@@ -455,7 +493,10 @@ async fn handle_preview_request(
         // Rewrite root-relative Location redirects so local apps stay scoped under /p/{id}
         if name == "location" {
             if let Ok(loc) = v.to_str() {
-                if loc.starts_with('/') && !loc.starts_with("//") && !loc.starts_with(&format!("/p/{}", id)) {
+                if loc.starts_with('/')
+                    && !loc.starts_with("//")
+                    && !loc.starts_with(&format!("/p/{}", id))
+                {
                     let rewritten = format!("/p/{}{}", id, loc);
                     if let Ok(hv) = HeaderValue::from_str(&rewritten) {
                         resp_headers.append(header::LOCATION, hv);
@@ -551,7 +592,10 @@ pub(crate) async fn proxy_websocket_to_local(mut client_ws: WebSocket, port: u16
                     break;
                 }
             };
-            if write_masked_ws_frame(&mut tcp_w, opcode, &payload).await.is_err() {
+            if write_masked_ws_frame(&mut tcp_w, opcode, &payload)
+                .await
+                .is_err()
+            {
                 break;
             }
         }
@@ -560,9 +604,13 @@ pub(crate) async fn proxy_websocket_to_local(mut client_ws: WebSocket, port: u16
     let s2c = tokio::spawn(async move {
         while let Ok((opcode, payload)) = read_ws_frame(&mut tcp_r).await {
             let send_res = match opcode {
-                0x1 => ws_tx
-                    .send(WsMessage::Text(String::from_utf8_lossy(&payload).into_owned().into()))
-                    .await,
+                0x1 => {
+                    ws_tx
+                        .send(WsMessage::Text(
+                            String::from_utf8_lossy(&payload).into_owned().into(),
+                        ))
+                        .await
+                }
                 0x2 => ws_tx.send(WsMessage::Binary(payload.into())).await,
                 0x9 => ws_tx.send(WsMessage::Ping(payload.into())).await,
                 0xA => ws_tx.send(WsMessage::Pong(payload.into())).await,
@@ -650,7 +698,12 @@ async fn read_ws_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> Result<(u8, Vec<u8
 
 pub async fn build_preview_url(state: &AppState, entry: &PortPreviewEntry) -> String {
     let base = resolve_transfer_base_url(state).await;
-    format!("{}/p/{}/?token={}", base.trim_end_matches('/'), entry.id, entry.token)
+    format!(
+        "{}/p/{}/?token={}",
+        base.trim_end_matches('/'),
+        entry.id,
+        entry.token
+    )
 }
 
 #[cfg(test)]
@@ -699,22 +752,35 @@ mod tests {
 
         let entry = state
             .port_previews
-            .expose(port, 600, "demo".to_string(), "test".to_string(), &state.active_bind)
+            .expose(
+                port,
+                600,
+                "demo".to_string(),
+                "test".to_string(),
+                &state.active_bind,
+            )
             .unwrap();
 
         // 1. Unauthenticated request must return 401
         let unauth_req = Request::builder()
             .uri(format!("/p/{}/hello", entry.id))
+            .header(header::HOST, "127.0.0.1:8787")
             .body(Body::empty())
             .unwrap();
-        let unauth_resp =
-            handle_preview_request(Arc::clone(&state), entry.id.clone(), "hello".to_string(), None, unauth_req)
-                .await;
+        let unauth_resp = handle_preview_request(
+            Arc::clone(&state),
+            entry.id.clone(),
+            "hello".to_string(),
+            None,
+            unauth_req,
+        )
+        .await;
         assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
 
         // 2. Query token request returns 302 with scoped HttpOnly cookie
         let tok_req = Request::builder()
             .uri(format!("/p/{}/?token={}", entry.id, entry.token))
+            .header(header::HOST, "127.0.0.1:8787")
             .body(Body::empty())
             .unwrap();
         let tok_resp = handle_preview_request(
@@ -738,21 +804,36 @@ mod tests {
         // 3. Authenticated proxy request strips admin Cookie before forwarding to local port
         let auth_req = Request::builder()
             .uri(format!("/p/{}/hello", entry.id))
+            .header(header::HOST, "127.0.0.1:8787")
             .header(
                 header::COOKIE,
-                format!("mcp_admin_session=SECRET; {}={}", cookie_name(&entry.id), entry.token),
+                format!(
+                    "mcp_admin_session=SECRET; {}={}",
+                    cookie_name(&entry.id),
+                    entry.token
+                ),
             )
             .body(Body::empty())
             .unwrap();
-        let auth_resp =
-            handle_preview_request(Arc::clone(&state), entry.id.clone(), "hello".to_string(), None, auth_req)
-                .await;
+        let auth_resp = handle_preview_request(
+            Arc::clone(&state),
+            entry.id.clone(),
+            "hello".to_string(),
+            None,
+            auth_req,
+        )
+        .await;
         assert_eq!(auth_resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(auth_resp.into_body(), 1024).await.unwrap();
+        let body = axum::body::to_bytes(auth_resp.into_body(), 1024)
+            .await
+            .unwrap();
         assert_eq!(std::str::from_utf8(&body).unwrap(), "ok:cookie=false");
 
         // 4. Revoke invalidates immediately
         assert!(state.port_previews.revoke(&entry.id).is_some());
-        assert!(state.port_previews.verify_access(&entry.id, &entry.token).is_none());
+        assert!(state
+            .port_previews
+            .verify_access(&entry.id, &entry.token)
+            .is_none());
     }
 }

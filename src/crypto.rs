@@ -149,9 +149,8 @@ fn load_or_create_master_key(config_path: &Path) -> [u8; 32] {
     static MASTER_KEY_CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, [u8; 32]>>,
     > = std::sync::OnceLock::new();
-    let cache_mutex = MASTER_KEY_CACHE.get_or_init(|| {
-        std::sync::Mutex::new(std::collections::HashMap::new())
-    });
+    let cache_mutex =
+        MASTER_KEY_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
     let dir = config_path
         .parent()

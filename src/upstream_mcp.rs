@@ -176,7 +176,9 @@ impl UpstreamMcpPool {
         let threshold = Duration::from_secs(idle_secs.max(60));
         let candidates: Vec<(String, Arc<Mutex<StdioSession>>)> = {
             let map = self.stdio_sessions.lock().await;
-            map.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect()
+            map.iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect()
         };
         let mut to_remove = Vec::new();
         for (id, sess) in candidates {
@@ -217,7 +219,10 @@ impl UpstreamMcpPool {
     }
 
     /// Actively connect/probe an upstream MCP server, run `initialize` + `tools/list`, and update cache.
-    pub async fn refresh_upstream(&self, upstream: &UpstreamMcpConfig) -> Result<UpstreamRuntimeStatus> {
+    pub async fn refresh_upstream(
+        &self,
+        upstream: &UpstreamMcpConfig,
+    ) -> Result<UpstreamRuntimeStatus> {
         if !upstream.enabled {
             let st = UpstreamRuntimeStatus {
                 status: "disabled".to_string(),
@@ -327,7 +332,10 @@ impl UpstreamMcpPool {
                 let mut proxied = tool.clone();
                 proxied.name = format!("{}__{}", prefix, remote_name).into();
                 let base_desc = proxied.description.as_deref().unwrap_or("");
-                let mut desc = format!("[Upstream: {} ({})] {}", upstream.name, upstream.id, base_desc);
+                let mut desc = format!(
+                    "[Upstream: {} ({})] {}",
+                    upstream.name, upstream.id, base_desc
+                );
                 if mode == SecurityMode::Readonly && !readonly {
                     desc.push_str(UPSTREAM_READONLY_SUFFIX);
                 }
@@ -430,7 +438,13 @@ impl UpstreamMcpPool {
             }
         });
         let (_, session_id) = self
-            .send_http_jsonrpc(url, upstream.auth_token.as_deref(), None, &init_payload, timeout)
+            .send_http_jsonrpc(
+                url,
+                upstream.auth_token.as_deref(),
+                None,
+                &init_payload,
+                timeout,
+            )
             .await
             .with_context(|| format!("upstream '{}' initialize failed", upstream.id))?;
 
@@ -615,8 +629,12 @@ impl UpstreamMcpPool {
         let json_val = if content_type.contains("text/event-stream") {
             extract_jsonrpc_from_sse(&body)?
         } else {
-            serde_json::from_str::<Value>(&body)
-                .with_context(|| format!("invalid JSON-RPC response: {}", body.chars().take(200).collect::<String>()))?
+            serde_json::from_str::<Value>(&body).with_context(|| {
+                format!(
+                    "invalid JSON-RPC response: {}",
+                    body.chars().take(200).collect::<String>()
+                )
+            })?
         };
 
         if let Some(err) = json_val.get("error") {
@@ -658,8 +676,7 @@ impl UpstreamMcpPool {
             .ok_or_else(|| anyhow!("upstream '{}' is missing stdio command", upstream.id))?;
 
         let (sandbox_cfg, profile_dir, proxy_addr) = self.sandbox_runtime.read().await.clone();
-        let should_sandbox =
-            upstream.sandbox_mode.is_some() || sandbox_cfg.apply_to_upstreams;
+        let should_sandbox = upstream.sandbox_mode.is_some() || sandbox_cfg.apply_to_upstreams;
         let mut cmd = if should_sandbox {
             let ctx = crate::sandbox::SandboxExecContext {
                 cfg: &sandbox_cfg,
@@ -858,9 +875,12 @@ async fn stdio_jsonrpc_roundtrip(
         }
     };
 
-    tokio::time::timeout(timeout, read_fut)
-        .await
-        .map_err(|_| anyhow!("stdio upstream request timed out after {}s", timeout.as_secs()))?
+    tokio::time::timeout(timeout, read_fut).await.map_err(|_| {
+        anyhow!(
+            "stdio upstream request timed out after {}s",
+            timeout.as_secs()
+        )
+    })?
 }
 
 fn extract_jsonrpc_from_sse(body: &str) -> Result<Value> {
@@ -1040,10 +1060,7 @@ mod tests {
 
     #[test]
     fn test_soft_affinity_falls_back_immediately_when_preferred_unhealthy() {
-        let upstreams = vec![
-            mk_upstream("u1", "a", true),
-            mk_upstream("u2", "b", true),
-        ];
+        let upstreams = vec![mk_upstream("u1", "a", true), mk_upstream("u2", "b", true)];
         let picked = select_soft_affinity_upstream(&upstreams, Some("u2"), |id| id == "u2");
         assert_eq!(picked.unwrap().id, "u2");
 

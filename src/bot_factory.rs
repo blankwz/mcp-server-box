@@ -204,10 +204,7 @@ pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
     let active_bots: Vec<&BotBlueprintRecord> =
         bots.iter().filter(|b| b.status == "active").collect();
     let active_bot_count = active_bots.len();
-    let min_cooldown_mins = active_bots
-        .iter()
-        .map(|b| b.cooldown_mins.max(0))
-        .min();
+    let min_cooldown_mins = active_bots.iter().map(|b| b.cooldown_mins.max(0)).min();
     let (rec_cron, rec_cadence) = compute_recommended_cadence(min_cooldown_mins);
 
     let heartbeat_meta = state.db.get_bot_heartbeat_meta()?;
@@ -384,9 +381,15 @@ pub fn partition_heartbeat_bots(
     }
     sort_due_bots_fifo(&mut due_bots);
     due_bots.truncate(limit.clamp(1, 100));
-    (due_bots, staged_publish_bots, cooling_down_count, tripped_bots)
+    (
+        due_bots,
+        staged_publish_bots,
+        cooling_down_count,
+        tripped_bots,
+    )
 }
 
+#[allow(dead_code)]
 pub fn build_bot_heartbeat(
     state: &Arc<AppState>,
     workspace: Option<&str>,
@@ -500,7 +503,9 @@ pub fn build_bot_heartbeat_scoped(
             let id_ok = if scoped_bot_ids.is_empty() {
                 true
             } else {
-                scoped_bot_ids.iter().any(|id| id == &b.id.to_ascii_uppercase())
+                scoped_bot_ids
+                    .iter()
+                    .any(|id| id == &b.id.to_ascii_uppercase())
             };
             owner_ok && id_ok
         })
@@ -656,21 +661,36 @@ pub async fn record_run_and_alert_if_tripped(
 ) -> Result<Option<(BotBlueprintRecord, bool)>> {
     let outcome = validate_run_outcome(outcome)?;
     let norm_id = bot_id.to_ascii_uppercase();
-    let mut res = state
+    let outcome_db = outcome.clone();
+    let norm_id_db = norm_id.clone();
+    let summary_db = summary.to_string();
+    let memory_db = memory_notes.map(String::from);
+    let wm_db = watermark.map(String::from);
+    let pp_db = pending_publish.map(String::from);
+    let res = state
         .db
-        .record_bot_blueprint_run(&norm_id, &outcome, summary, memory_notes)?;
-    if let Some((ref mut bot, _)) = res {
-        if watermark.is_some() || pending_publish.is_some() {
-            if let Some(updated) = state.db.update_bot_blueprint_patrol_state(
-                &norm_id,
-                watermark,
-                None,
-                pending_publish,
-            )? {
-                *bot = updated;
+        .run(move |db| {
+            let mut r = db.record_bot_blueprint_run(
+                &norm_id_db,
+                &outcome_db,
+                &summary_db,
+                memory_db.as_deref(),
+            )?;
+            if let Some((ref mut bot, _)) = r {
+                if wm_db.is_some() || pp_db.is_some() {
+                    if let Some(updated) = db.update_bot_blueprint_patrol_state(
+                        &norm_id_db,
+                        wm_db.as_deref(),
+                        None,
+                        pp_db.as_deref(),
+                    )? {
+                        *bot = updated;
+                    }
+                }
             }
-        }
-    }
+            Ok(r)
+        })
+        .await?;
     if let Some((ref bot, true)) = res {
         if state
             .plugins
@@ -717,7 +737,8 @@ pub async fn try_handle_bot_command(
     if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
         return None;
     }
-    if ch.access_mode != crate::config::ChannelAccessMode::Allowlist || ch.allowed_senders.is_empty()
+    if ch.access_mode != crate::config::ChannelAccessMode::Allowlist
+        || ch.allowed_senders.is_empty()
     {
         return Some(
             "[Bot 工厂] 安全拒绝：/bot 指令仅允许在白名单（Allowlist）模式下由授权发送者执行。"
@@ -729,7 +750,9 @@ pub async fn try_handle_bot_command(
         .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
         .await
     {
-        return Some("[Bot 工厂] 插件 builtin:bot-factory 未启用，请先在控制台插件页开启。".to_string());
+        return Some(
+            "[Bot 工厂] 插件 builtin:bot-factory 未启用，请先在控制台插件页开启。".to_string(),
+        );
     }
 
     let sub = rest.trim();
@@ -747,14 +770,24 @@ pub async fn try_handle_bot_command(
     }
 
     if verb == "list" {
-        match state.db.list_bot_blueprints(None, None, 20) {
+        match state
+            .db
+            .run(|db| db.list_bot_blueprints(None, None, 20))
+            .await
+        {
             Ok(bots) if bots.is_empty() => {
-                return Some("[Bot 工厂] 暂无已启用的 Bot，请到控制台一键启用预设模板。".to_string());
+                return Some(
+                    "[Bot 工厂] 暂无已启用的 Bot，请到控制台一键启用预设模板。".to_string(),
+                );
             }
             Ok(bots) => {
                 let mut lines = vec![format!("[Bot 工厂] 共 {} 个 Bot:", bots.len())];
                 for b in bots {
-                    let ws = if b.workspace.is_empty() { "全局" } else { &b.workspace };
+                    let ws = if b.workspace.is_empty() {
+                        "全局"
+                    } else {
+                        &b.workspace
+                    };
                     lines.push(format!(
                         "- {} {} [{}|{}|{}] ({})",
                         b.id, b.name, b.autonomy_level, b.tool_profile, b.status, ws
@@ -771,12 +804,38 @@ pub async fn try_handle_bot_command(
             return Some("用法: /bot pause <B-001>".to_string());
         }
         let id = arg_raw.to_ascii_uppercase();
-        if state.db.get_bot_blueprint(&id).ok().flatten().is_none() {
+        let id_check = id.clone();
+        if state
+            .db
+            .run(move |db| db.get_bot_blueprint(&id_check))
+            .await
+            .ok()
+            .flatten()
+            .is_none()
+        {
             return Some(format!("未找到 Bot '{}'", id));
         }
-        return match state.db.upsert_bot_blueprint(
-            Some(&id), "", "", "", "", "", "", "", "", None, None, None, "paused",
-        ) {
+        return match state
+            .db
+            .run(move |db| {
+                db.upsert_bot_blueprint(
+                    Some(&id),
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    None,
+                    None,
+                    None,
+                    "paused",
+                )
+            })
+            .await
+        {
             Ok(b) => Some(format!("已暂停 {} ({})", b.name, b.id)),
             Err(e) => Some(format!("暂停失败: {}", e)),
         };
@@ -787,13 +846,42 @@ pub async fn try_handle_bot_command(
             return Some("用法: /bot resume <B-001>".to_string());
         }
         let id = arg_raw.to_ascii_uppercase();
-        if state.db.get_bot_blueprint(&id).ok().flatten().is_none() {
+        let id_check = id.clone();
+        if state
+            .db
+            .run(move |db| db.get_bot_blueprint(&id_check))
+            .await
+            .ok()
+            .flatten()
+            .is_none()
+        {
             return Some(format!("未找到 Bot '{}'", id));
         }
-        return match state.db.upsert_bot_blueprint(
-            Some(&id), "", "", "", "", "", "", "", "", None, None, None, "active",
-        ) {
-            Ok(b) => Some(format!("已恢复 {} ({})，连续失败计数已清零。", b.name, b.id)),
+        return match state
+            .db
+            .run(move |db| {
+                db.upsert_bot_blueprint(
+                    Some(&id),
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    None,
+                    None,
+                    None,
+                    "active",
+                )
+            })
+            .await
+        {
+            Ok(b) => Some(format!(
+                "已恢复 {} ({})，连续失败计数已清零。",
+                b.name, b.id
+            )),
             Err(e) => Some(format!("恢复失败: {}", e)),
         };
     }
@@ -820,7 +908,10 @@ pub async fn try_handle_bot_command(
             return Some(format!("未找到工作区 '{}'", ws_name));
         };
         if ws.permission != crate::config::WorkspacePermission::Rw {
-            return Some(format!("工作区 '{}' 为只读权限，无法派发 Worker。", ws.name));
+            return Some(format!(
+                "工作区 '{}' 为只读权限，无法派发 Worker。",
+                ws.name
+            ));
         }
         return match crate::cli_worker::dispatch_worker(
             state,
@@ -843,7 +934,11 @@ pub async fn try_handle_bot_command(
                 "已派发无头 CLI Worker {}（项目: {}，分支: {}），完成后将自动推送摘要。",
                 w.id,
                 w.workspace,
-                if w.branch.is_empty() { "主工作区" } else { &w.branch }
+                if w.branch.is_empty() {
+                    "主工作区"
+                } else {
+                    &w.branch
+                }
             )),
             Err(e) => Some(format!("派发 Worker 失败: {}", e)),
         };
@@ -914,20 +1009,53 @@ mod tests {
 
         let b1 = db
             .upsert_bot_blueprint(
-                None, "Bot A", "custom", "ws", "patrol-only", "L1", "p1", "", "hourly",
-                Some(0), None, Some(3), "active",
+                None,
+                "Bot A",
+                "custom",
+                "ws",
+                "patrol-only",
+                "L1",
+                "p1",
+                "",
+                "hourly",
+                Some(0),
+                None,
+                Some(3),
+                "active",
             )
             .unwrap();
         let b2 = db
             .upsert_bot_blueprint(
-                None, "Bot B", "custom", "ws", "patrol-only", "L1", "p2", "", "hourly",
-                Some(0), None, Some(3), "active",
+                None,
+                "Bot B",
+                "custom",
+                "ws",
+                "patrol-only",
+                "L1",
+                "p2",
+                "",
+                "hourly",
+                Some(0),
+                None,
+                Some(3),
+                "active",
             )
             .unwrap();
         let b3 = db
             .upsert_bot_blueprint(
-                None, "Bot C", "custom", "ws", "patrol-only", "L1", "p3", "", "hourly",
-                Some(0), None, Some(3), "active",
+                None,
+                "Bot C",
+                "custom",
+                "ws",
+                "patrol-only",
+                "L1",
+                "p3",
+                "",
+                "hourly",
+                Some(0),
+                None,
+                Some(3),
+                "active",
             )
             .unwrap();
 
@@ -1036,7 +1164,12 @@ mod tests {
             .unwrap();
         assert_eq!(d1.id, d2.id);
         assert_eq!(d2.reason, "cleanup 2");
-        assert_eq!(db.list_schedule_directives(Some("pending"), 10).unwrap().len(), 1);
+        assert_eq!(
+            db.list_schedule_directives(Some("pending"), 10)
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(db.delete_schedule_directive(&d1.id).unwrap());
         assert!(db.list_schedule_directives(None, 10).unwrap().is_empty());
 
@@ -1050,30 +1183,78 @@ mod tests {
 
     #[test]
     fn bot_owner_account_isolation_and_clear_workspace_work() {
-        let dir = std::env::temp_dir().join(format!("mcp_bot_owner_{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("mcp_bot_owner_{}", uuid::Uuid::new_v4().simple()));
         let _ = std::fs::create_dir_all(&dir);
         let cfg = crate::config::AppConfig::new_default("admin", "tok", &dir);
         let db = Arc::new(crate::db::Database::open_in_memory().unwrap());
         let state = AppState::new(dir.join("config.toml"), cfg, Arc::clone(&db));
 
         let b_gem = db
-            .upsert_bot_blueprint(None, "Gem Bot", "sre_watchdog", "proj_a", "ops-readonly", "L1", "p1", "", "10m", Some(10), None, Some(3), "active")
+            .upsert_bot_blueprint(
+                None,
+                "Gem Bot",
+                "sre_watchdog",
+                "proj_a",
+                "ops-readonly",
+                "L1",
+                "p1",
+                "",
+                "10m",
+                Some(10),
+                None,
+                Some(3),
+                "active",
+            )
             .unwrap();
-        let b_gem = db.set_bot_owner_account(&b_gem.id, "oauth:cid_gem").unwrap().unwrap();
+        let b_gem = db
+            .set_bot_owner_account(&b_gem.id, "oauth:cid_gem")
+            .unwrap()
+            .unwrap();
         assert_eq!(b_gem.owner_account, "oauth:cid_gem");
         let cleared = db.set_bot_workspace(&b_gem.id, "").unwrap().unwrap();
         assert_eq!(cleared.workspace, "");
 
         let b_claude = db
-            .upsert_bot_blueprint(None, "Claude Bot", "pm_guardian", "", "patrol-only", "L1", "p2", "", "1h", Some(60), None, Some(3), "active")
+            .upsert_bot_blueprint(
+                None,
+                "Claude Bot",
+                "pm_guardian",
+                "",
+                "patrol-only",
+                "L1",
+                "p2",
+                "",
+                "1h",
+                Some(60),
+                None,
+                Some(3),
+                "active",
+            )
             .unwrap();
-        db.set_bot_owner_account(&b_claude.id, "oauth:cid_claude").unwrap();
+        db.set_bot_owner_account(&b_claude.id, "oauth:cid_claude")
+            .unwrap();
 
         let _b_global = db
-            .upsert_bot_blueprint(None, "Global Bot", "custom", "", "patrol-only", "L1", "p3", "", "1h", Some(60), None, Some(3), "active")
+            .upsert_bot_blueprint(
+                None,
+                "Global Bot",
+                "custom",
+                "",
+                "patrol-only",
+                "L1",
+                "p3",
+                "",
+                "1h",
+                Some(60),
+                None,
+                Some(3),
+                "active",
+            )
             .unwrap();
 
-        let hb_gem = build_bot_heartbeat(&state, None, 20, Some("Gemini"), Some("oauth:cid_gem")).unwrap();
+        let hb_gem =
+            build_bot_heartbeat(&state, None, 20, Some("Gemini"), Some("oauth:cid_gem")).unwrap();
         let gem_names: Vec<&str> = hb_gem.due_bots.iter().map(|b| b.name.as_str()).collect();
         assert!(gem_names.contains(&"Gem Bot"));
         assert!(!gem_names.contains(&"Global Bot"));
@@ -1093,7 +1274,11 @@ mod tests {
             },
         )
         .unwrap();
-        let gem_global_names: Vec<&str> = hb_gem_with_global.due_bots.iter().map(|b| b.name.as_str()).collect();
+        let gem_global_names: Vec<&str> = hb_gem_with_global
+            .due_bots
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect();
         assert!(gem_global_names.contains(&"Gem Bot"));
         assert!(gem_global_names.contains(&"Global Bot"));
         assert!(!gem_global_names.contains(&"Claude Bot"));
@@ -1114,8 +1299,15 @@ mod tests {
         )
         .unwrap();
         assert!(hb_claude_auto.identity_check.matched);
-        assert_eq!(hb_claude_auto.identity_check.effective_owner_account, "oauth:cid_claude");
-        let claude_names: Vec<&str> = hb_claude_auto.due_bots.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(
+            hb_claude_auto.identity_check.effective_owner_account,
+            "oauth:cid_claude"
+        );
+        let claude_names: Vec<&str> = hb_claude_auto
+            .due_bots
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect();
         assert_eq!(claude_names, vec!["Claude Bot"]);
 
         // Cross-account mismatch detection blocks returning other account's bots
@@ -1135,22 +1327,66 @@ mod tests {
         .unwrap();
         assert!(!hb_mismatch.identity_check.matched);
         assert!(hb_mismatch.due_bots.is_empty());
-        assert!(hb_mismatch.identity_check.mismatch_reason.contains("ACCOUNT_MISMATCH"));
+        assert!(hb_mismatch
+            .identity_check
+            .mismatch_reason
+            .contains("ACCOUNT_MISMATCH"));
 
         // Per-account heartbeat records remain isolated
         let hbs = db.list_bot_account_heartbeats(20).unwrap();
-        let gem_hb = hbs.iter().find(|h| h.owner_account == "oauth:cid_gem").unwrap();
-        let claude_hb = hbs.iter().find(|h| h.owner_account == "oauth:cid_claude").unwrap();
+        let gem_hb = hbs
+            .iter()
+            .find(|h| h.owner_account == "oauth:cid_gem")
+            .unwrap();
+        let claude_hb = hbs
+            .iter()
+            .find(|h| h.owner_account == "oauth:cid_claude")
+            .unwrap();
         assert_eq!(gem_hb.last_verify_status, "account_mismatch");
         assert_eq!(claude_hb.last_verify_status, "ok");
 
         // Per-account directive isolation & fine-grained bot_ids targeting
         let b_gem2 = db
-            .upsert_bot_blueprint(None, "Gem Bot 2", "pm_guardian", "", "patrol-only", "L1", "p4", "", "1h", Some(60), None, Some(3), "active")
+            .upsert_bot_blueprint(
+                None,
+                "Gem Bot 2",
+                "pm_guardian",
+                "",
+                "patrol-only",
+                "L1",
+                "p4",
+                "",
+                "1h",
+                Some(60),
+                None,
+                Some(3),
+                "active",
+            )
             .unwrap();
-        db.set_bot_owner_account(&b_gem2.id, "oauth:cid_gem").unwrap();
-        db.create_schedule_directive_scoped("pause_schedule", "McpHome·Gemini", "", "", "", "pause gem", "oauth:cid_gem", &b_gem.id).unwrap();
-        db.create_schedule_directive_scoped("pause_schedule", "McpHome·Claude", "", "", "", "pause claude", "oauth:cid_claude", "").unwrap();
+        db.set_bot_owner_account(&b_gem2.id, "oauth:cid_gem")
+            .unwrap();
+        db.create_schedule_directive_scoped(
+            "pause_schedule",
+            "McpHome·Gemini",
+            "",
+            "",
+            "",
+            "pause gem",
+            "oauth:cid_gem",
+            &b_gem.id,
+        )
+        .unwrap();
+        db.create_schedule_directive_scoped(
+            "pause_schedule",
+            "McpHome·Claude",
+            "",
+            "",
+            "",
+            "pause claude",
+            "oauth:cid_claude",
+            "",
+        )
+        .unwrap();
 
         let hb_gem_single = build_bot_heartbeat_scoped(
             &state,
@@ -1167,14 +1403,42 @@ mod tests {
         )
         .unwrap();
         assert!(hb_gem_single.identity_check.matched);
-        assert_eq!(hb_gem_single.identity_check.matched_bot_ids, vec![b_gem.id.clone()]);
+        assert_eq!(
+            hb_gem_single.identity_check.matched_bot_ids,
+            vec![b_gem.id.clone()]
+        );
         assert_eq!(hb_gem_single.pending_directives.len(), 1);
-        assert_eq!(hb_gem_single.pending_directives[0].owner_account, "oauth:cid_gem");
+        assert_eq!(
+            hb_gem_single.pending_directives[0].owner_account,
+            "oauth:cid_gem"
+        );
         assert!(hb_gem_single.agent_instructions.contains("VERIFY_ONLY_OK"));
 
         // Per-account remote_schedules never collide even with same name
-        let rs1 = db.upsert_remote_schedule_scoped("Gemini", "", "McpHome 自动巡检", "*/10 * * * *", "active", "", "oauth:cid_gem", &b_gem.id).unwrap();
-        let rs2 = db.upsert_remote_schedule_scoped("Gemini", "", "McpHome 自动巡检", "0 * * * *", "active", "", "oauth:cid_claude", &b_claude.id).unwrap();
+        let rs1 = db
+            .upsert_remote_schedule_scoped(
+                "Gemini",
+                "",
+                "McpHome 自动巡检",
+                "*/10 * * * *",
+                "active",
+                "",
+                "oauth:cid_gem",
+                &b_gem.id,
+            )
+            .unwrap();
+        let rs2 = db
+            .upsert_remote_schedule_scoped(
+                "Gemini",
+                "",
+                "McpHome 自动巡检",
+                "0 * * * *",
+                "active",
+                "",
+                "oauth:cid_claude",
+                &b_claude.id,
+            )
+            .unwrap();
         assert_ne!(rs1.id, rs2.id);
         assert_eq!(rs1.owner_account, "oauth:cid_gem");
         assert_eq!(rs2.owner_account, "oauth:cid_claude");

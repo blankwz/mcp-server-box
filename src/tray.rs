@@ -420,7 +420,12 @@ mod win_tray {
             lp_param: *mut std::ffi::c_void,
         ) -> HWND;
         fn DefWindowProcW(h_wnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT;
-        fn GetMessageW(lp_msg: *mut MSG, h_wnd: HWND, w_msg_filter_min: u32, w_msg_filter_max: u32) -> i32;
+        fn GetMessageW(
+            lp_msg: *mut MSG,
+            h_wnd: HWND,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+        ) -> i32;
         fn TranslateMessage(lp_msg: *const MSG) -> i32;
         fn DispatchMessageW(lp_msg: *const MSG) -> LRESULT;
         fn PostQuitMessage(n_exit_code: i32);
@@ -437,7 +442,12 @@ mod win_tray {
         ) -> HICON;
         fn DestroyIcon(h_icon: HICON) -> i32;
         fn CreatePopupMenu() -> HMENU;
-        fn AppendMenuW(h_menu: HMENU, u_flags: u32, u_id_new_item: usize, lp_new_item: *const u16) -> i32;
+        fn AppendMenuW(
+            h_menu: HMENU,
+            u_flags: u32,
+            u_id_new_item: usize,
+            lp_new_item: *const u16,
+        ) -> i32;
         fn TrackPopupMenu(
             h_menu: HMENU,
             u_flags: u32,
@@ -452,7 +462,12 @@ mod win_tray {
         fn SetForegroundWindow(h_wnd: HWND) -> i32;
         fn ShowWindow(h_wnd: HWND, n_cmd_show: i32) -> i32;
         fn IsWindowVisible(h_wnd: HWND) -> i32;
-        fn MessageBoxW(h_wnd: HWND, lp_text: *const u16, lp_caption: *const u16, u_type: u32) -> i32;
+        fn MessageBoxW(
+            h_wnd: HWND,
+            lp_text: *const u16,
+            lp_caption: *const u16,
+            u_type: u32,
+        ) -> i32;
         fn RegisterHotKey(h_wnd: HWND, id: i32, fs_modifiers: u32, vk: u32) -> i32;
         fn UnregisterHotKey(h_wnd: HWND, id: i32) -> i32;
         fn PostMessageW(h_wnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> i32;
@@ -612,7 +627,7 @@ mod win_tray {
     unsafe fn refresh_picker_listbox(query: &str) {
         let q = query.trim().to_lowercase();
         let (list_hwnd, rows): (HWND, Vec<String>) = {
-            let mut st = picker_state().lock().unwrap();
+            let mut st = picker_state().lock().unwrap_or_else(|e| e.into_inner());
             st.filtered_items = st
                 .all_items
                 .iter()
@@ -620,8 +635,7 @@ mod win_tray {
                     if q.is_empty() {
                         return true;
                     }
-                    item.text.to_lowercase().contains(&q)
-                        || item.label.to_lowercase().contains(&q)
+                    item.text.to_lowercase().contains(&q) || item.label.to_lowercase().contains(&q)
                 })
                 .cloned()
                 .collect();
@@ -655,10 +669,11 @@ mod win_tray {
 
     unsafe fn pick_and_copy_index(idx: usize) {
         let (picker_hwnd, chosen_text) = {
-            let st = picker_state().lock().unwrap();
-            let chosen = st.filtered_items.get(idx).map(|item| {
-                super::expand_phrase_text(&item.text, st.append_space_for_mention)
-            });
+            let st = picker_state().lock().unwrap_or_else(|e| e.into_inner());
+            let chosen = st
+                .filtered_items
+                .get(idx)
+                .map(|item| super::expand_phrase_text(&item.text, st.append_space_for_mention));
             (st.hwnd as HWND, chosen)
         };
         if let Some(text) = chosen_text {
@@ -670,7 +685,10 @@ mod win_tray {
     }
 
     unsafe fn pick_and_copy_current() {
-        let list_hwnd = picker_state().lock().unwrap().list_hwnd as HWND;
+        let list_hwnd = picker_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list_hwnd as HWND;
         if list_hwnd.is_null() {
             return;
         }
@@ -681,7 +699,10 @@ mod win_tray {
     }
 
     unsafe fn move_picker_selection(delta: isize) {
-        let list_hwnd = picker_state().lock().unwrap().list_hwnd as HWND;
+        let list_hwnd = picker_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list_hwnd as HWND;
         if list_hwnd.is_null() {
             return;
         }
@@ -705,7 +726,10 @@ mod win_tray {
                 let id = w_param & 0xFFFF;
                 let code = ((w_param >> 16) & 0xFFFF) as u32;
                 if id == ID_PICKER_EDIT && code == EN_CHANGE {
-                    let edit_hwnd = picker_state().lock().unwrap().edit_hwnd as HWND;
+                    let edit_hwnd = picker_state()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .edit_hwnd as HWND;
                     if !edit_hwnd.is_null() {
                         let q = get_window_text_string(edit_hwnd);
                         refresh_picker_listbox(&q);
@@ -733,7 +757,10 @@ mod win_tray {
     }
 
     unsafe fn ensure_picker_window(h_instance: HINSTANCE) -> HWND {
-        let existing = picker_state().lock().unwrap().hwnd as HWND;
+        let existing = picker_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hwnd as HWND;
         if !existing.is_null() {
             return existing;
         }
@@ -849,7 +876,8 @@ mod win_tray {
         );
 
         let static_cls = to_wide("STATIC");
-        let hint_txt = to_wide("↑↓ 选择 · Enter 复制到剪贴板 · 1~9(空搜索)或 Alt+1~9 速选 · Esc 关闭");
+        let hint_txt =
+            to_wide("↑↓ 选择 · Enter 复制到剪贴板 · 1~9(空搜索)或 Alt+1~9 速选 · Esc 关闭");
         let hint_hwnd = CreateWindowExW(
             0,
             static_cls.as_ptr(),
@@ -868,11 +896,35 @@ mod win_tray {
         if !hfont.is_null() {
             SendMessageW(edit_hwnd, WM_SETFONT, hfont as WPARAM, 1);
             SendMessageW(list_hwnd, WM_SETFONT, hfont as WPARAM, 1);
-            let small_font = CreateFontW(-12, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, font_name.as_ptr());
-            SendMessageW(hint_hwnd, WM_SETFONT, (if !small_font.is_null() { small_font } else { hfont }) as WPARAM, 1);
+            let small_font = CreateFontW(
+                -12,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                font_name.as_ptr(),
+            );
+            SendMessageW(
+                hint_hwnd,
+                WM_SETFONT,
+                (if !small_font.is_null() {
+                    small_font
+                } else {
+                    hfont
+                }) as WPARAM,
+                1,
+            );
         }
 
-        let mut st = picker_state().lock().unwrap();
+        let mut st = picker_state().lock().unwrap_or_else(|e| e.into_inner());
         st.hwnd = hwnd as usize;
         st.edit_hwnd = edit_hwnd as usize;
         st.list_hwnd = list_hwnd as usize;
@@ -888,15 +940,19 @@ mod win_tray {
             let qp = if let Ok(cfg) = ctx.state.config.try_read() {
                 cfg.quick_phrases.clone()
             } else {
-                ctx.rt.block_on(async { ctx.state.config.read().await.quick_phrases.clone() })
+                ctx.rt
+                    .block_on(async { ctx.state.config.read().await.quick_phrases.clone() })
             };
             let mut sorted = qp.items;
             sorted.sort_by_key(|item| std::cmp::Reverse(item.pinned));
-            let mut st = picker_state().lock().unwrap();
+            let mut st = picker_state().lock().unwrap_or_else(|e| e.into_inner());
             st.all_items = sorted;
             st.append_space_for_mention = qp.append_space_for_mention;
         }
-        let edit_hwnd = picker_state().lock().unwrap().edit_hwnd as HWND;
+        let edit_hwnd = picker_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .edit_hwnd as HWND;
         if !edit_hwnd.is_null() {
             let empty = to_wide("");
             SetWindowTextW(edit_hwnd, empty.as_ptr());
@@ -907,7 +963,15 @@ mod win_tray {
         let sy = GetSystemMetrics(SM_CYSCREEN);
         let x = ((sx - 540) / 2).max(40);
         let y = ((sy - 430) / 3).max(40);
-        SetWindowPos(hwnd, (-1isize) as HWND /* HWND_TOPMOST */, x, y, 540, 430, 0x0040 /* SWP_SHOWWINDOW */);
+        SetWindowPos(
+            hwnd,
+            (-1isize) as HWND, /* HWND_TOPMOST */
+            x,
+            y,
+            540,
+            430,
+            0x0040, /* SWP_SHOWWINDOW */
+        );
         ShowWindow(hwnd, SW_SHOW);
 
         // Reliably bring to foreground & focus search box even when triggered from Web UI HTTP endpoint
@@ -918,7 +982,8 @@ mod win_tray {
         } else {
             0
         };
-        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
         if !edit_hwnd.is_null() {
@@ -933,7 +998,11 @@ mod win_tray {
         UnregisterHotKey(hwnd, HOTKEY_ID_PHRASES);
         let plugin_on = TRAY_CTX
             .get()
-            .map(|ctx| ctx.state.plugins.try_is_enabled(crate::plugins::BUILTIN_QUICK_PHRASES))
+            .map(|ctx| {
+                ctx.state
+                    .plugins
+                    .try_is_enabled(crate::plugins::BUILTIN_QUICK_PHRASES)
+            })
             .unwrap_or(true);
         if !plugin_on {
             tracing::info!("Quick-phrases plugin disabled; global hotkey unregistered");
@@ -945,7 +1014,9 @@ mod win_tray {
                 if let Ok(cfg) = ctx.state.config.try_read() {
                     cfg.quick_phrases.hotkey.clone()
                 } else {
-                    ctx.rt.block_on(async { ctx.state.config.read().await.quick_phrases.hotkey.clone() })
+                    ctx.rt.block_on(async {
+                        ctx.state.config.read().await.quick_phrases.hotkey.clone()
+                    })
                 }
             })
             .unwrap_or_else(|| "Alt+Q".to_string());
@@ -979,9 +1050,18 @@ mod win_tray {
     fn build_tray_tip(ui_url: &str, paused: bool) -> String {
         let prefix = if crate::is_dev_mode() { "[DEV] " } else { "" };
         if paused {
-            format!("{}mcp-server-box v{} [已暂停所有 AI]", prefix, env!("CARGO_PKG_VERSION"))
+            format!(
+                "{}mcp-server-box v{} [已暂停所有 AI]",
+                prefix,
+                env!("CARGO_PKG_VERSION")
+            )
         } else {
-            format!("{}mcp-server-box v{} ({})", prefix, env!("CARGO_PKG_VERSION"), ui_url)
+            format!(
+                "{}mcp-server-box v{} ({})",
+                prefix,
+                env!("CARGO_PKG_VERSION"),
+                ui_url
+            )
         }
     }
 
@@ -998,7 +1078,10 @@ mod win_tray {
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     fn open_target(target: &str) {
@@ -1075,15 +1158,8 @@ mod win_tray {
     fn create_custom_tray_hicon() -> (HICON, bool) {
         let dib = super::build_custom_tray_icon_dib();
         unsafe {
-            let hicon = CreateIconFromResourceEx(
-                dib.as_ptr(),
-                dib.len() as u32,
-                1,
-                0x00030000,
-                32,
-                32,
-                0,
-            );
+            let hicon =
+                CreateIconFromResourceEx(dib.as_ptr(), dib.len() as u32, 1, 0x00030000, 32, 32, 0);
             if !hicon.is_null() {
                 return (hicon, true);
             }
@@ -1096,7 +1172,12 @@ mod win_tray {
         let t = to_wide(title);
         let b = to_wide(body);
         unsafe {
-            MessageBoxW(null_mut(), b.as_ptr(), t.as_ptr(), MB_OK | MB_ICONINFORMATION);
+            MessageBoxW(
+                null_mut(),
+                b.as_ptr(),
+                t.as_ptr(),
+                MB_OK | MB_ICONINFORMATION,
+            );
         }
     }
 
@@ -1129,7 +1210,10 @@ mod win_tray {
                             .map(|ctx| is_kill_switch_enabled(ctx))
                             .unwrap_or(false);
                         let ver_txt = to_wide(&if paused {
-                            format!("mcp-server-box v{}（已暂停所有 AI）", env!("CARGO_PKG_VERSION"))
+                            format!(
+                                "mcp-server-box v{}（已暂停所有 AI）",
+                                env!("CARGO_PKG_VERSION")
+                            )
                         } else {
                             format!("mcp-server-box v{}", env!("CARGO_PKG_VERSION"))
                         });
@@ -1143,7 +1227,13 @@ mod win_tray {
                         let exit_txt = to_wide("退出 mcp-server-box");
                         let hotkey_label = TRAY_CTX
                             .get()
-                            .and_then(|ctx| ctx.state.config.try_read().ok().map(|c| c.quick_phrases.hotkey.clone()))
+                            .and_then(|ctx| {
+                                ctx.state
+                                    .config
+                                    .try_read()
+                                    .ok()
+                                    .map(|c| c.quick_phrases.hotkey.clone())
+                            })
                             .unwrap_or_else(|| "Alt+Q".to_string());
                         let phrases_txt = to_wide(&if hotkey_label.trim().is_empty() {
                             "常用短语浮窗".to_string()
@@ -1152,13 +1242,26 @@ mod win_tray {
                         });
                         let phrases_enabled = TRAY_CTX
                             .get()
-                            .map(|ctx| ctx.state.plugins.try_is_enabled(crate::plugins::BUILTIN_QUICK_PHRASES))
+                            .map(|ctx| {
+                                ctx.state
+                                    .plugins
+                                    .try_is_enabled(crate::plugins::BUILTIN_QUICK_PHRASES)
+                            })
                             .unwrap_or(true);
                         let tunnel_enabled = TRAY_CTX
                             .get()
-                            .map(|ctx| ctx.state.plugins.try_is_enabled(crate::plugins::BUILTIN_TUNNEL))
+                            .map(|ctx| {
+                                ctx.state
+                                    .plugins
+                                    .try_is_enabled(crate::plugins::BUILTIN_TUNNEL)
+                            })
                             .unwrap_or(true);
-                        AppendMenuW(menu, 0x0003 /* MF_DISABLED | MF_GRAYED */, 0, ver_txt.as_ptr());
+                        AppendMenuW(
+                            menu,
+                            0x0003, /* MF_DISABLED | MF_GRAYED */
+                            0,
+                            ver_txt.as_ptr(),
+                        );
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         if phrases_enabled {
                             AppendMenuW(menu, MF_STRING, CMD_OPEN_PHRASES, phrases_txt.as_ptr());
@@ -1167,52 +1270,103 @@ mod win_tray {
                         let reload_txt = to_wide("重载配置 (不断链)");
                         let revoke_txt = to_wide("立即吊销全部活跃会话");
                         AppendMenuW(menu, MF_STRING, CMD_RELOAD_CONFIG, reload_txt.as_ptr());
-                        AppendMenuW(menu, MF_STRING, CMD_TOGGLE_KILL_SWITCH, kill_switch_txt.as_ptr());
-                        AppendMenuW(menu, MF_STRING, CMD_REVOKE_ALL_SESSIONS, revoke_txt.as_ptr());
+                        AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_TOGGLE_KILL_SWITCH,
+                            kill_switch_txt.as_ptr(),
+                        );
+                        AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_REVOKE_ALL_SESSIONS,
+                            revoke_txt.as_ptr(),
+                        );
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
                         // Tunnel Sidecar submenu (only when tunnel plugin is enabled)
                         if tunnel_enabled {
-                        let tunnel_sub = CreatePopupMenu();
-                        if !tunnel_sub.is_null() {
-                            let (t_running, t_url, _) = TRAY_CTX
-                                .get()
-                                .map(|ctx| ctx.state.tunnel.try_cached_tray_info())
-                                .unwrap_or((false, None, None));
-                            if t_running {
-                                if let Some(ref url) = t_url {
-                                    let url_label = to_wide(&format!("当前网址：{}", url));
-                                    let open_t_url = to_wide("打开当前网址");
-                                    let copy_t_url = to_wide("复制当前网址");
-                                    let copy_t_mcp = to_wide("复制公网 MCP 地址 (/mcp)");
-                                    AppendMenuW(tunnel_sub, 0x0003, 0, url_label.as_ptr());
+                            let tunnel_sub = CreatePopupMenu();
+                            if !tunnel_sub.is_null() {
+                                let (t_running, t_url, _) = TRAY_CTX
+                                    .get()
+                                    .map(|ctx| ctx.state.tunnel.try_cached_tray_info())
+                                    .unwrap_or((false, None, None));
+                                if t_running {
+                                    if let Some(ref url) = t_url {
+                                        let url_label = to_wide(&format!("当前网址：{}", url));
+                                        let open_t_url = to_wide("打开当前网址");
+                                        let copy_t_url = to_wide("复制当前网址");
+                                        let copy_t_mcp = to_wide("复制公网 MCP 地址 (/mcp)");
+                                        AppendMenuW(tunnel_sub, 0x0003, 0, url_label.as_ptr());
+                                        AppendMenuW(tunnel_sub, MF_SEPARATOR, 0, null());
+                                        AppendMenuW(
+                                            tunnel_sub,
+                                            MF_STRING,
+                                            CMD_TUNNEL_OPEN_URL,
+                                            open_t_url.as_ptr(),
+                                        );
+                                        AppendMenuW(
+                                            tunnel_sub,
+                                            MF_STRING,
+                                            CMD_TUNNEL_COPY_URL,
+                                            copy_t_url.as_ptr(),
+                                        );
+                                        AppendMenuW(
+                                            tunnel_sub,
+                                            MF_STRING,
+                                            CMD_TUNNEL_COPY_MCP,
+                                            copy_t_mcp.as_ptr(),
+                                        );
+                                    } else {
+                                        let no_url =
+                                            to_wide("当前网址：尚未获取（请在设置中开启隧道）");
+                                        AppendMenuW(tunnel_sub, 0x0003, 0, no_url.as_ptr());
+                                    }
                                     AppendMenuW(tunnel_sub, MF_SEPARATOR, 0, null());
-                                    AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_OPEN_URL, open_t_url.as_ptr());
-                                    AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_COPY_URL, copy_t_url.as_ptr());
-                                    AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_COPY_MCP, copy_t_mcp.as_ptr());
+                                    let stop_t = to_wide("停止内网穿透");
+                                    let open_t_cfg = to_wide("打开内网穿透设置");
+                                    AppendMenuW(
+                                        tunnel_sub,
+                                        MF_STRING,
+                                        CMD_TUNNEL_STOP,
+                                        stop_t.as_ptr(),
+                                    );
+                                    AppendMenuW(
+                                        tunnel_sub,
+                                        MF_STRING,
+                                        CMD_TUNNEL_SETTINGS,
+                                        open_t_cfg.as_ptr(),
+                                    );
                                 } else {
-                                    let no_url = to_wide("当前网址：尚未获取（请在设置中开启隧道）");
-                                    AppendMenuW(tunnel_sub, 0x0003, 0, no_url.as_ptr());
+                                    let start_t = to_wide("启动内网穿透");
+                                    let open_t_cfg = to_wide("打开内网穿透设置");
+                                    AppendMenuW(
+                                        tunnel_sub,
+                                        MF_STRING,
+                                        CMD_TUNNEL_START,
+                                        start_t.as_ptr(),
+                                    );
+                                    AppendMenuW(
+                                        tunnel_sub,
+                                        MF_STRING,
+                                        CMD_TUNNEL_SETTINGS,
+                                        open_t_cfg.as_ptr(),
+                                    );
                                 }
-                                AppendMenuW(tunnel_sub, MF_SEPARATOR, 0, null());
-                                let stop_t = to_wide("停止内网穿透");
-                                let open_t_cfg = to_wide("打开内网穿透设置");
-                                AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_STOP, stop_t.as_ptr());
-                                AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_SETTINGS, open_t_cfg.as_ptr());
-                            } else {
-                                let start_t = to_wide("启动内网穿透");
-                                let open_t_cfg = to_wide("打开内网穿透设置");
-                                AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_START, start_t.as_ptr());
-                                AppendMenuW(tunnel_sub, MF_STRING, CMD_TUNNEL_SETTINGS, open_t_cfg.as_ptr());
+                                let sub_title = to_wide(if t_running {
+                                    "内网穿透（运行中）"
+                                } else {
+                                    "内网穿透"
+                                });
+                                AppendMenuW(
+                                    menu,
+                                    MF_POPUP,
+                                    tunnel_sub as usize,
+                                    sub_title.as_ptr(),
+                                );
+                                AppendMenuW(menu, MF_SEPARATOR, 0, null());
                             }
-                            let sub_title = to_wide(if t_running {
-                                "内网穿透（运行中）"
-                            } else {
-                                "内网穿透"
-                            });
-                            AppendMenuW(menu, MF_POPUP, tunnel_sub as usize, sub_title.as_ptr());
-                            AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                        }
                         }
 
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_UI, open_ui.as_ptr());
@@ -1528,7 +1682,7 @@ mod win_tray {
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 // Intercept keyboard navigation for the floating quick-phrase picker window
                 let (p_hwnd, e_hwnd, l_hwnd) = {
-                    let st = picker_state().lock().unwrap();
+                    let st = picker_state().lock().unwrap_or_else(|e| e.into_inner());
                     (st.hwnd as HWND, st.edit_hwnd as HWND, st.list_hwnd as HWND)
                 };
                 if !p_hwnd.is_null()
@@ -1640,7 +1794,9 @@ pub fn open_browser(url: &str) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = std::process::Command::new("xdg-open").arg(&safe_url).spawn();
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&safe_url)
+            .spawn();
     }
 }
 
@@ -1794,7 +1950,8 @@ mod mac_tray {
                             &item_quit,
                         ]);
 
-                        let icon = Icon::from_rgba(super::build_custom_tray_icon_rgba(), 32, 32).ok();
+                        let icon =
+                            Icon::from_rgba(super::build_custom_tray_icon_rgba(), 32, 32).ok();
                         let mut builder = TrayIconBuilder::new()
                             .with_menu(Box::new(menu))
                             .with_tooltip(format!("MCP Server Box ({})", payload.ui_url));
@@ -1851,14 +2008,16 @@ mod mac_tray {
                             .spawn();
                     }
                     "reload" => {
-                        if let (Some(state), Some(rt)) = (active_state.clone(), active_rt.as_ref()) {
+                        if let (Some(state), Some(rt)) = (active_state.clone(), active_rt.as_ref())
+                        {
                             rt.spawn(async move {
                                 let _ = crate::hot_reload::reload_now(&state, "tray").await;
                             });
                         }
                     }
                     "toggle_kill" => {
-                        if let (Some(state), Some(rt)) = (active_state.clone(), active_rt.as_ref()) {
+                        if let (Some(state), Some(rt)) = (active_state.clone(), active_rt.as_ref())
+                        {
                             let next_enable = !last_kill_paused;
                             last_kill_paused = next_enable;
                             if let Some(k_item) = kill_item.as_ref() {

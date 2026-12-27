@@ -165,8 +165,7 @@ pub fn default_agent_session_path() -> Result<PathBuf> {
 }
 
 pub fn normalize_hub_url(raw: &str) -> Result<String> {
-    let parsed = url::Url::parse(raw.trim())
-        .map_err(|e| anyhow!("invalid --hub URL: {}", e))?;
+    let parsed = url::Url::parse(raw.trim()).map_err(|e| anyhow!("invalid --hub URL: {}", e))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         bail!("--hub must be an http:// or https:// URL");
     }
@@ -201,7 +200,10 @@ pub fn save_agent_session_to(
     Ok(())
 }
 
-pub fn load_agent_session_from(path: &Path, expected_hub_url: &str) -> Result<Option<(SavedAgentSession, String)>> {
+pub fn load_agent_session_from(
+    path: &Path,
+    expected_hub_url: &str,
+) -> Result<Option<(SavedAgentSession, String)>> {
     if !path.is_file() {
         return Ok(None);
     }
@@ -266,7 +268,10 @@ pub async fn run_agent_cli(
 
     let access_token = match load_agent_session_from(&session_path, &hub_url)? {
         Some((_sess, tok)) => {
-            println!("Loaded saved session for '{}' bound to {}", device_name, hub_url);
+            println!(
+                "Loaded saved session for '{}' bound to {}",
+                device_name, hub_url
+            );
             tok
         }
         None => {
@@ -354,7 +359,10 @@ pub async fn run_agent_cli(
     let (ws_stream, _) = tokio_tungstenite::connect_async(req)
         .await
         .context("failed to connect to Hub /ws/node")?;
-    println!("Device '{}' is ready and online. Press Ctrl+C to disconnect.", device_name);
+    println!(
+        "Device '{}' is ready and online. Press Ctrl+C to disconnect.",
+        device_name
+    );
 
     let (mut write, mut read) = ws_stream.split();
     let hello = serde_json::to_string(&NodeFrame::Hello {

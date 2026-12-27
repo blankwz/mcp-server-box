@@ -11,18 +11,19 @@ use crate::state::AppState;
 use anyhow::{bail, Result};
 use rmcp::model::{Content, JsonObject};
 use serde_json::Value;
-use std::path::Path;
 use std::sync::Arc;
 
+#[allow(unused_imports)]
 pub use super::schema::{
     sanitize_schema_for_gemini, sanitize_tool_schema_for_gemini, validate_gemini_schema,
 };
 pub use defs::all_tool_definitions;
+#[allow(unused_imports)]
 pub use exec::{resolve_proc_wait_secs, resolve_shell_hold_secs, MAX_SMART_HOLD_SECS};
 #[allow(unused_imports)]
 pub use fs::{
-    apply_eol_normalized_patch, apply_eol_normalized_patch_fuzzy, detect_eol,
-    find_closest_context, normalize_lf, restore_eol,
+    apply_eol_normalized_patch, apply_eol_normalized_patch_fuzzy, detect_eol, find_closest_context,
+    normalize_lf, restore_eol,
 };
 
 pub(super) fn arg_str<'a>(args: &'a JsonObject, key: &str) -> Option<&'a str> {
@@ -50,10 +51,9 @@ pub async fn dispatch_tool(
     args: &JsonObject,
 ) -> Result<Vec<Content>> {
     // Transparent multi-node remote dispatch when caller specifies `target_device`
-    if let Some(target_dev) = arg_str(args, "target_device")
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local") && !s.eq_ignore_ascii_case("hub"))
-    {
+    if let Some(target_dev) = arg_str(args, "target_device").map(str::trim).filter(|s| {
+        !s.is_empty() && !s.eq_ignore_ascii_case("local") && !s.eq_ignore_ascii_case("hub")
+    }) {
         if !matches!(tool_name, "device_list" | "device_ping" | "device_shutdown") {
             let max_bytes = state.config.read().await.security.max_output_bytes;
             let val = state
@@ -137,7 +137,9 @@ pub async fn dispatch_tool(
         "worktree_remove" => tasks::tool_worktree_remove(state, &client.token_name, args).await?,
         "worktree_finish" => tasks::tool_worktree_finish(state, &client.token_name, args).await?,
         "fs_tree" => fs::tool_fs_tree(state, args).await?,
-        "fs_read_batch" => fs::tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?,
+        "fs_read_batch" => {
+            fs::tool_fs_read_batch(state, &client.token_name, args, max_bytes).await?
+        }
         "fs_search" => fs::tool_fs_search(state, args).await?,
         "fs_find_files" => fs::tool_fs_find_files(state, args).await?,
         "gemini_api_status" => bot::tool_gemini_api_status(state).await?,
@@ -178,9 +180,7 @@ pub async fn dispatch_tool(
         "fs_extract_zip" => fs::tool_fs_extract_zip(state, args).await?,
         "fs_delete" => fs::tool_fs_delete(state, &client.token_name, args).await?,
         "fs_move" => fs::tool_fs_move(state, &client.token_name, args).await?,
-        "fs_apply_edits" => {
-            fs::tool_fs_apply_edits(state, client, args).await?
-        }
+        "fs_apply_edits" => fs::tool_fs_apply_edits(state, client, args).await?,
         "env_runtime" => exec::tool_env_runtime().await?,
         "env_vars" => exec::tool_env_vars(args)?,
         "env_ports" => exec::tool_env_ports().await?,
@@ -223,15 +223,13 @@ pub async fn dispatch_tool(
     Ok(vec![Content::text(truncate_output(raw, max_bytes))])
 }
 
-#[allow(clippy::too_many_arguments)]
-
 #[cfg(test)]
 mod skill_list_tests {
     use super::exec::validate_service_name;
     use super::*;
     use crate::security::validate_command_with_context;
     use crate::skills::DiscoveredSkill;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn sample_skill(name: &str, ws: Option<&str>, desc: &str) -> DiscoveredSkill {
         DiscoveredSkill {
@@ -269,22 +267,15 @@ mod skill_list_tests {
         )
         .unwrap();
         assert!(compact_out.contains("total=4, matched=1, showing=0..1"));
-        assert!(compact_out.contains("| alpha | project:mcp_server_box | 2 | Pipe   and newline desc |"));
+        assert!(compact_out
+            .contains("| alpha | project:mcp_server_box | 2 | Pipe   and newline desc |"));
         assert!(!compact_out.contains("beta"));
         assert!(!compact_out.contains("gamma"));
 
         // Global scope + offset/limit pagination in JSON mode
-        let json_out = tasks::format_skill_list_output(
-            true,
-            skills,
-            None,
-            Some("global"),
-            None,
-            false,
-            1,
-            1,
-        )
-        .unwrap();
+        let json_out =
+            tasks::format_skill_list_output(true, skills, None, Some("global"), None, false, 1, 1)
+                .unwrap();
         let v: Value = serde_json::from_str(&json_out).unwrap();
         assert_eq!(v["total"], 4);
         assert_eq!(v["matched"], 2);
@@ -311,7 +302,13 @@ mod skill_list_tests {
                 err
             );
         }
-        for allowed in ["report.html", "readme.md", "diagram.png", "doc.pdf", "folder_no_ext"] {
+        for allowed in [
+            "report.html",
+            "readme.md",
+            "diagram.png",
+            "doc.pdf",
+            "folder_no_ext",
+        ] {
             assert!(
                 desktop::check_desktop_open_extension(Path::new(allowed)).is_ok(),
                 "expected {} to be allowed",

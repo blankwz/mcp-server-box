@@ -311,9 +311,12 @@ pub(super) async fn tool_sys_log_tail(state: &Arc<AppState>, args: &JsonObject) 
 }
 
 pub(super) async fn tool_local_http_probe(args: &JsonObject) -> Result<String> {
-    let raw_url = arg_str(args, "url").ok_or_else(|| anyhow!("missing required parameter 'url'"))?;
+    let raw_url =
+        arg_str(args, "url").ok_or_else(|| anyhow!("missing required parameter 'url'"))?;
     let url = validate_local_probe_url(raw_url)?;
-    let method_str = arg_str(args, "method").unwrap_or("GET").to_ascii_uppercase();
+    let method_str = arg_str(args, "method")
+        .unwrap_or("GET")
+        .to_ascii_uppercase();
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|_| anyhow!("invalid HTTP method '{}'", method_str))?;
     let timeout_secs = arg_u64(args, "timeout_secs").unwrap_or(10).clamp(1, 30);
@@ -387,7 +390,9 @@ pub(super) async fn tool_net_probe(args: &JsonObject) -> Result<String> {
         .ok_or_else(|| anyhow!("missing required parameter 'host'"))?
         .to_string();
     let dns_lookup = arg_bool(args, "dns_lookup").unwrap_or(true);
-    let timeout_ms = arg_u64(args, "timeout_ms").unwrap_or(3000).clamp(200, 10_000);
+    let timeout_ms = arg_u64(args, "timeout_ms")
+        .unwrap_or(3000)
+        .clamp(200, 10_000);
     let ports: Vec<u16> = args
         .get("ports")
         .and_then(|v| v.as_array())
@@ -489,7 +494,9 @@ pub const MAX_SMART_HOLD_SECS: u64 = 120;
 /// - When caller explicitly passes `timeout_secs` (e.g. 90 or 120), clamps to 1..=120.
 pub fn resolve_shell_hold_secs(requested: Option<u64>, config_default: u64) -> u64 {
     let default_hold = config_default.clamp(1, MAX_SMART_HOLD_SECS);
-    requested.unwrap_or(default_hold).clamp(1, MAX_SMART_HOLD_SECS)
+    requested
+        .unwrap_or(default_hold)
+        .clamp(1, MAX_SMART_HOLD_SECS)
 }
 
 /// Resolve effective server-side long-poll wait seconds for `proc_logs` (0..=120).
@@ -506,11 +513,12 @@ pub(super) async fn tool_shell_exec(
     let ws = workspace_arg(args);
     let command =
         arg_str(args, "command").ok_or_else(|| anyhow!("missing required parameter 'command'"))?;
-    let explicit_args: Option<Vec<String>> = args.get("args").and_then(|v| v.as_array()).map(|arr| {
-        arr.iter()
-            .filter_map(|item| item.as_str().map(String::from))
-            .collect()
-    });
+    let explicit_args: Option<Vec<String>> =
+        args.get("args").and_then(|v| v.as_array()).map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(String::from))
+                .collect()
+        });
     let ask_oneshot = args
         .get("request_oneshot_approval")
         .and_then(|v| v.as_bool())
@@ -569,7 +577,8 @@ pub(super) async fn tool_shell_exec(
             command,
             explicit_args.as_deref(),
         )?;
-        let hold = resolve_shell_hold_secs(arg_u64(args, "timeout_secs"), cfg.security.smart_hold_secs);
+        let hold =
+            resolve_shell_hold_secs(arg_u64(args, "timeout_secs"), cfg.security.smart_hold_secs);
         (resolved, hold, oneshot_ctx)
     };
 
@@ -626,12 +635,16 @@ pub(super) async fn tool_shell_exec(
             )
             .await?
     } else {
+        // Parse into (program, argv) and spawn directly without powershell/sh shell evaluation
+        // so shell subexpressions like PowerShell `(.('Remo'+'ve-Item'))` can never execute.
+        let (program, parsed_args) = crate::proc_pool::split_command_argv(command)?;
         state
             .proc_pool
-            .start_process_sandboxed(
+            .start_process_direct_sandboxed(
                 resolved.workspace_name,
                 &resolved.abs_path,
-                command,
+                &program,
+                &parsed_args,
                 sandbox_ctx.as_ref(),
             )
             .await?
@@ -647,7 +660,12 @@ pub(super) async fn tool_shell_exec(
             raw_logs.push_str(&v);
         }
     }
-    let bounded = format_bounded_output(&raw_logs, SMART_OUTPUT_BYTES, &state.logs_dir(), "shell_exec");
+    let bounded = format_bounded_output(
+        &raw_logs,
+        SMART_OUTPUT_BYTES,
+        &state.logs_dir(),
+        "shell_exec",
+    );
 
     if latest.status == "running" {
         Ok(format!(
@@ -665,7 +683,11 @@ pub(super) async fn tool_shell_exec(
     }
 }
 
-pub(super) async fn tool_proc_start(state: &Arc<AppState>, policy_id: &str, args: &JsonObject) -> Result<String> {
+pub(super) async fn tool_proc_start(
+    state: &Arc<AppState>,
+    policy_id: &str,
+    args: &JsonObject,
+) -> Result<String> {
     let ws = workspace_arg(args);
     let command =
         arg_str(args, "command").ok_or_else(|| anyhow!("missing required parameter 'command'"))?;
@@ -707,12 +729,14 @@ pub(super) async fn tool_proc_start(state: &Arc<AppState>, policy_id: &str, args
         None
     };
 
+    let (program, parsed_args) = crate::proc_pool::split_command_argv(command)?;
     let info = state
         .proc_pool
-        .start_process_sandboxed(
+        .start_process_direct_sandboxed(
             resolved.workspace_name,
             &resolved.abs_path,
-            command,
+            &program,
+            &parsed_args,
             sandbox_ctx.as_ref(),
         )
         .await?;
@@ -728,7 +752,10 @@ pub(super) async fn tool_proc_logs(
     let proc_id =
         arg_str(args, "proc_id").ok_or_else(|| anyhow!("missing required parameter 'proc_id'"))?;
     if let Some(owner_ws) = state.proc_pool.get_process_workspace(proc_id).await {
-        let base_ws = owner_ws.split_once('@').map(|(b, _)| b).unwrap_or(&owner_ws);
+        let base_ws = owner_ws
+            .split_once('@')
+            .map(|(b, _)| b)
+            .unwrap_or(&owner_ws);
         check_workspace_access(&client.allowed_workspaces, base_ws)?;
     }
     let tail = arg_u64(args, "tail").unwrap_or(200) as usize;
@@ -752,7 +779,10 @@ pub(super) async fn tool_proc_stop(
     let proc_id =
         arg_str(args, "proc_id").ok_or_else(|| anyhow!("missing required parameter 'proc_id'"))?;
     if let Some(owner_ws) = state.proc_pool.get_process_workspace(proc_id).await {
-        let base_ws = owner_ws.split_once('@').map(|(b, _)| b).unwrap_or(&owner_ws);
+        let base_ws = owner_ws
+            .split_once('@')
+            .map(|(b, _)| b)
+            .unwrap_or(&owner_ws);
         check_workspace_access(&client.allowed_workspaces, base_ws)?;
     }
     let info = state.proc_pool.stop_process(proc_id).await?;
@@ -792,8 +822,9 @@ pub(super) async fn tool_term_send(
     let wait_ms = arg_u64(args, "wait_ms").unwrap_or(1500);
 
     // Enforce token workspace allowlist against the terminal session's owning workspace
-    if let Some(owner_ws) = state.term_pool.get_session_workspace(session_id).await {
-        let base_ws = owner_ws.split_once('@').map(|(b, _)| b).unwrap_or(&owner_ws);
+    let owner_ws_opt = state.term_pool.get_session_workspace(session_id).await;
+    if let Some(ref owner_ws) = owner_ws_opt {
+        let base_ws = owner_ws.split_once('@').map(|(b, _)| b).unwrap_or(owner_ws);
         check_workspace_access(&client.allowed_workspaces, base_ws)?;
     }
 
@@ -813,6 +844,11 @@ pub(super) async fn tool_term_send(
                 Some(&policy.name),
                 "Shell 命令白名单 (shell_whitelist)",
             )?;
+        }
+        if let Some(ref owner_ws) = owner_ws_opt {
+            if let Ok(resolved) = resolve_workspace_path(&cfg, owner_ws, ".", false) {
+                crate::security::check_script_file_safety(&resolved.abs_path, input, None)?;
+            }
         }
     }
 
@@ -837,7 +873,10 @@ pub(super) async fn tool_term_close(
     let session_id = arg_str(args, "session_id")
         .ok_or_else(|| anyhow!("missing required parameter 'session_id'"))?;
     if let Some(owner_ws) = state.term_pool.get_session_workspace(session_id).await {
-        let base_ws = owner_ws.split_once('@').map(|(b, _)| b).unwrap_or(&owner_ws);
+        let base_ws = owner_ws
+            .split_once('@')
+            .map(|(b, _)| b)
+            .unwrap_or(&owner_ws);
         check_workspace_access(&client.allowed_workspaces, base_ws)?;
     }
     let info = state.term_pool.close_session(session_id).await?;
@@ -853,7 +892,10 @@ pub(super) fn validate_service_name(name: &str) -> Result<&str> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | ' '))
     {
-        bail!("INVALID_SERVICE_NAME: '{}' contains disallowed characters", trimmed);
+        bail!(
+            "INVALID_SERVICE_NAME: '{}' contains disallowed characters",
+            trimmed
+        );
     }
     Ok(trimmed)
 }
@@ -889,9 +931,15 @@ pub(super) async fn tool_sys_service_control(
     let raw_name = arg_str(args, "service_name")
         .ok_or_else(|| anyhow!("missing required parameter 'service_name'"))?;
     let service_name = validate_service_name(raw_name)?.to_string();
-    let action = arg_str(args, "action").unwrap_or("status").trim().to_ascii_lowercase();
+    let action = arg_str(args, "action")
+        .unwrap_or("status")
+        .trim()
+        .to_ascii_lowercase();
     if !matches!(action.as_str(), "status" | "start" | "stop" | "restart") {
-        bail!("INVALID_ACTION: '{}' (expected status|start|stop|restart)", action);
+        bail!(
+            "INVALID_ACTION: '{}' (expected status|start|stop|restart)",
+            action
+        );
     }
 
     if action != "status" {
@@ -938,8 +986,17 @@ pub(super) async fn tool_sys_service_control(
                         run_service_cmd("sc", &["start", &service_name]).await?;
                     (
                         start_ok,
-                        if start_ok { 0 } else if !stop_ok { stop_code } else { start_code },
-                        format!("[stop exit={}]\n{}\n\n[start exit={}]\n{}", stop_code, stop_out, start_code, start_out),
+                        if start_ok {
+                            0
+                        } else if !stop_ok {
+                            stop_code
+                        } else {
+                            start_code
+                        },
+                        format!(
+                            "[stop exit={}]\n{}\n\n[start exit={}]\n{}",
+                            stop_code, stop_out, start_code, start_out
+                        ),
                     )
                 }
                 _ => unreachable!(),
@@ -996,9 +1053,14 @@ pub(super) async fn tool_term_list(state: &Arc<AppState>) -> Result<String> {
     }))?)
 }
 
-pub(super) async fn tool_audit_recent_activity(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+pub(super) async fn tool_audit_recent_activity(
+    state: &Arc<AppState>,
+    args: &JsonObject,
+) -> Result<String> {
     let limit = arg_u64(args, "limit").unwrap_or(20).clamp(1, 50) as i64;
-    let tool_filter = arg_str(args, "tool_name").map(str::trim).filter(|s| !s.is_empty());
+    let tool_filter = arg_str(args, "tool_name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let only_errors = args
         .get("only_errors")
         .and_then(|v| v.as_bool())
@@ -1029,10 +1091,16 @@ pub(super) async fn tool_audit_recent_activity(state: &Arc<AppState>, args: &Jso
     }))?)
 }
 
-pub(super) async fn tool_audit_usage_stats(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+pub(super) async fn tool_audit_usage_stats(
+    state: &Arc<AppState>,
+    args: &JsonObject,
+) -> Result<String> {
     let window_hours = arg_u64(args, "window_hours").unwrap_or(24).clamp(1, 168) as i64;
     let cutoff = (chrono::Utc::now() - chrono::Duration::hours(window_hours)).to_rfc3339();
-    let records = state.db.query_audits(None, None, None, None, 500)?;
+    let records = state
+        .db
+        .run(|db| db.query_audits(None, None, None, None, 500))
+        .await?;
     let mut by_tool: std::collections::BTreeMap<String, (u64, u64, i64)> =
         std::collections::BTreeMap::new();
     let mut total_calls = 0u64;
@@ -1100,7 +1168,10 @@ pub(super) async fn tool_device_ping(state: &Arc<AppState>, args: &JsonObject) -
     }))?)
 }
 
-pub(super) async fn tool_device_shutdown(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+pub(super) async fn tool_device_shutdown(
+    state: &Arc<AppState>,
+    args: &JsonObject,
+) -> Result<String> {
     let node_name = arg_str(args, "node_name")
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1112,4 +1183,3 @@ pub(super) async fn tool_device_shutdown(state: &Arc<AppState>, args: &JsonObjec
         "shutdown_sent": stopped
     }))?)
 }
-

@@ -48,8 +48,16 @@ pub fn check_platform_json_ok(platform: &str, body: &str) -> Result<()> {
     };
     if let Some(code) = val.get("errcode").and_then(|v| v.as_i64()) {
         if code != 0 {
-            let msg = val.get("errmsg").and_then(|v| v.as_str()).unwrap_or("unknown");
-            return Err(anyhow!("{} 返回业务错误 errcode={}: {}", platform, code, msg));
+            let msg = val
+                .get("errmsg")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            return Err(anyhow!(
+                "{} 返回业务错误 errcode={}: {}",
+                platform,
+                code,
+                msg
+            ));
         }
     }
     if let Some(code) = val.get("code").and_then(|v| v.as_i64()) {
@@ -91,7 +99,8 @@ pub fn is_sender_allowed(ch: &ChannelConfig, sender_id: &str, peer_id: &str) -> 
             let p = peer_id.trim();
             ch.allowed_senders.iter().any(|entry| {
                 let e = entry.trim();
-                !e.is_empty() && (e == "*" || (!s.is_empty() && e == s) || (!p.is_empty() && e == p))
+                !e.is_empty()
+                    && (e == "*" || (!s.is_empty() && e == s) || (!p.is_empty() && e == p))
             })
         }
     }
@@ -138,11 +147,19 @@ pub fn parse_inbound_payload(kind: ChannelKind, body: &Value) -> InboundParseRes
             }
             let chat_id = msg
                 .pointer("/chat/id")
-                .and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_string)))
+                .and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(str::to_string))
+                })
                 .unwrap_or_default();
             let sender_id = msg
                 .pointer("/from/id")
-                .and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_string)))
+                .and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(str::to_string))
+                })
                 .unwrap_or_else(|| chat_id.clone());
             let sender_name = msg
                 .pointer("/from/username")
@@ -372,11 +389,17 @@ pub fn parse_inbound_payload(kind: ChannelKind, body: &Value) -> InboundParseRes
             }
             let user_id = body
                 .get("user_id")
-                .and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_string)))
+                .and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(str::to_string))
+                })
                 .unwrap_or_default();
-            let group_id = body
-                .get("group_id")
-                .and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_string)));
+            let group_id = body.get("group_id").and_then(|v| {
+                v.as_i64()
+                    .map(|n| n.to_string())
+                    .or_else(|| v.as_str().map(str::to_string))
+            });
             let peer_id = match group_id {
                 Some(gid) if !gid.is_empty() => format!("group:{}", gid),
                 _ => format!("private:{}", user_id),
@@ -492,7 +515,8 @@ pub async fn send_channel_message(
         }
         ChannelKind::Feishu => {
             if !ch.webhook_url.trim().is_empty() {
-                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                crate::security::validate_outbound_url_resolved(ch.webhook_url.trim(), false)
+                    .await
                     .context("飞书 Webhook URL 未通过 SSRF 安全校验")?;
                 let mut payload = json!({
                     "msg_type": "text",
@@ -522,7 +546,9 @@ pub async fn send_channel_message(
                     Err(anyhow!("飞书应用机器人模式需指定目标 chat_id 或 open_id"))
                 } else {
                     let token_resp = client
-                        .post("https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal")
+                        .post(
+                            "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                        )
                         .json(&json!({
                             "app_id": ch.app_id.trim(),
                             "app_secret": app_secret.trim()
@@ -573,7 +599,8 @@ pub async fn send_channel_message(
             if ch.webhook_url.trim().is_empty() {
                 Err(anyhow!("钉钉渠道未配置 Webhook URL"))
             } else {
-                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                crate::security::validate_outbound_url_resolved(ch.webhook_url.trim(), false)
+                    .await
                     .context("钉钉 Webhook URL 未通过 SSRF 安全校验")?;
                 let mut url = ch.webhook_url.trim().to_string();
                 if !app_secret.trim().is_empty() {
@@ -611,7 +638,8 @@ pub async fn send_channel_message(
             if ch.webhook_url.trim().is_empty() {
                 Err(anyhow!("企业微信渠道未配置 Webhook URL"))
             } else {
-                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                crate::security::validate_outbound_url_resolved(ch.webhook_url.trim(), false)
+                    .await
                     .context("企业微信 Webhook URL 未通过 SSRF 安全校验")?;
                 let resp = client
                     .post(ch.webhook_url.trim())
@@ -633,7 +661,8 @@ pub async fn send_channel_message(
         }
         ChannelKind::Discord => {
             if !ch.webhook_url.trim().is_empty() {
-                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                crate::security::validate_outbound_url_resolved(ch.webhook_url.trim(), false)
+                    .await
                     .context("Discord Webhook URL 未通过 SSRF 安全校验")?;
                 let resp = client
                     .post(ch.webhook_url.trim())
@@ -665,12 +694,15 @@ pub async fn send_channel_message(
                     Ok(())
                 }
             } else {
-                Err(anyhow!("Discord 渠道请配置 Webhook URL 或 Bot Token + 默认频道 ID"))
+                Err(anyhow!(
+                    "Discord 渠道请配置 Webhook URL 或 Bot Token + 默认频道 ID"
+                ))
             }
         }
         ChannelKind::Slack => {
             if !ch.webhook_url.trim().is_empty() {
-                crate::security::validate_outbound_url(ch.webhook_url.trim(), false)
+                crate::security::validate_outbound_url_resolved(ch.webhook_url.trim(), false)
+                    .await
                     .context("Slack Webhook URL 未通过 SSRF 安全校验")?;
                 let resp = client
                     .post(ch.webhook_url.trim())
@@ -701,7 +733,9 @@ pub async fn send_channel_message(
                     Ok(())
                 }
             } else {
-                Err(anyhow!("Slack 渠道请配置 Webhook URL 或 Bot Token + 默认频道 ID"))
+                Err(anyhow!(
+                    "Slack 渠道请配置 Webhook URL 或 Bot Token + 默认频道 ID"
+                ))
             }
         }
         ChannelKind::QqOnebot => {
@@ -710,9 +744,13 @@ pub async fn send_channel_message(
             } else if !ch.webhook_url.trim().starts_with("http://")
                 && !ch.webhook_url.trim().starts_with("https://")
             {
-                Err(anyhow!("QQ OneBot 11 API 基址必须以 http:// 或 https:// 开头"))
+                Err(anyhow!(
+                    "QQ OneBot 11 API 基址必须以 http:// 或 https:// 开头"
+                ))
             } else if target.is_empty() {
-                Err(anyhow!("QQ OneBot 11 渠道未指定目标（格式: group:群号 或 private:QQ号）"))
+                Err(anyhow!(
+                    "QQ OneBot 11 渠道未指定目标（格式: group:群号 或 private:QQ号）"
+                ))
             } else {
                 let base = ch.webhook_url.trim().trim_end_matches('/');
                 let (endpoint, payload) = if let Some(gid) = target.strip_prefix("group:") {
@@ -726,9 +764,7 @@ pub async fn send_channel_message(
                     )
                 } else {
                     let uid = target.strip_prefix("private:").unwrap_or(target).trim();
-                    let uid_num: i64 = uid
-                        .parse()
-                        .map_err(|_| anyhow!("无效的 QQ 号: {}", uid))?;
+                    let uid_num: i64 = uid.parse().map_err(|_| anyhow!("无效的 QQ 号: {}", uid))?;
                     (
                         format!("{}/send_private_msg", base),
                         json!({ "user_id": uid_num, "message": text }),
@@ -769,7 +805,12 @@ pub async fn send_channel_message(
         status: status_str.clone(),
         error_message: err_msg.clone(),
     };
-    if let Ok(id) = state.db.insert_channel_message(&rec) {
+    let rec_for_db = rec.clone();
+    if let Ok(id) = state
+        .db
+        .run(move |db| db.insert_channel_message(&rec_for_db))
+        .await
+    {
         rec.id = id;
     }
 
@@ -822,7 +863,10 @@ pub async fn process_inbound_message(
             Some("发送者不在渠道白名单中".to_string())
         },
     };
-    let _ = state.db.insert_channel_message(&rec);
+    let _ = state
+        .db
+        .run(move |db| db.insert_channel_message(&rec))
+        .await;
 
     {
         let mut cfg = state.config.write().await;
@@ -873,7 +917,12 @@ pub async fn process_inbound_message(
     messages.push(json!({ "role": "system", "content": sys }));
 
     let mut has_latest_user_msg = false;
-    if let Ok(recent) = state.db.list_channel_messages(Some(&ch.id), 20) {
+    let ch_id_db = ch.id.clone();
+    if let Ok(recent) = state
+        .db
+        .run(move |db| db.list_channel_messages(Some(&ch_id_db), 20))
+        .await
+    {
         let mut peer_hist: Vec<_> = recent
             .into_iter()
             .filter(|m| m.peer_id == peer_id && m.status == "ok")
@@ -982,7 +1031,10 @@ pub async fn inbound_webhook_handler(
         let auth_tok = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+            .and_then(|s| {
+                s.strip_prefix("Bearer ")
+                    .or_else(|| s.strip_prefix("bearer "))
+            })
             .map(str::trim);
         let query_tok = q.token.as_deref().map(str::trim);
         let body_tok = body
@@ -1386,7 +1438,10 @@ mod tests {
         assert_eq!(list[0].content, "hello");
         let cleared = db.clear_channel_messages(Some("ch_1")).unwrap();
         assert_eq!(cleared, 1);
-        assert!(db.list_channel_messages(Some("ch_1"), 10).unwrap().is_empty());
+        assert!(db
+            .list_channel_messages(Some("ch_1"), 10)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -1401,7 +1456,12 @@ mod tests {
         assert!(scrubbed.contains("***REDACTED***"));
 
         assert!(check_platform_json_ok("钉钉", r#"{"errcode":0,"errmsg":"ok"}"#).is_ok());
-        assert!(check_platform_json_ok("钉钉", r#"{"errcode":310000,"errmsg":"sign not match"}"#).is_err());
-        assert!(check_platform_json_ok("飞书", r#"{"code":19021,"msg":"sign match fail"}"#).is_err());
+        assert!(
+            check_platform_json_ok("钉钉", r#"{"errcode":310000,"errmsg":"sign not match"}"#)
+                .is_err()
+        );
+        assert!(
+            check_platform_json_ok("飞书", r#"{"code":19021,"msg":"sign match fail"}"#).is_err()
+        );
     }
 }

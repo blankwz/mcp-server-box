@@ -1,6 +1,6 @@
 use crate::config::RustXngConfig;
 use crate::mcp::tools;
-use crate::security::validate_outbound_url;
+use crate::security::{validate_outbound_url, validate_outbound_url_resolved};
 use anyhow::{anyhow, bail, Context, Result};
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde::Serialize;
@@ -99,7 +99,7 @@ impl RustXngSidecarManager {
         let now = Instant::now();
         let ttl = Duration::from_secs(SESSION_URL_TTL_SECS);
         let scope = session_scope.trim().to_string();
-        let mut map = self.session_urls.lock().unwrap();
+        let mut map = self.session_urls.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, ts| now.duration_since(*ts) <= ttl);
         for u in urls {
             let trimmed = u.trim();
@@ -123,7 +123,7 @@ impl RustXngSidecarManager {
     pub fn is_url_allowed_in_session(&self, session_scope: &str, url: &str) -> bool {
         let now = Instant::now();
         let ttl = Duration::from_secs(SESSION_URL_TTL_SECS);
-        let mut map = self.session_urls.lock().unwrap();
+        let mut map = self.session_urls.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, ts| now.duration_since(*ts) <= ttl);
         map.contains_key(&(session_scope.trim().to_string(), url.trim().to_string()))
     }
@@ -131,7 +131,7 @@ impl RustXngSidecarManager {
     pub fn cached_session_url_count(&self) -> usize {
         let now = Instant::now();
         let ttl = Duration::from_secs(SESSION_URL_TTL_SECS);
-        let mut map = self.session_urls.lock().unwrap();
+        let mut map = self.session_urls.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, ts| now.duration_since(*ts) <= ttl);
         map.len()
     }
@@ -460,7 +460,11 @@ impl RustXngSidecarManager {
         let status = resp.status();
         let body = Self::read_bounded_body(resp).await?;
         if !status.is_success() {
-            bail!("RustXNG /search returned HTTP {}: {}", status.as_u16(), body);
+            bail!(
+                "RustXNG /search returned HTTP {}: {}",
+                status.as_u16(),
+                body
+            );
         }
 
         let parsed: Value = serde_json::from_str(&body)
@@ -546,8 +550,8 @@ impl RustXngSidecarManager {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| anyhow!("INVALID_ARGS: 'url' is required"))?;
 
-        // Validate scheme + public IP (SSRF defense)
-        validate_outbound_url(target_url, false)?;
+        // Validate scheme + public IP + DNS-resolved IP (SSRF defense)
+        validate_outbound_url_resolved(target_url, false).await?;
 
         // Enforce RustXNG's per-token session URL invariant when enabled
         if cfg.session_url_guard && !self.is_url_allowed_in_session(session_scope, target_url) {
@@ -563,10 +567,7 @@ impl RustXngSidecarManager {
             .and_then(|v| v.as_u64())
             .map(|n| (n as usize).clamp(500, 20_000))
             .unwrap_or(default_chars);
-        let offset = args
-            .get("offset")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize;
+        let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
         let base_url = Self::effective_base_url(cfg);
         let resp = self
@@ -585,10 +586,15 @@ impl RustXngSidecarManager {
         let status = resp.status();
         let body = Self::read_bounded_body(resp).await?;
         if !status.is_success() {
-            bail!("RustXNG /scrape returned HTTP {}: {}", status.as_u16(), body);
+            bail!(
+                "RustXNG /scrape returned HTTP {}: {}",
+                status.as_u16(),
+                body
+            );
         }
 
-        let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({ "markdown": body }));
+        let parsed: Value =
+            serde_json::from_str(&body).unwrap_or_else(|_| json!({ "markdown": body }));
         let full_text = parsed
             .get("markdown")
             .or_else(|| parsed.get("text"))
@@ -663,7 +669,11 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-pub fn paginate_chars(s: &str, offset: usize, max_chars: usize) -> (String, usize, bool, Option<usize>) {
+pub fn paginate_chars(
+    s: &str,
+    offset: usize,
+    max_chars: usize,
+) -> (String, usize, bool, Option<usize>) {
     let chars: Vec<char> = s.chars().collect();
     let total = chars.len();
     if offset >= total {
@@ -787,6 +797,9 @@ mod tests {
     fn normalize_profile_defaults_to_standard() {
         assert_eq!(RustXngSidecarManager::normalize_profile("clean"), "clean");
         assert_eq!(RustXngSidecarManager::normalize_profile("FULL"), "full");
-        assert_eq!(RustXngSidecarManager::normalize_profile("unknown"), "standard");
+        assert_eq!(
+            RustXngSidecarManager::normalize_profile("unknown"),
+            "standard"
+        );
     }
 }

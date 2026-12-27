@@ -27,7 +27,12 @@ pub fn ann_exec(open_world: bool) -> ToolAnnotations {
         .open_world(open_world)
 }
 
-pub fn make_tool(name: &str, description: &str, schema: Value, annotations: ToolAnnotations) -> Tool {
+pub fn make_tool(
+    name: &str,
+    description: &str,
+    schema: Value,
+    annotations: ToolAnnotations,
+) -> Tool {
     let input_schema: JsonObject = match schema {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
@@ -110,7 +115,12 @@ pub fn validate_gemini_schema(tool_name: &str, schema: &JsonObject) -> Result<()
         };
         for forbidden in ["$schema", "anyOf", "oneOf", "allOf", "$defs", "$ref"] {
             if obj.contains_key(forbidden) {
-                bail!("tool '{}' schema at '{}' contains forbidden key '{}'", tool, path, forbidden);
+                bail!(
+                    "tool '{}' schema at '{}' contains forbidden key '{}'",
+                    tool,
+                    path,
+                    forbidden
+                );
             }
         }
         if let Some(props) = obj.get("properties").and_then(|v| v.as_object()) {
@@ -134,7 +144,11 @@ pub fn validate_gemini_schema(tool_name: &str, schema: &JsonObject) -> Result<()
                         .and_then(|t| t.as_str())
                         .unwrap_or("");
                     if item_ty.is_empty() {
-                        bail!("tool '{}' array property '{}' is missing 'items.type'", tool, p);
+                        bail!(
+                            "tool '{}' array property '{}' is missing 'items.type'",
+                            tool,
+                            p
+                        );
                     }
                 }
                 check_node(tool, &p, prop_val)?;
@@ -148,7 +162,11 @@ pub fn validate_gemini_schema(tool_name: &str, schema: &JsonObject) -> Result<()
 
     let top_type = schema.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if top_type != "object" {
-        bail!("tool '{}' top-level schema type must be 'object', got '{}'", tool_name, top_type);
+        bail!(
+            "tool '{}' top-level schema type must be 'object', got '{}'",
+            tool_name,
+            top_type
+        );
     }
     check_node(tool_name, "$", &Value::Object(schema.clone()))
 }

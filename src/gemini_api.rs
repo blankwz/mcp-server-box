@@ -166,7 +166,10 @@ pub fn discover_binary(cfg: &GeminiApiConfig, config_path: &Path) -> Option<Path
     None
 }
 
-pub fn resolve_api_key(cfg: &GeminiApiConfig, config_path: &Path) -> (Option<String>, &'static str) {
+pub fn resolve_api_key(
+    cfg: &GeminiApiConfig,
+    config_path: &Path,
+) -> (Option<String>, &'static str) {
     let enc = cfg.api_key_enc.trim();
     if !enc.is_empty() {
         let plain = decrypt_secret(config_path, enc);
@@ -280,16 +283,15 @@ fn extract_binary_from_zip(zip_bytes: &[u8], dest_bin: &Path) -> Result<()> {
         let enclosed = file
             .enclosed_name()
             .ok_or_else(|| anyhow!("ZIP 包含非法路径条目"))?;
-        if enclosed
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-        {
+        if enclosed.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        }) {
             continue;
         }
-        let fname = enclosed
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
+        let fname = enclosed.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if fname.eq_ignore_ascii_case(target_name) {
             let mut buf = Vec::new();
             file.read_to_end(&mut buf)?;
@@ -327,7 +329,11 @@ fn find_binary_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
     None
 }
 
-async fn extract_binary_from_tar_gz(tar_bytes: &[u8], install_dir: &Path, dest_bin: &Path) -> Result<()> {
+async fn extract_binary_from_tar_gz(
+    tar_bytes: &[u8],
+    install_dir: &Path,
+    dest_bin: &Path,
+) -> Result<()> {
     let tmp_tar = install_dir.join("gemini-api.download.tar.gz");
     let extract_dir = install_dir.join(".gemini-api-extract-tmp");
     let _ = std::fs::remove_dir_all(&extract_dir);
@@ -353,10 +359,12 @@ async fn extract_binary_from_tar_gz(tar_bytes: &[u8], install_dir: &Path, dest_b
             if trimmed.starts_with('/') || trimmed.starts_with('\\') {
                 bail!("tar.gz 包含非法绝对路径条目: {}", trimmed);
             }
-            if Path::new(trimmed)
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-            {
+            if Path::new(trimmed).components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            }) {
                 bail!("tar.gz 包含非法路径穿越条目: {}", trimmed);
             }
         }
@@ -418,7 +426,10 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiApiIns
         )
     })?;
 
-    if !asset.browser_download_url.starts_with(GEMINI_API_DOWNLOAD_PREFIX) {
+    if !asset
+        .browser_download_url
+        .starts_with(GEMINI_API_DOWNLOAD_PREFIX)
+    {
         bail!(
             "下载链接不在官方发布域白名单内: {}",
             asset.browser_download_url
@@ -434,7 +445,11 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiApiIns
         .context("下载发布包返回错误状态")?;
     if let Some(len) = resp.content_length() {
         if len as usize > MAX_DOWNLOAD_BYTES {
-            bail!("发布包体积异常过大（{} bytes > {} bytes 上限）", len, MAX_DOWNLOAD_BYTES);
+            bail!(
+                "发布包体积异常过大（{} bytes > {} bytes 上限）",
+                len,
+                MAX_DOWNLOAD_BYTES
+            );
         }
     }
     let bytes = resp.bytes().await?;
@@ -518,11 +533,7 @@ fn truncate_utf8(s: String, max_bytes: usize) -> String {
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
-    format!(
-        "{}\n... [truncated, total {} bytes]",
-        &s[..end],
-        s.len()
-    )
+    format!("{}\n... [truncated, total {} bytes]", &s[..end], s.len())
 }
 
 /// Validate subcommand & arguments for `gemini_api_run` (prevents arbitrary `--out`/file path escape and key leakage).
@@ -597,8 +608,13 @@ pub fn validate_run_args(subcommand: &str, args: &[String]) -> Result<String> {
             continue;
         }
         if let Some((_, val)) = t.split_once('=') {
-            let flag_part = t.split_once('=').map(|(k, _)| k.to_ascii_lowercase()).unwrap_or_default();
-            if FILE_VALUE_FLAGS.iter().any(|fl| flag_part == *fl) && looks_like_unsafe_host_path(val) {
+            let flag_part = t
+                .split_once('=')
+                .map(|(k, _)| k.to_ascii_lowercase())
+                .unwrap_or_default();
+            if FILE_VALUE_FLAGS.iter().any(|fl| flag_part == *fl)
+                && looks_like_unsafe_host_path(val)
+            {
                 bail!(
                     "PATH_ESCAPE_BLOCKED: file argument '{}' must be a workspace-relative path without '..' or absolute prefix",
                     val
@@ -686,9 +702,7 @@ pub async fn run_gemini_api(
         bail!("GEMINI_API_NOT_INSTALLED: gemini-api binary not found; click '一键安装' in the Gemini API plugin page first");
     };
 
-    let timeout_secs = timeout_override
-        .unwrap_or(cfg.timeout_secs)
-        .clamp(10, 300);
+    let timeout_secs = timeout_override.unwrap_or(cfg.timeout_secs).clamp(10, 300);
 
     let mut cmd = tokio::process::Command::new(&bin_path);
     cmd.args(&final_args)
@@ -702,7 +716,12 @@ pub async fn run_gemini_api(
 
     let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
         .await
-        .map_err(|_| anyhow!("GEMINI_API_TIMEOUT: command exceeded {}s timeout", timeout_secs))?
+        .map_err(|_| {
+            anyhow!(
+                "GEMINI_API_TIMEOUT: command exceeded {}s timeout",
+                timeout_secs
+            )
+        })?
         .context("启动 gemini-api 进程失败")?;
 
     let mut stdout = String::from_utf8_lossy(&output.stdout).to_string();
@@ -796,15 +815,28 @@ mod tests {
     fn test_validate_run_args_blocks_disallowed_subcommands_and_raw_out_flags() {
         assert!(validate_run_args("image", &["a robot".to_string()]).is_ok());
         assert!(validate_run_args("generate", &["hello".to_string()]).is_ok());
-        assert!(validate_run_args("analyze", &["--file".to_string(), "assets/pic.png".to_string()]).is_ok());
-        assert!(validate_run_args("analyze", &["--file".to_string(), "https://example.com/a.png".to_string()]).is_ok());
+        assert!(validate_run_args(
+            "analyze",
+            &["--file".to_string(), "assets/pic.png".to_string()]
+        )
+        .is_ok());
+        assert!(validate_run_args(
+            "analyze",
+            &[
+                "--file".to_string(),
+                "https://example.com/a.png".to_string()
+            ]
+        )
+        .is_ok());
 
         // Disallowed subcommands
         assert!(validate_run_args("auth", &["login".to_string()]).is_err());
         assert!(validate_run_args("configure", &[]).is_err());
 
         // Output & config flags (including attached short form)
-        assert!(validate_run_args("image", &["--out".to_string(), "/tmp/x.png".to_string()]).is_err());
+        assert!(
+            validate_run_args("image", &["--out".to_string(), "/tmp/x.png".to_string()]).is_err()
+        );
         assert!(validate_run_args("image", &["--out=/tmp/x.png".to_string()]).is_err());
         assert!(validate_run_args("image", &["-o/tmp/x.png".to_string()]).is_err());
         assert!(validate_run_args("image", &["--output=x.png".to_string()]).is_err());
@@ -815,9 +847,19 @@ mod tests {
         assert!(validate_run_args("generate", &["-ksecret".to_string()]).is_err());
 
         // Path escape / host file exfiltration guards
-        assert!(validate_run_args("analyze", &["--file".to_string(), "/etc/passwd".to_string()]).is_err());
-        assert!(validate_run_args("analyze", &["--file=C:\\Windows\\win.ini".to_string()]).is_err());
-        assert!(validate_run_args("analyze", &["--file".to_string(), "../secret.txt".to_string()]).is_err());
+        assert!(validate_run_args(
+            "analyze",
+            &["--file".to_string(), "/etc/passwd".to_string()]
+        )
+        .is_err());
+        assert!(
+            validate_run_args("analyze", &["--file=C:\\Windows\\win.ini".to_string()]).is_err()
+        );
+        assert!(validate_run_args(
+            "analyze",
+            &["--file".to_string(), "../secret.txt".to_string()]
+        )
+        .is_err());
         assert!(validate_run_args("generate", &["@../config.toml".to_string()]).is_err());
         assert!(validate_run_args("analyze", &["C:/Users/secret.txt".to_string()]).is_err());
     }
@@ -863,7 +905,11 @@ mod tests {
         let res2 = run_gemini_api(
             &state,
             "generate",
-            vec!["--model".to_string(), "gemini-2.5-pro".to_string(), "hi".to_string()],
+            vec![
+                "--model".to_string(),
+                "gemini-2.5-pro".to_string(),
+                "hi".to_string(),
+            ],
             None,
             None,
             true,

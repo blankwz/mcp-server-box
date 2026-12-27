@@ -30,7 +30,10 @@ impl RateLimiter {
 
     /// Enforce single-use TOTP per 30s time-step (prevents replay within the ±30s tolerance window).
     pub fn consume_totp_step(&self, step: u64) -> bool {
-        let mut last = self.last_totp_step.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = self
+            .last_totp_step
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if step <= *last {
             return false;
         }
@@ -41,7 +44,10 @@ impl RateLimiter {
     /// Check if `ip` is currently locked out from admin login. Returns `Err(retry_after_secs)`.
     pub fn check_login_allowed(&self, ip: &str) -> Result<(), u64> {
         let now = Instant::now();
-        let mut map = self.login_attempts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .login_attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(st) = map.get_mut(ip) {
             if let Some(until) = st.locked_until {
                 if until > now {
@@ -57,7 +63,10 @@ impl RateLimiter {
     /// Record a failed admin login attempt for `ip`. Returns `Some(lockout_secs)` if lockout triggered.
     pub fn record_login_failure(&self, ip: &str) -> Option<u64> {
         let now = Instant::now();
-        let mut map = self.login_attempts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .login_attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if map.len() >= MAX_TRACKED_KEYS && !map.contains_key(ip) {
             map.retain(|_, st| {
                 st.locked_until.map(|u| u > now).unwrap_or(false)
@@ -73,10 +82,12 @@ impl RateLimiter {
                 }
             }
         }
-        let st = map.entry(ip.to_string()).or_insert_with(|| LoginAttemptState {
-            failures: VecDeque::new(),
-            locked_until: None,
-        });
+        let st = map
+            .entry(ip.to_string())
+            .or_insert_with(|| LoginAttemptState {
+                failures: VecDeque::new(),
+                locked_until: None,
+            });
         while let Some(&front) = st.failures.front() {
             if now.duration_since(front) > LOGIN_WINDOW {
                 st.failures.pop_front();
@@ -131,7 +142,12 @@ impl RateLimiter {
         if q.len() >= limit_rpm as usize {
             let retry = q
                 .front()
-                .map(|&f| window.saturating_sub(now.duration_since(f)).as_secs().max(1))
+                .map(|&f| {
+                    window
+                        .saturating_sub(now.duration_since(f))
+                        .as_secs()
+                        .max(1)
+                })
                 .unwrap_or(5);
             return Err(retry);
         }
@@ -142,7 +158,10 @@ impl RateLimiter {
     pub fn prune_expired(&self) {
         let now = Instant::now();
         {
-            let mut map = self.login_attempts.lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = self
+                .login_attempts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             map.retain(|_, st| {
                 st.locked_until.map(|u| u > now).unwrap_or(false)
                     || st

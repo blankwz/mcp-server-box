@@ -314,16 +314,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         // 1. Dry run creates nothing on disk
-        let dry = install_embedded_skill("claude-code,cursor", false, true, Some(dir.path())).unwrap();
+        let dry =
+            install_embedded_skill("claude-code,cursor", false, true, Some(dir.path())).unwrap();
         assert!(dry.dry_run);
         assert_eq!(dry.entries.len(), 2 * embedded_skill_files().len());
         assert_eq!(dry.entries[0].action, "would_create");
-        assert!(!dir.path().join(".claude/skills/mcp-server-box/SKILL.md").exists());
+        assert!(!dir
+            .path()
+            .join(".claude/skills/mcp-server-box/SKILL.md")
+            .exists());
 
         // 2. Real write creates SKILL.md + references/*.md + .baseline.json across all 4 agents
         let written = install_embedded_skill("all", false, false, Some(dir.path())).unwrap();
         assert_eq!(written.entries.len(), 4 * embedded_skill_files().len());
-        assert!(dir.path().join(".claude/skills/mcp-server-box/SKILL.md").is_file());
+        assert!(dir
+            .path()
+            .join(".claude/skills/mcp-server-box/SKILL.md")
+            .is_file());
         assert!(dir
             .path()
             .join(".claude/skills/mcp-server-box/references/code-ops.md")

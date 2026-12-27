@@ -57,6 +57,7 @@ impl ProcessPool {
             .await
     }
 
+    #[allow(dead_code)]
     pub async fn start_process_sandboxed(
         self: &Arc<Self>,
         workspace: String,
@@ -66,8 +67,7 @@ impl ProcessPool {
     ) -> Result<ManagedProcessInfo> {
         let cmd = if let Some(ctx) = sandbox_ctx {
             let (program, shell_args) = shell_program_and_args(command_line);
-            let (c, _label) =
-                crate::sandbox::build_sandboxed_command(&program, &shell_args, ctx)?;
+            let (c, _label) = crate::sandbox::build_sandboxed_command(&program, &shell_args, ctx)?;
             #[cfg(unix)]
             let mut c = c;
             #[cfg(unix)]
@@ -234,7 +234,12 @@ impl ProcessPool {
         let buf = logs_arc.lock().await;
         let take_n = tail.clamp(1, MAX_LOG_LINES);
         let start = buf.len().saturating_sub(take_n);
-        let joined = buf.iter().skip(start).cloned().collect::<Vec<_>>().join("\n");
+        let joined = buf
+            .iter()
+            .skip(start)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
         Ok((info, joined))
     }
 
@@ -342,6 +347,7 @@ fn evict_excess_finished_processes(map: &mut HashMap<String, ManagedProcessEntry
     }
 }
 
+#[allow(dead_code)]
 pub fn shell_program_and_args(command_line: &str) -> (String, Vec<String>) {
     #[cfg(target_os = "windows")]
     {
@@ -408,6 +414,82 @@ pub fn kill_process_tree(pid: Option<u32>) {
             .stderr(Stdio::null())
             .status();
     }
+}
+
+/// Split a command string into `(program, args)` for direct OS process spawning without invoking
+/// a shell (`powershell -Command` or `sh -c`). Supports single and double quotes plus backslash
+/// escaping inside double quotes, rejects unmatched quotes, and NEVER evaluates subexpressions,
+/// pipes, redirection, or variable expansion.
+pub fn split_command_argv(command_line: &str) -> Result<(String, Vec<String>)> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut has_token = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = command_line.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                current.push(c);
+            }
+            continue;
+        }
+        if in_double {
+            if c == '"' {
+                in_double = false;
+            } else if c == '\\' {
+                if let Some(&next) = chars.peek() {
+                    if next == '"' || next == '\\' {
+                        current.push(chars.next().unwrap_or(next));
+                    } else {
+                        current.push(c);
+                    }
+                } else {
+                    current.push(c);
+                }
+            } else {
+                current.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' => {
+                in_single = true;
+                has_token = true;
+            }
+            '"' => {
+                in_double = true;
+                has_token = true;
+            }
+            ch if ch.is_whitespace() => {
+                if has_token {
+                    tokens.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            _ => {
+                current.push(c);
+                has_token = true;
+            }
+        }
+    }
+
+    if in_single || in_double {
+        anyhow::bail!("INVALID_COMMAND: unmatched quote in command line");
+    }
+    if has_token {
+        tokens.push(current);
+    }
+    let mut iter = tokens.into_iter();
+    let program = iter
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("EMPTY_COMMAND: command cannot be empty"))?;
+    let args: Vec<String> = iter.collect();
+    Ok((program, args))
 }
 
 /// Resolve a bare executable name on Windows using PATH + PATHEXT (e.g. `npm` -> `npm.cmd`, `npx` -> `npx.cmd`)
@@ -493,11 +575,27 @@ mod tests {
         assert_eq!(std::path::PathBuf::from(&resolved), npm_cmd);
 
         // Already has extension -> skip resolution
-        assert!(resolve_program_in_path_windows("npm.cmd", Some(&path_val), Some(&pathext)).is_none());
+        assert!(
+            resolve_program_in_path_windows("npm.cmd", Some(&path_val), Some(&pathext)).is_none()
+        );
         // Path with separator -> skip resolution
         assert!(
             resolve_program_in_path_windows("C:\\tools\\npm", Some(&path_val), Some(&pathext))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_split_command_argv_parses_quotes_and_rejects_unmatched() {
+        let (prog, args) =
+            split_command_argv(r#"git commit -m "fix: handle \"quotes\"" 'single arg'"#).unwrap();
+        assert_eq!(prog, "git");
+        assert_eq!(
+            args,
+            vec!["commit", "-m", r#"fix: handle "quotes""#, "single arg"]
+        );
+
+        assert!(split_command_argv("git status 'unterminated").is_err());
+        assert!(split_command_argv("   ").is_err());
     }
 }

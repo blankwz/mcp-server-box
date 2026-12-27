@@ -145,8 +145,12 @@ pub fn normalize_priority(raw: &str) -> Result<String> {
 pub fn normalize_task_type(raw: &str) -> Result<String> {
     let t = raw.trim().to_lowercase();
     match t.as_str() {
-        "feature" | "feat" | "需求" | "新需求" | "功能" | "新功能" => Ok("feature".to_string()),
-        "bug" | "fix" | "bugfix" | "修复" | "修复bug" | "缺陷" | "故障" => Ok("bug".to_string()),
+        "feature" | "feat" | "需求" | "新需求" | "功能" | "新功能" => {
+            Ok("feature".to_string())
+        }
+        "bug" | "fix" | "bugfix" | "修复" | "修复bug" | "缺陷" | "故障" => {
+            Ok("bug".to_string())
+        }
         "optimize" | "opt" | "perf" | "refactor" | "优化" | "重构" | "改进" | "体验" => {
             Ok("optimize".to_string())
         }
@@ -262,7 +266,9 @@ fn priority_rank(priority: &str) -> u8 {
 
 fn unquote_yaml(v: &str) -> String {
     let t = v.trim();
-    if t.len() >= 2 && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\''))) {
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
         let inner = &t[1..t.len() - 1];
         if t.starts_with('"') {
             inner.replace("\\\"", "\"").replace("\\\\", "\\")
@@ -447,7 +453,10 @@ pub fn list_workspace_tasks(
         if !p.is_file() {
             continue;
         }
-        if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")) != Some(true)
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("md"))
+            != Some(true)
         {
             continue;
         }
@@ -501,7 +510,11 @@ pub fn get_workspace_task(workspace_root: &Path, task_id: &str) -> Result<Projec
     let safe_id = validate_task_id(task_id)?;
     let path = task_file_path(workspace_root, &safe_id)?;
     if !path.is_file() {
-        bail!("TASK_NOT_FOUND: task '{}' not found in {}", safe_id, TASKS_REL_DIR);
+        bail!(
+            "TASK_NOT_FOUND: task '{}' not found in {}",
+            safe_id,
+            TASKS_REL_DIR
+        );
     }
     let raw = std::fs::read_to_string(&path)?;
     let rel_path = format!("{}/{}.md", TASKS_REL_DIR, safe_id);
@@ -513,7 +526,9 @@ fn next_task_id(dir: &Path) -> String {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md"))
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("md"))
                 != Some(true)
             {
                 continue;
@@ -718,15 +733,16 @@ pub fn update_workspace_task(
             } else {
                 format!(" `{}`", task.verification_command)
             };
-            verification_note_opt = Some(format!(
-                "[verify:{}]{} — {}",
-                tag, cmd_part, clean_vsum
-            ));
+            verification_note_opt = Some(format!("[verify:{}]{} — {}", tag, cmd_part, clean_vsum));
         }
     }
 
     let combined_note = match (
-        patch.progress_note.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        patch
+            .progress_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
         verification_note_opt.as_deref(),
     ) {
         (Some(p), Some(v)) => Some(format!("{} | {}", p, v)),
@@ -768,7 +784,11 @@ pub fn delete_workspace_task(workspace_root: &Path, task_id: &str) -> Result<()>
     let safe_id = validate_task_id(task_id)?;
     let path = task_file_path(workspace_root, &safe_id)?;
     if !path.is_file() {
-        bail!("TASK_NOT_FOUND: task '{}' not found in {}", safe_id, TASKS_REL_DIR);
+        bail!(
+            "TASK_NOT_FOUND: task '{}' not found in {}",
+            safe_id,
+            TASKS_REL_DIR
+        );
     }
     std::fs::remove_file(&path)?;
     Ok(())
@@ -843,7 +863,19 @@ fn normalize_prompt_for_classify(raw: &str) -> String {
         c.is_whitespace()
             || matches!(
                 c,
-                ',' | '.' | '!' | '?' | ';' | ':' | '，' | '。' | '！' | '？' | '；' | '：' | '、' | '~'
+                ',' | '.'
+                    | '!'
+                    | '?'
+                    | ';'
+                    | ':'
+                    | '，'
+                    | '。'
+                    | '！'
+                    | '？'
+                    | '；'
+                    | '：'
+                    | '、'
+                    | '~'
             )
     })
     .to_lowercase()
@@ -870,8 +902,26 @@ fn classify_auto_user_input(raw_content: &str) -> AutoInputKind {
     .iter()
     .any(|kw| cleaned.contains(kw));
     let has_dev_change_kw = [
-        "修复", "修改", "新增", "添加", "优化", "重构", "删除", "移除", "排查", "诊断", "设计",
-        "实现", "报错", "失败", "bug", "fix", "feature", "refactor", "改一下", "调整",
+        "修复",
+        "修改",
+        "新增",
+        "添加",
+        "优化",
+        "重构",
+        "删除",
+        "移除",
+        "排查",
+        "诊断",
+        "设计",
+        "实现",
+        "报错",
+        "失败",
+        "bug",
+        "fix",
+        "feature",
+        "refactor",
+        "改一下",
+        "调整",
     ]
     .iter()
     .any(|kw| cleaned.contains(kw));
@@ -946,7 +996,10 @@ pub fn find_recent_active_task_id(workspace_root: &Path, max_age_hours: i64) -> 
 }
 
 /// Find the most recently updated `in_progress` task within `max_age_hours`.
-pub fn find_recent_in_progress_task_id(workspace_root: &Path, max_age_hours: i64) -> Option<String> {
+pub fn find_recent_in_progress_task_id(
+    workspace_root: &Path,
+    max_age_hours: i64,
+) -> Option<String> {
     let mut tasks = list_workspace_tasks(workspace_root, Some("in_progress")).ok()?;
     let cutoff = Utc::now() - Duration::hours(max_age_hours.max(1));
     tasks.retain(|t| {
@@ -1043,8 +1096,8 @@ pub fn upsert_remote_agent_task_with_mode(
                 task: None,
             }),
             AgentTaskMode::ContinueTask => {
-                let target_id = existing_id
-                    .or_else(|| find_recent_active_task_id(workspace_root, 24));
+                let target_id =
+                    existing_id.or_else(|| find_recent_active_task_id(workspace_root, 24));
                 if let Some(id) = target_id {
                     let task = append_user_continuation_to_task(
                         workspace_root,
@@ -1290,7 +1343,11 @@ fn create_remote_task_file(
     } else {
         summary.trim().to_string()
     };
-    let body = format!("## 需求说明（来自 {}）\n\n{}\n", clean_source, content.trim());
+    let body = format!(
+        "## 需求说明（来自 {}）\n\n{}\n",
+        clean_source,
+        content.trim()
+    );
     let inferred_type = infer_task_type(&title, &body);
     let task = ProjectTask {
         id: id.clone(),
@@ -1485,12 +1542,21 @@ pub fn build_fallback_vision_from_readme(workspace_root: &Path, project_name: &s
         let excerpt = non_empty_lines.join("\n");
         (
             format!("基于 `{}` 自动提炼的项目背景与定位：\n\n{}", fname, excerpt),
-            format!("围绕「{}」核心使用场景，减少重复手工操作、打通工具链与自动化协作。", project_name),
-            format!("成为开箱即用、稳定可控、可持续演进的「{}」完整工作台。", project_name),
+            format!(
+                "围绕「{}」核心使用场景，减少重复手工操作、打通工具链与自动化协作。",
+                project_name
+            ),
+            format!(
+                "成为开箱即用、稳定可控、可持续演进的「{}」完整工作台。",
+                project_name
+            ),
         )
     } else {
         (
-            format!("项目「{}」尚未包含 README.md，建议点击「AI 追问完善」补充项目初衷。", project_name),
+            format!(
+                "项目「{}」尚未包含 README.md，建议点击「AI 追问完善」补充项目初衷。",
+                project_name
+            ),
             "待补充：结合实际业务痛点明确要解决的核心问题。".to_string(),
             "待补充：描述项目打磨完成后的理想最终形态。".to_string(),
         )
@@ -1585,7 +1651,11 @@ mod vision_and_status_tests {
     fn workspace_vision_roundtrip_and_readme_fallback() {
         let dir = tempdir().unwrap();
         assert!(read_workspace_vision(dir.path()).is_none());
-        std::fs::write(dir.path().join("README.md"), "# DemoProj\nA fast local tool.").unwrap();
+        std::fs::write(
+            dir.path().join("README.md"),
+            "# DemoProj\nA fast local tool.",
+        )
+        .unwrap();
         let generated = build_fallback_vision_from_readme(dir.path(), "DemoProj");
         assert!(generated.contains("为什么会出现"));
         assert!(generated.contains("DemoProj"));
@@ -1599,7 +1669,8 @@ mod vision_and_status_tests {
     #[test]
     fn task_verification_trail_marks_unproven_and_persists_passed_evidence() {
         let dir = tempdir().unwrap();
-        let t = create_workspace_task(dir.path(), "验证阶梯测试", Some("high"), None, None).unwrap();
+        let t =
+            create_workspace_task(dir.path(), "验证阶梯测试", Some("high"), None, None).unwrap();
         assert!(t.verification_status.is_empty());
 
         // Moving directly to in_review without evidence explicitly marks unproven
@@ -1630,7 +1701,9 @@ mod vision_and_status_tests {
         assert_eq!(passed.verification_status, "passed");
         assert_eq!(passed.verification_command, "cargo test");
         assert!(!passed.verified_at.is_empty());
-        assert!(passed.body.contains("[verify:passed] `cargo test` — 142/142 passed"));
+        assert!(passed
+            .body
+            .contains("[verify:passed] `cargo test` — 142/142 passed"));
 
         let reloaded = get_workspace_task(dir.path(), &t.id).unwrap();
         assert_eq!(reloaded.verification_status, "passed");
@@ -1757,7 +1830,10 @@ mod vision_and_status_tests {
         // Missing session was still backfilled and advanced to in_review
         let all = list_workspace_tasks(ws, None).unwrap();
         assert_eq!(all.len(), 2);
-        let backfilled = all.into_iter().find(|t| t.session_key == "sess-missing").unwrap();
+        let backfilled = all
+            .into_iter()
+            .find(|t| t.session_key == "sess-missing")
+            .unwrap();
         assert_eq!(backfilled.status, "in_review");
     }
 
@@ -1821,6 +1897,9 @@ mod vision_and_status_tests {
         .task
         .unwrap();
         assert_eq!(out_again.status, "in_review");
-        assert_eq!(out_again.body.matches("修复完成，单测全部通过。").count(), 1);
+        assert_eq!(
+            out_again.body.matches("修复完成，单测全部通过。").count(),
+            1
+        );
     }
 }

@@ -103,11 +103,7 @@ pub fn build_cli_args(
 /// Compose the full stdin payload for a headless worker. When `task_id` matches an existing
 /// `.mcp-server-box/tasks/<task_id>.md` file in the main repo, its content is embedded directly
 /// into stdin so isolated worktree workers never get blocked trying to read untracked task cards.
-pub fn compose_worker_stdin_prompt(
-    prompt: &str,
-    task_id: &str,
-    workspace_root: &Path,
-) -> String {
+pub fn compose_worker_stdin_prompt(prompt: &str, task_id: &str, workspace_root: &Path) -> String {
     let tid = task_id.trim();
     if tid.is_empty() || tid.contains('/') || tid.contains('\\') || tid.contains("..") {
         return prompt.to_string();
@@ -185,20 +181,23 @@ pub async fn dispatch_worker(
         branch_str = branch;
     }
 
-    let record = state.db.create_cli_worker(
-        &params.workspace,
-        &engine,
-        prompt,
-        params.task_id.trim(),
-        &worktree_path_str,
-        &branch_str,
-    )?;
+    let ws_db = params.workspace.clone();
+    let eng_db = engine.clone();
+    let prompt_db = prompt.to_string();
+    let tid_db = params.task_id.trim().to_string();
+    let wt_db = worktree_path_str.clone();
+    let br_db = branch_str.clone();
+    let record = state
+        .db
+        .run(move |db| db.create_cli_worker(&ws_db, &eng_db, &prompt_db, &tid_db, &wt_db, &br_db))
+        .await?;
 
     let worker_id = record.id.clone();
     let state_bg = Arc::clone(state);
     let timeout_secs = params.timeout_secs.clamp(30, MAX_WORKER_TIMEOUT_SECS);
     let argv = build_cli_args(&engine, params.use_worktree, Some(&params.workspace_root));
-    let stdin_payload = compose_worker_stdin_prompt(prompt, &params.task_id, &params.workspace_root);
+    let stdin_payload =
+        compose_worker_stdin_prompt(prompt, &params.task_id, &params.workspace_root);
     let preview_port = params.preview_port;
     let notify_im = params.notify_im;
     let requested_by = params.requested_by.clone();
@@ -283,7 +282,11 @@ pub async fn dispatch_worker(
                 } else {
                     "failed"
                 };
-                (st.to_string(), code, truncate_tail(&combined, MAX_OUTPUT_TAIL_CHARS))
+                (
+                    st.to_string(),
+                    code,
+                    truncate_tail(&combined, MAX_OUTPUT_TAIL_CHARS),
+                )
             }
             Ok(Err(e)) => (
                 "failed".to_string(),
@@ -313,13 +316,14 @@ pub async fn dispatch_worker(
             }
         }
 
-        let _ = state_bg.db.finish_cli_worker(
-            &worker_id,
-            &status,
-            exit_code,
-            &output_tail,
-            &preview_url,
-        );
+        let wid_db = worker_id.clone();
+        let st_db = status.clone();
+        let tail_db = output_tail.clone();
+        let pv_db = preview_url.clone();
+        let _ = state_bg
+            .db
+            .run(move |db| db.finish_cli_worker(&wid_db, &st_db, exit_code, &tail_db, &pv_db))
+            .await;
 
         // Notify enabled IM channels if requested
         if notify_im
@@ -379,7 +383,13 @@ mod tests {
         // Main workspace mode: stdin-based prompt (no prompt in argv), controlled acceptEdits
         assert_eq!(
             build_cli_args("claude", false, Some(Path::new("G:/repo"))),
-            vec!["-p", "--output-format", "text", "--permission-mode", "acceptEdits"]
+            vec![
+                "-p",
+                "--output-format",
+                "text",
+                "--permission-mode",
+                "acceptEdits"
+            ]
         );
         // Isolated worktree mode: automatically grants --add-dir for main repo visibility
         assert_eq!(
@@ -403,7 +413,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let tasks_dir = dir.path().join(".mcp-server-box").join("tasks");
         std::fs::create_dir_all(&tasks_dir).unwrap();
-        std::fs::write(tasks_dir.join("T-099.md"), "## 拆解子任务\n- [ ] 实现功能 A\n").unwrap();
+        std::fs::write(
+            tasks_dir.join("T-099.md"),
+            "## 拆解子任务\n- [ ] 实现功能 A\n",
+        )
+        .unwrap();
 
         let composed = compose_worker_stdin_prompt("按任务卡执行\n第二行", "T-099", dir.path());
         assert!(composed.contains("按任务卡执行\n第二行"));
@@ -422,7 +436,13 @@ mod tests {
         assert_eq!(w.status, "running");
 
         let done = db
-            .finish_cli_worker(&w.id, "completed", Some(0), "all green", "https://example/p/1")
+            .finish_cli_worker(
+                &w.id,
+                "completed",
+                Some(0),
+                "all green",
+                "https://example/p/1",
+            )
             .unwrap()
             .unwrap();
         assert_eq!(done.status, "completed");

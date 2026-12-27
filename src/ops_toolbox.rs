@@ -85,10 +85,7 @@ pub fn ops_mcp_tools() -> Vec<Tool> {
 pub fn strip_code_fences(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("```") {
-        let after_lang = rest
-            .find('\n')
-            .map(|idx| &rest[idx + 1..])
-            .unwrap_or(rest);
+        let after_lang = rest.find('\n').map(|idx| &rest[idx + 1..]).unwrap_or(rest);
         if let Some(end) = after_lang.rfind("```") {
             return after_lang[..end].trim().to_string();
         }
@@ -110,7 +107,10 @@ pub async fn generate_script_via_magpie(
         if !cfg.magpie.enabled {
             bail!("Magpie 网关未启用，请先在「插件 → Magpie 网关」配置并启用本地 Magpie 服务。");
         }
-        (cfg.magpie.clone(), cfg.security.blocked_command_patterns.clone())
+        (
+            cfg.magpie.clone(),
+            cfg.security.blocked_command_patterns.clone(),
+        )
     };
     let model = if !model_override.trim().is_empty() {
         model_override.trim().to_string()
@@ -150,7 +150,10 @@ pub async fn generate_script_via_magpie(
     let res = crate::magpie::chat_completion(
         &magpie_cfg,
         &model,
-        &format!("ops-gen-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        &format!(
+            "ops-gen-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ),
         &messages,
         Some(0.2),
         Some(2048),
@@ -207,17 +210,30 @@ async fn collect_scope_context(state: &Arc<AppState>, scope: &str) -> String {
                 ));
             }
         } else {
-            sections.push(format!("=== Scope '{}' ===\n[Path not found or outside workspace sandbox]", trimmed));
+            sections.push(format!(
+                "=== Scope '{}' ===\n[Path not found or outside workspace sandbox]",
+                trimmed
+            ));
         }
     } else if !trimmed.is_empty() {
         // Workspace-scoped recent audit logs
-        if let Ok(audits) = state.db.query_audits(None, Some(trimmed), None, None, 50) {
+        let trimmed_db = trimmed.to_string();
+        if let Ok(audits) = state
+            .db
+            .run(move |db| db.query_audits(None, Some(&trimmed_db), None, None, 50))
+            .await
+        {
             let lines: Vec<String> = audits
                 .iter()
                 .map(|a| {
                     format!(
                         "{} | {} | {} | {} | {} | {}",
-                        a.timestamp, a.client_ip, a.token_name, a.tool_name, a.status, a.args_summary
+                        a.timestamp,
+                        a.client_ip,
+                        a.token_name,
+                        a.tool_name,
+                        a.status,
+                        a.args_summary
                     )
                 })
                 .collect();
@@ -263,13 +279,22 @@ async fn collect_scope_context(state: &Arc<AppState>, scope: &str) -> String {
         .unwrap_or_default();
         sections.push(format!("=== Global Host Overview ===\n{}", host_info));
 
-        if let Ok(audits) = state.db.query_audits(None, None, None, None, 60) {
+        if let Ok(audits) = state
+            .db
+            .run(|db| db.query_audits(None, None, None, None, 60))
+            .await
+        {
             let lines: Vec<String> = audits
                 .iter()
                 .map(|a| {
                     format!(
                         "{} | {} | {} | {} | {} | {}",
-                        a.timestamp, a.client_ip, a.token_name, a.tool_name, a.status, a.args_summary
+                        a.timestamp,
+                        a.client_ip,
+                        a.token_name,
+                        a.tool_name,
+                        a.status,
+                        a.args_summary
                     )
                 })
                 .collect();
@@ -431,7 +456,13 @@ Return ONLY a valid JSON object matching this exact schema (no Markdown prose ou
             .await?;
 
             let (st, rl, sum, rows) = parse_ai_report_json(&res.content);
-            (st, rl, sum, rows, truncate_utf8(&res.content, MAX_OUTPUT_BYTES))
+            (
+                st,
+                rl,
+                sum,
+                rows,
+                truncate_utf8(&res.content, MAX_OUTPUT_BYTES),
+            )
         }
         OpsTaskKind::ApprovedScript => {
             if !task.script_approved {
@@ -494,7 +525,13 @@ Return ONLY a valid JSON object matching this exact schema (no Markdown prose ou
                     "请检查原始输出排查报错".to_string()
                 },
             }];
-            (st, rl, sum, rows, truncate_utf8(&combined, MAX_OUTPUT_BYTES))
+            (
+                st,
+                rl,
+                sum,
+                rows,
+                truncate_utf8(&combined, MAX_OUTPUT_BYTES),
+            )
         }
     };
 
@@ -537,9 +574,15 @@ Return ONLY a valid JSON object matching this exact schema (no Markdown prose ou
             draft_report.task_name
         );
         let (html, plain) = render_report_email(&draft_report);
-        if let Err(e) =
-            send_smtp_email(&state.config_path, &ops_cfg.smtp, &to_email, &subject, &html, &plain)
-                .await
+        if let Err(e) = send_smtp_email(
+            &state.config_path,
+            &ops_cfg.smtp,
+            &to_email,
+            &subject,
+            &html,
+            &plain,
+        )
+        .await
         {
             tracing::warn!(error = %e, task_id = %task.id, "Ops Toolbox SMTP email delivery failed");
         } else {
@@ -561,21 +604,36 @@ Return ONLY a valid JSON object matching this exact schema (no Markdown prose ou
         }
     }
 
-    let report = state.db.insert_ops_report(
-        &task.id,
-        &task.name,
-        kind_str,
-        &task.scope,
-        trigger_source,
-        &status,
-        &risk_level,
-        &summary,
-        &rows,
-        &raw_output,
-        duration_ms,
-        notified_email,
-        notified_webhook,
-    )?;
+    let tid_db = task.id.clone();
+    let tname_db = task.name.clone();
+    let kind_db = kind_str.to_string();
+    let scope_db = task.scope.clone();
+    let trig_db = trigger_source.to_string();
+    let st_db = status.clone();
+    let risk_db = risk_level.clone();
+    let sum_db = summary.clone();
+    let rows_db = rows.clone();
+    let raw_db = raw_output.clone();
+    let report = state
+        .db
+        .run(move |db| {
+            db.insert_ops_report(
+                &tid_db,
+                &tname_db,
+                &kind_db,
+                &scope_db,
+                &trig_db,
+                &st_db,
+                &risk_db,
+                &sum_db,
+                &rows_db,
+                &raw_db,
+                duration_ms,
+                notified_email,
+                notified_webhook,
+            )
+        })
+        .await?;
 
     // Update task last_run_at & last_status in config
     {
@@ -633,8 +691,14 @@ async fn execute_approved_script(
         }
         _ => {
             let mut c = Command::new("powershell");
-            c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-                .arg(&tmp_file);
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&tmp_file);
             c
         }
     };
@@ -654,7 +718,8 @@ async fn execute_approved_script(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let out_res = tokio::time::timeout(Duration::from_secs(SCRIPT_TIMEOUT_SECS), cmd.output()).await;
+    let out_res =
+        tokio::time::timeout(Duration::from_secs(SCRIPT_TIMEOUT_SECS), cmd.output()).await;
     let _ = tokio::fs::remove_file(&tmp_file).await;
 
     let output = match out_res {
@@ -764,10 +829,9 @@ pub async fn send_smtp_email(
         .from(from_addr.parse().context("invalid SMTP from_email")?)
         .subject(clean_subject);
     for rcpt in recipients {
-        msg_builder = msg_builder.to(
-            rcpt.parse()
-                .with_context(|| format!("invalid recipient email '{}'", rcpt))?,
-        );
+        msg_builder = msg_builder.to(rcpt
+            .parse()
+            .with_context(|| format!("invalid recipient email '{}'", rcpt))?);
     }
     let email = msg_builder.multipart(
         MultiPart::alternative()
@@ -792,7 +856,9 @@ pub async fn send_smtp_email(
     } else {
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
     };
-    builder = builder.port(smtp.port).timeout(Some(Duration::from_secs(15)));
+    builder = builder
+        .port(smtp.port)
+        .timeout(Some(Duration::from_secs(15)));
 
     if !smtp.username.trim().is_empty() {
         builder = builder.credentials(Credentials::new(
@@ -812,7 +878,8 @@ pub async fn send_webhook_report(webhook_url: &str, report: &OpsReportRecord) ->
     if url.is_empty() {
         bail!("Webhook URL is empty");
     }
-    crate::security::validate_outbound_url(url, false)
+    crate::security::validate_outbound_url_resolved(url, false)
+        .await
         .context("OPS_WEBHOOK_SSRF_BLOCKED: Webhook URL 未通过安全校验")?;
     let (_, plain) = render_report_email(report);
     let lower = url.to_ascii_lowercase();
@@ -886,8 +953,17 @@ pub fn is_task_due(
             if hh > 23 || mm > 59 {
                 return false;
             }
-            let cur_mins = now_local.format("%H").to_string().parse::<u32>().unwrap_or(0) * 60
-                + now_local.format("%M").to_string().parse::<u32>().unwrap_or(0);
+            let cur_mins = now_local
+                .format("%H")
+                .to_string()
+                .parse::<u32>()
+                .unwrap_or(0)
+                * 60
+                + now_local
+                    .format("%M")
+                    .to_string()
+                    .parse::<u32>()
+                    .unwrap_or(0);
             let target_mins = hh * 60 + mm;
             if cur_mins < target_mins {
                 return false;
@@ -950,21 +1026,32 @@ pub fn spawn_ops_scheduler(state: Arc<AppState>) {
                             OpsTaskKind::PromptAnalysis => "prompt_analysis",
                             OpsTaskKind::ApprovedScript => "approved_script",
                         };
-                        let _ = state.db.insert_ops_report(
-                            &tid,
-                            &name,
-                            kind_str,
-                            &scope,
-                            "schedule",
-                            "error",
-                            "high",
-                            &format!("定时任务执行异常: {}", e),
-                            &[],
-                            &e.to_string(),
-                            0,
-                            false,
-                            false,
-                        );
+                        let tid_db = tid.clone();
+                        let name_db = name.clone();
+                        let kind_db = kind_str.to_string();
+                        let scope_db = scope.clone();
+                        let sum_db = format!("定时任务执行异常: {}", e);
+                        let raw_db = e.to_string();
+                        let _ = state
+                            .db
+                            .run(move |db| {
+                                db.insert_ops_report(
+                                    &tid_db,
+                                    &name_db,
+                                    &kind_db,
+                                    &scope_db,
+                                    "schedule",
+                                    "error",
+                                    "high",
+                                    &sum_db,
+                                    &[],
+                                    &raw_db,
+                                    0,
+                                    false,
+                                    false,
+                                )
+                            })
+                            .await;
                     }
                     let _ = state.persist_config().await;
                 }

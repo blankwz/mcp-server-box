@@ -147,7 +147,11 @@ fn collect_skill_files_rec(root: &Path, dir: &Path, depth: usize, out: &mut Vec<
         }
         let path = entry.path();
         let fname = entry.file_name().to_string_lossy().to_string();
-        if fname.starts_with('.') || fname == "node_modules" || fname == "target" || fname == "__pycache__" {
+        if fname.starts_with('.')
+            || fname == "node_modules"
+            || fname == "target"
+            || fname == "__pycache__"
+        {
             continue;
         }
         if path.is_dir() {
@@ -242,11 +246,8 @@ pub fn discover_local_skills_all(
     let mut out = Vec::new();
 
     // 1. Project-level skills inside each configured workspace
-    const WS_SKILL_SUBDIRS: [&str; 3] = [
-        ".mcp-server-box/skills",
-        ".claude/skills",
-        ".agents/skills",
-    ];
+    const WS_SKILL_SUBDIRS: [&str; 3] =
+        [".mcp-server-box/skills", ".claude/skills", ".agents/skills"];
     for ws in workspaces {
         let ws_root = PathBuf::from(&ws.path);
         if !ws_root.is_dir() {
@@ -292,7 +293,11 @@ pub fn discover_local_skills_all(
         b.workspace
             .is_some()
             .cmp(&a.workspace.is_some())
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
     });
     out
 }
@@ -348,7 +353,10 @@ pub fn read_skill_file(
         bail!("PATH_ESCAPED: skill file path must be relative to the skill directory");
     }
     for comp in rel_path.components() {
-        if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
             bail!("PATH_ESCAPED: skill file path cannot traverse outside the skill directory");
         }
     }
@@ -356,8 +364,13 @@ pub fn read_skill_file(
     let root_canon = dunce::canonicalize(&skill.dir_path)
         .map_err(|e| anyhow!("failed to resolve skill directory: {}", e))?;
     let target = root_canon.join(rel_path);
-    let target_canon = dunce::canonicalize(&target)
-        .map_err(|_| anyhow!("SKILL_FILE_NOT_FOUND: '{}' not found in skill '{}'", rel_raw, skill.name))?;
+    let target_canon = dunce::canonicalize(&target).map_err(|_| {
+        anyhow!(
+            "SKILL_FILE_NOT_FOUND: '{}' not found in skill '{}'",
+            rel_raw,
+            skill.name
+        )
+    })?;
     if !target_canon.starts_with(&root_canon) {
         bail!("PATH_ESCAPED: symlink or path escapes skill directory");
     }
@@ -414,7 +427,11 @@ pub fn delete_local_skill(cfg: &SkillsConfig, name: &str) -> Result<()> {
     let root = primary_managed_skills_dir(cfg);
     let target = root.join(&safe_name);
     if !target.is_dir() {
-        bail!("Managed skill '{}' not found in {}", safe_name, root.display());
+        bail!(
+            "Managed skill '{}' not found in {}",
+            safe_name,
+            root.display()
+        );
     }
     let root_canon = dunce::canonicalize(&root)?;
     let target_canon = dunce::canonicalize(&target)?;
@@ -461,10 +478,8 @@ pub fn format_skills_instructions(
 
 /// Format compact skill catalog hint injected dynamically into `skill_read`'s tool description
 /// so MCP clients that don't surface `ServerInfo.instructions` still auto-discover and load local & project skills.
-pub fn format_skills_tool_hint(
-    cfg: &SkillsConfig,
-    workspaces: &[WorkspaceConfig],
-) -> String {
+#[allow(dead_code)]
+pub fn format_skills_tool_hint(cfg: &SkillsConfig, workspaces: &[WorkspaceConfig]) -> String {
     let skills = discover_local_skills(cfg, workspaces);
     if skills.is_empty() {
         return String::new();

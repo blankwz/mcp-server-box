@@ -1,0 +1,16 @@
+# Protect mcp-server-box runtime config, keys, databases, and local secrets
+config.toml
+config.toml.bak.*
+.master.key
+.instance.lock
+plugin-auth.json
+plugins.json
+tool-pins.json
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+.mcp.json
+.env
+.env.*
+*.exe

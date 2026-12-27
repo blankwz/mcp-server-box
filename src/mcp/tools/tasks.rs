@@ -6,6 +6,7 @@ use rmcp::model::JsonObject;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn format_skill_list_output(
     enabled: bool,
     skills: Vec<crate::skills::DiscoveredSkill>,
@@ -214,8 +215,8 @@ pub(super) async fn tool_agent_log(
             other
         ),
     };
-    let content = arg_str(args, "content")
-        .ok_or_else(|| anyhow!("MISSING_PARAM: 'content' is required"))?;
+    let content =
+        arg_str(args, "content").ok_or_else(|| anyhow!("MISSING_PARAM: 'content' is required"))?;
     if content.trim().is_empty() {
         bail!("INVALID_CONTENT: content cannot be empty");
     }
@@ -280,7 +281,8 @@ pub(super) async fn tool_agent_log(
         content.to_string()
     };
 
-    let mut requested_task_mode = crate::tasks::AgentTaskMode::parse_opt(arg_str(args, "task_mode"))?;
+    let mut requested_task_mode =
+        crate::tasks::AgentTaskMode::parse_opt(arg_str(args, "task_mode"))?;
     let mut explicit_task_id = arg_str(args, "task_id")
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -290,8 +292,12 @@ pub(super) async fn tool_agent_log(
     // resolved link from the matching `user_input` row in SQLite so `log_only` stays skipped
     // and cross-session `continue_task` merges update the exact original task.
     if direction == "agent_output" && !canonical_ws.is_empty() && !session_key.is_empty() {
-        if let Ok(Some((prev_mode, prev_tid))) =
-            state.db.find_session_task_link(&canonical_ws, &session_key)
+        let ws_db = canonical_ws.clone();
+        let sk_db = session_key.clone();
+        if let Ok(Some((prev_mode, prev_tid))) = state
+            .db
+            .run(move |db| db.find_session_task_link(&ws_db, &sk_db))
+            .await
         {
             if arg_str(args, "task_mode").is_none() {
                 if let Ok(parsed) = crate::tasks::AgentTaskMode::parse_opt(Some(&prev_mode)) {
@@ -339,17 +345,31 @@ pub(super) async fn tool_agent_log(
         }
     }
 
-    let rec = state.db.insert_agent_conversation_with_task(
-        &canonical_ws,
-        &source_agent,
-        &client.token_name,
-        &session_key,
-        direction,
-        &summary,
-        &archived_content,
-        applied_task_mode,
-        linked_task_id.as_deref().unwrap_or(""),
-    )?;
+    let ws_db = canonical_ws.clone();
+    let src_db = source_agent.clone();
+    let tok_db = client.token_name.clone();
+    let sk_db = session_key.clone();
+    let dir_db = direction.to_string();
+    let sum_db = summary.clone();
+    let content_db = archived_content.clone();
+    let mode_db = applied_task_mode.to_string();
+    let tid_db = linked_task_id.clone().unwrap_or_default();
+    let rec = state
+        .db
+        .run(move |db| {
+            db.insert_agent_conversation_with_task(
+                &ws_db,
+                &src_db,
+                &tok_db,
+                &sk_db,
+                &dir_db,
+                &sum_db,
+                &content_db,
+                &mode_db,
+                &tid_db,
+            )
+        })
+        .await?;
 
     Ok(serde_json::to_string_pretty(&json!({
         "saved": true,
@@ -431,14 +451,21 @@ pub(super) async fn tool_session_list(state: &Arc<AppState>, args: &JsonObject) 
         .and_then(|v| v.as_u64())
         .unwrap_or(20)
         .clamp(1, 100) as usize;
-    let sessions = state.db.list_mcp_sessions(
-        canonical_ws.as_deref(),
-        query,
-        None,
-        with_cache,
-        "recent",
-        limit,
-    )?;
+    let ws_db = canonical_ws.clone();
+    let q_db = query.map(String::from);
+    let sessions = state
+        .db
+        .run(move |db| {
+            db.list_mcp_sessions(
+                ws_db.as_deref(),
+                q_db.as_deref(),
+                None,
+                with_cache,
+                "recent",
+                limit,
+            )
+        })
+        .await?;
     let compact = args
         .get("compact")
         .and_then(|v| v.as_bool())
@@ -495,7 +522,11 @@ pub(super) async fn tool_model_ask(
     let _thread_guard = thread_mutex.lock().await;
 
     let existing_thread = if let Some(cid) = continuation_id_arg {
-        state.db.get_orchestrator_thread(cid)?
+        let cid_owned = cid.to_string();
+        state
+            .db
+            .run(move |db| db.get_orchestrator_thread(&cid_owned))
+            .await?
     } else {
         None
     };
@@ -587,7 +618,11 @@ pub(super) async fn tool_model_ask(
         .unwrap_or_default();
 
     // Circuit breaker: enforce max_turns_per_session & max_tokens_per_session
-    let (used_turns, used_tokens) = state.db.get_session_budget_usage(&session_key)?;
+    let sk_budget = session_key.clone();
+    let (used_turns, used_tokens) = state
+        .db
+        .run(move |db| db.get_session_budget_usage(&sk_budget))
+        .await?;
     if magpie_cfg.max_turns_per_session > 0 && used_turns >= magpie_cfg.max_turns_per_session {
         return Err(anyhow!(
             "会话 '{}' 已达到单会话最大调度次数上限 ({} 次)，触发预算熔断。",
@@ -652,9 +687,7 @@ pub(super) async fn tool_model_ask(
                     .await
                     .map_err(|e| anyhow!("读取附件文件 '{}' 失败: {}", rel, e))?;
                 if total_bytes + content.len() > MAX_TOTAL_ATTACH_BYTES {
-                    return Err(anyhow!(
-                        "附带文件总大小超过 256KB 上限，请精简 files 列表"
-                    ));
+                    return Err(anyhow!("附带文件总大小超过 256KB 上限，请精简 files 列表"));
                 }
                 total_bytes += content.len();
                 attached_file_names.push(rel.to_string());
@@ -722,7 +755,15 @@ pub(super) async fn tool_model_ask(
                 .as_ref()
                 .map(|t| t.title.clone())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| prompt.lines().next().unwrap_or(prompt).chars().take(80).collect());
+                .unwrap_or_else(|| {
+                    prompt
+                        .lines()
+                        .next()
+                        .unwrap_or(prompt)
+                        .chars()
+                        .take(80)
+                        .collect()
+                });
             let next_turns = existing_thread.as_ref().map(|t| t.turn_count).unwrap_or(0) + 1;
 
             let thread_rec = crate::db::OrchestratorThreadRecord {
@@ -734,12 +775,16 @@ pub(super) async fn tool_model_ask(
                 role: role.clone(),
                 model: res.resolved_model.clone(),
                 title,
-                messages_json: serde_json::to_string(&messages).unwrap_or_else(|_| "[]".to_string()),
+                messages_json: serde_json::to_string(&messages)
+                    .unwrap_or_else(|_| "[]".to_string()),
                 turn_count: next_turns,
                 created_at,
                 updated_at: chrono::Utc::now().to_rfc3339(),
             };
-            state.db.upsert_orchestrator_thread(&thread_rec)?;
+            state
+                .db
+                .run(move |db| db.upsert_orchestrator_thread(&thread_rec))
+                .await?;
 
             let response_preview: String = res.content.chars().take(200).collect();
             let call_rec = crate::db::OrchestratorCallRecord {
@@ -769,9 +814,15 @@ pub(super) async fn tool_model_ask(
                 response_preview,
                 hit_rate: res.usage.hit_rate(),
                 all_tokens: res.usage.all_tokens(),
-                no_cache_tokens: res.usage.input_tokens.saturating_add(res.usage.output_tokens),
+                no_cache_tokens: res
+                    .usage
+                    .input_tokens
+                    .saturating_add(res.usage.output_tokens),
             };
-            let call_id = state.db.insert_orchestrator_call(&call_rec)?;
+            let call_id = state
+                .db
+                .run(move |db| db.insert_orchestrator_call(&call_rec))
+                .await?;
 
             Ok(serde_json::to_string_pretty(&json!({
                 "ok": true,
@@ -852,7 +903,10 @@ pub(super) async fn tool_model_ask(
                 all_tokens: 0,
                 no_cache_tokens: 0,
             };
-            let _ = state.db.insert_orchestrator_call(&err_rec);
+            let _ = state
+                .db
+                .run(move |db| db.insert_orchestrator_call(&err_rec))
+                .await;
             Err(e)
         }
     }
@@ -861,7 +915,11 @@ pub(super) async fn tool_model_ask(
 /// Infer the active task ID for automatic file-change attribution.
 /// Prefers explicit `workspace@T-xxx` worktree suffix; otherwise falls back to the
 /// most recently updated `in_progress` task in the workspace.
-pub(super) async fn infer_active_task_id(state: &Arc<AppState>, raw_ws: &str, canonical_ws: &str) -> String {
+pub(super) async fn infer_active_task_id(
+    state: &Arc<AppState>,
+    raw_ws: &str,
+    canonical_ws: &str,
+) -> String {
     if let Some((_, suffix)) = raw_ws.split_once('@') {
         let trimmed = suffix.trim();
         if !trimmed.is_empty() {
@@ -935,13 +993,8 @@ pub(super) async fn tool_task_create(state: &Arc<AppState>, args: &JsonObject) -
     let branch = arg_str(args, "branch");
     let cfg = state.config.read().await;
     let resolved = resolve_workspace_path(&cfg, ws, ".", true)?;
-    let mut task = crate::tasks::create_workspace_task(
-        &resolved.abs_path,
-        title,
-        priority,
-        body,
-        branch,
-    )?;
+    let mut task =
+        crate::tasks::create_workspace_task(&resolved.abs_path, title, priority, body, branch)?;
     if let Some(tt) = task_type.map(str::trim).filter(|s| !s.is_empty()) {
         task = crate::tasks::update_workspace_task(
             &resolved.abs_path,
@@ -1147,8 +1200,16 @@ pub(super) async fn tool_worktree_finish(
     )?;
 
     let patch = crate::tasks::TaskUpdatePatch {
-        worktree_path: if outcome.cleaned { Some(String::new()) } else { None },
-        branch: if outcome.cleaned { Some(String::new()) } else { None },
+        worktree_path: if outcome.cleaned {
+            Some(String::new())
+        } else {
+            None
+        },
+        branch: if outcome.cleaned {
+            Some(String::new())
+        } else {
+            None
+        },
         progress_note: Some(outcome.detail.clone()),
         verification_status: verification_status.clone(),
         verification_command: verification_command.clone(),
@@ -1206,4 +1267,3 @@ pub(super) async fn tool_workspace_list(
         "usage_hint": "Pass the workspace `name` (or any of its `aliases`) as the `workspace` parameter in fs_*, sys_log_tail, shell_exec, and proc_start tools."
     }))?)
 }
-

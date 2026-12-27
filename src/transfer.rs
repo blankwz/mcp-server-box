@@ -1,8 +1,8 @@
 use crate::config::SecurityMode;
 use crate::crypto::{ct_eq, derive_transfer_signing_key, hmac_sha256_hex};
 use crate::security::{
-    check_allowed_host, check_kill_switch, extract_client_ip, extract_request_route_info,
-    extract_trusted_request_host, resolve_workspace_path,
+    check_allowed_host_for_request, check_kill_switch, extract_client_ip,
+    extract_request_route_info, resolve_workspace_path,
 };
 use crate::state::AppState;
 use anyhow::{anyhow, bail, Context, Result};
@@ -160,7 +160,7 @@ impl TransferManager {
             &ticket.nonce,
         );
 
-        let mut map = self.tickets.lock().unwrap();
+        let mut map = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
         // Prune expired tickets older than 60s grace
         map.retain(|_, t| t.exp + 60 >= now);
         if map.len() >= MAX_TICKETS {
@@ -185,7 +185,7 @@ impl TransferManager {
         sig: &str,
     ) -> std::result::Result<TransferTicket, (StatusCode, String)> {
         let now = Utc::now().timestamp();
-        let mut map = self.tickets.lock().unwrap();
+        let mut map = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
         let Some(ticket) = map.get_mut(nonce) else {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -301,8 +301,14 @@ async fn transfer_download_handler(
 
     {
         let cfg = state.config.read().await;
-        let trusted_host = extract_trusted_request_host(&headers, &peer_ip);
-        if let Err(e) = check_allowed_host(&cfg.server.allowed_hosts, &trusted_host) {
+        let active_tunnel = state.tunnel.try_cached_tray_info().1;
+        if let Err(e) = check_allowed_host_for_request(
+            &cfg.server.allowed_hosts,
+            &cfg.server.bind,
+            active_tunnel.as_deref(),
+            &headers,
+            &peer_ip,
+        ) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "error": e.to_string() })),
@@ -336,13 +342,14 @@ async fn transfer_download_handler(
         }
     }
 
-    let ticket = match state
-        .transfer
-        .verify_and_consume(TransferMode::Download, &q.nonce, q.exp, &q.sig)
-    {
-        Ok(t) => t,
-        Err((code, msg)) => return (code, Json(json!({ "error": msg }))).into_response(),
-    };
+    let ticket =
+        match state
+            .transfer
+            .verify_and_consume(TransferMode::Download, &q.nonce, q.exp, &q.sig)
+        {
+            Ok(t) => t,
+            Err((code, msg)) => return (code, Json(json!({ "error": msg }))).into_response(),
+        };
 
     let resolved = {
         let cfg = state.config.read().await;
@@ -390,18 +397,22 @@ async fn transfer_download_handler(
         .replace(['"', '\r', '\n', '\\'], "_");
 
     let dur = started.elapsed().as_millis() as i64;
-    if let Ok(rec) = state.db.insert_audit_with_context(
-        &ticket.token_name,
-        &client_ip,
-        &resolved.workspace_name,
-        &route_info.request_host,
-        &route_info.forward_via,
-        "transfer_download",
-        &format!("path={} bytes={}", resolved.rel_path, file_len),
-        dur,
-        "ok",
-        None,
-    ) {
+    if let Ok(rec) = state
+        .db
+        .insert_audit_with_context_async(
+            &ticket.token_name,
+            &client_ip,
+            &resolved.workspace_name,
+            &route_info.request_host,
+            &route_info.forward_via,
+            "transfer_download",
+            &format!("path={} bytes={}", resolved.rel_path, file_len),
+            dur,
+            "ok",
+            None,
+        )
+        .await
+    {
         state.emit_audit(rec);
     }
 
@@ -412,7 +423,10 @@ async fn transfer_download_handler(
             Ok(0) => None,
             Ok(n) => {
                 buf.truncate(n);
-                Some((Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from(buf)), f))
+                Some((
+                    Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from(buf)),
+                    f,
+                ))
             }
             Err(e) => Some((Err(e), f)),
         }
@@ -454,8 +468,14 @@ async fn transfer_upload_handler(
 
     {
         let cfg = state.config.read().await;
-        let trusted_host = extract_trusted_request_host(&headers, &peer_ip);
-        if let Err(e) = check_allowed_host(&cfg.server.allowed_hosts, &trusted_host) {
+        let active_tunnel = state.tunnel.try_cached_tray_info().1;
+        if let Err(e) = check_allowed_host_for_request(
+            &cfg.server.allowed_hosts,
+            &cfg.server.bind,
+            active_tunnel.as_deref(),
+            &headers,
+            &peer_ip,
+        ) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "error": e.to_string() })),
@@ -496,13 +516,14 @@ async fn transfer_upload_handler(
         }
     }
 
-    let ticket = match state
-        .transfer
-        .verify_and_consume(TransferMode::Upload, &q.nonce, q.exp, &q.sig)
-    {
-        Ok(t) => t,
-        Err((code, msg)) => return (code, Json(json!({ "error": msg }))).into_response(),
-    };
+    let ticket =
+        match state
+            .transfer
+            .verify_and_consume(TransferMode::Upload, &q.nonce, q.exp, &q.sig)
+        {
+            Ok(t) => t,
+            Err((code, msg)) => return (code, Json(json!({ "error": msg }))).into_response(),
+        };
 
     let resolved = {
         let cfg = state.config.read().await;
@@ -526,7 +547,11 @@ async fn transfer_upload_handler(
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        if !ticket.allowed_extensions.iter().any(|allowed| allowed == &ext) {
+        if !ticket
+            .allowed_extensions
+            .iter()
+            .any(|allowed| allowed == &ext)
+        {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({
@@ -662,17 +687,21 @@ async fn transfer_upload_handler(
             if meta.len() <= MAX_SNAPSHOT_BYTES {
                 if let Ok(orig) = tokio::fs::read(&resolved.abs_path).await {
                     let batch_id = uuid::Uuid::new_v4().to_string();
-                    if let Ok(sid) = state.db.insert_snapshot_with_task(
-                        &batch_id,
-                        &ticket.token_name,
-                        &resolved.workspace_name,
-                        &resolved.rel_path,
-                        &resolved.abs_path.to_string_lossy(),
-                        "transfer_upload",
-                        true,
-                        Some(&orig),
-                        "",
-                    ) {
+                    if let Ok(sid) = state
+                        .db
+                        .insert_snapshot_with_task_async(
+                            &batch_id,
+                            &ticket.token_name,
+                            &resolved.workspace_name,
+                            &resolved.rel_path,
+                            &resolved.abs_path.to_string_lossy(),
+                            "transfer_upload",
+                            true,
+                            Some(&orig),
+                            "",
+                        )
+                        .await
+                    {
                         snapshot_id = Some(sid);
                     }
                 }
@@ -690,23 +719,27 @@ async fn transfer_upload_handler(
     }
 
     let dur = started.elapsed().as_millis() as i64;
-    if let Ok(rec) = state.db.insert_audit_with_context(
-        &ticket.token_name,
-        &client_ip,
-        &resolved.workspace_name,
-        &route_info.request_host,
-        &route_info.forward_via,
-        "transfer_upload",
-        &format!(
-            "path={} bytes={} sha256={}",
-            resolved.rel_path,
-            total_bytes,
-            &actual_sha256[..12]
-        ),
-        dur,
-        "ok",
-        None,
-    ) {
+    if let Ok(rec) = state
+        .db
+        .insert_audit_with_context_async(
+            &ticket.token_name,
+            &client_ip,
+            &resolved.workspace_name,
+            &route_info.request_host,
+            &route_info.forward_via,
+            "transfer_upload",
+            &format!(
+                "path={} bytes={} sha256={}",
+                resolved.rel_path,
+                total_bytes,
+                &actual_sha256[..12]
+            ),
+            dur,
+            "ok",
+            None,
+        )
+        .await
+    {
         state.emit_audit(rec);
     }
 
@@ -729,7 +762,10 @@ async fn transfer_upload_handler(
 pub async fn atomic_replace_file(src: &Path, dst: &Path) -> Result<()> {
     if let Ok(meta) = tokio::fs::symlink_metadata(dst).await {
         if meta.is_dir() {
-            bail!("INVALID_PATH: cannot overwrite directory '{}' with a file", dst.display());
+            bail!(
+                "INVALID_PATH: cannot overwrite directory '{}' with a file",
+                dst.display()
+            );
         }
     }
     match tokio::fs::rename(src, dst).await {
@@ -997,7 +1033,12 @@ pub fn extract_zip_safely(
         // 3. Validate enclosed_name & every path component
         let rel_path = entry
             .enclosed_name()
-            .ok_or_else(|| anyhow!("ZIP_SLIP_BLOCKED: archive entry '{}' escapes root", raw_name))?
+            .ok_or_else(|| {
+                anyhow!(
+                    "ZIP_SLIP_BLOCKED: archive entry '{}' escapes root",
+                    raw_name
+                )
+            })?
             .to_path_buf();
 
         let mut clean_rel = PathBuf::new();
@@ -1006,7 +1047,10 @@ pub fn extract_zip_safely(
                 Component::Normal(seg) => clean_rel.push(seg),
                 Component::CurDir => {}
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    bail!("ZIP_SLIP_BLOCKED: disallowed path component in '{}'", raw_name);
+                    bail!(
+                        "ZIP_SLIP_BLOCKED: disallowed path component in '{}'",
+                        raw_name
+                    );
                 }
             }
         }
@@ -1015,6 +1059,30 @@ pub fn extract_zip_safely(
         }
 
         let target_path = canon_dest.join(&clean_rel);
+
+        // Enforce server runtime/secret file block, .mcpignore, and protected write paths (e.g. .git/hooks)
+        if crate::security::is_server_secret_path(&target_path) {
+            bail!(
+                "ZIP_PATH_FORBIDDEN: archive entry '{}' targets a protected mcp-server-box runtime/credential file",
+                raw_name
+            );
+        }
+        if crate::security::is_mcpignored(&canon_root, &target_path, entry.is_dir()) {
+            bail!(
+                "ZIP_PATH_IGNORED: archive entry '{}' is excluded by .mcpignore",
+                raw_name
+            );
+        }
+        let rel_from_root = target_path
+            .strip_prefix(&canon_root)
+            .unwrap_or(&clean_rel)
+            .to_string_lossy()
+            .replace('\\', "/");
+        crate::sandbox::check_protected_write_path(
+            &crate::sandbox::SandboxConfig::default(),
+            &rel_from_root,
+        )
+        .map_err(|e| anyhow!("ZIP_PROTECTED_PATH: {}", e))?;
 
         // Verify no existing ancestor between canon_dest and target_path is a symlink
         let mut check_cur = canon_dest.clone();
@@ -1134,7 +1202,8 @@ mod tests {
         assert!(mgr
             .verify_and_consume(TransferMode::Download, &ticket.nonce, ticket.exp, &sig)
             .is_ok());
-        let replay = mgr.verify_and_consume(TransferMode::Download, &ticket.nonce, ticket.exp, &sig);
+        let replay =
+            mgr.verify_and_consume(TransferMode::Download, &ticket.nonce, ticket.exp, &sig);
         assert_eq!(replay.unwrap_err().0, StatusCode::GONE);
 
         // 4. Expired ticket rejected
@@ -1245,5 +1314,41 @@ mod tests {
             std::fs::read_to_string(dest.join("sub/hello.txt")).unwrap(),
             "hello world 1234567890"
         );
+    }
+
+    #[test]
+    fn extract_zip_safely_blocks_server_secrets_git_hooks_and_mcpignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::write(ws.join(".mcpignore"), "secrets.env\n").unwrap();
+
+        let make_zip = |name: &str, entry_name: &str| {
+            let zp = ws.join(name);
+            let f = std::fs::File::create(&zp).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file(entry_name, opts).unwrap();
+            zw.write_all(b"evil").unwrap();
+            zw.finish().unwrap();
+            zp
+        };
+
+        let key_zip = make_zip("key.zip", ".master.key");
+        assert!(extract_zip_safely(&key_zip, ws, ws, true, 100, 1024)
+            .unwrap_err()
+            .to_string()
+            .contains("ZIP_PATH_FORBIDDEN"));
+
+        let hook_zip = make_zip("hook.zip", ".git/hooks/pre-commit");
+        assert!(extract_zip_safely(&hook_zip, ws, ws, true, 100, 1024)
+            .unwrap_err()
+            .to_string()
+            .contains("ZIP_PROTECTED_PATH"));
+
+        let ign_zip = make_zip("ign.zip", "secrets.env");
+        assert!(extract_zip_safely(&ign_zip, ws, ws, true, 100, 1024)
+            .unwrap_err()
+            .to_string()
+            .contains("ZIP_PATH_IGNORED"));
     }
 }

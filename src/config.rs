@@ -791,8 +791,8 @@ pub struct ServerConfig {
     /// Optional MCP server icon URL or data URI advertised in ServerInfo.server_info.icons
     #[serde(default)]
     pub mcp_icon_url: Option<String>,
-    /// Optional Host header allowlist for DNS Rebinding defense on `/mcp` (empty = allow any Host; supports exact match & `*.example.com`)
-    #[serde(default)]
+    /// Host header allowlist for DNS Rebinding defense on `/mcp` (defaults to loopback hosts; supports exact match & `*.example.com`)
+    #[serde(default = "default_allowed_hosts")]
     pub allowed_hosts: Vec<String>,
 }
 
@@ -992,16 +992,16 @@ impl DesktopPolicy {
 
     /// Combined privacy denylist (apps + sensitive window/browser site keywords) for screenshot masking.
     pub fn all_privacy_block_patterns(&self) -> Vec<String> {
-        let mut out = Vec::with_capacity(
-            self.excluded_apps.len() + self.blocked_window_keywords.len(),
-        );
+        let mut out =
+            Vec::with_capacity(self.excluded_apps.len() + self.blocked_window_keywords.len());
         for item in self
             .excluded_apps
             .iter()
             .chain(self.blocked_window_keywords.iter())
         {
             let trimmed = item.trim();
-            if !trimmed.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed)) {
+            if !trimmed.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed))
+            {
                 out.push(trimmed.to_string());
             }
         }
@@ -1175,9 +1175,9 @@ pub struct AllowedAppEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyProfile {
-    pub id: String,          // "low" | "medium" | "full" | custom
-    pub name: String,        // Display name
-    pub level: String,       // "low" | "medium" | "full"
+    pub id: String,    // "low" | "medium" | "full" | custom
+    pub name: String,  // Display name
+    pub level: String, // "low" | "medium" | "full"
     pub description: String,
     pub enabled_tools: BTreeMap<String, bool>,
     #[serde(default)]
@@ -1504,6 +1504,14 @@ fn default_bind() -> String {
     "127.0.0.1:8787".to_string()
 }
 
+fn default_allowed_hosts() -> Vec<String> {
+    vec![
+        "127.0.0.1".to_string(),
+        "localhost".to_string(),
+        "::1".to_string(),
+    ]
+}
+
 fn default_db_path() -> String {
     "mcp-server-box.db".to_string()
 }
@@ -1726,8 +1734,8 @@ pub fn default_policies() -> Vec<PolicyProfile> {
 pub fn default_full_shell_whitelist() -> Vec<String> {
     #[cfg(target_os = "windows")]
     let defaults: &[&str] = &[
-        "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "where",
-        "ping", "nslookup",
+        "git", "cargo", "pytest", "npm", "npx", "node", "python", "python3", "go", "where", "ping",
+        "nslookup",
     ];
     #[cfg(not(target_os = "windows"))]
     let defaults: &[&str] = &[
@@ -1768,7 +1776,7 @@ impl AppConfig {
                 tcp_keepalive_secs: default_tcp_keepalive_secs(),
                 mcp_title: None,
                 mcp_icon_url: None,
-                allowed_hosts: vec![],
+                allowed_hosts: default_allowed_hosts(),
             },
             admin: AdminConfig {
                 username: default_admin_username(),
@@ -1858,9 +1866,23 @@ impl AppConfig {
             ws.path = normalize_display_path(&ws.path);
         }
         // Transparently decrypt at-rest secrets (backward-compatible with legacy plaintext values)
+        // and detect whether any secret on disk is still unencrypted so we can auto-migrate it.
+        let is_sensitive_key = |k: &str| {
+            let u = k.to_ascii_uppercase();
+            u.contains("KEY")
+                || u.contains("SECRET")
+                || u.contains("TOKEN")
+                || u.contains("AUTH")
+                || u.contains("PASS")
+                || u.contains("COOKIE")
+        };
+        let mut had_plaintext_secrets = false;
         for tok in &mut cfg.tokens {
             if let Some(ref val) = tok.token_value {
                 if !val.is_empty() {
+                    if !val.starts_with("enc:v1:") {
+                        had_plaintext_secrets = true;
+                    }
                     let dec = crate::crypto::decrypt_secret(path, val);
                     if !dec.is_empty() {
                         tok.token_value = Some(dec);
@@ -1869,6 +1891,9 @@ impl AppConfig {
             }
         }
         if !cfg.security.approval.webhook_url.is_empty() {
+            if !cfg.security.approval.webhook_url.starts_with("enc:v1:") {
+                had_plaintext_secrets = true;
+            }
             let dec = crate::crypto::decrypt_secret(path, &cfg.security.approval.webhook_url);
             if !dec.is_empty() {
                 cfg.security.approval.webhook_url = dec;
@@ -1877,28 +1902,35 @@ impl AppConfig {
         for up in &mut cfg.upstreams {
             if let Some(ref tok) = up.auth_token {
                 if !tok.is_empty() {
+                    if !tok.starts_with("enc:v1:") {
+                        had_plaintext_secrets = true;
+                    }
                     let dec = crate::crypto::decrypt_secret(path, tok);
                     if !dec.is_empty() {
                         up.auth_token = Some(dec);
                     }
                 }
             }
-            for v in up.env.values_mut() {
+            for (k, v) in &mut up.env {
                 if v.starts_with("enc:v1:") {
                     let dec = crate::crypto::decrypt_secret(path, v);
                     if !dec.is_empty() {
                         *v = dec;
                     }
+                } else if !v.is_empty() && is_sensitive_key(k) {
+                    had_plaintext_secrets = true;
                 }
             }
         }
         for rb in &mut cfg.rest_bridges {
-            for v in rb.headers.values_mut() {
+            for (k, v) in &mut rb.headers {
                 if v.starts_with("enc:v1:") {
                     let dec = crate::crypto::decrypt_secret(path, v);
                     if !dec.is_empty() {
                         *v = dec;
                     }
+                } else if !v.is_empty() && is_sensitive_key(k) {
+                    had_plaintext_secrets = true;
                 }
             }
         }
@@ -1909,6 +1941,8 @@ impl AppConfig {
                     if !dec.is_empty() {
                         oc.client_secret = Some(dec);
                     }
+                } else if !sec.is_empty() {
+                    had_plaintext_secrets = true;
                 }
             }
         }
@@ -1917,7 +1951,38 @@ impl AppConfig {
             if !dec.is_empty() {
                 cfg.magpie.api_key = dec;
             }
+        } else if !cfg.magpie.api_key.is_empty() {
+            had_plaintext_secrets = true;
         }
+        if !cfg.ops_toolbox.smtp.password.is_empty()
+            && !cfg.ops_toolbox.smtp.password.starts_with("enc:v1:")
+        {
+            had_plaintext_secrets = true;
+        }
+        for ch in &cfg.channels.items {
+            if (!ch.bot_token.is_empty() && !ch.bot_token.starts_with("enc:v1:"))
+                || (!ch.app_secret.is_empty() && !ch.app_secret.starts_with("enc:v1:"))
+            {
+                had_plaintext_secrets = true;
+            }
+        }
+
+        // Automatically re-encrypt legacy plaintext secrets on disk so tokens/keys never linger in plaintext.
+        if had_plaintext_secrets {
+            match cfg.save(path) {
+                Ok(()) => tracing::info!(
+                    path = %path.display(),
+                    "Migrated legacy plaintext secrets in config.toml to enc:v1 at-rest encryption"
+                ),
+                Err(e) => tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "Failed to auto-migrate legacy plaintext secrets in config.toml"
+                ),
+            }
+        }
+
+        crate::security::register_server_protected_paths(path, &cfg.resolve_db_path(path));
         Ok(cfg)
     }
 
@@ -1999,6 +2064,18 @@ impl AppConfig {
         }
         if !to_save.magpie.api_key.is_empty() {
             to_save.magpie.api_key = crate::crypto::encrypt_secret(path, &to_save.magpie.api_key);
+        }
+        if !to_save.ops_toolbox.smtp.password.is_empty() {
+            to_save.ops_toolbox.smtp.password =
+                crate::crypto::encrypt_secret(path, &to_save.ops_toolbox.smtp.password);
+        }
+        for ch in &mut to_save.channels.items {
+            if !ch.bot_token.is_empty() {
+                ch.bot_token = crate::crypto::encrypt_secret(path, &ch.bot_token);
+            }
+            if !ch.app_secret.is_empty() {
+                ch.app_secret = crate::crypto::encrypt_secret(path, &ch.app_secret);
+            }
         }
         let content =
             toml::to_string_pretty(&to_save).context("failed to serialize config to TOML")?;
@@ -2130,7 +2207,8 @@ pub fn backup_config_before_migration(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("config.toml");
-    let backup_path = config_path.with_file_name(format!("{}.v{}.bak.{}", fname, on_disk_version, ts));
+    let backup_path =
+        config_path.with_file_name(format!("{}.v{}.bak.{}", fname, on_disk_version, ts));
     std::fs::copy(config_path, &backup_path).with_context(|| {
         format!(
             "failed to back up legacy config {} -> {}",
@@ -2163,11 +2241,55 @@ bind = \"127.0.0.1:8787\"
         assert_eq!(std::fs::read_to_string(&bak).unwrap(), legacy_toml);
 
         // Once upgraded to current schema_version, no duplicate backup is created
-        let upgraded = format!("schema_version = {}\n{}", CURRENT_CONFIG_SCHEMA_VERSION, legacy_toml);
+        let upgraded = format!(
+            "schema_version = {}\n{}",
+            CURRENT_CONFIG_SCHEMA_VERSION, legacy_toml
+        );
         std::fs::write(&cfg_path, upgraded).unwrap();
         let bak2 = backup_config_before_migration(&cfg_path, CURRENT_CONFIG_SCHEMA_VERSION)
             .expect("backup check ok");
         assert!(bak2.is_none());
+    }
+
+    #[test]
+    fn load_auto_encrypts_legacy_plaintext_tokens_on_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let mut cfg =
+            AppConfig::new_default("AdminPass#1", "mcp_live_legacy_plain_1234", dir.path());
+        cfg.magpie.api_key = "sk-legacy-plain-key".to_string();
+        // Write raw TOML with plaintext token_value & magpie.api_key (simulating legacy config)
+        let raw_toml = toml::to_string_pretty(&cfg).unwrap();
+        assert!(raw_toml.contains("mcp_live_legacy_plain_1234"));
+        std::fs::write(&cfg_path, raw_toml).unwrap();
+
+        // Loading must transparently decrypt in memory AND re-encrypt on disk
+        let loaded = AppConfig::load(&cfg_path).expect("load should succeed");
+        assert_eq!(
+            loaded.tokens[0].token_value.as_deref(),
+            Some("mcp_live_legacy_plain_1234")
+        );
+        assert_eq!(loaded.magpie.api_key, "sk-legacy-plain-key");
+
+        let persisted = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(
+            !persisted.contains("mcp_live_legacy_plain_1234"),
+            "plaintext token must not remain on disk after AppConfig::load"
+        );
+        assert!(
+            !persisted.contains("sk-legacy-plain-key"),
+            "plaintext api_key must not remain on disk after AppConfig::load"
+        );
+        assert!(persisted.contains("enc:v1:"));
+    }
+
+    #[test]
+    fn default_config_restricts_allowed_hosts_to_loopback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = AppConfig::new_default("AdminPass#1", "mcp_tok", dir.path());
+        assert!(cfg.server.allowed_hosts.contains(&"127.0.0.1".to_string()));
+        assert!(cfg.server.allowed_hosts.contains(&"localhost".to_string()));
+        assert!(cfg.server.allowed_hosts.contains(&"::1".to_string()));
     }
 
     #[test]

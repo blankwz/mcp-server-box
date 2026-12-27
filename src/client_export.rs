@@ -41,8 +41,8 @@ pub fn resolve_endpoint_url(
     transport: &str,
 ) -> Result<String> {
     let trimmed = base_url.trim().trim_end_matches('/');
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|e| anyhow!("endpoint_url 不是合法的 URL: {}", e))?;
+    let parsed =
+        url::Url::parse(trimmed).map_err(|e| anyhow!("endpoint_url 不是合法的 URL: {}", e))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(anyhow!(
             "endpoint_url 必须是以 http:// 或 https:// 开头的有效地址"
@@ -55,10 +55,7 @@ pub fn resolve_endpoint_url(
         "{}://{}{}",
         parsed.scheme(),
         parsed.host_str().unwrap_or("127.0.0.1"),
-        parsed
-            .port()
-            .map(|p| format!(":{}", p))
-            .unwrap_or_default()
+        parsed.port().map(|p| format!(":{}", p)).unwrap_or_default()
     );
     let _ = path;
 
@@ -243,7 +240,10 @@ pub fn build_client_manifests(
         server_name: name,
         endpoint_url,
         transport: norm_transport,
-        group: group.map(str::trim).filter(|g| !g.is_empty()).map(str::to_string),
+        group: group
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string),
         claude_code_cli,
         claude_code_json,
         cursor_deeplink,
@@ -262,8 +262,8 @@ pub fn build_manifest_zip_bytes(bundle: &ClientManifestBundle) -> Result<Vec<u8>
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = ZipWriter::new(&mut cursor);
-        let opts = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         let files: [(&str, &str); 7] = [
             (".mcp.json", &bundle.claude_code_json),
@@ -271,7 +271,10 @@ pub fn build_manifest_zip_bytes(bundle: &ClientManifestBundle) -> Result<Vec<u8>
             ("vscode-mcp.json", &bundle.vscode_json),
             ("gemini-extension.json", &bundle.gemini_extension),
             ("server.json", &bundle.mcp_registry),
-            ("claude-desktop-stdio.json", &bundle.claude_desktop_stdio_json),
+            (
+                "claude-desktop-stdio.json",
+                &bundle.claude_desktop_stdio_json,
+            ),
             ("CONNECT-GUIDE.txt", &bundle.web_connector_guide),
         ];
 
@@ -307,8 +310,12 @@ mod tests {
         .expect("bundle should build");
 
         assert_eq!(bundle.endpoint_url, "https://home.example.com/mcp/g/coding");
-        assert!(bundle.claude_code_cli.contains("claude mcp add --transport http mcp-home https://home.example.com/mcp/g/coding"));
-        assert!(bundle.cursor_deeplink.starts_with("cursor://anysphere.cursor-deeplink/mcp/install?"));
+        assert!(bundle.claude_code_cli.contains(
+            "claude mcp add --transport http mcp-home https://home.example.com/mcp/g/coding"
+        ));
+        assert!(bundle
+            .cursor_deeplink
+            .starts_with("cursor://anysphere.cursor-deeplink/mcp/install?"));
 
         // Verify every JSON manifest parses cleanly
         for raw in [

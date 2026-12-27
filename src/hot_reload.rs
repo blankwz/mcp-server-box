@@ -92,12 +92,13 @@ impl HotReloadManager {
         let len = Some(meta.len());
         let (known_mtime, known_len, known_sha) = {
             let rt = self.runtime.lock().ok()?;
-            (rt.last_known_mtime, rt.last_known_len, rt.last_known_sha256.clone())
+            (
+                rt.last_known_mtime,
+                rt.last_known_len,
+                rt.last_known_sha256.clone(),
+            )
         };
-        if known_mtime.is_some()
-            && mtime == known_mtime
-            && len == known_len
-            && known_sha.is_some()
+        if known_mtime.is_some() && mtime == known_mtime && len == known_len && known_sha.is_some()
         {
             return None;
         }
@@ -395,7 +396,11 @@ pub async fn reload_now(state: &Arc<AppState>, source: &str) -> HotReloadOutcome
     let now = Utc::now();
     let unchanged = changed_sections.is_empty();
     let status = {
-        let mut rt = state.hot_reload.runtime.lock().unwrap();
+        let mut rt = state
+            .hot_reload
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         rt.last_known_mtime = mtime;
         rt.last_known_len = file_len;
         rt.last_known_sha256 = Some(file_sha);
@@ -434,15 +439,22 @@ pub async fn reload_now(state: &Arc<AppState>, source: &str) -> HotReloadOutcome
         warnings = warnings.len(),
         "Hot-reloaded config.toml without interrupting listener or tunnel"
     );
-    if let Ok(rec) = state.db.insert_audit(
-        source,
-        "127.0.0.1",
-        "config_hot_reload",
-        &summary,
-        started.elapsed().as_millis() as i64,
-        "ok",
-        None,
-    ) {
+    if let Ok(rec) = state
+        .db
+        .insert_audit_with_context_async(
+            source,
+            "127.0.0.1",
+            "",
+            "",
+            "",
+            "config_hot_reload",
+            &summary,
+            started.elapsed().as_millis() as i64,
+            "ok",
+            None,
+        )
+        .await
+    {
         state.emit_audit(rec);
     }
 
@@ -470,7 +482,11 @@ async fn record_reload_error(
     // the next edit to config.toml will have a new hash and re-trigger reload automatically.
     let (mtime, len, sha) = read_file_fingerprint(&state.config_path).unwrap_or((None, None, None));
     let status = {
-        let mut rt = state.hot_reload.runtime.lock().unwrap();
+        let mut rt = state
+            .hot_reload
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if mtime.is_some() {
             rt.last_known_mtime = mtime;
         }
@@ -495,15 +511,22 @@ async fn record_reload_error(
         }
     };
 
-    if let Ok(rec) = state.db.insert_audit(
-        source,
-        "127.0.0.1",
-        "config_hot_reload",
-        &format!("source={}", source),
-        started.elapsed().as_millis() as i64,
-        "error",
-        Some(&err),
-    ) {
+    if let Ok(rec) = state
+        .db
+        .insert_audit_with_context_async(
+            source,
+            "127.0.0.1",
+            "",
+            "",
+            "",
+            "config_hot_reload",
+            &format!("source={}", source),
+            started.elapsed().as_millis() as i64,
+            "error",
+            Some(&err),
+        )
+        .await
+    {
         state.emit_audit(rec);
     }
 
@@ -528,7 +551,8 @@ pub fn spawn_config_watcher(state: Arc<AppState>) {
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            if let Some(_pending_sha) = state.hot_reload.detect_external_change(&state.config_path) {
+            if let Some(_pending_sha) = state.hot_reload.detect_external_change(&state.config_path)
+            {
                 tokio::time::sleep(WATCH_DEBOUNCE_DELAY).await;
                 if state
                     .hot_reload
@@ -613,6 +637,9 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("不存在的安全策略"));
-        assert_eq!(state.config.read().await.tokens[0].policy_id, cfg.tokens[0].policy_id);
+        assert_eq!(
+            state.config.read().await.tokens[0].policy_id,
+            cfg.tokens[0].policy_id
+        );
     }
 }

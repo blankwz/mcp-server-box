@@ -49,8 +49,12 @@ pub fn build_heartbeat(
     let _ = state.db.record_bot_heartbeat_meta("");
     let active_cards = state.db.list_patrol_cards(Some("active"), workspace, lim)?;
     let pending_directives = state.db.list_schedule_directives(Some("pending"), 50)?;
-    let answered_questions = state.db.list_async_questions(Some("answered"), workspace, 20)?;
-    let pending_questions = state.db.list_async_questions(Some("pending"), workspace, 20)?;
+    let answered_questions = state
+        .db
+        .list_async_questions(Some("answered"), workspace, 20)?;
+    let pending_questions = state
+        .db
+        .list_async_questions(Some("pending"), workspace, 20)?;
     let active_workers = state.db.list_cli_workers(workspace, None, 10)?;
 
     let mut tips = Vec::new();

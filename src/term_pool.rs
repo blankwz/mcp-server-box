@@ -173,7 +173,10 @@ impl TerminalPool {
             std::mem::take(&mut out.buf)
         };
 
-        let marker = format!("__MCP_TERM_DONE_{}__", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let marker = format!(
+            "__MCP_TERM_DONE_{}__",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
         let trimmed = input.trim_end_matches(&['\r', '\n'][..]);
         let payload = if entry.is_powershell {
             format!(
@@ -203,7 +206,9 @@ impl TerminalPool {
         // Smart waiting: return immediately when marker arrives; if output is still actively streaming,
         // extend up to a generous cap (max(wait_ms * 2, wait_ms + 3000), capped at 30s).
         let base_wait = wait_ms.clamp(200, 30_000);
-        let max_wait = (base_wait.saturating_mul(2)).max(base_wait + 3000).min(30_000);
+        let max_wait = (base_wait.saturating_mul(2))
+            .max(base_wait + 3000)
+            .min(30_000);
         let started = Instant::now();
         let mut completed = false;
         let mut collected = pre_buf;
@@ -391,16 +396,29 @@ where
 fn resolve_shell(override_shell: Option<&str>) -> (String, Vec<String>, bool) {
     #[cfg(target_os = "windows")]
     {
-        match override_shell.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        match override_shell
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
             Some("cmd") | Some("cmd.exe") => ("cmd.exe".to_string(), vec!["/Q".to_string()], false),
             Some("pwsh") => (
                 "pwsh".to_string(),
-                vec!["-NoProfile".to_string(), "-NoLogo".to_string(), "-Command".to_string(), "-".to_string()],
+                vec![
+                    "-NoProfile".to_string(),
+                    "-NoLogo".to_string(),
+                    "-Command".to_string(),
+                    "-".to_string(),
+                ],
                 true,
             ),
             _ => (
                 "powershell".to_string(),
-                vec!["-NoProfile".to_string(), "-NoLogo".to_string(), "-Command".to_string(), "-".to_string()],
+                vec![
+                    "-NoProfile".to_string(),
+                    "-NoLogo".to_string(),
+                    "-Command".to_string(),
+                    "-".to_string(),
+                ],
                 true,
             ),
         }
@@ -427,6 +445,7 @@ fn resolve_shell(override_shell: Option<&str>) -> (String, Vec<String>, bool) {
 }
 
 /// Builtin shell navigation/env commands allowed inside persistent sessions in addition to `shell_whitelist`.
+/// Note: `source` and `.` are intentionally excluded because they execute arbitrary scripts.
 pub fn is_term_builtin_command(input: &str) -> bool {
     let first = input
         .split_whitespace()
@@ -442,8 +461,6 @@ pub fn is_term_builtin_command(input: &str) -> bool {
             | "unset"
             | "set"
             | "echo"
-            | "source"
-            | "."
             | "set-location"
             | "get-location"
             | "write-output"
@@ -452,4 +469,18 @@ pub fn is_term_builtin_command(input: &str) -> bool {
             | "dir"
             | "ls"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn term_builtins_exclude_script_sourcing_commands() {
+        assert!(is_term_builtin_command("cd src"));
+        assert!(is_term_builtin_command("pwd"));
+        assert!(!is_term_builtin_command("source evil.sh"));
+        assert!(!is_term_builtin_command(". ./evil.ps1"));
+        assert!(!is_term_builtin_command("rm -rf /"));
+    }
 }

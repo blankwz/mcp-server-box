@@ -7,12 +7,14 @@ sse_keep_alive_secs = 15
 mcp_session_ttl_secs = 7200
 # TCP keepalive probe interval in seconds (default: 30)
 tcp_keepalive_secs = 30
+# Host header allowlist for DNS Rebinding defense on `/mcp` (active tunnel host is allowed automatically)
+allowed_hosts = ["127.0.0.1", "localhost", "::1"]
 # Optional MCP ServerInfo display title & icon URL (supported by MCP 2025-06-18+ clients)
 # mcp_title = "HomeMcpBox"
 # mcp_icon_url = "https://your-domain.example/favicon.ico"
 
 [admin]
-# Admin Web UI login password (SHA-256 hex digest); strictly isolated from MCP Bearer Tokens
+# Admin Web UI login password (PBKDF2-HMAC-SHA256); strictly isolated from MCP Bearer Tokens
 password_hash = ""
 session_ttl_hours = 24
 

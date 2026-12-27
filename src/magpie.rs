@@ -90,7 +90,9 @@ pub fn normalize_usage(usage: Option<&Value>) -> NormalizedUsage {
     };
 
     let prompt_details = u.get("prompt_tokens_details").and_then(Value::as_object);
-    let completion_details = u.get("completion_tokens_details").and_then(Value::as_object);
+    let completion_details = u
+        .get("completion_tokens_details")
+        .and_then(Value::as_object);
     let cache_creation_obj = u.get("cache_creation").and_then(Value::as_object);
 
     // Detect cache_read across OpenAI (`prompt_tokens_details.cached_tokens`) & Anthropic (`cache_read_input_tokens`)
@@ -200,9 +202,10 @@ pub async fn list_models(cfg: &MagpieConfig) -> Result<Vec<MagpieModelInfo>> {
     }
     let url = format!("{}/v1/models", base);
     let client = build_client(15)?;
-    let mut req = client
-        .get(&url)
-        .header("User-Agent", format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")));
+    let mut req = client.get(&url).header(
+        "User-Agent",
+        format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")),
+    );
     if !cfg.api_key.trim().is_empty() {
         req = req.bearer_auth(cfg.api_key.trim());
     }
@@ -219,8 +222,8 @@ pub async fn list_models(cfg: &MagpieConfig) -> Result<Vec<MagpieModelInfo>> {
             body_text.chars().take(300).collect::<String>()
         ));
     }
-    let parsed: Value = serde_json::from_str(&body_text)
-        .context("failed to parse JSON from Magpie /v1/models")?;
+    let parsed: Value =
+        serde_json::from_str(&body_text).context("failed to parse JSON from Magpie /v1/models")?;
     let arr = parsed
         .get("data")
         .and_then(Value::as_array)
@@ -329,7 +332,10 @@ pub async fn chat_completion_with_tools(
         .post(&url)
         .header("Content-Type", "application/json")
         .header("X-Magpie-Session", magpie_session)
-        .header("User-Agent", format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")),
+        )
         .json(&payload);
     if !cfg.api_key.trim().is_empty() {
         req = req.bearer_auth(cfg.api_key.trim());
@@ -515,7 +521,10 @@ pub async fn chat_completion_stream_with_tools(
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream, application/json")
         .header("X-Magpie-Session", magpie_session)
-        .header("User-Agent", format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")),
+        )
         .json(&payload);
     if !cfg.api_key.trim().is_empty() {
         req = req.bearer_auth(cfg.api_key.trim());
@@ -585,12 +594,27 @@ pub async fn chat_completion_stream_with_tools(
             let _ = delta_tx.send(ChatStreamDelta::Content(content.clone()));
         }
         let mut tool_calls = Vec::new();
-        if let Some(tc_arr) = choice_msg.and_then(|m| m.get("tool_calls")).and_then(Value::as_array) {
+        if let Some(tc_arr) = choice_msg
+            .and_then(|m| m.get("tool_calls"))
+            .and_then(Value::as_array)
+        {
             for tc in tc_arr {
-                let id = tc.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let id = tc
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let func = tc.get("function");
-                let name = func.and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
-                let arguments = func.and_then(|f| f.get("arguments")).and_then(Value::as_str).unwrap_or("{}").to_string();
+                let name = func
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let arguments = func
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("{}")
+                    .to_string();
                 if !name.is_empty() {
                     tool_calls.push(ToolCallItem {
                         id: if id.is_empty() {
@@ -659,7 +683,11 @@ pub async fn chat_completion_stream_with_tools(
             let Ok(chunk_json) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
-            if let Some(m) = chunk_json.get("model").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            if let Some(m) = chunk_json
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
                 resolved_model = m.to_string();
             }
             if let Some(u) = chunk_json.get("usage").filter(|v| !v.is_null()) {
@@ -690,9 +718,9 @@ pub async fn chat_completion_stream_with_tools(
                 if let Some(tc_arr) = delta.get("tool_calls").and_then(Value::as_array) {
                     for tc in tc_arr {
                         let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        let entry = tc_acc.entry(idx).or_insert_with(|| {
-                            (String::new(), String::new(), String::new())
-                        });
+                        let entry = tc_acc
+                            .entry(idx)
+                            .or_insert_with(|| (String::new(), String::new(), String::new()));
                         if let Some(id) = tc.get("id").and_then(Value::as_str) {
                             if !id.is_empty() {
                                 entry.0 = id.to_string();
@@ -865,12 +893,18 @@ mod tests {
 
     #[test]
     fn test_detect_soft_error_empty_and_boilerplate() {
-        assert_eq!(detect_soft_error("   \n\t ", &[]), Some(SoftErrorKind::EmptyResponse));
+        assert_eq!(
+            detect_soft_error("   \n\t ", &[]),
+            Some(SoftErrorKind::EmptyResponse)
+        );
         assert_eq!(
             detect_soft_error("Sorry, something went wrong. Please try again later.", &[]),
             Some(SoftErrorKind::GenericApologyBoilerplate)
         );
-        assert_eq!(detect_soft_error("Here is the refactored Rust function.", &[]), None);
+        assert_eq!(
+            detect_soft_error("Here is the refactored Rust function.", &[]),
+            None
+        );
 
         // Tool-call-only turns must NEVER be flagged as empty
         let tc = vec![ToolCallItem {

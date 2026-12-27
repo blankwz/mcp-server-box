@@ -49,15 +49,19 @@ pub async fn create_question_and_notify(
         .take(10)
         .collect();
 
-    let rec = state.db.create_async_question(
-        params.workspace.trim(),
-        params.task_id.trim(),
-        params.session_key.trim(),
-        params.source_agent.trim(),
-        q_text,
-        &options,
-        &expires_at,
-    )?;
+    let ws_db = params.workspace.trim().to_string();
+    let tid_db = params.task_id.trim().to_string();
+    let sk_db = params.session_key.trim().to_string();
+    let src_db = params.source_agent.trim().to_string();
+    let q_db = q_text.to_string();
+    let opts_db = options.clone();
+    let exp_db = expires_at.clone();
+    let rec = state
+        .db
+        .run(move |db| {
+            db.create_async_question(&ws_db, &tid_db, &sk_db, &src_db, &q_db, &opts_db, &exp_db)
+        })
+        .await?;
 
     let reply_hint = format!("/reply {} <你的答复>", rec.id);
     let mut im_text = format!("[AI 异步提问 {}]\n{}", rec.id, rec.question);
@@ -148,7 +152,11 @@ pub fn spawn_approval_im_broadcast(
     timeout_secs: u64,
 ) {
     tokio::spawn(async move {
-        if !state.plugins.is_enabled(crate::plugins::BUILTIN_CHANNELS).await {
+        if !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_CHANNELS)
+            .await
+        {
             return;
         }
         let channels_to_notify: Vec<ChannelConfig> = {

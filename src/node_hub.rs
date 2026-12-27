@@ -93,8 +93,12 @@ impl NodeHub {
                 arch: n.arch.clone(),
                 version: n.version.clone(),
                 connected_at: n.connected_at.to_rfc3339(),
-                last_seen_at: n.last_seen_at.lock().unwrap().to_rfc3339(),
-                last_rtt_ms: *n.last_rtt_ms.lock().unwrap(),
+                last_seen_at: n
+                    .last_seen_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .to_rfc3339(),
+                last_rtt_ms: *n.last_rtt_ms.lock().unwrap_or_else(|e| e.into_inner()),
                 online: true,
             })
             .collect();
@@ -236,7 +240,10 @@ impl NodeHub {
 
         match tokio::time::timeout(Duration::from_secs(timeout_secs.clamp(5, 180)), rx).await {
             Ok(Ok(res)) => res,
-            Ok(Err(_)) => bail!("device '{}' disconnected before returning tool result", node_name),
+            Ok(Err(_)) => bail!(
+                "device '{}' disconnected before returning tool result",
+                node_name
+            ),
             Err(_) => {
                 self.pending_calls
                     .lock()
@@ -248,14 +255,24 @@ impl NodeHub {
     }
 
     fn resolve_pong(&self, ping_id: &str) {
-        if let Some((started, tx)) = self.pending_pings.lock().unwrap().remove(ping_id) {
+        if let Some((started, tx)) = self
+            .pending_pings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(ping_id)
+        {
             let ms = started.elapsed().as_millis() as u64;
             let _ = tx.send(ms);
         }
     }
 
     fn resolve_tool_result(&self, call_id: &str, ok: bool, result: Value, error: Option<String>) {
-        if let Some(tx) = self.pending_calls.lock().unwrap().remove(call_id) {
+        if let Some(tx) = self
+            .pending_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(call_id)
+        {
             if ok {
                 let _ = tx.send(Ok(result));
             } else {
@@ -286,7 +303,9 @@ pub async fn node_ws_handler(
     {
         return (
             StatusCode::TOO_MANY_REQUESTS,
-            axum::Json(json!({ "error": format!("rate limit exceeded; retry after {}s", retry_secs) })),
+            axum::Json(
+                json!({ "error": format!("rate limit exceeded; retry after {}s", retry_secs) }),
+            ),
         )
             .into_response();
     }
@@ -415,7 +434,11 @@ async fn handle_node_socket(state: Arc<AppState>, socket: WebSocket, fallback_na
 
     if let (Some(name), Some(my_conn)) = (registered_name, registered_conn) {
         let mut nodes = state.node_hub.nodes.write().await;
-        if nodes.get(&name).map(|c| Arc::ptr_eq(c, &my_conn)).unwrap_or(false) {
+        if nodes
+            .get(&name)
+            .map(|c| Arc::ptr_eq(c, &my_conn))
+            .unwrap_or(false)
+        {
             nodes.remove(&name);
             tracing::info!("Remote node disconnected: {}", name);
         }

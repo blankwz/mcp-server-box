@@ -171,14 +171,19 @@ impl FsUndoManager {
     ) -> Result<UndoEditOutcome> {
         let norm_path = rel_path.map(|p| p.trim().replace('\\', "/"));
         let target_rec = {
-            let queue = self.records.lock().unwrap();
+            let queue = self.records.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(id) = edit_id.map(str::trim).filter(|s| !s.is_empty()) {
                 queue
                     .iter()
                     .rev()
                     .find(|r| r.edit_id == id && (workspace.is_empty() || r.workspace == workspace))
                     .cloned()
-                    .ok_or_else(|| anyhow!("UNDO_NOT_FOUND: no edit snapshot found for edit_id '{}'", id))?
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "UNDO_NOT_FOUND: no edit snapshot found for edit_id '{}'",
+                            id
+                        )
+                    })?
             } else if let Some(p) = norm_path.as_deref().filter(|s| !s.is_empty()) {
                 queue
                     .iter()
@@ -192,7 +197,9 @@ impl FsUndoManager {
                     .rev()
                     .find(|r| workspace.is_empty() || r.workspace == workspace)
                     .cloned()
-                    .ok_or_else(|| anyhow!("UNDO_NOT_FOUND: no recent edit snapshots available to undo"))?
+                    .ok_or_else(|| {
+                        anyhow!("UNDO_NOT_FOUND: no recent edit snapshots available to undo")
+                    })?
             }
         };
 
@@ -222,7 +229,7 @@ impl FsUndoManager {
 
         // Consume this snapshot from queue so repeated undo walks backwards cleanly
         {
-            let mut queue = self.records.lock().unwrap();
+            let mut queue = self.records.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pos) = queue.iter().position(|r| r.edit_id == target_rec.edit_id) {
                 queue.remove(pos);
                 let _ = std::fs::remove_file(&snap_path);
@@ -275,7 +282,10 @@ mod tests {
         // Force undo succeeds
         let outcome = mgr.undo("ws1", Some(&edit_id), None, true).unwrap();
         assert!(outcome.forced);
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original content");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "original content"
+        );
     }
 
     #[test]

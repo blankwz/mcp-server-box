@@ -40,6 +40,8 @@ import {
 import { useListKeyboardNav } from '../../utils/useListKeyboardNav';
 import { useResponsive } from '../../utils/responsive';
 import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
+import { KanbanListView } from './KanbanListView';
+import { KanbanBulkActionBar, KanbanWorktreeDiffModal } from './KanbanOverlays';
 import { TaskEditorDrawer } from './TaskEditorDrawer';
 import {
   KANBAN_COLUMNS,
@@ -628,264 +630,43 @@ export function ProjectKanbanBoard({
       {kb.loading && kb.tasks.length === 0 ? (
         <ListSkeleton rows={4} />
       ) : effectiveMode === 'list' ? (
-        <div className={styles.listGroups}>
-          {/* Inline Quick-Add Bar for List View */}
-          <div className={styles.listQuickBar}>
-            <PlusOutlined className="mb-tertiary" />
-            <Input
-              variant="borderless"
-              placeholder={`快速添加到「${kb.defaultCreateWs() || '当前项目'}」，按 Enter 立即创建…`}
-              value={listQuickTitle}
-              onChange={(e) => setListQuickTitle(e.target.value)}
-              onPressEnter={() => void submitListQuickAdd()}
-              disabled={kb.saving}
-            />
-            {listQuickTitle.trim() && (
-              <Button
-                size="small"
-                type="primary"
-                loading={kb.saving}
-                onClick={() => void submitListQuickAdd()}
-              >
-                添加
-              </Button>
-            )}
-          </div>
-
-          {kb.filteredTasks.length === 0 ? (
-            <div className="mb-surface">
-              <EmptyState
-                title="暂无匹配的任务"
-                description="你可以直接在上方输入框回车快速创建，或按 C 打开完整编辑器。"
-                action={
-                  <Button type="primary" onClick={() => kb.openCreateDrawer('todo')}>
-                    新建任务
-                  </Button>
-                }
-              />
-            </div>
-          ) : (
-            visibleListStatuses.map((status) => {
-              const items = kb.groupedByStatus[status];
-              if (items.length === 0 && kb.selectedStatus === 'all') return null;
-              const collapsed = !!collapsedGroups[status];
-              const selectedInGroup = items.filter((t) =>
-                selectedKeys.has(`${t.workspace}:${t.id}`)
-              ).length;
-              const allGroupSelected = items.length > 0 && selectedInGroup === items.length;
-              const someGroupSelected = selectedInGroup > 0 && selectedInGroup < items.length;
-              return (
-                <div key={status} className={styles.listGroup}>
-                  <div className={styles.listGroupHead}>
-                    <div className={styles.groupHeadLeft}>
-                      {items.length > 0 && (
-                        <span
-                          className={
-                            selectedKeys.size > 0 || allGroupSelected || someGroupSelected
-                              ? `${styles.selectBoxWrap} ${styles.selectBoxVisible}`
-                              : styles.selectBoxWrap
-                          }
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <Checkbox
-                            checked={allGroupSelected}
-                            indeterminate={someGroupSelected}
-                            aria-label={`全选「${TASK_STATUS_LABELS[status]}」分组任务`}
-                            onChange={() => toggleSelectGroup(items)}
-                          />
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        className={styles.listGroupToggle}
-                        onClick={() =>
-                          setCollapsedGroups((prev) => ({ ...prev, [status]: !prev[status] }))
-                        }
-                        aria-expanded={!collapsed}
-                      >
-                        {collapsed ? <RightOutlined /> : <DownOutlined />}
-                        <span className={`${styles.dot} ${STATUS_DOT_CLASS[status]}`} />
-                        <span>{TASK_STATUS_LABELS[status]}</span>
-                        <span className={styles.kanbanColCount}>{items.length}</span>
-                      </button>
-                    </div>
-                    <div className={styles.groupHeadActions}>
-                      {status === 'in_review' && items.length > 0 && (
-                        <Popconfirm
-                          title={`将当前「待验收」的 ${items.length} 个任务全部验收通过？`}
-                          okText="全部通过"
-                          cancelText="取消"
-                          onConfirm={() => {
-                            void kb.handleBatchStatus(items, 'done', '验收通过').then(() => {
-                              clearSelection();
-                            });
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className={styles.acceptAllBtn}
-                            disabled={kb.bulkBusy}
-                          >
-                            <CheckCircleOutlined />
-                            <span>全部验收</span>
-                          </button>
-                        </Popconfirm>
-                      )}
-                      <Tooltip title={`在「${TASK_STATUS_LABELS[status]}」新建任务`}>
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<PlusOutlined />}
-                          onClick={() => kb.openCreateDrawer(status)}
-                        />
-                      </Tooltip>
-                    </div>
-                  </div>
-
-                  {!collapsed &&
-                    items.map((item) => {
-                      const cardKey = `${item.workspace}:${item.id}`;
-                      const isSelected = selectedKeys.has(cardKey);
-                      const flatIdx = flatListItems.findIndex(
-                        (x) => x.workspace === item.workspace && x.id === item.id
-                      );
-                      const isKbdActive = flatIdx === activeIndex;
-                      const wt = kb.liveWorktrees[cardKey];
-                      const hasWt = Boolean(wt || item.worktree_path);
-                      const nextStatus = NEXT_STATUS[item.status];
-                      const typeLabel =
-                        item.task_type && TASK_TYPE_META[item.task_type as TaskType]
-                          ? TASK_TYPE_META[item.task_type as TaskType].label
-                          : item.task_type;
-                      const wsObj = kb.wsMap[item.workspace];
-
-                      return (
-                        <div
-                          key={cardKey}
-                          className={[
-                            styles.listRow,
-                            isKbdActive ? 'mb-kbd-active' : '',
-                            isSelected ? styles.listRowSelected : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' ')}
-                          onMouseEnter={() => {
-                            if (flatIdx >= 0) setActiveIndex(flatIdx);
-                          }}
-                          onClick={() => void kb.openEditDrawer(item)}
-                        >
-                          <div className={styles.listRowLeft}>
-                            <span
-                              className={
-                                isSelected || selectedKeys.size > 0
-                                  ? `${styles.selectBoxWrap} ${styles.selectBoxVisible}`
-                                  : styles.selectBoxWrap
-                              }
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <Checkbox
-                                checked={isSelected}
-                                aria-label={`选择任务 ${item.id}`}
-                                onChange={(e) =>
-                                  toggleSelectOne(
-                                    cardKey,
-                                    flatListItems,
-                                    Boolean((e.nativeEvent as MouseEvent | undefined)?.shiftKey)
-                                  )
-                                }
-                              />
-                            </span>
-
-                            <Tooltip title={`点击推进至「${TASK_STATUS_LABELS[nextStatus]}」`}>
-                              <button
-                                type="button"
-                                className={`${styles.statusRing} ${RING_CLASS[item.status]}`}
-                                aria-label={`推进任务 ${item.id} 至 ${TASK_STATUS_LABELS[nextStatus]}`}
-                                disabled={kb.updatingKey === cardKey}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void kb.handleQuickStatus(item, nextStatus);
-                                }}
-                              >
-                                {item.status === 'done' && <CheckOutlined />}
-                              </button>
-                            </Tooltip>
-
-                            <span className="mb-mono mb-text-xs mb-tertiary mb-nowrap">
-                              {item.id}
-                            </span>
-
-                            <span
-                              className={
-                                item.status === 'done'
-                                  ? `${styles.listRowTitle} ${styles.kanbanCardTitleDone}`
-                                  : styles.listRowTitle
-                              }
-                            >
-                              {item.title}
-                            </span>
-                          </div>
-
-                          <div className={styles.listRowRight} onClick={(e) => e.stopPropagation()}>
-                            {(item.checklist_total ?? 0) > 0 && (
-                              <span className={styles.checklistText}>
-                                {item.checklist_done ?? 0}/{item.checklist_total}
-                              </span>
-                            )}
-                            {hasWt && (
-                              <StatusChip tone="accent" icon={<BranchesOutlined />}>
-                                {wt?.branch || item.branch || 'worktree'}
-                              </StatusChip>
-                            )}
-                            {!lockedWorkspace && (
-                              <button
-                                type="button"
-                                className={styles.wsLinkBtn}
-                                onClick={() => wsObj && onOpenWorkspace?.(wsObj)}
-                              >
-                                {item.workspace}
-                              </button>
-                            )}
-                            <Dropdown menu={buildPriorityMenu(item)} trigger={['click']}>
-                              <button
-                                type="button"
-                                className={`${styles.prioBadge} ${PRIO_CLASS[item.priority]} ${styles.prioBadgeBtn}`}
-                                title="点击快速调整优先级"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {TASK_PRIORITY_LABELS[item.priority]}优
-                              </button>
-                            </Dropdown>
-                            {typeLabel && <span className={styles.typePill}>{typeLabel}</span>}
-                            {item.updated_at && <RelativeTime value={item.updated_at} />}
-                            <Tooltip title="复制 AI 执行指令">
-                              <Button
-                                size="small"
-                                type="text"
-                                icon={<CopyOutlined />}
-                                onClick={() => kb.copyPrompt(item)}
-                              />
-                            </Tooltip>
-                            {hasWt && lockedWorkspace && (
-                              <Tooltip title="查看 Worktree 变更">
-                                <Button
-                                  size="small"
-                                  type="text"
-                                  icon={<DiffOutlined />}
-                                  onClick={() => void kb.handleOpenWorktreeDiff(item)}
-                                />
-                              </Tooltip>
-                            )}
-                            <ActionMenu items={buildRowActions(item)} />
-                          </div>
-                        </div>
-                      );
-                    })}
-                </div>
-              );
-            })
-          )}
-        </div>
+        <KanbanListView
+          defaultCreateWs={kb.defaultCreateWs()}
+          listQuickTitle={listQuickTitle}
+          setListQuickTitle={setListQuickTitle}
+          saving={kb.saving}
+          onSubmitListQuickAdd={() => void submitListQuickAdd()}
+          filteredCount={kb.filteredTasks.length}
+          visibleListStatuses={visibleListStatuses}
+          selectedStatus={kb.selectedStatus}
+          groupedByStatus={kb.groupedByStatus}
+          collapsedGroups={collapsedGroups}
+          setCollapsedGroups={setCollapsedGroups}
+          selectedKeys={selectedKeys}
+          toggleSelectGroup={toggleSelectGroup}
+          toggleSelectOne={toggleSelectOne}
+          bulkBusy={kb.bulkBusy}
+          onBatchAcceptReview={(items) => {
+            void kb.handleBatchStatus(items, 'done', '验收通过').then(() => {
+              clearSelection();
+            });
+          }}
+          onOpenCreateDrawer={(status) => kb.openCreateDrawer(status)}
+          flatListItems={flatListItems}
+          activeIndex={activeIndex}
+          setActiveIndex={setActiveIndex}
+          liveWorktrees={kb.liveWorktrees}
+          wsMap={kb.wsMap}
+          lockedWorkspace={lockedWorkspace}
+          updatingKey={kb.updatingKey}
+          onOpenEditDrawer={(item) => void kb.openEditDrawer(item)}
+          onQuickStatus={(item, nextStatus) => void kb.handleQuickStatus(item, nextStatus)}
+          onOpenWorkspace={onOpenWorkspace}
+          buildPriorityMenu={buildPriorityMenu}
+          onCopyPrompt={(item) => kb.copyPrompt(item)}
+          onOpenWorktreeDiff={(item) => void kb.handleOpenWorktreeDiff(item)}
+          buildRowActions={buildRowActions}
+        />
       ) : (
         <div
           className={styles.kanbanGrid}
@@ -1218,115 +999,31 @@ export function ProjectKanbanBoard({
       )}
 
       {/* 4. Floating Bulk Action Bar */}
-      {selectedItems.length > 0 && (
-        <div className={styles.bulkBar} role="region" aria-label="批量任务操作栏">
-          <div className={styles.bulkBarInfo}>
-            <span className={styles.bulkCountBadge}>{selectedItems.length}</span>
-            <span className="mb-text-sm mb-semibold">已选任务</span>
-            {selectedItems.length < kb.filteredTasks.length && (
-              <Button
-                size="small"
-                type="link"
-                disabled={kb.bulkBusy}
-                onClick={() =>
-                  setSelectedKeys(new Set(kb.filteredTasks.map((t) => `${t.workspace}:${t.id}`)))
-                }
-              >
-                全选当前 ({kb.filteredTasks.length})
-              </Button>
-            )}
-          </div>
-
-          <span className={styles.bulkDivider} />
-
-          <div className={styles.bulkBarActions}>
-            {selectedPendingAcceptCount > 0 && (
-              <Button
-                size="small"
-                type="primary"
-                icon={<CheckCircleOutlined />}
-                loading={kb.bulkBusy}
-                onClick={() => {
-                  void kb.handleBatchStatus(selectedItems, 'done', '验收通过').then(() => {
-                    clearSelection();
-                  });
-                }}
-              >
-                批量验收通过 ({selectedPendingAcceptCount})
-              </Button>
-            )}
-
-            <Select
-              size="small"
-              className={styles.bulkSelect}
-              placeholder="移至状态"
-              value={undefined}
-              disabled={kb.bulkBusy}
-              popupMatchSelectWidth={false}
-              onChange={(nextStatus: TaskStatus) => {
-                void kb
-                  .handleBatchStatus(
-                    selectedItems,
-                    nextStatus,
-                    `移至「${TASK_STATUS_LABELS[nextStatus]}」`
-                  )
-                  .then(() => {
-                    clearSelection();
-                  });
-              }}
-              options={KANBAN_COLUMNS.map((c) => ({
-                value: c.status,
-                label: `移至「${c.label}」`,
-              }))}
-            />
-
-            <Select
-              size="small"
-              className={styles.bulkSelect}
-              placeholder="设优先级"
-              value={undefined}
-              disabled={kb.bulkBusy}
-              popupMatchSelectWidth={false}
-              onChange={(nextPrio: TaskPriority) => {
-                void kb.handleBatchPriority(selectedItems, nextPrio).then(() => {
-                  clearSelection();
-                });
-              }}
-              options={(['urgent', 'high', 'medium', 'low'] as TaskPriority[]).map((p) => ({
-                value: p,
-                label: `优先级：${TASK_PRIORITY_LABELS[p]}`,
-              }))}
-            />
-
-            <Popconfirm
-              title={`确定永久删除选中的 ${selectedItems.length} 个任务？`}
-              description="此操作将删除对应的任务文件，且无法撤销。"
-              okText="确认删除"
-              cancelText="取消"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => {
-                void kb.handleBatchDelete(selectedItems).then(() => {
-                  clearSelection();
-                });
-              }}
-            >
-              <Button size="small" danger icon={<DeleteOutlined />} loading={kb.bulkBusy}>
-                删除
-              </Button>
-            </Popconfirm>
-
-            <Tooltip title="清空选择 (Esc)">
-              <Button
-                size="small"
-                type="text"
-                icon={<CloseOutlined />}
-                disabled={kb.bulkBusy}
-                onClick={clearSelection}
-              />
-            </Tooltip>
-          </div>
-        </div>
-      )}
+      <KanbanBulkActionBar
+        selectedItems={selectedItems}
+        filteredTotal={kb.filteredTasks.length}
+        pendingAcceptCount={selectedPendingAcceptCount}
+        bulkBusy={kb.bulkBusy}
+        onSelectAll={() =>
+          setSelectedKeys(new Set(kb.filteredTasks.map((t) => `${t.workspace}:${t.id}`)))
+        }
+        onBatchStatus={(nextStatus, label) => {
+          void kb.handleBatchStatus(selectedItems, nextStatus, label).then(() => {
+            clearSelection();
+          });
+        }}
+        onBatchPriority={(nextPrio) => {
+          void kb.handleBatchPriority(selectedItems, nextPrio).then(() => {
+            clearSelection();
+          });
+        }}
+        onBatchDelete={() => {
+          void kb.handleBatchDelete(selectedItems).then(() => {
+            clearSelection();
+          });
+        }}
+        onClearSelection={clearSelection}
+      />
 
       <TaskEditorDrawer
         open={kb.drawerOpen}
@@ -1380,62 +1077,14 @@ export function ProjectKanbanBoard({
         onClose={() => kb.setDiffOpen(false)}
       />
 
-      <Modal
-        open={!!kb.wtDiffModal}
-        title={kb.wtDiffModal ? `Worktree 隔离环境 — ${kb.wtDiffModal.task_id}` : ''}
-        width={680}
-        onCancel={() => kb.setWtDiffModal(null)}
-        footer={
-          kb.wtDiffModal ? (
-            <div className="mb-row">
-              <Popconfirm
-                title={`清理 ${kb.wtDiffModal.task_id} 的隔离 Worktree？`}
-                okText="确认清理"
-                cancelText="取消"
-                onConfirm={() =>
-                  void kb.handleRemoveWorktree(
-                    kb.wtDiffModal!.workspace,
-                    kb.wtDiffModal!.task_id,
-                    false
-                  )
-                }
-              >
-                <Button loading={kb.wtBusyId === kb.wtDiffModal.task_id}>清理目录</Button>
-              </Popconfirm>
-              <Popconfirm
-                title={`强制丢弃未提交改动并清理 ${kb.wtDiffModal.task_id}？`}
-                okText="强制清理"
-                cancelText="取消"
-                okButtonProps={{ danger: true }}
-                onConfirm={() =>
-                  void kb.handleRemoveWorktree(
-                    kb.wtDiffModal!.workspace,
-                    kb.wtDiffModal!.task_id,
-                    true
-                  )
-                }
-              >
-                <Button danger loading={kb.wtBusyId === kb.wtDiffModal.task_id}>
-                  强制清理
-                </Button>
-              </Popconfirm>
-              <Button type="primary" onClick={() => kb.setWtDiffModal(null)}>
-                关闭
-              </Button>
-            </div>
-          ) : null
+      <KanbanWorktreeDiffModal
+        wtDiffModal={kb.wtDiffModal}
+        wtBusyId={kb.wtBusyId}
+        onClose={() => kb.setWtDiffModal(null)}
+        onRemoveWorktree={(workspace, taskId, force) =>
+          void kb.handleRemoveWorktree(workspace, taskId, force)
         }
-      >
-        {kb.wtDiffModal && (
-          <div className="mb-stack-12">
-            <CodeBlock title="git status" code={kb.wtDiffModal.summary.status_short || '(干净)'} />
-            <CodeBlock
-              title="git diff --stat"
-              code={kb.wtDiffModal.summary.diff_stat || '(无变更)'}
-            />
-          </div>
-        )}
-      </Modal>
+      />
     </div>
   );
 }

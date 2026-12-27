@@ -1,4 +1,4 @@
-import { AuditRecord, PolicyProfile, WorkspaceItem } from '../api';
+import type { AuditRecord, PolicyProfile, WorkspaceItem } from '../api';
 
 export const POLICY_FRIENDLY_NAME: Record<string, string> = {
   low: '只看',

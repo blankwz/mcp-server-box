@@ -52,134 +52,23 @@ import { useResponsive } from '../utils/responsive';
 import { ProjectTaskSummary, ProjectTasksResp } from './workspaces/ProjectTasksTab';
 import { ChatMarkdown } from './chat/ChatMarkdown';
 import { WorkspaceFileTree } from './chat/WorkspaceFileTree';
+import { ChatOverlays } from './chat/ChatOverlays';
 import { ChatToolsPanel } from './chat/ChatToolsPanel';
+import {
+  fmtTokens,
+  loadStoredSessions,
+  MAX_STORED_SESSIONS,
+  QUICK_PROMPTS,
+  saveStoredSessions,
+  type ChatProvidersResp,
+  type ChatTurnMessage,
+  type CliProviderItem,
+  type ExecutedToolItem,
+  type MagpieModelItem,
+  type PendingApproval,
+  type StoredChatSession,
+} from './chat/chatTypes';
 import styles from './devPages.module.css';
-
-interface MagpieModelItem {
-  id: string;
-  display_name?: string;
-  magpie_label?: string;
-}
-
-interface CliProviderItem {
-  id: string;
-  bin: string;
-  label: string;
-  installed: boolean;
-  path?: string | null;
-  login_command: string;
-}
-
-interface ChatProvidersResp {
-  magpie_enabled: boolean;
-  magpie_ok: boolean;
-  magpie_error?: string | null;
-  base_url: string;
-  default_model: string;
-  custom_instructions: string;
-  models: MagpieModelItem[];
-  cli_providers: CliProviderItem[];
-}
-
-interface ExecutedToolItem {
-  tool_name: string;
-  arguments: string;
-  preview: string;
-  auto_approved?: boolean;
-}
-
-interface PendingApproval {
-  tool_call_id: string;
-  tool_name: string;
-  arguments: string;
-  risk_note: string;
-}
-
-interface ChatTurnMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  reasoning?: string;
-  mode?: 'ask' | 'agent';
-  model?: string;
-  mentions?: { files: string[]; task_ids: string[] };
-  executed_tools?: ExecutedToolItem[];
-  pending_mode_upgrade?: { reason: string; original_prompt: string };
-  pending_approval?: PendingApproval;
-  usage?: {
-    all_tokens?: number;
-    hit_rate?: number | null;
-    cost_usd?: number;
-    duration_ms?: number;
-  };
-}
-
-interface StoredChatSession {
-  id: string;
-  title: string;
-  workspace: string;
-  mode: 'ask' | 'agent';
-  model: string;
-  sessionKey: string;
-  threadId: string;
-  updatedAt: string;
-  messages: ChatTurnMessage[];
-}
-
-const STORAGE_KEY = 'mcp_box_chat_sessions_v1';
-const MAX_STORED_SESSIONS = 30;
-
-function loadStoredSessions(): StoredChatSession[] {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveStoredSessions(list: StoredChatSession[]) {
-  try {
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(list.slice(0, MAX_STORED_SESSIONS))
-    );
-  } catch {
-    // ignore quota errors
-  }
-}
-
-function fmtTokens(n?: number): string {
-  if (!n || n <= 0) return '0';
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
-}
-
-const QUICK_PROMPTS: { title: string; mode: 'ask' | 'agent'; prompt: string }[] = [
-  {
-    title: '梳理项目结构与核心模块',
-    mode: 'agent',
-    prompt: '请先查看当前项目空间的目录结构，帮我简要梳理核心模块和入口文件。',
-  },
-  {
-    title: '查看待办任务并给实现建议',
-    mode: 'agent',
-    prompt: '请列出当前项目空间里状态为 todo 或 in_progress 的任务，并给出优先级建议。',
-  },
-  {
-    title: '排查最近错误与潜在风险',
-    mode: 'agent',
-    prompt: '请检查当前项目最近的改动或常见配置，帮我指出可能存在的风险点。',
-  },
-  {
-    title: '纯问答：设计方案讨论',
-    mode: 'ask',
-    prompt: '我想给当前项目加一个新功能，请先和我讨论架构方案和权衡点。',
-  },
-];
 
 export function ChatPage() {
   const { navigate } = useNavigation();
@@ -1648,104 +1537,50 @@ export function ChatPage() {
         )}
       </div>
 
-      <Drawer
-        title="项目文件与历史对话"
-        open={historyDrawerOpen}
-        onClose={() => setHistoryDrawerOpen(false)}
-        placement="left"
-        width={300}
-      >
-        <div className="mb-stack-8">
-          <Segmented
-            block
-            size="small"
-            value={leftTab}
-            onChange={(v) => setLeftTab(v as 'files' | 'history')}
-            options={[
-              { label: '项目文件', value: 'files' },
-              { label: `历史 (${sessions.length})`, value: 'history' },
-            ]}
-          />
-          {leftTab === 'files' ? (
-            <WorkspaceFileTree
-              workspace={workspace}
-              selectedFiles={mentionFiles}
-              onToggleFile={toggleWorkspaceFile}
-            />
-          ) : (
-            historyListNode
-          )}
-        </div>
-      </Drawer>
-
-      <Drawer
-        title="功能工具与上下文"
-        open={rightDrawerOpen}
-        onClose={() => setRightDrawerOpen(false)}
-        placement="right"
-        width={300}
-      >
-        <ChatToolsPanel
-          mode={mode}
-          workspaceObj={currentWorkspaceObj}
-          mentionFiles={mentionFiles}
-          mentionTasks={mentionTasks}
-          onRemoveFile={(f) => setMentionFiles((p) => p.filter((x) => x !== f))}
-          onRemoveTask={(t) => setMentionTasks((p) => p.filter((x) => x !== t))}
-          onClearMentions={() => {
-            setMentionFiles([]);
-            setMentionTasks([]);
-          }}
-          toolCallCounts={toolCallCounts}
-          sessionStats={sessionStats}
-          cliProviders={cliProviders}
-          onQuickPrompt={(p, targetMode) => {
-            setRightDrawerOpen(false);
-            void sendMessage(p, targetMode);
-          }}
-          onOpenInstructions={() => {
-            setRightDrawerOpen(false);
-            setInstDraft(customInstructions);
-            setInstModalOpen(true);
-          }}
-          onNavigate={(page, navParams) => {
-            setRightDrawerOpen(false);
-            navigate(page, navParams);
-          }}
-        />
-      </Drawer>
-
-      <Modal
-        title="本机自定义指令（Custom Instructions）"
-        open={instModalOpen}
-        onCancel={() => setInstModalOpen(false)}
-        onOk={handleSaveInstructions}
-        confirmLoading={savingInst}
-        okText="保存"
-        cancelText="取消"
-      >
-        <div className="mb-stack-8">
-          <Alert
-            type="info"
-            showIcon
-            message="指令仅保存在本机并附带在 Ask / Agent 系统提示词中，不会改变工具权限或审批门规则，请勿填写密钥或密码。"
-          />
-          <Input.TextArea
-            rows={4}
-            maxLength={512}
-            showCount
-            placeholder="例如：优先用中文简洁回答，先给结论再列要点；修改代码前先说明影响范围。（Ctrl/Cmd+Enter 保存）"
-            value={instDraft}
-            onChange={(e) => setInstDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !savingInst) {
-                e.preventDefault();
-                void handleSaveInstructions();
-              }
-            }}
-          />
-        </div>
-      </Modal>
+      <ChatOverlays
+        historyDrawerOpen={historyDrawerOpen}
+        onCloseHistoryDrawer={() => setHistoryDrawerOpen(false)}
+        leftTab={leftTab}
+        onLeftTabChange={setLeftTab}
+        sessionsCount={sessions.length}
+        workspace={workspace}
+        mentionFiles={mentionFiles}
+        onToggleWorkspaceFile={toggleWorkspaceFile}
+        historyListNode={historyListNode}
+        rightDrawerOpen={rightDrawerOpen}
+        onCloseRightDrawer={() => setRightDrawerOpen(false)}
+        mode={mode}
+        workspaceObj={currentWorkspaceObj}
+        mentionTasks={mentionTasks}
+        onRemoveFile={(f) => setMentionFiles((p) => p.filter((x) => x !== f))}
+        onRemoveTask={(t) => setMentionTasks((p) => p.filter((x) => x !== t))}
+        onClearMentions={() => {
+          setMentionFiles([]);
+          setMentionTasks([]);
+        }}
+        toolCallCounts={toolCallCounts}
+        sessionStats={sessionStats}
+        cliProviders={cliProviders}
+        onQuickPrompt={(p, targetMode) => {
+          setRightDrawerOpen(false);
+          void sendMessage(p, targetMode);
+        }}
+        onOpenInstructions={() => {
+          setRightDrawerOpen(false);
+          setInstDraft(customInstructions);
+          setInstModalOpen(true);
+        }}
+        onNavigate={(page, navParams) => {
+          setRightDrawerOpen(false);
+          navigate(page, navParams);
+        }}
+        instModalOpen={instModalOpen}
+        onCloseInstModal={() => setInstModalOpen(false)}
+        onSaveInstructions={() => void handleSaveInstructions()}
+        savingInst={savingInst}
+        instDraft={instDraft}
+        onChangeInstDraft={setInstDraft}
+      />
     </div>
   );
 }

@@ -574,7 +574,11 @@ pub async fn fast_find_files(opts: FastFindOptions) -> Result<FastFindResult> {
                     backend_detail: "everything_http".to_string(),
                     total_returned: entries.len(),
                     truncated,
-                    truncate_reason: if truncated { Some("result_limit".to_string()) } else { None },
+                    truncate_reason: if truncated {
+                        Some("result_limit".to_string())
+                    } else {
+                        None
+                    },
                     scanned_entries: None,
                     scanned_dirs: None,
                     elapsed_ms: started.elapsed().as_millis() as u64,
@@ -589,7 +593,11 @@ pub async fn fast_find_files(opts: FastFindOptions) -> Result<FastFindResult> {
                     backend_detail: "everything_cli".to_string(),
                     total_returned: entries.len(),
                     truncated,
-                    truncate_reason: if truncated { Some("result_limit".to_string()) } else { None },
+                    truncate_reason: if truncated {
+                        Some("result_limit".to_string())
+                    } else {
+                        None
+                    },
                     scanned_entries: None,
                     scanned_dirs: None,
                     elapsed_ms: started.elapsed().as_millis() as u64,
@@ -608,7 +616,11 @@ pub async fn fast_find_files(opts: FastFindOptions) -> Result<FastFindResult> {
                     backend_detail: "spotlight".to_string(),
                     total_returned: entries.len(),
                     truncated,
-                    truncate_reason: if truncated { Some("result_limit".to_string()) } else { None },
+                    truncate_reason: if truncated {
+                        Some("result_limit".to_string())
+                    } else {
+                        None
+                    },
                     scanned_entries: None,
                     scanned_dirs: None,
                     elapsed_ms: started.elapsed().as_millis() as u64,
@@ -649,7 +661,11 @@ pub async fn probe_fast_find_backend() -> FastFindProbe {
                 .no_proxy()
                 .build()
             {
-                if let Ok(resp) = client.get(format!("{}/?s=test&json=1&count=1", base)).send().await {
+                if let Ok(resp) = client
+                    .get(format!("{}/?s=test&json=1&count=1", base))
+                    .send()
+                    .await
+                {
                     if resp.status().is_success() {
                         return FastFindProbe {
                             backend: "everything",
@@ -669,7 +685,9 @@ pub async fn probe_fast_find_backend() -> FastFindProbe {
         }
         FastFindProbe {
             backend: "walk",
-            detail: "Everything HTTP/es.exe not detected; using built-in ignore::WalkBuilder fallback".to_string(),
+            detail:
+                "Everything HTTP/es.exe not detected; using built-in ignore::WalkBuilder fallback"
+                    .to_string(),
             indexed: false,
         }
     }

@@ -154,9 +154,13 @@ impl OutboundProxyManager {
         self.shutdown();
 
         let bind_addr = format!("127.0.0.1:{}", cfg.bind_port);
-        let listener = TcpListener::bind(&bind_addr)
-            .await
-            .map_err(|e| anyhow!("failed to bind sandbox outbound proxy on {}: {}", bind_addr, e))?;
+        let listener = TcpListener::bind(&bind_addr).await.map_err(|e| {
+            anyhow!(
+                "failed to bind sandbox outbound proxy on {}: {}",
+                bind_addr,
+                e
+            )
+        })?;
         let local_addr = listener.local_addr()?;
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
 
@@ -246,7 +250,10 @@ async fn evaluate_outbound_host(
     // 1. Denylist always wins
     for pat in &proxy_cfg.denied_domains {
         if domain_matches_pattern(&norm_host, pat) {
-            let reason = format!("domain '{}' matches denied_domains rule '{}'", norm_host, pat);
+            let reason = format!(
+                "domain '{}' matches denied_domains rule '{}'",
+                norm_host, pat
+            );
             mgr.record_event(&norm_host, port, "denied", &reason);
             return PolicyCheckResult::Deny(reason);
         }
@@ -261,7 +268,10 @@ async fn evaluate_outbound_host(
         return PolicyCheckResult::Allow;
     }
     {
-        let sess = mgr.session_allowed_domains.lock().unwrap_or_else(|e| e.into_inner());
+        let sess = mgr
+            .session_allowed_domains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if sess.contains(&norm_host) {
             return PolicyCheckResult::Allow;
         }
@@ -271,10 +281,7 @@ async fn evaluate_outbound_host(
     if proxy_cfg.ask_via_approval {
         let state_for_im = Arc::clone(state);
         let target_label = format!("{}:{}", norm_host, port);
-        let reason = format!(
-            "沙箱子进程请求访问未在白名单的外网域名 {}",
-            target_label
-        );
+        let reason = format!("沙箱子进程请求访问未在白名单的外网域名 {}", target_label);
         match state
             .approvals
             .request_approval_with_hook(
@@ -292,7 +299,12 @@ async fn evaluate_outbound_host(
             .await
         {
             Ok(ApprovalDecision::ApproveOnce) => {
-                mgr.record_event(&norm_host, port, "approved_once", "Approved once via HITL/IM");
+                mgr.record_event(
+                    &norm_host,
+                    port,
+                    "approved_once",
+                    "Approved once via HITL/IM",
+                );
                 return PolicyCheckResult::Allow;
             }
             Ok(ApprovalDecision::ApproveSession) => {
@@ -314,7 +326,10 @@ async fn evaluate_outbound_host(
                 return PolicyCheckResult::Deny(deny_reason);
             }
             Err(err_msg) => {
-                let deny_reason = format!("approval rejected/timed out for {}: {}", target_label, err_msg);
+                let deny_reason = format!(
+                    "approval rejected/timed out for {}: {}",
+                    target_label, err_msg
+                );
                 mgr.record_event(&norm_host, port, "denied", &deny_reason);
                 return PolicyCheckResult::Deny(deny_reason);
             }
@@ -338,7 +353,12 @@ async fn resolve_and_connect(
 ) -> Result<TcpStream, (u16, String)> {
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|e| (502u16, format!("DNS resolution failed for '{}': {}", host, e)))?
+        .map_err(|e| {
+            (
+                502u16,
+                format!("DNS resolution failed for '{}': {}", host, e),
+            )
+        })?
         .collect();
 
     if addrs.is_empty() {
@@ -361,18 +381,18 @@ async fn resolve_and_connect(
 
     let mut last_err = String::new();
     for addr in addrs {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            TcpStream::connect(addr),
-        )
-        .await
+        match tokio::time::timeout(std::time::Duration::from_secs(15), TcpStream::connect(addr))
+            .await
         {
             Ok(Ok(stream)) => return Ok(stream),
             Ok(Err(e)) => last_err = e.to_string(),
             Err(_) => last_err = "upstream connect timed out".to_string(),
         }
     }
-    Err((502, format!("failed to connect to {}:{}: {}", host, port, last_err)))
+    Err((
+        502,
+        format!("failed to connect to {}:{}: {}", host, port, last_err),
+    ))
 }
 
 async fn write_error_response(
@@ -411,7 +431,10 @@ async fn read_line_limited<R: tokio::io::AsyncBufRead + Unpin>(
             if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                 let take = pos + 1;
                 if raw.len() + take > max_bytes {
-                    return Err(anyhow!("HTTP header line exceeds {} bytes limit", max_bytes));
+                    return Err(anyhow!(
+                        "HTTP header line exceeds {} bytes limit",
+                        max_bytes
+                    ));
                 }
                 raw.extend_from_slice(&buf[..take]);
                 reader.consume(take);
@@ -419,7 +442,10 @@ async fn read_line_limited<R: tokio::io::AsyncBufRead + Unpin>(
             }
             let take = buf.len();
             if raw.len() + take > max_bytes {
-                return Err(anyhow!("HTTP header line exceeds {} bytes limit", max_bytes));
+                return Err(anyhow!(
+                    "HTTP header line exceeds {} bytes limit",
+                    max_bytes
+                ));
             }
             raw.extend_from_slice(buf);
             reader.consume(take);
@@ -452,7 +478,13 @@ async fn handle_proxy_client(
         total_hdr_bytes += line.len();
         if total_hdr_bytes > 64 * 1024 {
             let mut inner = reader.into_inner();
-            let _ = write_error_response(&mut inner, 431, "Request Header Fields Too Large", "headers exceed 64 KiB limit").await;
+            let _ = write_error_response(
+                &mut inner,
+                431,
+                "Request Header Fields Too Large",
+                "headers exceed 64 KiB limit",
+            )
+            .await;
             return Ok(());
         }
         headers.push(line);
@@ -461,7 +493,13 @@ async fn handle_proxy_client(
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 3 {
         let mut inner = reader.into_inner();
-        let _ = write_error_response(&mut inner, 400, "Bad Request", "malformed HTTP request line").await;
+        let _ = write_error_response(
+            &mut inner,
+            400,
+            "Bad Request",
+            "malformed HTTP request line",
+        )
+        .await;
         return Ok(());
     }
     let method = parts[0];
@@ -488,7 +526,11 @@ async fn handle_proxy_client(
             Ok(s) => s,
             Err((code, reason)) => {
                 let mut inner = reader.into_inner();
-                let text = if code == 403 { "Forbidden" } else { "Bad Gateway" };
+                let text = if code == 403 {
+                    "Forbidden"
+                } else {
+                    "Bad Gateway"
+                };
                 let _ = write_error_response(&mut inner, code, text, &reason).await;
                 return Ok(());
             }
@@ -525,7 +567,11 @@ async fn handle_proxy_client(
         Ok(s) => s,
         Err((code, reason)) => {
             let mut inner = reader.into_inner();
-            let text = if code == 403 { "Forbidden" } else { "Bad Gateway" };
+            let text = if code == 403 {
+                "Forbidden"
+            } else {
+                "Bad Gateway"
+            };
             let _ = write_error_response(&mut inner, code, text, &reason).await;
             return Ok(());
         }
@@ -608,11 +654,15 @@ mod tests {
 
         // 1. Denied domain returns 403
         let mut s1 = TcpStream::connect(addr).await.unwrap();
-        s1.write_all(b"CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\n\r\n")
+        s1.write_all(
+            b"CONNECT evil.example.com:443 HTTP/1.1\r\nHost: evil.example.com:443\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut buf1 = vec![0u8; 512];
+        let n1 = tokio::io::AsyncReadExt::read(&mut s1, &mut buf1)
             .await
             .unwrap();
-        let mut buf1 = vec![0u8; 512];
-        let n1 = tokio::io::AsyncReadExt::read(&mut s1, &mut buf1).await.unwrap();
         let resp1 = String::from_utf8_lossy(&buf1[..n1]);
         assert!(resp1.contains("403 Forbidden"), "got: {}", resp1);
         assert!(resp1.contains("X-Sandbox-Deny-Reason:"), "got: {}", resp1);
@@ -623,7 +673,9 @@ mod tests {
             .await
             .unwrap();
         let mut buf2 = vec![0u8; 512];
-        let n2 = tokio::io::AsyncReadExt::read(&mut s2, &mut buf2).await.unwrap();
+        let n2 = tokio::io::AsyncReadExt::read(&mut s2, &mut buf2)
+            .await
+            .unwrap();
         let resp2 = String::from_utf8_lossy(&buf2[..n2]);
         assert!(resp2.contains("403 Forbidden"), "got: {}", resp2);
         assert!(resp2.contains("SSRF blocked"), "got: {}", resp2);

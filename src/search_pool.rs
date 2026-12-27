@@ -143,15 +143,20 @@ impl SearchSessionPool {
 
         let root_clone = root_dir.clone();
         tokio::task::spawn_blocking(move || {
-            let mut budget = crate::fs_budget::FsWalkBudget::default_budget(Some(Arc::clone(&cancel_flag)));
+            let mut budget =
+                crate::fs_budget::FsWalkBudget::default_budget(Some(Arc::clone(&cancel_flag)));
             let mut builder = WalkBuilder::new(&root_clone);
-            builder.hidden(false).git_ignore(true).add_custom_ignore_filename(".mcpignore");
+            builder
+                .hidden(false)
+                .git_ignore(true)
+                .add_custom_ignore_filename(".mcpignore");
             for entry in builder.build().flatten() {
                 let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
                 if !budget.record_entry(is_dir) {
                     truncated.store(true, Ordering::SeqCst);
                     if let Some(reason) = budget.truncate_reason() {
-                        *truncate_reason.lock().unwrap() = Some(reason.as_str().to_string());
+                        *truncate_reason.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(reason.as_str().to_string());
                     }
                     break;
                 }
@@ -179,7 +184,7 @@ impl SearchSessionPool {
                     }
                     if regex.is_match(line) {
                         let snippet: String = line.trim().chars().take(240).collect();
-                        let mut guard = matches.lock().unwrap();
+                        let mut guard = matches.lock().unwrap_or_else(|e| e.into_inner());
                         if guard.len() >= cap {
                             truncated.store(true, Ordering::SeqCst);
                             cancel_flag.store(true, Ordering::SeqCst);
@@ -199,7 +204,12 @@ impl SearchSessionPool {
         // Give the background walker a brief window (up to 250ms) to populate first page
         for _ in 0..10 {
             if session.done.load(Ordering::Acquire)
-                || session.matches.lock().unwrap().len() >= initial_page_size
+                || session
+                    .matches
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .len()
+                    >= initial_page_size
             {
                 break;
             }
@@ -219,8 +229,11 @@ impl SearchSessionPool {
             .ok_or_else(|| anyhow!("search session '{}' not found", search_id))?;
 
         let limit = page_size.clamp(1, 200);
-        let mut offset_guard = session.returned_offset.lock().unwrap();
-        let all = session.matches.lock().unwrap();
+        let mut offset_guard = session
+            .returned_offset
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let all = session.matches.lock().unwrap_or_else(|e| e.into_inner());
         let total_found = all.len();
         let start = (*offset_guard).min(total_found);
         let end = (start + limit).min(total_found);
@@ -229,7 +242,11 @@ impl SearchSessionPool {
         let done = session.done.load(Ordering::Acquire);
         let cancelled = session.cancel_flag.load(Ordering::Acquire);
         let truncated = session.truncated.load(Ordering::Acquire);
-        let truncate_reason = session.truncate_reason.lock().unwrap().clone();
+        let truncate_reason = session
+            .truncate_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let has_more = end < total_found || !done;
 
         Ok(SearchPageResult {
@@ -264,8 +281,8 @@ impl SearchSessionPool {
                 search_id: s.id.clone(),
                 workspace: s.workspace.clone(),
                 pattern: s.pattern.clone(),
-                total_found: s.matches.lock().unwrap().len(),
-                returned_offset: *s.returned_offset.lock().unwrap(),
+                total_found: s.matches.lock().unwrap_or_else(|e| e.into_inner()).len(),
+                returned_offset: *s.returned_offset.lock().unwrap_or_else(|e| e.into_inner()),
                 done: s.done.load(Ordering::Acquire),
                 cancelled: s.cancel_flag.load(Ordering::Acquire),
                 created_at: s.created_at.to_rfc3339(),

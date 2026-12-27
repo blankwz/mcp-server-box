@@ -150,9 +150,7 @@ fn pii_rules() -> &'static [BuiltinRule] {
 
 fn secret_regex_set() -> &'static RegexSet {
     static SET: OnceLock<RegexSet> = OnceLock::new();
-    SET.get_or_init(|| {
-        RegexSet::new(secret_rules().iter().map(|r| r.regex.as_str())).unwrap()
-    })
+    SET.get_or_init(|| RegexSet::new(secret_rules().iter().map(|r| r.regex.as_str())).unwrap())
 }
 
 fn pii_regex_set() -> &'static RegexSet {
@@ -193,7 +191,11 @@ fn is_allowlisted(matched: &str, allowlist: &[String]) -> bool {
         .any(|allow| matched.contains(allow))
 }
 
-fn apply_rule<'a>(input: &'a str, rule: &BuiltinRule, allowlist: &[String]) -> (Cow<'a, str>, usize) {
+fn apply_rule<'a>(
+    input: &'a str,
+    rule: &BuiltinRule,
+    allowlist: &[String],
+) -> (Cow<'a, str>, usize) {
     let mut hits = 0usize;
     let out = rule.regex.replace_all(input, |caps: &regex::Captures| {
         if rule.keep_group1 {
@@ -327,7 +329,10 @@ pub fn truncate_str_for_audit(raw: &str, max_chars: usize) -> String {
     )
 }
 
-fn truncate_json_value_recursive(val: &serde_json::Value, max_str_chars: usize) -> serde_json::Value {
+fn truncate_json_value_recursive(
+    val: &serde_json::Value,
+    max_str_chars: usize,
+) -> serde_json::Value {
     match val {
         serde_json::Value::String(s) => {
             serde_json::Value::String(truncate_str_for_audit(s, max_str_chars))

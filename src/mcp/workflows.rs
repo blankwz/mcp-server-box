@@ -54,10 +54,13 @@ pub fn builtin_workflow_prompts() -> Vec<Prompt> {
 }
 
 pub fn get_builtin_workflow_prompt(name: &str) -> Option<(String, Vec<PromptMessage>)> {
-    BUILTIN_WORKFLOW_PROMPTS.iter().find(|p| p.name == name).map(|p| {
-        (
-            p.description.to_string(),
-            vec![PromptMessage::new_text(PromptMessageRole::User, p.body)],
-        )
-    })
+    BUILTIN_WORKFLOW_PROMPTS
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| {
+            (
+                p.description.to_string(),
+                vec![PromptMessage::new_text(PromptMessageRole::User, p.body)],
+            )
+        })
 }

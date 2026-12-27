@@ -39,10 +39,13 @@ pub fn install_service(config_path: &Path) -> Result<()> {
 
 pub fn uninstall_service() -> Result<()> {
     let label: ServiceLabel = SERVICE_LABEL.parse()?;
-    let manager = <dyn ServiceManager>::native()
-        .context("failed to detect native OS service manager")?;
+    let manager =
+        <dyn ServiceManager>::native().context("failed to detect native OS service manager")?;
     manager.uninstall(ServiceUninstallCtx { label })?;
-    println!("System service '{}' uninstalled successfully.", SERVICE_LABEL);
+    println!(
+        "System service '{}' uninstalled successfully.",
+        SERVICE_LABEL
+    );
     Ok(())
 }
 

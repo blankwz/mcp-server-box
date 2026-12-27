@@ -61,7 +61,9 @@ pub fn validate_loopback_base_url(raw: &str) -> Result<String> {
     }
     let host = parsed.host_str().unwrap_or("");
     if !matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1") {
-        bail!("出于安全边界限制，Gemini Web 后端仅允许本机环回地址（127.0.0.1 / localhost / [::1]）");
+        bail!(
+            "出于安全边界限制，Gemini Web 后端仅允许本机环回地址（127.0.0.1 / localhost / [::1]）"
+        );
     }
     if !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -275,8 +277,9 @@ impl GeminiWebManager {
                 return Ok(pid);
             }
         }
-        let bin = discover_binary(cfg, config_path)
-            .ok_or_else(|| anyhow!("未找到 gemini-web2api 可执行文件，请先点击一键下载安装或配置路径"))?;
+        let bin = discover_binary(cfg, config_path).ok_or_else(|| {
+            anyhow!("未找到 gemini-web2api 可执行文件，请先点击一键下载安装或配置路径")
+        })?;
         let port = if cfg.port == 0 { 18007 } else { cfg.port };
         let listen = format!("127.0.0.1:{}", port);
         let data_dir = default_data_dir(config_path);
@@ -390,7 +393,10 @@ impl GeminiWebManager {
             .await
             .with_context(|| format!("无法连接本地 Gemini-Web2API ({})", v1_base))?;
         if !resp.status().is_success() {
-            bail!("Gemini-Web2API /v1/models 返回 HTTP {}", resp.status().as_u16());
+            bail!(
+                "Gemini-Web2API /v1/models 返回 HTTP {}",
+                resp.status().as_u16()
+            );
         }
         let body: Value = resp.json().await.context("解析 /v1/models JSON 失败")?;
         let cat = filter_and_normalize_catalog(&body, cfg.context_limit)?;
@@ -411,7 +417,10 @@ impl GeminiWebManager {
             "external".to_string()
         };
         let origin = Self::effective_origin(cfg).unwrap_or_else(|_| {
-            format!("http://127.0.0.1:{}", if cfg.port == 0 { 18007 } else { cfg.port })
+            format!(
+                "http://127.0.0.1:{}",
+                if cfg.port == 0 { 18007 } else { cfg.port }
+            )
         });
         let base_url = format!("{}/v1", origin.trim_end_matches('/'));
         let admin_ui_url = format!("{}/", origin.trim_end_matches('/'));
@@ -487,7 +496,11 @@ impl GeminiWebManager {
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 let dm = cfg.default_model.trim();
-                if dm.is_empty() { None } else { Some(dm) }
+                if dm.is_empty() {
+                    None
+                } else {
+                    Some(dm)
+                }
             })
             .or_else(|| {
                 cat.models
@@ -523,7 +536,11 @@ impl GeminiWebManager {
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 let dt = cfg.default_thinking_level.trim();
-                if dt.is_empty() { None } else { Some(dt) }
+                if dt.is_empty() {
+                    None
+                } else {
+                    Some(dt)
+                }
             })
             .map(str::to_string);
 
@@ -577,7 +594,9 @@ impl GeminiWebManager {
             if matches!(status.as_u16(), 400 | 413 | 422) {
                 if let Ok(detail) = resp.json::<Value>().await {
                     if is_context_overflow_code(detail.get("error")) {
-                        bail!("CONTEXT_LENGTH_EXCEEDED: 输入超出模型上下文窗口，请精简上下文后重试");
+                        bail!(
+                            "CONTEXT_LENGTH_EXCEEDED: 输入超出模型上下文窗口，请精简上下文后重试"
+                        );
                     }
                 }
             }
@@ -611,7 +630,10 @@ impl GeminiWebManager {
 
         Ok(GeminiWebChatResult {
             model: chosen_model,
-            upstream_model: reply.get("model").and_then(Value::as_str).map(str::to_string),
+            upstream_model: reply
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             reasoning_effort: chosen_effort,
             finish_reason,
             content,
@@ -829,8 +851,12 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiWebIns
         .await
         .context("解析 Release JSON 失败")?;
 
-    let asset = select_release_asset(&release.assets)
-        .ok_or_else(|| anyhow!("未找到匹配当前系统的 Gemini-Web2API 预编译包 ({})", release.tag_name))?;
+    let asset = select_release_asset(&release.assets).ok_or_else(|| {
+        anyhow!(
+            "未找到匹配当前系统的 Gemini-Web2API 预编译包 ({})",
+            release.tag_name
+        )
+    })?;
 
     if !asset
         .browser_download_url
@@ -904,7 +930,10 @@ fn extract_binary_from_zip(archive_bytes: &[u8], dest_bin: &Path) -> Result<()> 
                 .take(MAX_DOWNLOAD_BYTES as u64 + 1)
                 .read_to_end(&mut buf)?;
             if buf.len() > MAX_DOWNLOAD_BYTES {
-                bail!("ZIP 内可执行文件超出体积上限 ({} bytes)", MAX_DOWNLOAD_BYTES);
+                bail!(
+                    "ZIP 内可执行文件超出体积上限 ({} bytes)",
+                    MAX_DOWNLOAD_BYTES
+                );
             }
             let tmp = dest_bin.with_extension("part");
             std::fs::write(&tmp, &buf)?;
@@ -1091,7 +1120,11 @@ pub fn verify_response_metadata(
     }
     if let Some(m) = reply.get("model").and_then(Value::as_str) {
         if !m.is_empty() && m != requested_model {
-            bail!("上游模型标识不匹配: 请求 '{}'，实际返回 '{}'", requested_model, m);
+            bail!(
+                "上游模型标识不匹配: 请求 '{}'，实际返回 '{}'",
+                requested_model,
+                m
+            );
         }
     }
     if let (Some(req_eff), Some(rep_eff)) = (
@@ -1312,7 +1345,10 @@ async fn require_bridge_access(
     let bearer = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")));
+        .and_then(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+        });
     let client_ip = extract_client_ip(headers, &peer_addr.ip().to_string());
     let cfg = state.config.read().await;
     let client = match verify_mcp_bearer(&cfg, bearer, &client_ip) {
@@ -1347,8 +1383,7 @@ async fn bridge_models_handler(
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) =
-        require_bridge_access(&state, &headers, peer_addr, "gemini_web_models").await
+    if let Err(resp) = require_bridge_access(&state, &headers, peer_addr, "gemini_web_models").await
     {
         return resp;
     }
@@ -1371,7 +1406,11 @@ async fn bridge_models_handler(
                     })
                 })
                 .collect();
-            (StatusCode::OK, Json(json!({ "object": "list", "data": data }))).into_response()
+            (
+                StatusCode::OK,
+                Json(json!({ "object": "list", "data": data })),
+            )
+                .into_response()
         }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
@@ -1387,9 +1426,7 @@ async fn bridge_chat_completions_handler(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(resp) =
-        require_bridge_access(&state, &headers, peer_addr, "gemini_web_chat").await
-    {
+    if let Err(resp) = require_bridge_access(&state, &headers, peer_addr, "gemini_web_chat").await {
         return resp;
     }
     if body.len() > MAX_CHAT_BODY_BYTES {
@@ -1427,7 +1464,10 @@ async fn bridge_chat_completions_handler(
     }
     let req_model = request.get("model").and_then(Value::as_str).unwrap_or("");
     let req_effort = request.get("reasoning_effort").and_then(Value::as_str);
-    let is_stream = request.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let is_stream = request
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let cfg = state.config.read().await.gemini_web.clone();
     let v1_base = match GeminiWebManager::effective_v1_base(&cfg) {

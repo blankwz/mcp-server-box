@@ -33,7 +33,10 @@ impl DoctorReport {
 
     pub fn print(&self) {
         println!("============================================================");
-        println!(" mcp-server-box v{} doctor report", env!("CARGO_PKG_VERSION"));
+        println!(
+            " mcp-server-box v{} doctor report",
+            env!("CARGO_PKG_VERSION")
+        );
         println!("============================================================");
         let mut pass = 0usize;
         let mut warn = 0usize;
@@ -100,7 +103,9 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                     level: CheckLevel::Fail,
                     name: "Config file".to_string(),
                     detail: format!("failed to parse '{}': {}", config_path.display(), e),
-                    hint: Some("Check TOML syntax or compare against config.example.toml.".to_string()),
+                    hint: Some(
+                        "Check TOML syntax or compare against config.example.toml.".to_string(),
+                    ),
                 });
                 None
             }
@@ -166,7 +171,9 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                         level: CheckLevel::Fail,
                         name: format!("Workspace '{}'", ws.name),
                         detail: format!("directory missing or inaccessible: {}", ws.path),
-                        hint: Some("Update the path in Web UI -> Workspaces or config.toml.".to_string()),
+                        hint: Some(
+                            "Update the path in Web UI -> Workspaces or config.toml.".to_string(),
+                        ),
                     });
                 }
             }
@@ -179,7 +186,10 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                 items.push(CheckItem {
                     level: CheckLevel::Pass,
                     name: "Bind port".to_string(),
-                    detail: format!("{} is available (server not currently running)", cfg.server.bind),
+                    detail: format!(
+                        "{} is available (server not currently running)",
+                        cfg.server.bind
+                    ),
                     hint: None,
                 });
             }
@@ -188,7 +198,10 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                     level: CheckLevel::Warn,
                     name: "Bind port".to_string(),
                     detail: format!("{} is currently in use ({})", cfg.server.bind, e),
-                    hint: Some("If mcp-server-box is already running on this port, this is expected.".to_string()),
+                    hint: Some(
+                        "If mcp-server-box is already running on this port, this is expected."
+                            .to_string(),
+                    ),
                 });
             }
         }
@@ -303,7 +316,9 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                 level: CheckLevel::Warn,
                 name: "Desktop Security Policy".to_string(),
                 detail: desktop_warns.join("; "),
-                hint: Some("Review Desktop Policy settings in the Web UI Tools/Policies page.".to_string()),
+                hint: Some(
+                    "Review Desktop Policy settings in the Web UI Tools/Policies page.".to_string(),
+                ),
             });
         }
 
@@ -363,7 +378,10 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
         match client.get(&prm_url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 let json_body: serde_json::Value = resp.json().await.unwrap_or_default();
-                let resource = json_body.get("resource").and_then(|v| v.as_str()).unwrap_or("");
+                let resource = json_body
+                    .get("resource")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 if resource.starts_with(base) {
                     items.push(CheckItem {
                         level: CheckLevel::Pass,
@@ -375,8 +393,14 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                     items.push(CheckItem {
                         level: CheckLevel::Warn,
                         name: "OAuth Protected Resource Metadata".to_string(),
-                        detail: format!("200 OK but resource='{}' does not match '{}'", resource, base),
-                        hint: Some("Ensure reverse proxy forwards Host and X-Forwarded-Proto=https.".to_string()),
+                        detail: format!(
+                            "200 OK but resource='{}' does not match '{}'",
+                            resource, base
+                        ),
+                        hint: Some(
+                            "Ensure reverse proxy forwards Host and X-Forwarded-Proto=https."
+                                .to_string(),
+                        ),
                     });
                 }
             }
@@ -384,13 +408,18 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                 level: CheckLevel::Fail,
                 name: "OAuth Protected Resource Metadata".to_string(),
                 detail: format!("{} returned HTTP {}", prm_url, resp.status()),
-                hint: Some("Ensure public reverse proxy routes /.well-known/* to mcp-server-box.".to_string()),
+                hint: Some(
+                    "Ensure public reverse proxy routes /.well-known/* to mcp-server-box."
+                        .to_string(),
+                ),
             }),
             Err(e) => items.push(CheckItem {
                 level: CheckLevel::Fail,
                 name: "OAuth Protected Resource Metadata".to_string(),
                 detail: format!("request to {} failed: {}", prm_url, e),
-                hint: Some("Check tunnel/reverse-proxy connectivity and TLS certificate.".to_string()),
+                hint: Some(
+                    "Check tunnel/reverse-proxy connectivity and TLS certificate.".to_string(),
+                ),
             }),
         }
 
@@ -399,7 +428,10 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
         match client.get(&asm_url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 let json_body: serde_json::Value = resp.json().await.unwrap_or_default();
-                let issuer = json_body.get("issuer").and_then(|v| v.as_str()).unwrap_or("");
+                let issuer = json_body
+                    .get("issuer")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 if issuer == base {
                     items.push(CheckItem {
                         level: CheckLevel::Pass,
@@ -412,7 +444,10 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                         level: CheckLevel::Warn,
                         name: "OAuth Authorization Server Metadata".to_string(),
                         detail: format!("200 OK but issuer='{}' != '{}'", issuer, base),
-                        hint: Some("Check X-Forwarded-Proto / CF-Visitor headers on your reverse proxy.".to_string()),
+                        hint: Some(
+                            "Check X-Forwarded-Proto / CF-Visitor headers on your reverse proxy."
+                                .to_string(),
+                        ),
                     });
                 }
             }
@@ -440,7 +475,8 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                     .get(http::header::WWW_AUTHENTICATE)
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
-                if status == reqwest::StatusCode::UNAUTHORIZED && www.contains("resource_metadata=") {
+                if status == reqwest::StatusCode::UNAUTHORIZED && www.contains("resource_metadata=")
+                {
                     items.push(CheckItem {
                         level: CheckLevel::Pass,
                         name: "MCP Auth Challenge (/mcp)".to_string(),
@@ -681,7 +717,12 @@ pub fn build_sanitized_diagnostics_bundle(
         },
         SanitizedCheckItem {
             code: "workspaces_configured".to_string(),
-            level: if !cfg.workspaces.is_empty() { "pass" } else { "warn" }.to_string(),
+            level: if !cfg.workspaces.is_empty() {
+                "pass"
+            } else {
+                "warn"
+            }
+            .to_string(),
             passed: !cfg.workspaces.is_empty(),
         },
         SanitizedCheckItem {
@@ -696,7 +737,12 @@ pub fn build_sanitized_diagnostics_bundle(
         },
         SanitizedCheckItem {
             code: "kill_switch_clear".to_string(),
-            level: if !cfg.security.kill_switch { "pass" } else { "warn" }.to_string(),
+            level: if !cfg.security.kill_switch {
+                "pass"
+            } else {
+                "warn"
+            }
+            .to_string(),
             passed: !cfg.security.kill_switch,
         },
     ];

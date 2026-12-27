@@ -40,9 +40,6 @@ export default defineConfig({
           if (id.includes('@ant-design/icons-svg')) {
             return 'antd-icons-svg';
           }
-          if (id.includes('antd') || id.includes('@ant-design') || id.includes('rc-') || id.includes('@rc-component')) {
-            return 'antd-vendor';
-          }
           return undefined;
         },
       },

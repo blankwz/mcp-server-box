@@ -81,7 +81,10 @@ pub fn validate_branch_name(raw: &str) -> Result<String> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/' | '.'))
     {
-        bail!("INVALID_BRANCH: branch '{}' contains unsupported characters", b);
+        bail!(
+            "INVALID_BRANCH: branch '{}' contains unsupported characters",
+            b
+        );
     }
     Ok(b.to_string())
 }
@@ -212,7 +215,10 @@ pub fn create_task_worktree(
 ) -> Result<(PathBuf, String)> {
     let _guard = git_op_lock().lock().unwrap_or_else(|e| e.into_inner());
     if !is_git_repo(repo_root) {
-        bail!("NOT_A_GIT_REPO: workspace '{}' is not a Git repository", workspace_name);
+        bail!(
+            "NOT_A_GIT_REPO: workspace '{}' is not a Git repository",
+            workspace_name
+        );
     }
     let _ = run_git(repo_root, &["worktree", "prune"]);
     let safe_task = validate_task_id(task_id)?;
@@ -245,7 +251,8 @@ pub fn create_task_worktree(
     }
 
     let ref_name = format!("refs/heads/{}", branch);
-    let (branch_exists, _, _) = run_git(repo_root, &["show-ref", "--verify", "--quiet", &ref_name])?;
+    let (branch_exists, _, _) =
+        run_git(repo_root, &["show-ref", "--verify", "--quiet", &ref_name])?;
     let target_str = target_dir.to_string_lossy().to_string();
 
     let (ok, _out, err) = if branch_exists {
@@ -319,7 +326,8 @@ fn remove_task_worktree_inner(
         bail!("NOT_A_GIT_REPO: repository root is not a Git repository");
     }
     let canon_main = dunce::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let canon_wt = dunce::canonicalize(worktree_path).unwrap_or_else(|_| worktree_path.to_path_buf());
+    let canon_wt =
+        dunce::canonicalize(worktree_path).unwrap_or_else(|_| worktree_path.to_path_buf());
     if canon_wt == canon_main {
         bail!("WORKTREE_PROTECTED: refusing to remove main repository working tree");
     }
@@ -369,7 +377,11 @@ fn is_merge_or_rebase_in_progress(repo_root: &Path) -> bool {
     let git_dir = match run_git(repo_root, &["rev-parse", "--git-dir"]) {
         Ok((true, out, _)) => {
             let p = PathBuf::from(out.trim());
-            if p.is_absolute() { p } else { repo_root.join(p) }
+            if p.is_absolute() {
+                p
+            } else {
+                repo_root.join(p)
+            }
         }
         _ => repo_root.join(".git"),
     };
@@ -610,7 +622,10 @@ pub fn finish_task_worktree(
 ) -> Result<FinishWorktreeOutcome> {
     let _guard = git_op_lock().lock().unwrap_or_else(|e| e.into_inner());
     if !is_git_repo(repo_root) {
-        bail!("NOT_A_GIT_REPO: workspace '{}' is not a Git repository", workspace_name);
+        bail!(
+            "NOT_A_GIT_REPO: workspace '{}' is not a Git repository",
+            workspace_name
+        );
     }
     let safe_task = validate_task_id(task_id)?;
     let wt_dir = compute_task_worktree_dir(repo_root, workspace_name, &safe_task)?;
@@ -696,12 +711,16 @@ pub fn finish_task_worktree(
             committed_in_worktree,
             merged: false,
             cleaned: false,
-            detail: format!("已在隔离分支提交 {} 个变更提交（未自动合并）。", ahead_count),
+            detail: format!(
+                "已在隔离分支提交 {} 个变更提交（未自动合并）。",
+                ahead_count
+            ),
         });
     }
 
     // 3. Guard: never merge into detached HEAD or in-progress merge/rebase
-    if main_branch.is_empty() || main_branch == "HEAD" || is_merge_or_rebase_in_progress(repo_root) {
+    if main_branch.is_empty() || main_branch == "HEAD" || is_merge_or_rebase_in_progress(repo_root)
+    {
         return Ok(FinishWorktreeOutcome {
             status: "deferred_main_not_ready".to_string(),
             task_id: safe_task,

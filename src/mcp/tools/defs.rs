@@ -1458,4 +1458,3 @@ fn build_all_tool_definitions() -> Vec<Tool> {
         ),
     ]
 }
-

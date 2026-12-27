@@ -6,13 +6,28 @@
 /web/node_modules/
 /web/dist/
 
-# Local runtime config & database
+# Local runtime config, secrets & database
 config.toml
+config.toml.bak.*
+config.toml*.bak.*
+.config.toml.tmp.*
+.master.key
+.instance.lock
+plugin-auth.json
+plugins.json
+tool-pins.json
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+/fs_undo/
+/sandbox_profiles/
+/logs/
 
-# Archives & OS files
+# Release binaries, archives & OS files
+*.exe
+*.dmg
+*.AppImage
 *.zip
 .DS_Store
 Thumbs.db

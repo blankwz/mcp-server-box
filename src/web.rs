@@ -100,8 +100,7 @@ pub fn validate_mcp_icon_url(raw: &str) -> Result<String, String> {
             return Ok(trimmed.to_string());
         }
         return Err(
-            "不支持的 Data URI 图标格式（仅支持 PNG/JPEG/WebP/SVG/ICO 的 Base64 编码）"
-                .to_string(),
+            "不支持的 Data URI 图标格式（仅支持 PNG/JPEG/WebP/SVG/ICO 的 Base64 编码）".to_string(),
         );
     }
     Err("图标地址需为 http(s):// URL 或受支持的 Base64 图片 Data URI".to_string())
@@ -163,7 +162,11 @@ pub async fn mcp_icon_handler(
         "/favicon.svg" | "/mcp-icon.svg" => {
             if let Some((ref mime, ref bytes)) = custom_decoded {
                 if mime == "image/svg+xml" {
-                    return serve_icon_bytes("image/svg+xml; charset=utf-8", bytes.clone(), &req_headers);
+                    return serve_icon_bytes(
+                        "image/svg+xml; charset=utf-8",
+                        bytes.clone(),
+                        &req_headers,
+                    );
                 }
             }
             serve_static_icon_bytes(
@@ -326,9 +329,8 @@ fn serve_bytes_with_etag(
 pub(crate) fn is_valid_host_authority(h: &str) -> bool {
     !h.is_empty()
         && h.len() <= 255
-        && h.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
-        })
+        && h.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
 }
 
 /// Serve `/.well-known/mcp.json` with compact same-origin HTTPS icon URLs for public hosts
@@ -356,7 +358,12 @@ pub async fn well_known_mcp_handler(
         && !origin.starts_with("https://127.0.0.1");
 
     let primary_icon = resolve_public_icon_url(&origin, custom_icon.as_deref());
-    let icons = if custom_icon.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
+    let icons = if custom_icon
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
         serde_json::json!([
             { "src": primary_icon, "mimeType": "image/png", "sizes": ["192x192"] },
             { "src": format!("{}/favicon.png", origin), "mimeType": "image/png", "sizes": ["192x192"] }
@@ -536,7 +543,9 @@ mod tests {
             .expect("CSP missing")
             .to_str()
             .unwrap();
-        assert!(csp.contains("frame-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*"));
+        assert!(
+            csp.contains("frame-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*")
+        );
 
         let mut cond_headers = HeaderMap::new();
         cond_headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());

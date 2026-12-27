@@ -7,26 +7,49 @@ on:
 
 jobs:
   rust-tests:
-    name: Rust Unit & Integration Tests
-    runs-on: ubuntu-latest
+    name: Rust Build, Clippy & Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
 
       - name: Prepare stub web/dist for rust-embed
+        shell: bash
         run: |
           mkdir -p web/dist
           printf '<!doctype html><html><body>stub</body></html>' > web/dist/index.html
 
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run cargo clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
       - name: Run cargo test
         run: cargo test --locked
 
+  rust-audit:
+    name: Rust Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   web-and-e2e:
-    name: Web Build, UI Lint & Demo Smoke
+    name: Web Build, Unit Tests, UI Lint & Demo Smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -38,16 +61,17 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Install, Build & Lint Web UI
+      - name: Install, Build, Unit Test & Lint Web UI
         working-directory: web
         run: |
           npm ci
           npm run build
+          npm test
           npm run lint:ui
 
       - name: Playwright Demo Smoke Test (?demo=1)
         working-directory: web
         run: |
-          npm install --no-save @playwright/test
+          npm install --no-save @playwright/test@1.52.0
           npx playwright install --with-deps chromium
           npx playwright test

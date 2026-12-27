@@ -369,8 +369,14 @@ mod tests {
 
     #[test]
     fn normalizes_mcp_urls() {
-        assert_eq!(normalize_mcp_url("http://127.0.0.1:8787"), "http://127.0.0.1:8787/mcp");
-        assert_eq!(normalize_mcp_url("http://127.0.0.1:8787/mcp/"), "http://127.0.0.1:8787/mcp");
+        assert_eq!(
+            normalize_mcp_url("http://127.0.0.1:8787"),
+            "http://127.0.0.1:8787/mcp"
+        );
+        assert_eq!(
+            normalize_mcp_url("http://127.0.0.1:8787/mcp/"),
+            "http://127.0.0.1:8787/mcp"
+        );
         assert_eq!(
             normalize_mcp_url("https://home.example.com/mcp/g/dev"),
             "https://home.example.com/mcp/g/dev"
@@ -380,9 +386,13 @@ mod tests {
     #[test]
     fn extracts_json_from_plain_or_sse() {
         let plain = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
-        assert_eq!(extract_jsonrpc_payload(plain).unwrap()["result"]["ok"], true);
+        assert_eq!(
+            extract_jsonrpc_payload(plain).unwrap()["result"]["ok"],
+            true
+        );
 
-        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n";
+        let sse =
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n";
         assert!(extract_jsonrpc_payload(sse).unwrap()["result"]["tools"].is_array());
     }
 

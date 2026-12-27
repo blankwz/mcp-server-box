@@ -129,7 +129,9 @@ pub fn sync_config_to_path(
     let parsed = url::Url::parse(endpoint_url.trim())
         .map_err(|e| anyhow!("endpoint_url 不是合法的 URL: {}", e))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(anyhow!("endpoint_url 必须是以 http:// 或 https:// 开头的有效地址"));
+        return Err(anyhow!(
+            "endpoint_url 必须是以 http:// 或 https:// 开头的有效地址"
+        ));
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -224,7 +226,14 @@ pub fn sync_local_client(
         .find(|(id, _, _, _)| *id == client_id)
         .ok_or_else(|| anyhow!("unsupported client_id '{}'", client_id))?;
     let path = path_opt.ok_or_else(|| anyhow!("unable to resolve home/config directory"))?;
-    sync_config_to_path(&path, root_key, client_id, sname, endpoint_url, bearer_token)
+    sync_config_to_path(
+        &path,
+        root_key,
+        client_id,
+        sname,
+        endpoint_url,
+        bearer_token,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -394,7 +403,9 @@ pub fn parse_client_servers_from_value(
             || cfg
                 .url
                 .as_deref()
-                .map(|u| u.contains("/mcp/g/") || u.ends_with("/mcp") && u.contains("127.0.0.1:8787"))
+                .map(|u| {
+                    u.contains("/mcp/g/") || u.ends_with("/mcp") && u.contains("127.0.0.1:8787")
+                })
                 .unwrap_or(false);
         let already_in_upstreams = existing_upstream_ids
             .iter()
@@ -509,8 +520,11 @@ mod tests {
     fn sync_preserves_existing_keys_and_creates_backup() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("mcp.json");
-        std::fs::write(&cfg, r#"{"mcpServers":{"other":{"url":"http://x"}},"theme":"dark"}"#)
-            .unwrap();
+        std::fs::write(
+            &cfg,
+            r#"{"mcpServers":{"other":{"url":"http://x"}},"theme":"dark"}"#,
+        )
+        .unwrap();
 
         let res = sync_config_to_path(
             &cfg,
@@ -524,8 +538,7 @@ mod tests {
         assert!(res.backup_path.is_some());
         assert!(Path::new(res.backup_path.as_ref().unwrap()).is_file());
 
-        let parsed: Value =
-            serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
         assert_eq!(parsed["theme"], "dark");
         assert!(parsed["mcpServers"]["other"].is_object());
         assert_eq!(
@@ -580,7 +593,10 @@ mod tests {
         assert_eq!(found.len(), 3);
         let self_item = found.iter().find(|s| s.name == "mcp-server-box").unwrap();
         assert!(self_item.is_self_entry);
-        let stdio_item = found.iter().find(|s| s.name == "Desktop Commander").unwrap();
+        let stdio_item = found
+            .iter()
+            .find(|s| s.name == "Desktop Commander")
+            .unwrap();
         assert_eq!(stdio_item.suggested_id, "desktop_commander");
         assert_eq!(stdio_item.env_keys, vec!["API_SECRET"]);
         let http_item = found.iter().find(|s| s.name == "remote-api").unwrap();
@@ -599,7 +615,10 @@ mod tests {
         .unwrap();
         assert_eq!(imported.len(), 1);
         assert_eq!(imported[0].id, "desktop_commander");
-        assert_eq!(imported[0].env.get("API_SECRET").map(String::as_str), Some("shhh"));
+        assert_eq!(
+            imported[0].env.get("API_SECRET").map(String::as_str),
+            Some("shhh")
+        );
         assert_eq!(skipped.len(), 2);
     }
 }

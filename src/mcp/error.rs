@@ -90,7 +90,11 @@ pub fn classify_tool_error(msg: &str) -> ToolErrorMeta {
         .unwrap_or("TOOL_ERROR");
     ToolErrorMeta {
         audit_status: "error",
-        code: if code == "TOOL_ERROR" { "TOOL_ERROR" } else { "EXECUTION_ERROR" },
+        code: if code == "TOOL_ERROR" {
+            "TOOL_ERROR"
+        } else {
+            "EXECUTION_ERROR"
+        },
         retryable: matches!(code, "TIMEOUT" | "PATCH_MISMATCH" | "CONFLICT"),
         recovery_hint: None,
     }

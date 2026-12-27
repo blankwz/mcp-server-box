@@ -74,12 +74,27 @@ pub(super) async fn tool_desktop_screenshot(
             .unwrap_or(&[]);
         let (ox, oy, sw, sh) = if targeting_window {
             if let Some(ref s) = som_snap {
-                (s.window_rect.x, s.window_rect.y, s.window_rect.w, s.window_rect.h)
+                (
+                    s.window_rect.x,
+                    s.window_rect.y,
+                    s.window_rect.w,
+                    s.window_rect.h,
+                )
             } else {
-                (0, 0, res.width.unwrap_or(0) as i32, res.height.unwrap_or(0) as i32)
+                (
+                    0,
+                    0,
+                    res.width.unwrap_or(0) as i32,
+                    res.height.unwrap_or(0) as i32,
+                )
             }
         } else {
-            (0, 0, res.width.unwrap_or(0) as i32, res.height.unwrap_or(0) as i32)
+            (
+                0,
+                0,
+                res.width.unwrap_or(0) as i32,
+                res.height.unwrap_or(0) as i32,
+            )
         };
         let privacy_patterns = desktop_policy.all_privacy_block_patterns();
         if !elements.is_empty() || (!targeting_window && !privacy_patterns.is_empty()) {
@@ -215,11 +230,17 @@ pub(super) async fn tool_desktop_input(
     client: &AuthenticatedClient,
     args: &JsonObject,
 ) -> Result<String> {
-    let mode_str = arg_str(args, "mode").unwrap_or("dry_run").trim().to_ascii_lowercase();
+    let mode_str = arg_str(args, "mode")
+        .unwrap_or("dry_run")
+        .trim()
+        .to_ascii_lowercase();
     let mode = match mode_str.as_str() {
         "dry_run" => crate::config::DesktopExecutionMode::DryRun,
         "drive" => crate::config::DesktopExecutionMode::Drive,
-        other => bail!("INVALID_ARGUMENT: mode must be 'dry_run' or 'drive', got '{}'", other),
+        other => bail!(
+            "INVALID_ARGUMENT: mode must be 'dry_run' or 'drive', got '{}'",
+            other
+        ),
     };
     let confirm_sensitive = arg_bool(args, "confirm_sensitive").unwrap_or(false);
 
@@ -274,7 +295,10 @@ pub(super) async fn tool_desktop_close_window(args: &JsonObject) -> Result<Strin
     Ok(serde_json::to_string_pretty(&res)?)
 }
 
-pub(super) async fn tool_desktop_clipboard(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+pub(super) async fn tool_desktop_clipboard(
+    state: &Arc<AppState>,
+    args: &JsonObject,
+) -> Result<String> {
     let action = arg_str(args, "action")
         .ok_or_else(|| anyhow!("missing required parameter 'action' ('read' or 'write')"))?;
     match action {
@@ -291,7 +315,10 @@ pub(super) async fn tool_desktop_clipboard(state: &Arc<AppState>, args: &JsonObj
             desktop::clipboard_write(text).await?;
             Ok(format!("Wrote {} bytes to system clipboard", text.len()))
         }
-        other => bail!("invalid clipboard action '{}': expected 'read' or 'write'", other),
+        other => bail!(
+            "invalid clipboard action '{}': expected 'read' or 'write'",
+            other
+        ),
     }
 }
 
@@ -307,8 +334,8 @@ pub(super) async fn tool_desktop_open(
         bail!("'target' must not be empty");
     }
     if target.starts_with("http://") || target.starts_with("https://") {
-        let parsed = url::Url::parse(target)
-            .map_err(|e| anyhow!("INVALID_URL: '{}': {}", target, e))?;
+        let parsed =
+            url::Url::parse(target).map_err(|e| anyhow!("INVALID_URL: '{}': {}", target, e))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             bail!("INVALID_URL_SCHEME: only http/https allowed");
         }
@@ -331,12 +358,19 @@ pub(super) async fn tool_desktop_open(
         resolve_workspace_path(&cfg, &canonical_ws, target, false)?
     };
     if !resolved.abs_path.exists() {
-        bail!("PATH_NOT_FOUND: '{}' does not exist in workspace '{}'", resolved.rel_path, resolved.workspace_name);
+        bail!(
+            "PATH_NOT_FOUND: '{}' does not exist in workspace '{}'",
+            resolved.rel_path,
+            resolved.workspace_name
+        );
     }
     check_desktop_open_extension(&resolved.abs_path)?;
     let abs_str = crate::config::normalize_display_path(&resolved.abs_path.to_string_lossy());
     desktop::open_with_default_app(&abs_str).await?;
-    Ok(format!("Opened '{}' in workspace '{}'", resolved.rel_path, resolved.workspace_name))
+    Ok(format!(
+        "Opened '{}' in workspace '{}'",
+        resolved.rel_path, resolved.workspace_name
+    ))
 }
 
 pub(super) async fn tool_desktop_launch_app(
@@ -364,7 +398,11 @@ pub(super) async fn tool_desktop_launch_app(
         match found {
             Some(e) => e,
             None => {
-                let aliases: Vec<&str> = policy.allowed_apps.iter().map(|a| a.alias.as_str()).collect();
+                let aliases: Vec<&str> = policy
+                    .allowed_apps
+                    .iter()
+                    .map(|a| a.alias.as_str())
+                    .collect();
                 bail!(
                     "APP_NOT_WHITELISTED: '{}' is not in allowed_apps {:?} for policy '{}' (id: '{}'). Hint: open Web UI -> 权限方案 -> select policy '{}' -> 运行命令与程序 -> 受控本机应用白名单 and register an alias + executable path.",
                     app_name,
@@ -409,4 +447,3 @@ pub(super) fn check_desktop_open_extension(path: &Path) -> Result<()> {
 // =========================================================================
 // High-Throughput Batch Tools (Module 5)
 // =========================================================================
-

@@ -119,6 +119,10 @@ impl AppState {
     ) -> Arc<Self> {
         let (audit_tx, _) = broadcast::channel(256);
         let (magpie_cancel_tx, _) = broadcast::channel(16);
+        crate::security::register_server_protected_paths(
+            &config_path,
+            &config.resolve_db_path(&config_path),
+        );
         let active_bind = config.server.bind.clone();
         let plugins = Arc::new(PluginManager::new(&config_path));
         let tool_pins = Arc::new(ToolPinManager::new(&config_path));
@@ -182,7 +186,9 @@ impl AppState {
 
     /// Synchronize the built-in loopback outbound proxy and upstream sandbox runtime snapshot
     /// with the latest `cfg.security.sandbox` configuration.
-    pub async fn sync_sandbox_runtime(self: &Arc<Self>) -> anyhow::Result<Option<std::net::SocketAddr>> {
+    pub async fn sync_sandbox_runtime(
+        self: &Arc<Self>,
+    ) -> anyhow::Result<Option<std::net::SocketAddr>> {
         let sandbox_cfg = self.config.read().await.security.sandbox.clone();
         let addr = self
             .sandbox_proxy
@@ -203,7 +209,10 @@ impl AppState {
         if map.len() > 1024 && !map.contains_key(&key) {
             map.retain(|_, v| Arc::strong_count(v) > 1);
         }
-        Arc::clone(map.entry(key).or_insert_with(|| Arc::new(AsyncMutex::new(()))))
+        Arc::clone(
+            map.entry(key)
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
     }
 
     /// Obtain an exclusive per-thread async mutex keyed by `continuation_id` to prevent concurrent
@@ -364,7 +373,10 @@ impl AppState {
         Ok(killed)
     }
 
-    pub async fn revoke_all_sessions(&self, revoke_oauth_tokens: bool) -> anyhow::Result<RevokeAllReport> {
+    pub async fn revoke_all_sessions(
+        &self,
+        revoke_oauth_tokens: bool,
+    ) -> anyhow::Result<RevokeAllReport> {
         let _ = self.magpie_cancel_tx.send(());
         let cancelled_inflight = self.inflight.cancel_all();
         let p = self.proc_pool.kill_all().await;
@@ -387,7 +399,9 @@ impl AppState {
             {
                 let mut cfg = self.config.write().await;
                 for tok in &mut cfg.tokens {
-                    if !tok.revoked && (tok.name.starts_with("oauth:") || tok.name.starts_with("device:")) {
+                    if !tok.revoked
+                        && (tok.name.starts_with("oauth:") || tok.name.starts_with("device:"))
+                    {
                         tok.revoked = true;
                         revoked_oauth_tokens += 1;
                     }
@@ -414,6 +428,7 @@ impl AppState {
 }
 
 /// Shared pooled HTTP client for general outbound requests (reuses TLS root certs and TCP keep-alive pool).
+/// Enforces SSRF redirect-hop checks so no redirect chain can pivot into loopback or private IPs.
 pub fn shared_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
@@ -423,7 +438,17 @@ pub fn shared_http_client() -> &'static reqwest::Client {
             .tcp_keepalive(std::time::Duration::from_secs(60))
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.error("too many redirects")
+                } else if let Err(e) =
+                    crate::security::validate_outbound_url(attempt.url().as_str(), false)
+                {
+                    attempt.error(e.to_string())
+                } else {
+                    attempt.follow()
+                }
+            }))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })

@@ -135,7 +135,10 @@ impl ApprovalManager {
             return None;
         }
         {
-            let approved = self.session_approved.lock().unwrap_or_else(|e| e.into_inner());
+            let approved = self
+                .session_approved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if approved.contains(&(token_name.to_string(), tool_name.to_string())) {
                 return None;
             }
@@ -267,15 +270,20 @@ impl ApprovalManager {
             spawn_desktop_approval_toast(&view_for_notify);
         }
         if !cfg.webhook_url.trim().is_empty() {
-            spawn_webhook_approval_alert(cfg.webhook_url.trim().to_string(), view_for_notify.clone());
+            spawn_webhook_approval_alert(
+                cfg.webhook_url.trim().to_string(),
+                view_for_notify.clone(),
+            );
         }
         on_created(view_for_notify, timeout_secs);
 
-        let wait_res =
-            tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await;
+        let wait_res = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await;
 
         // Ensure cleanup regardless of outcome
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
 
         match wait_res {
             Ok(Ok(ApprovalDecision::ApproveOnce)) => Ok(ApprovalDecision::ApproveOnce),
@@ -329,7 +337,11 @@ impl ApprovalManager {
             .clear();
     }
 
-    pub fn decide(&self, id: &str, decision: ApprovalDecision) -> Result<PendingApprovalView, String> {
+    pub fn decide(
+        &self,
+        id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<PendingApprovalView, String> {
         let entry = self
             .pending
             .lock()
@@ -386,7 +398,13 @@ fn spawn_desktop_approval_toast(view: &PendingApprovalView) {
             tokio::spawn(async move {
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
                 let _ = tokio::process::Command::new("powershell")
-                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", PS_SCRIPT])
+                    .args([
+                        "-NoProfile",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        PS_SCRIPT,
+                    ])
                     .env("MCPBOX_TOAST_TITLE", title)
                     .env("MCPBOX_TOAST_BODY", body)
                     .creation_flags(CREATE_NO_WINDOW)
@@ -414,7 +432,10 @@ fn spawn_desktop_approval_toast(view: &PendingApprovalView) {
 
 fn spawn_webhook_approval_alert(webhook_url: String, view: PendingApprovalView) {
     tokio::spawn(async move {
-        if crate::security::validate_outbound_url(&webhook_url, false).is_err() {
+        if crate::security::validate_outbound_url_resolved(&webhook_url, false)
+            .await
+            .is_err()
+        {
             tracing::warn!("approval webhook URL blocked by SSRF guard");
             return;
         }

@@ -465,9 +465,13 @@ impl TunnelSidecarManager {
         );
 
         // Best-effort auto-prefill default local port into nodes[0].port on first init
-        if let Err(e) =
-            sync_default_local_port(&self.http, &handshake.api_base, &handshake.token, local_port)
-                .await
+        if let Err(e) = sync_default_local_port(
+            &self.http,
+            &handshake.api_base,
+            &handshake.token,
+            local_port,
+        )
+        .await
         {
             tracing::warn!(
                 error = %e,
@@ -553,10 +557,7 @@ impl TunnelSidecarManager {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(String::from);
-                    let tunnel_state = val
-                        .get("state")
-                        .and_then(|v| v.as_str())
-                        .map(String::from);
+                    let tunnel_state = val.get("state").and_then(|v| v.as_str()).map(String::from);
                     let mut rt = self.runtime.lock().await;
                     rt.cached_public_url = public_url;
                     rt.cached_tunnel_state = tunnel_state;
@@ -585,7 +586,11 @@ impl TunnelSidecarManager {
         };
 
         let mode = crate::config::normalize_tunnel_mode(&cfg.mode).to_string();
-        let external_public_url = cfg.external_public_url.trim().trim_end_matches('/').to_string();
+        let external_public_url = cfg
+            .external_public_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
 
         if mode == "local_only" {
             return TunnelStatusSnapshot {
@@ -703,10 +708,8 @@ impl TunnelSidecarManager {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(String::from);
-                            tunnel_state = val
-                                .get("state")
-                                .and_then(|v| v.as_str())
-                                .map(String::from);
+                            tunnel_state =
+                                val.get("state").and_then(|v| v.as_str()).map(String::from);
                             raw_status = Some(val);
                         }
                     }
@@ -731,7 +734,11 @@ impl TunnelSidecarManager {
             allow_origin,
             auto_start: cfg.auto_start,
             local_port,
-            pid: if running { hs.as_ref().map(|h| h.pid) } else { None },
+            pid: if running {
+                hs.as_ref().map(|h| h.pid)
+            } else {
+                None
+            },
             embed_url: if running {
                 hs.as_ref()
                     .map(|h| build_proxied_embed_url(&h.embed_url, &h.token))
@@ -880,9 +887,7 @@ pub fn patch_default_node_port(cfg: &mut Value, local_port: u16) -> bool {
     let Some(obj) = cfg.as_object_mut() else {
         return false;
     };
-    let nodes = obj
-        .entry("nodes")
-        .or_insert_with(|| Value::Array(vec![]));
+    let nodes = obj.entry("nodes").or_insert_with(|| Value::Array(vec![]));
     let Some(arr) = nodes.as_array_mut() else {
         return false;
     };
@@ -952,7 +957,10 @@ pub async fn sync_default_local_port(
     if !put_resp.status().is_success() {
         bail!("PUT /api/v1/config returned HTTP {}", put_resp.status());
     }
-    tracing::info!(local_port = local_port, "Pre-filled tunnel-gui nodes[0].port");
+    tracing::info!(
+        local_port = local_port,
+        "Pre-filled tunnel-gui nodes[0].port"
+    );
     Ok(true)
 }
 
@@ -1023,8 +1031,11 @@ pub fn spawn_tunnel_watchdog(state: std::sync::Arc<crate::state::AppState>) {
             if st.running && public_ok {
                 if outage_notified {
                     tracing::info!("Tunnel watchdog: public tunnel recovered");
-                    notify_im_watchdog(&state, "[隧道自愈通知] mcp-server-box 公网隧道已恢复在线。")
-                        .await;
+                    notify_im_watchdog(
+                        &state,
+                        "[隧道自愈通知] mcp-server-box 公网隧道已恢复在线。",
+                    )
+                    .await;
                 }
                 consecutive_failures = 0;
                 outage_notified = false;
@@ -1134,11 +1145,7 @@ pub fn build_proxied_embed_url(raw_embed_url: &str, sidecar_token: &str) -> Stri
         Some((p, q)) => (p, Some(q)),
         None => (suffix, None),
     };
-    let clean_path = if path_part.is_empty() {
-        "/"
-    } else {
-        path_part
-    };
+    let clean_path = if path_part.is_empty() { "/" } else { path_part };
 
     let has_token = query_part
         .map(|q| {
@@ -1188,7 +1195,10 @@ fn extract_tunnel_proxy_cookie(headers: &axum::http::HeaderMap) -> Option<String
 }
 
 fn extract_bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
-    let raw = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
+    let raw = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
     raw.strip_prefix("Bearer ")
         .or_else(|| raw.strip_prefix("bearer "))
         .map(str::trim)
@@ -1273,10 +1283,14 @@ async fn handle_tunnel_proxy_request(
         if let Err(e) = crate::security::check_kill_switch(&cfg) {
             return (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response();
         }
-        let trusted_host =
-            crate::security::extract_trusted_request_host(req.headers(), "127.0.0.1");
-        if let Err(e) = crate::security::check_allowed_host(&cfg.server.allowed_hosts, &trusted_host)
-        {
+        let active_tunnel = state.tunnel.try_cached_tray_info().1;
+        if let Err(e) = crate::security::check_allowed_host_for_request(
+            &cfg.server.allowed_hosts,
+            &cfg.server.bind,
+            active_tunnel.as_deref(),
+            req.headers(),
+            "127.0.0.1",
+        ) {
             return (StatusCode::FORBIDDEN, e.to_string()).into_response();
         }
     }
@@ -1290,7 +1304,10 @@ async fn handle_tunnel_proxy_request(
     };
 
     let mut set_cookie_header: Option<HeaderValue> = None;
-    let query_tok = query_token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let query_tok = query_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let authed = if let Some(tok) = query_tok {
         if crate::crypto::ct_eq(tok.as_bytes(), sidecar_token.as_bytes()) {
             let secure_attr = if is_tunnel_https_request(req.headers()) {
@@ -1405,8 +1422,8 @@ async fn handle_tunnel_proxy_request(
         }
     };
 
-    let status = StatusCode::from_u16(upstream_resp.status().as_u16())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut resp_headers = HeaderMap::new();
     for (k, v) in upstream_resp.headers() {
         let name = k.as_str().to_ascii_lowercase();
@@ -1436,10 +1453,7 @@ async fn handle_tunnel_proxy_request(
         resp_headers.append(header::SET_COOKIE, cookie_val);
     }
     if clean_rest.starts_with("api/") {
-        resp_headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store"),
-        );
+        resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     resp_headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -1467,9 +1481,15 @@ mod tests {
         assert_eq!(normalize_tunnel_protocol("HTTP2"), "http2");
         assert_eq!(normalize_tunnel_protocol("unknown"), "auto");
 
-        assert!(is_quic_failure_line("ERR failed to dial to edge with quic: timeout"));
-        assert!(is_quic_failure_line("QUIC connection error: no recent network activity"));
-        assert!(!is_quic_failure_line("Registered tunnel connection connIndex=0"));
+        assert!(is_quic_failure_line(
+            "ERR failed to dial to edge with quic: timeout"
+        ));
+        assert!(is_quic_failure_line(
+            "QUIC connection error: no recent network activity"
+        ));
+        assert!(!is_quic_failure_line(
+            "Registered tunnel connection connIndex=0"
+        ));
 
         assert_eq!(backoff_delay_secs(1), 3);
         assert_eq!(backoff_delay_secs(2), 6);
@@ -1516,10 +1536,8 @@ mod tests {
                         .unwrap_or("")
                         .to_string();
                     let mut resp = (StatusCode::OK, format!("ok:{}", auth)).into_response();
-                    resp.headers_mut().insert(
-                        header::X_FRAME_OPTIONS,
-                        HeaderValue::from_static("DENY"),
-                    );
+                    resp.headers_mut()
+                        .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
                     resp
                 }),
             )
@@ -1527,10 +1545,8 @@ mod tests {
                 "/redir",
                 get(|| async {
                     let mut resp = StatusCode::FOUND.into_response();
-                    resp.headers_mut().insert(
-                        header::LOCATION,
-                        HeaderValue::from_static("/dashboard"),
-                    );
+                    resp.headers_mut()
+                        .insert(header::LOCATION, HeaderValue::from_static("/dashboard"));
                     resp
                 }),
             );
@@ -1567,7 +1583,11 @@ mod tests {
         let base = format!("http://{}", proxy_addr);
 
         // 1. Missing token -> 401
-        let r1 = client.get(format!("{}/_tunnel/", base)).send().await.unwrap();
+        let r1 = client
+            .get(format!("{}/_tunnel/", base))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r1.status(), reqwest::StatusCode::UNAUTHORIZED);
 
         // 2. Wrong token -> 401

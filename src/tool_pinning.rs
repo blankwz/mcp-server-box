@@ -83,7 +83,7 @@ impl ToolPinManager {
         schema_json: &str,
     ) -> bool {
         let hash = compute_tool_hash(tool_name, description, schema_json);
-        let mut map = self.pins.lock().unwrap();
+        let mut map = self.pins.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = map.get_mut(key) {
             if existing.sha256 == hash {
                 if existing.tampered {
@@ -96,8 +96,8 @@ impl ToolPinManager {
                 return true;
             }
             // Hash mismatch -> Rug-Pull / silent mutation detected!
-            let changed = !existing.tampered
-                || existing.detected_sha256.as_deref() != Some(hash.as_str());
+            let changed =
+                !existing.tampered || existing.detected_sha256.as_deref() != Some(hash.as_str());
             existing.tampered = true;
             existing.detected_sha256 = Some(hash);
             existing.detected_description = Some(description.to_string());
@@ -130,14 +130,14 @@ impl ToolPinManager {
 
     /// Return the tampered pin record if `tool_name` is currently quarantined.
     pub fn tampered_by_tool_name(&self, tool_name: &str) -> Option<ToolPinRecord> {
-        let map = self.pins.lock().unwrap();
+        let map = self.pins.lock().unwrap_or_else(|e| e.into_inner());
         map.values()
             .find(|r| r.tool_name == tool_name && r.tampered)
             .cloned()
     }
 
     pub fn list_pins(&self) -> Vec<ToolPinRecord> {
-        let map = self.pins.lock().unwrap();
+        let map = self.pins.lock().unwrap_or_else(|e| e.into_inner());
         let mut list: Vec<ToolPinRecord> = map.values().cloned().collect();
         list.sort_by(|a, b| {
             b.tampered
@@ -149,7 +149,7 @@ impl ToolPinManager {
 
     /// Approve the newly detected description/schema hash for a tampered tool.
     pub fn approve_pin(&self, key: &str) -> Result<ToolPinRecord, String> {
-        let mut map = self.pins.lock().unwrap();
+        let mut map = self.pins.lock().unwrap_or_else(|e| e.into_inner());
         let rec = map
             .get_mut(key)
             .ok_or_else(|| format!("未找到工具钉扎记录 '{}'", key))?;
@@ -168,7 +168,7 @@ impl ToolPinManager {
     }
 
     pub fn remove_pin(&self, key: &str) -> bool {
-        let mut map = self.pins.lock().unwrap();
+        let mut map = self.pins.lock().unwrap_or_else(|e| e.into_inner());
         let removed = map.remove(key).is_some();
         if removed {
             self.save_locked(&map);

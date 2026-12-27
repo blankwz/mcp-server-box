@@ -370,10 +370,9 @@ pub async fn resolve_and_validate_input_actions(
                 });
             }
             "type" => {
-                let text = act
-                    .text
-                    .clone()
-                    .ok_or_else(|| anyhow!("INVALID_ARGUMENT: action[{}] 'type' requires 'text'", idx))?;
+                let text = act.text.clone().ok_or_else(|| {
+                    anyhow!("INVALID_ARGUMENT: action[{}] 'type' requires 'text'", idx)
+                })?;
                 let preview: String = text.chars().take(40).collect();
                 steps.push(ResolvedInputStep {
                     kind,
@@ -392,7 +391,9 @@ pub async fn resolve_and_validate_input_actions(
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| anyhow!("INVALID_ARGUMENT: action[{}] 'hotkey' requires 'keys'", idx))?;
+                    .ok_or_else(|| {
+                        anyhow!("INVALID_ARGUMENT: action[{}] 'hotkey' requires 'keys'", idx)
+                    })?;
                 check_blocked_hotkeys(policy, keys)?;
                 let norm = normalize_hotkey(keys);
                 steps.push(ResolvedInputStep {
@@ -414,7 +415,10 @@ pub async fn resolve_and_validate_input_actions(
                         .await
                         .ok_or_else(|| anyhow!("ELEMENT_NOT_FOUND: '{}' not in cache", eid))?;
                     check_desktop_app_policy(policy, &snap.process, &snap.window_title)?;
-                    (Some(el.rect.x + el.rect.w / 2), Some(el.rect.y + el.rect.h / 2))
+                    (
+                        Some(el.rect.x + el.rect.w / 2),
+                        Some(el.rect.y + el.rect.h / 2),
+                    )
                 } else {
                     (act.x, act.y)
                 };
@@ -486,9 +490,12 @@ async fn run_powershell_sta(script: &str, timeout_secs: u64) -> Result<String> {
             .spawn()
             .map_err(|e| anyhow!("failed to spawn powershell for UIA: {}", e))?;
 
-        let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
-            .await
-            .map_err(|_| anyhow!("Windows UIA operation timed out after {}s", timeout_secs))??;
+        let output =
+            tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+                .await
+                .map_err(|_| {
+                    anyhow!("Windows UIA operation timed out after {}s", timeout_secs)
+                })??;
 
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -538,7 +545,11 @@ pub async fn read_ui_tree(
         let pid_arg = pid
             .map(|p| p.to_string())
             .unwrap_or_else(|| "0".to_string());
-        let redact_pw = if policy.redact_passwords { "$true" } else { "$false" };
+        let redact_pw = if policy.redact_passwords {
+            "$true"
+        } else {
+            "$false"
+        };
         let interactive_flag = if interactive_only { "$true" } else { "$false" };
 
         let script = format!(
@@ -733,8 +744,13 @@ $out | ConvertTo-Json -Depth 6 -Compress
         );
 
         let stdout = run_powershell_sta(&script, 25).await?;
-        let snap: UiTreeSnapshot = serde_json::from_str(&stdout)
-            .map_err(|e| anyhow!("failed to parse UIA tree JSON: {} (raw: {})", e, stdout.chars().take(200).collect::<String>()))?;
+        let snap: UiTreeSnapshot = serde_json::from_str(&stdout).map_err(|e| {
+            anyhow!(
+                "failed to parse UIA tree JSON: {} (raw: {})",
+                e,
+                stdout.chars().take(200).collect::<String>()
+            )
+        })?;
 
         // Enforce DesktopPolicy app allow/exclude list BEFORE returning to AI
         check_desktop_app_policy(policy, &snap.process, &snap.window_title)?;
@@ -743,7 +759,14 @@ $out | ConvertTo-Json -Depth 6 -Compress
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (policy, window_title, pid, max_depth, max_elements, interactive_only);
+        let _ = (
+            policy,
+            window_title,
+            pid,
+            max_depth,
+            max_elements,
+            interactive_only,
+        );
         bail!("UNSUPPORTED_OS: native desktop_ui_tree is currently implemented for Windows (on macOS, mount Freefall via Upstream MCP Proxy)")
     }
 }
@@ -949,14 +972,21 @@ pub async fn postprocess_windows_screenshot(
         return Ok(base64_jpeg.to_string());
     }
 
-    let tmp_in = std::env::temp_dir().join(format!("mcp_som_in_{}.jpg", uuid::Uuid::new_v4().simple()));
-    let tmp_out = std::env::temp_dir().join(format!("mcp_som_out_{}.jpg", uuid::Uuid::new_v4().simple()));
-    let raw_bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, base64_jpeg)?;
+    let tmp_in =
+        std::env::temp_dir().join(format!("mcp_som_in_{}.jpg", uuid::Uuid::new_v4().simple()));
+    let tmp_out =
+        std::env::temp_dir().join(format!("mcp_som_out_{}.jpg", uuid::Uuid::new_v4().simple()));
+    let raw_bytes =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, base64_jpeg)?;
     tokio::fs::write(&tmp_in, &raw_bytes).await?;
 
     let elems_json = serde_json::to_string(elements)?;
     let ex_json = serde_json::to_string(excluded_apps)?;
-    let mask_flag = if mask_excluded_fullscreen { "$true" } else { "$false" };
+    let mask_flag = if mask_excluded_fullscreen {
+        "$true"
+    } else {
+        "$false"
+    };
 
     let script = format!(
         r#"
@@ -1281,7 +1311,9 @@ Write-Output "OK: executed $done/$($steps.Count) drive input step(s)"
     #[cfg(not(target_os = "windows"))]
     {
         let _ = steps;
-        bail!("UNSUPPORTED_OS: native desktop_input Drive mode is currently implemented for Windows")
+        bail!(
+            "UNSUPPORTED_OS: native desktop_input Drive mode is currently implemented for Windows"
+        )
     }
 }
 
@@ -1357,9 +1389,10 @@ mod sensitive_window_tests {
     fn blocked_window_keywords_guard_banking_and_incognito_tabs() {
         let policy = DesktopPolicy::default();
         assert!(check_desktop_app_policy(&policy, "chrome.exe", "GitHub - rust-lang/rust").is_ok());
-        let err_cn = check_desktop_app_policy(&policy, "chrome.exe", "招商银行个人网上银行 - Chrome")
-            .unwrap_err()
-            .to_string();
+        let err_cn =
+            check_desktop_app_policy(&policy, "chrome.exe", "招商银行个人网上银行 - Chrome")
+                .unwrap_err()
+                .to_string();
         assert!(err_cn.contains("DESKTOP_SENSITIVE_WINDOW_BLOCKED"));
         let err_en = check_desktop_app_policy(&policy, "msedge.exe", "Checkout - Payment Gateway")
             .unwrap_err()
@@ -1369,7 +1402,10 @@ mod sensitive_window_tests {
             .unwrap_err()
             .to_string();
         assert!(err_inc.contains("DESKTOP_SENSITIVE_WINDOW_BLOCKED"));
-        assert!(policy.all_privacy_block_patterns().iter().any(|p| p == "网银"));
+        assert!(policy
+            .all_privacy_block_patterns()
+            .iter()
+            .any(|p| p == "网银"));
     }
 }
 
@@ -1399,7 +1435,14 @@ mod win_live_tests {
         for el in snap.elements.iter().take(10) {
             println!(
                 "  {} [{}] name={:?} patterns={:?} rect=({},{},{}x{})",
-                el.id, el.control_type, el.name, el.patterns, el.rect.x, el.rect.y, el.rect.w, el.rect.h
+                el.id,
+                el.control_type,
+                el.name,
+                el.patterns,
+                el.rect.x,
+                el.rect.y,
+                el.rect.w,
+                el.rect.h
             );
         }
         assert!(!snap.window_title.is_empty());
