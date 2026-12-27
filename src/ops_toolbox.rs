@@ -404,7 +404,7 @@ pub async fn run_ops_task(
 
     let (status, risk_level, summary, rows, raw_output) = match task.kind {
         OpsTaskKind::PromptAnalysis => {
-            if !magpie_cfg.enabled {
+            if !state.is_magpie_enabled().await {
                 bail!("Magpie 网关未启用，无法执行提示词分析任务。");
             }
             let model = if !task.model.trim().is_empty() {

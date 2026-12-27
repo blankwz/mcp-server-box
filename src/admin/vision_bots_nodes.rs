@@ -113,6 +113,7 @@ pub(super) async fn generate_workspace_vision_api(
         .collect::<Vec<_>>()
         .join("\n");
 
+    let magpie_enabled = state.is_magpie_enabled().await;
     let mut used_ai = false;
     let final_md = if mode == "interview" {
         let draft = crate::tasks::build_vision_markdown(
@@ -126,7 +127,7 @@ pub(super) async fn generate_workspace_vision_api(
                 &req.todos
             },
         );
-        if magpie_cfg.enabled && !magpie_cfg.default_model.trim().is_empty() {
+        if magpie_enabled && !magpie_cfg.default_model.trim().is_empty() {
             let prompt = format!(
                 "请将以下用户回答整理润色为清晰、简洁、鼓舞人心的中文 Markdown《愿景说明》，保留四个固定二级结构（1. 为什么会出现（项目目的）、2. 解决了什么问题、3. 最终形态会是什么、4. 还有哪些待做的任务），不要编造未提及的技术细节：\n\n{}",
                 draft
@@ -160,7 +161,7 @@ pub(super) async fn generate_workspace_vision_api(
         }
     } else {
         let fallback = crate::tasks::build_fallback_vision_from_readme(&root, &ws.name);
-        if magpie_cfg.enabled && !magpie_cfg.default_model.trim().is_empty() {
+        if magpie_enabled && !magpie_cfg.default_model.trim().is_empty() {
             let readme_text = crate::tasks::read_workspace_readme_snippet(&root, 8000)
                 .map(|(f, c)| format!("文件 {} 内容：\n{}", f, c))
                 .unwrap_or_else(|| "（该项目根目录暂无 README.md）".to_string());
