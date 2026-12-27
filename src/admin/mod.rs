@@ -415,6 +415,11 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/chat/send", post(chat_send_api))
         .route("/api/admin/chat/stream", post(chat_stream_api))
         .route("/api/admin/chat/approve", post(chat_approve_api))
+        .route("/api/admin/chat/threads", get(list_chat_threads_api))
+        .route(
+            "/api/admin/chat/threads/{thread_id}",
+            put(rename_chat_thread_api).delete(delete_chat_thread_api),
+        )
         .route("/api/admin/settings", get(get_settings))
         .route("/api/admin/account", put(update_account))
         .route("/api/admin/account/totp/status", get(totp_status_api))

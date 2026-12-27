@@ -1439,3 +1439,136 @@ pub(super) async fn chat_approve_api(
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
     }
 }
+
+#[derive(Deserialize)]
+pub(super) struct RenameChatThreadReq {
+    title: String,
+}
+
+fn parse_thread_ui_messages(raw_json: &str, mode: &str, model: &str) -> Vec<serde_json::Value> {
+    let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(raw_json) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (idx, item) in items.into_iter().enumerate() {
+        let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        let content = item
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if content.trim().is_empty() {
+            continue;
+        }
+        // Strip appended @FILE/@TASK context blocks from user prompt display
+        let display_content = if role == "user" {
+            content
+                .split("\n\n--- @FILE:")
+                .next()
+                .unwrap_or(&content)
+                .split("\n\n--- @TASK:")
+                .next()
+                .unwrap_or(&content)
+                .to_string()
+        } else {
+            content
+        };
+        out.push(json!({
+            "id": format!("srv_{}_{}", role, idx),
+            "role": role,
+            "content": display_content,
+            "mode": mode,
+            "model": if role == "assistant" { Some(model) } else { None },
+        }));
+    }
+    out
+}
+
+pub(super) async fn list_chat_threads_api(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    match state.db.run(|db| db.list_chat_threads(50)).await {
+        Ok(threads) => {
+            let items: Vec<serde_json::Value> = threads
+                .into_iter()
+                .map(|t| {
+                    let mode = if t.role.contains("agent") {
+                        "agent"
+                    } else {
+                        "ask"
+                    };
+                    let messages = parse_thread_ui_messages(&t.messages_json, mode, &t.model);
+                    json!({
+                        "id": format!("srv_{}", t.id),
+                        "thread_id": t.id,
+                        "session_key": t.session_key,
+                        "title": if t.title.trim().is_empty() { "服务端对话".to_string() } else { t.title },
+                        "workspace": t.workspace,
+                        "mode": mode,
+                        "model": t.model,
+                        "updated_at": t.updated_at,
+                        "turn_count": t.turn_count,
+                        "messages": messages,
+                    })
+                })
+                .collect();
+            Json(json!({ "threads": items })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("读取服务端对话历史失败: {}", e) })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn rename_chat_thread_api(
+    State(state): State<Arc<AppState>>,
+    Path(thread_id): Path<String>,
+    Json(req): Json<RenameChatThreadReq>,
+) -> impl IntoResponse {
+    let title = req.title.trim().chars().take(80).collect::<String>();
+    if title.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "标题不能为空" })),
+        )
+            .into_response();
+    }
+    let tid = thread_id.clone();
+    let t_clone = title.clone();
+    match state
+        .db
+        .run(move |db| db.rename_orchestrator_thread(&tid, &t_clone))
+        .await
+    {
+        Ok(updated) => Json(json!({ "updated": updated, "title": title })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("重命名失败: {}", e) })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn delete_chat_thread_api(
+    State(state): State<Arc<AppState>>,
+    Path(thread_id): Path<String>,
+) -> impl IntoResponse {
+    let tid = thread_id.clone();
+    match state
+        .db
+        .run(move |db| db.delete_orchestrator_thread(&tid))
+        .await
+    {
+        Ok(deleted) => Json(json!({ "deleted": deleted })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("删除失败: {}", e) })),
+        )
+            .into_response(),
+    }
+}

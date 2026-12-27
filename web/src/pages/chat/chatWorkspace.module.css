@@ -476,3 +476,47 @@
   background: var(--mb-bg-muted);
   color: var(--mb-accent);
 }
+
+.mermaidCanvas {
+  padding: var(--mb-space-12);
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+  background: var(--mb-bg-surface);
+}
+
+.mermaidCanvas svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.mdRoot :global(.katex-display) {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--mb-space-4) 0;
+}
+
+.compareWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mb-space-12);
+}
+
+.comparePromptCard {
+  background: var(--mb-bg-surface);
+}
+
+.compareGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--mb-space-12);
+  align-items: start;
+}
+
+.compareCard {
+  min-width: 0;
+}
+
+.w280 {
+  width: 280px;
+}

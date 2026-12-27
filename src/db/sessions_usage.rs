@@ -60,6 +60,57 @@ impl Database {
         Ok(None)
     }
 
+    pub fn list_chat_threads(&self, limit: usize) -> Result<Vec<OrchestratorThreadRecord>> {
+        let conn = self.write_conn();
+        let lim = limit.clamp(1, 100) as i64;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_key, magpie_session, workspace, task_id, role, model, title, messages_json, turn_count, created_at, updated_at
+             FROM orchestrator_threads
+             WHERE role LIKE 'chat-%'
+             ORDER BY updated_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![lim], |row| {
+            Ok(OrchestratorThreadRecord {
+                id: row.get(0)?,
+                session_key: row.get(1)?,
+                magpie_session: row.get(2)?,
+                workspace: row.get(3)?,
+                task_id: row.get(4)?,
+                role: row.get(5)?,
+                model: row.get(6)?,
+                title: row.get(7)?,
+                messages_json: row.get(8)?,
+                turn_count: row.get(9)?,
+                created_at: row.get(10)?,
+                updated_at: row.get(11)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn rename_orchestrator_thread(&self, thread_id: &str, title: &str) -> Result<bool> {
+        let conn = self.write_conn();
+        let changed = conn.execute(
+            "UPDATE orchestrator_threads SET title = ?2, updated_at = ?3 WHERE id = ?1",
+            params![thread_id, title.trim(), Utc::now().to_rfc3339()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_orchestrator_thread(&self, thread_id: &str) -> Result<bool> {
+        let conn = self.write_conn();
+        let changed = conn.execute(
+            "DELETE FROM orchestrator_threads WHERE id = ?1",
+            params![thread_id],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn insert_orchestrator_call(&self, rec: &OrchestratorCallRecord) -> Result<i64> {
         let conn = self.write_conn();
         conn.execute(

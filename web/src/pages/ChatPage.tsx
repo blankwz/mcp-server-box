@@ -16,6 +16,7 @@ import {
 } from 'antd';
 import {
   AppstoreOutlined,
+  CloudSyncOutlined,
   ControlOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -26,6 +27,7 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SettingOutlined,
+  SplitCellsOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
@@ -39,6 +41,7 @@ import { ChatToolsPanel } from './chat/ChatToolsPanel';
 import { ChatSidebar } from './chat/ChatSidebar';
 import { ChatMessageList } from './chat/ChatMessageList';
 import { ChatComposer } from './chat/ChatComposer';
+import { ChatCompareView, type CompareModelRun } from './chat/ChatCompareView';
 import {
   ASSISTANT_PRESETS,
   exportSessionMarkdown,
@@ -74,6 +77,11 @@ export function ChatPage() {
   const [streamingToolName, setStreamingToolName] = useState<string | null>(null);
 
   const [mode, setMode] = useState<'ask' | 'agent'>(initialSession?.mode || 'agent');
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareModels, setCompareModels] = useState<string[]>([]);
+  const [comparePrompt, setComparePrompt] = useState('');
+  const [compareRuns, setCompareRuns] = useState<CompareModelRun[]>([]);
+  const [syncingThreads, setSyncingThreads] = useState(false);
   const [presetId, setPresetId] = useState<string>(initialSession?.presetId || 'general');
   const [temperature, setTemperature] = useState<number>(
     typeof initialSession?.temperature === 'number' ? initialSession.temperature : 0.4
@@ -108,6 +116,7 @@ export function ChatPage() {
   const [loadingFiles, setLoadingFiles] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const compareAbortRefs = useRef<AbortController[]>([]);
 
   const activePreset = useMemo(
     () => ASSISTANT_PRESETS.find((p) => p.id === presetId) || ASSISTANT_PRESETS[0],
@@ -167,8 +176,74 @@ export function ChatPage() {
     }
   }, []);
 
+  const syncServerThreads = useCallback(async (showToast?: boolean) => {
+    setSyncingThreads(true);
+    try {
+      const res = await apiFetch<{
+        threads: {
+          id: string;
+          thread_id: string;
+          session_key: string;
+          title: string;
+          workspace: string;
+          mode: 'ask' | 'agent';
+          model: string;
+          updated_at: string;
+          messages: ChatTurnMessage[];
+        }[];
+      }>('/api/admin/chat/threads');
+      const serverThreads = res.threads || [];
+      if (serverThreads.length > 0) {
+        setSessions((prev) => {
+          const byThread = new Map<string, StoredChatSession>();
+          for (const s of prev) {
+            if (s.threadId) byThread.set(s.threadId, s);
+          }
+          const merged: StoredChatSession[] = [...prev];
+          for (const st of serverThreads) {
+            const existing = byThread.get(st.thread_id);
+            if (!existing) {
+              merged.push({
+                id: st.id,
+                title: st.title,
+                workspace: st.workspace,
+                mode: st.mode === 'agent' ? 'agent' : 'ask',
+                model: st.model,
+                sessionKey: st.session_key,
+                threadId: st.thread_id,
+                updatedAt: st.updated_at,
+                messages: st.messages || [],
+              });
+            } else if (
+              st.updated_at > existing.updatedAt &&
+              (st.messages?.length || 0) >= existing.messages.length
+            ) {
+              existing.title = st.title || existing.title;
+              existing.updatedAt = st.updated_at;
+              if (st.messages && st.messages.length > existing.messages.length) {
+                existing.messages = st.messages;
+              }
+            }
+          }
+          merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          const sliced = merged.slice(0, MAX_STORED_SESSIONS);
+          saveStoredSessions(sliced);
+          return sliced;
+        });
+      }
+      if (showToast) {
+        message.success(`已同步本机 SQLite 历史对话（${serverThreads.length} 条）`);
+      }
+    } catch (e: any) {
+      if (showToast) message.error(`同步服务端历史失败：${e.message}`);
+    } finally {
+      setSyncingThreads(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadProviders();
+    void syncServerThreads(false);
     apiFetch<WorkspaceItem[]>('/api/admin/workspaces')
       .then((list) => {
         setWorkspaces(list || []);
@@ -177,7 +252,7 @@ export function ChatPage() {
         }
       })
       .catch(() => {});
-  }, [loadProviders]);
+  }, [loadProviders, syncServerThreads]);
 
   useEffect(() => {
     if (!workspace) {
@@ -246,16 +321,29 @@ export function ChatPage() {
   };
 
   const deleteSession = (id: string) => {
+    const target = sessions.find((s) => s.id === id);
+    if (target?.threadId) {
+      void apiFetch(`/api/admin/chat/threads/${encodeURIComponent(target.threadId)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+    }
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
       saveStoredSessions(next);
       return next;
     });
     if (id === activeChatId) startNewChat();
-    message.success('已删除该本地对话记录');
+    message.success('已删除对话记录');
   };
 
   const renameSession = (id: string, title: string) => {
+    const target = sessions.find((s) => s.id === id);
+    if (target?.threadId) {
+      void apiFetch(`/api/admin/chat/threads/${encodeURIComponent(target.threadId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ title }),
+      }).catch(() => {});
+    }
     setSessions((prev) => {
       const next = prev.map((s) => (s.id === id ? { ...s, title } : s));
       saveStoredSessions(next);
@@ -275,8 +363,204 @@ export function ChatPage() {
   const handleStopSending = () => {
     abortRef.current?.abort();
     abortRef.current = null;
+    compareAbortRefs.current.forEach((c) => c.abort());
+    compareAbortRefs.current = [];
     setSending(false);
+    setCompareRuns((prev) =>
+      prev.map((r) => (r.status === 'streaming' ? { ...r, status: 'done' } : r))
+    );
     message.info('已中止当前生成');
+  };
+
+  const runCompareMessage = async (overridePrompt?: string) => {
+    const prompt = (overridePrompt ?? inputText).trim();
+    if (!prompt || sending) return;
+    const targets =
+      compareModels.length >= 2
+        ? compareModels.slice(0, 4)
+        : models.slice(0, 2).map((m) => m.id);
+    if (targets.length < 2) {
+      message.warning('请至少选择 2 个 Magpie 模型进行同屏对比');
+      return;
+    }
+    if (compareModels.length < 2) setCompareModels(targets);
+    if (!overridePrompt) setInputText('');
+
+    const filesCopy = [...mentionFiles];
+    const tasksCopy = [...mentionTasks];
+    setMentionFiles([]);
+    setMentionTasks([]);
+    setComparePrompt(prompt);
+    setSending(true);
+    setCompareRuns(
+      targets.map((m) => ({
+        model: m,
+        status: 'streaming',
+        content: '',
+        reasoning: '',
+      }))
+    );
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    };
+    const tok = getAdminToken();
+    if (tok) {
+      headers['Authorization'] = `Bearer ${tok}`;
+      headers['x-admin-token'] = tok;
+    }
+
+    const controllers = targets.map(() => new AbortController());
+    compareAbortRefs.current = controllers;
+
+    await Promise.all(
+      targets.map(async (modelId, idx) => {
+        try {
+          const resp = await fetch('/api/admin/chat/stream', {
+            method: 'POST',
+            headers,
+            signal: controllers[idx].signal,
+            body: JSON.stringify({
+              session_key: '',
+              thread_id: '',
+              mode: 'ask',
+              model: modelId,
+              workspace,
+              prompt,
+              mentions: { files: filesCopy, task_ids: tasksCopy },
+              system_prompt: activePreset.systemPrompt || undefined,
+              temperature,
+            }),
+          });
+          if (!resp.ok || !resp.body) {
+            throw new Error(`HTTP ${resp.status}`);
+          }
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let buffer = '';
+          let evt = 'message';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let sep = buffer.indexOf('\n\n');
+            while (sep !== -1) {
+              const block = buffer.slice(0, sep);
+              buffer = buffer.slice(sep + 2);
+              evt = 'message';
+              const lines: string[] = [];
+              for (const rl of block.split('\n')) {
+                const l = rl.replace(/\r$/, '');
+                if (l.startsWith('event:')) evt = l.slice(6).trim();
+                else if (l.startsWith('data:')) lines.push(l.slice(5).trim());
+              }
+              if (lines.length > 0) {
+                try {
+                  const data = JSON.parse(lines.join('\n'));
+                  if (evt === 'meta') {
+                    setCompareRuns((prev) =>
+                      prev.map((r) =>
+                        r.model === modelId
+                          ? {
+                              ...r,
+                              sessionKey: data.session_key || r.sessionKey,
+                              threadId: data.thread_id || r.threadId,
+                            }
+                          : r
+                      )
+                    );
+                  } else if (evt === 'reasoning' && typeof data.delta === 'string') {
+                    setCompareRuns((prev) =>
+                      prev.map((r) =>
+                        r.model === modelId ? { ...r, reasoning: r.reasoning + data.delta } : r
+                      )
+                    );
+                  } else if (evt === 'delta' && typeof data.delta === 'string') {
+                    setCompareRuns((prev) =>
+                      prev.map((r) =>
+                        r.model === modelId ? { ...r, content: r.content + data.delta } : r
+                      )
+                    );
+                  } else if (evt === 'done') {
+                    setCompareRuns((prev) =>
+                      prev.map((r) =>
+                        r.model === modelId
+                          ? {
+                              ...r,
+                              status: 'done',
+                              content: data.content || r.content,
+                              reasoning: data.reasoning_content || r.reasoning,
+                              sessionKey: data.session_key || r.sessionKey,
+                              threadId: data.thread_id || r.threadId,
+                              usage: data.usage,
+                            }
+                          : r
+                      )
+                    );
+                  } else if (evt === 'error') {
+                    setCompareRuns((prev) =>
+                      prev.map((r) =>
+                        r.model === modelId
+                          ? { ...r, status: 'error', error: data.error || '生成失败' }
+                          : r
+                      )
+                    );
+                  }
+                } catch {
+                  // ignore malformed JSON chunk
+                }
+              }
+              sep = buffer.indexOf('\n\n');
+            }
+          }
+          setCompareRuns((prev) =>
+            prev.map((r) => (r.model === modelId && r.status === 'streaming' ? { ...r, status: 'done' } : r))
+          );
+        } catch (e: any) {
+          if (e?.name !== 'AbortError') {
+            setCompareRuns((prev) =>
+              prev.map((r) =>
+                r.model === modelId
+                  ? { ...r, status: 'error', error: e?.message || '请求失败' }
+                  : r
+              )
+            );
+          }
+        }
+      })
+    );
+
+    compareAbortRefs.current = [];
+    setSending(false);
+  };
+
+  const handleAdoptCompareRun = (run: CompareModelRun) => {
+    setCompareMode(false);
+    setSelectedModel(run.model);
+    setActiveChatId(`chat_${Date.now()}`);
+    setSessionKey(run.sessionKey || '');
+    setThreadId(run.threadId || '');
+    setMessages([
+      {
+        id: `u_${Date.now()}`,
+        role: 'user',
+        content: comparePrompt,
+        mode: 'ask',
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: `a_${Date.now() + 1}`,
+        role: 'assistant',
+        content: run.content,
+        reasoning: run.reasoning || undefined,
+        mode: 'ask',
+        model: run.model,
+        createdAt: new Date().toISOString(),
+        usage: run.usage,
+      },
+    ]);
+    message.success(`已采纳 ${run.model} 的回答并切回单模型对话`);
   };
 
   const handleSaveInstructions = async () => {
@@ -811,6 +1095,13 @@ export function ChatPage() {
                 </Button>
               )}
               <Button
+                icon={<CloudSyncOutlined />}
+                loading={syncingThreads}
+                onClick={() => void syncServerThreads(true)}
+              >
+                同步历史
+              </Button>
+              <Button
                 icon={<EditOutlined />}
                 onClick={() => {
                   setInstDraft(customInstructions);
@@ -889,11 +1180,32 @@ export function ChatPage() {
               <Space wrap size={8}>
                 <Segmented
                   size="small"
-                  value={mode}
-                  onChange={(v) => setMode(v as 'ask' | 'agent')}
+                  value={compareMode ? 'compare' : mode}
+                  onChange={(v) => {
+                    if (v === 'compare') {
+                      setCompareMode(true);
+                      if (compareModels.length < 2 && models.length >= 2) {
+                        const first = selectedModel || models[0].id;
+                        const second = models.find((m) => m.id !== first)?.id || models[1].id;
+                        setCompareModels([first, second]);
+                      }
+                    } else {
+                      setCompareMode(false);
+                      setMode(v as 'ask' | 'agent');
+                    }
+                  }}
                   options={[
                     { label: 'Ask 问答', value: 'ask' },
                     { label: 'Agent 工具', value: 'agent' },
+                    {
+                      label: (
+                        <Space size={4}>
+                          <SplitCellsOutlined />
+                          <span>多模型对比</span>
+                        </Space>
+                      ),
+                      value: 'compare',
+                    },
                   ]}
                 />
                 <Select
@@ -909,15 +1221,29 @@ export function ChatPage() {
                   suffixIcon={<FolderOutlined />}
                   options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
                 />
-                <Select
-                  size="small"
-                  showSearch
-                  placeholder="选择 Magpie 模型"
-                  className={styles.w220}
-                  value={selectedModel || undefined}
-                  onChange={setSelectedModel}
-                  options={modelOptions}
-                />
+                {compareMode ? (
+                  <Select
+                    size="small"
+                    mode="multiple"
+                    maxCount={4}
+                    maxTagCount="responsive"
+                    placeholder="选择 2~4 个对比模型"
+                    className={styles.w280}
+                    value={compareModels}
+                    onChange={(vals) => setCompareModels(vals)}
+                    options={modelOptions}
+                  />
+                ) : (
+                  <Select
+                    size="small"
+                    showSearch
+                    placeholder="选择 Magpie 模型"
+                    className={styles.w220}
+                    value={selectedModel || undefined}
+                    onChange={setSelectedModel}
+                    options={modelOptions}
+                  />
+                )}
                 <Tooltip title="刷新 Magpie 模型列表">
                   <Button
                     size="small"
@@ -960,28 +1286,42 @@ export function ChatPage() {
               </Space>
             </div>
 
-            <ChatMessageList
-              messages={messages}
-              sending={sending}
-              streamingToolName={streamingToolName}
-              mode={mode}
-              onQuickPrompt={(p, m) => void sendMessage(p, m)}
-              onResendUser={(p, m) => void sendMessage(p, m, true)}
-              onEditAndResend={handleEditAndResend}
-              onRegenerateAssistant={handleRegenerateAssistant}
-              onDeleteMessage={handleDeleteMessage}
-              onApproveTool={(msgId, approval, ok) => void handleApproveTool(msgId, approval, ok)}
-              onApproveModeUpgrade={(origPrompt) => {
-                setMode('agent');
-                void sendMessage(origPrompt, 'agent', true);
-              }}
-            />
+            {compareMode ? (
+              <ChatCompareView
+                prompt={comparePrompt}
+                runs={compareRuns}
+                onAdoptRun={handleAdoptCompareRun}
+              />
+            ) : (
+              <ChatMessageList
+                messages={messages}
+                sending={sending}
+                streamingToolName={streamingToolName}
+                mode={mode}
+                onQuickPrompt={(p, m) => void sendMessage(p, m)}
+                onResendUser={(p, m) => void sendMessage(p, m, true)}
+                onEditAndResend={handleEditAndResend}
+                onRegenerateAssistant={handleRegenerateAssistant}
+                onDeleteMessage={handleDeleteMessage}
+                onApproveTool={(msgId, approval, ok) => void handleApproveTool(msgId, approval, ok)}
+                onApproveModeUpgrade={(origPrompt) => {
+                  setMode('agent');
+                  void sendMessage(origPrompt, 'agent', true);
+                }}
+              />
+            )}
 
             <ChatComposer
               value={inputText}
               onChange={setInputText}
               sending={sending}
-              onSubmit={(msg, overrideMode) => void sendMessage(msg, overrideMode)}
+              onSubmit={(msg, overrideMode) => {
+                if (compareMode) {
+                  void runCompareMessage(msg);
+                } else {
+                  void sendMessage(msg, overrideMode);
+                }
+              }}
               onCancel={handleStopSending}
               onNewChat={startNewChat}
               mentionFiles={mentionFiles}
