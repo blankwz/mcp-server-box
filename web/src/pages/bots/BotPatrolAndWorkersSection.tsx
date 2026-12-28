@@ -17,6 +17,7 @@ export interface BotPatrolAndWorkersSectionProps {
   onToggleCard: (card: PatrolCardItem, checked: boolean) => void;
   onDeleteCard: (id: string) => void;
   workers: CliWorkerItem[];
+  showWorkers?: boolean;
 }
 
 export function BotPatrolAndWorkersSection({
@@ -31,6 +32,7 @@ export function BotPatrolAndWorkersSection({
   onToggleCard,
   onDeleteCard,
   workers,
+  showWorkers = true,
 }: BotPatrolAndWorkersSectionProps) {
   return (
     <>
@@ -96,7 +98,7 @@ export function BotPatrolAndWorkersSection({
         )}
       </div>
 
-      {workers.length > 0 && (
+      {showWorkers && workers.length > 0 && (
         <div className="mb-stack-8">
           <div className={styles.iosTitle}>后台自动编码记录</div>
           <div className={styles.iosDesc}>

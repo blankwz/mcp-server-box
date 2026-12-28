@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Popconfirm, Select, Switch, Tag, message } from 'antd';
+import { Button, Input, Popconfirm, Segmented, Select, Switch, Tag, message } from 'antd';
 import {
   CheckOutlined,
+  CodeOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
+  ExportOutlined,
   PlusOutlined,
   ReloadOutlined,
   RobotOutlined,
   SendOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch } from '../../api';
 import { RelativeTime, StatusChip } from '../../components/ui';
-import type { AIAccountOption, BotBlueprintItem } from './botFactoryTypes';
+import type { AIAccountOption, BotBlueprintItem, CliWorkerItem } from './botFactoryTypes';
 import styles from './BotChatroomWorkspace.module.css';
 
 export interface BotDispatchMessageItem {
@@ -28,13 +31,19 @@ export interface BotDispatchMessageItem {
   created_at: string;
 }
 
+type FeedEntry =
+  | { kind: 'msg'; key: string; ts: number; data: BotDispatchMessageItem }
+  | { kind: 'worker'; key: string; ts: number; data: CliWorkerItem };
+
 interface Props {
   workspaces: WorkspaceItem[];
   bots: BotBlueprintItem[];
+  workers: CliWorkerItem[];
   selectedAccount: AIAccountOption | null;
   mcpMention: string;
   onOpenNewBot: (workspaceName: string) => void;
   onEditBot: (bot: BotBlueprintItem) => void;
+  onOpenSettings: (tab?: 'bots' | 'schedule' | 'diagnostics' | 'cards') => void;
   onRefreshBots: () => void;
 }
 
@@ -60,13 +69,16 @@ const STAGE_LABEL: Record<string, { label: string; tone: 'accent' | 'success' | 
 export function BotChatroomWorkspace({
   workspaces,
   bots,
+  workers,
   selectedAccount,
   mcpMention,
   onOpenNewBot,
   onEditBot,
+  onOpenSettings,
   onRefreshBots,
 }: Props) {
   const [selectedWs, setSelectedWs] = useState<string>('__global__');
+  const [feedFilter, setFeedFilter] = useState<'all' | 'messages' | 'workers'>('all');
   const [messages, setMessages] = useState<BotDispatchMessageItem[]>([]);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [targetBotId, setTargetBotId] = useState<string>('');
@@ -163,12 +175,38 @@ export function BotChatroomWorkspace({
     return () => window.clearInterval(timer);
   }, [loadMessages]);
 
+  const roomWorkers = useMemo(() => {
+    const wantWs = selectedWs === '__global__' ? '' : selectedWs;
+    return workers.filter((w) => {
+      if (!wantWs) return true;
+      return (w.workspace || '').trim() === wantWs;
+    });
+  }, [workers, selectedWs]);
+
+  const feedEntries = useMemo<FeedEntry[]>(() => {
+    const items: FeedEntry[] = [];
+    if (feedFilter !== 'workers') {
+      for (const m of messages) {
+        const ts = Date.parse(m.created_at) || 0;
+        items.push({ kind: 'msg', key: `m-${m.id}`, ts, data: m });
+      }
+    }
+    if (feedFilter !== 'messages') {
+      for (const w of roomWorkers) {
+        const ts = Date.parse(w.created_at) || 0;
+        items.push({ kind: 'worker', key: `w-${w.id}`, ts, data: w });
+      }
+    }
+    items.sort((a, b) => a.ts - b.ts);
+    return items;
+  }, [messages, roomWorkers, feedFilter]);
+
   useEffect(() => {
     if (feedRef.current && shouldScrollBottomRef.current) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight;
       shouldScrollBottomRef.current = false;
     }
-  }, [messages]);
+  }, [feedEntries]);
 
   const handleDispatch = async () => {
     const text = draft.trim();
@@ -297,10 +335,17 @@ export function BotChatroomWorkspace({
           <div className={styles.chatActions}>
             <Button
               size="small"
+              icon={<SettingOutlined />}
+              onClick={() => onOpenSettings('bots')}
+            >
+              管理 Bot 与定时
+            </Button>
+            <Button
+              size="small"
               icon={<PlusOutlined />}
               onClick={() => onOpenNewBot(selectedWs === '__global__' ? '' : selectedWs)}
             >
-              给本项目开新 Bot
+              新建自定义 Bot
             </Button>
             <Button
               size="small"
@@ -341,49 +386,115 @@ export function BotChatroomWorkspace({
         </header>
 
         <div className={styles.botStrip}>
-          <span className={styles.botStripLabel}>当前值班成员：</span>
-          {roomBots.length === 0 ? (
-            <span className={styles.botStripLabel}>
-              尚未为本项目分配 Bot（仍可直接下发任务，或点右上角「给本项目开新 Bot」）
-            </span>
-          ) : (
-            roomBots.map((b) => (
-              <Tag
-                key={b.id}
-                color={targetBotId === b.id ? 'blue' : undefined}
-                onClick={() => setTargetBotId(b.id)}
+          <div className={styles.botStripLeft}>
+            <span className={styles.botStripLabel}>当前值班成员：</span>
+            {roomBots.length === 0 ? (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => onOpenSettings('bots')}
               >
-                <span>
-                  {b.name} ({b.id}) · {b.status === 'active' ? '在线' : b.status}
-                </span>
-                {' '}
-                <EditOutlined
-                  title="编辑此 Bot"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onEditBot(b);
-                  }}
-                />
-              </Tag>
-            ))
-          )}
+                去开启预设或新建 Bot
+              </Button>
+            ) : (
+              roomBots.map((b) => (
+                <Tag
+                  key={b.id}
+                  color={targetBotId === b.id ? 'blue' : undefined}
+                  onClick={() => setTargetBotId(b.id)}
+                >
+                  <span>
+                    {b.name} ({b.id}) · {b.status === 'active' ? '在线' : b.status}
+                  </span>
+                  {' '}
+                  <EditOutlined
+                    title="编辑此 Bot"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEditBot(b);
+                    }}
+                  />
+                </Tag>
+              ))
+            )}
+          </div>
+          <div className={styles.botStripRight}>
+            <Segmented
+              size="small"
+              value={feedFilter}
+              onChange={(v) => setFeedFilter(v as 'all' | 'messages' | 'workers')}
+              options={[
+                { label: `全部 (${messages.length + roomWorkers.length})`, value: 'all' },
+                { label: `任务 (${messages.length})`, value: 'messages' },
+                { label: `编码 (${roomWorkers.length})`, value: 'workers' },
+              ]}
+            />
+          </div>
         </div>
 
         <div className={styles.feed} ref={feedRef}>
-          {messages.length === 0 ? (
+          {feedEntries.length === 0 ? (
             <div className={styles.emptyFeed}>
               这里是「{currentWsLabel}」专属任务聊天室。
               <br />
               首次使用：点右上角「复制本项目值班室口令」，在 Gemini 新开一个空白对话粘贴发送。
               <br />
-              之后直接在下方输入任务回车，本机发邮件、Gemini 接单与完成回执都会自动出现在这里。
+              之后直接在下方输入任务回车，发邮件、Gemini 接单、完成回执与后台自动编码记录都会出现在这里。
             </div>
           ) : (
-            messages.map((m) => {
+            feedEntries.map((entry) => {
+              if (entry.kind === 'worker') {
+                const w = entry.data;
+                const workerTone =
+                  w.status === 'completed'
+                    ? 'success'
+                    : w.status === 'running'
+                      ? 'accent'
+                      : 'danger';
+                const workerLabel =
+                  w.status === 'completed'
+                    ? '编码完成'
+                    : w.status === 'running'
+                      ? '自动编码中'
+                      : '编码失败';
+                return (
+                  <div key={entry.key} className={styles.rowAgent}>
+                    <div className={styles.bubbleWorker}>
+                      <div className={styles.bubbleMeta}>
+                        <CodeOutlined />
+                        <Tag className="mb-mono">{w.id}</Tag>
+                        <StatusChip tone={workerTone} dot>
+                          {workerLabel}
+                        </StatusChip>
+                        <span>{w.engine}</span>
+                        {w.workspace && <Tag>{w.workspace}</Tag>}
+                        {w.branch && <Tag>{w.branch}</Tag>}
+                        <RelativeTime value={w.created_at} />
+                      </div>
+                      <div className={styles.bubbleText}>{w.prompt}</div>
+                      {w.preview_url && (
+                        <div className={styles.workerFooter}>
+                          <Button
+                            size="small"
+                            type="link"
+                            icon={<ExportOutlined />}
+                            href={w.preview_url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            打开预览
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+              const m = entry.data;
               const meta = STAGE_LABEL[m.stage] || STAGE_LABEL.system;
               if (m.stage === 'mail_sent' || m.stage === 'system') {
                 return (
-                  <div key={m.id} className={styles.rowSystem}>
+                  <div key={entry.key} className={styles.rowSystem}>
                     <div className={styles.bubbleSystem}>
                       <StatusChip tone={meta.tone} dot>
                         {meta.label}
@@ -397,7 +508,7 @@ export function BotChatroomWorkspace({
               }
               const isUser = m.stage === 'user_task';
               return (
-                <div key={m.id} className={isUser ? styles.rowUser : styles.rowAgent}>
+                <div key={entry.key} className={isUser ? styles.rowUser : styles.rowAgent}>
                   <div className={isUser ? styles.bubbleUser : styles.bubbleAgent}>
                     <div className={styles.bubbleMeta}>
                       <Tag className="mb-mono">{m.dispatch_id}</Tag>
