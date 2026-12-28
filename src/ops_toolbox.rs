@@ -872,6 +872,36 @@ pub async fn send_smtp_email(
     Ok(())
 }
 
+/// Send a lightweight Bot Factory wake/alert email reusing Ops Toolbox SMTP settings.
+/// Returns `Ok(false)` cleanly when SMTP is disabled or recipient is not configured.
+pub async fn send_bot_wake_email(
+    state: &Arc<AppState>,
+    subject: &str,
+    plain_body: &str,
+) -> Result<bool> {
+    let smtp = {
+        let cfg = state.config.read().await;
+        cfg.ops_toolbox.smtp.clone()
+    };
+    if !smtp.enabled || smtp.host.trim().is_empty() || smtp.default_to.trim().is_empty() {
+        return Ok(false);
+    }
+    let html_body = format!(
+        "<pre style=\"font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap\">{}</pre>",
+        escape_html(plain_body)
+    );
+    send_smtp_email(
+        &state.config_path,
+        &smtp,
+        &smtp.default_to,
+        subject,
+        &html_body,
+        plain_body,
+    )
+    .await?;
+    Ok(true)
+}
+
 /// Send structured report summary to Feishu / DingTalk / WeCom / Slack / generic Webhook.
 pub async fn send_webhook_report(webhook_url: &str, report: &OpsReportRecord) -> Result<()> {
     let url = webhook_url.trim();

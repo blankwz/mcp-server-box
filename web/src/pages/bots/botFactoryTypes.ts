@@ -92,4 +92,16 @@ export const SIMPLE_TEMPLATE_COPY: Record<string, { title: string; desc: string 
     title: '桌面值守',
     desc: '后台静默检查指定软件窗口，不抢鼠标；出现异常弹窗才截图提醒你。',
   },
+  'daily-chief-of-staff': {
+    title: '晨间跨端参谋',
+    desc: '汇总本机项目进度、主机健康与 Gemini 原生日历/邮件，每天生成今日优先行动简报。',
+  },
+  'ci-incident-responder': {
+    title: 'CI / 告警定位',
+    desc: '配合邮件秒级唤醒自动拉取工作区日志定位根因，建任务卡并推送一键拍板选项。',
+  },
+  'dep-radar': {
+    title: '依赖与开源雷达',
+    desc: '比对本机 Cargo.toml / package.json 与上游开源动态，追踪安全补丁与破坏性升级。',
+  },
 };

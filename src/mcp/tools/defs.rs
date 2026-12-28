@@ -486,6 +486,19 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                         "description": "Optional list of quick-reply choices (max 10)",
                         "items": { "type": "string" }
                     },
+                    "option_actions": {
+                        "type": "array",
+                        "description": "Optional whitelisted instant actions bound to specific options (executed in <1s when user replies with that option: kind='bot_pause'|'bot_resume'|'bot_clear_pending', target='<B-xxx>')",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "option": { "type": "string", "description": "Exact option text matching an entry in options" },
+                                "kind": { "type": "string", "description": "Whitelisted action kind: bot_pause, bot_resume, or bot_clear_pending" },
+                                "target": { "type": "string", "description": "Target Bot ID (e.g. 'B-001')" }
+                            },
+                            "required": ["option", "kind", "target"]
+                        }
+                    },
                     "workspace": { "type": "string", "description": "Optional related workspace name" },
                     "task_id": { "type": "string", "description": "Optional related task ID (e.g. 'T-052')" },
                     "session_key": { "type": "string", "description": "Optional conversation session_key" },

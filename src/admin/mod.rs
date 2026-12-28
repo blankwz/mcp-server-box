@@ -144,6 +144,14 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/bots/templates", get(list_bot_templates_api))
         .route("/api/admin/bots/sync-state", get(get_bot_sync_state_api))
         .route(
+            "/api/admin/bots/dry-run-heartbeat",
+            post(dry_run_bot_heartbeat_api),
+        )
+        .route(
+            "/api/admin/bots/test-wake-email",
+            post(test_bot_wake_email_api),
+        )
+        .route(
             "/api/admin/bots/remote-schedules",
             post(upsert_remote_schedule_api),
         )

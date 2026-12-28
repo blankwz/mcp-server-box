@@ -4,13 +4,92 @@ use crate::db::AsyncQuestionRecord;
 use crate::state::AppState;
 use anyhow::{anyhow, Result};
 use chrono::{Duration, Utc};
-use serde::Serialize;
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const DEFAULT_QUESTION_TTL_HOURS: u64 = 24;
 pub const MAX_QUESTION_TTL_HOURS: u64 = 168; // 7 days
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AskOptionAction {
+    pub option: String,
+    /// Allowed safe instant action kinds: `bot_pause`, `bot_resume`, `bot_clear_pending`
+    pub kind: String,
+    /// Target Bot ID (e.g. `B-001`)
+    pub target: String,
+}
+
+fn option_action_registry() -> &'static Mutex<HashMap<String, Vec<AskOptionAction>>> {
+    static REG: OnceLock<Mutex<HashMap<String, Vec<AskOptionAction>>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn execute_bound_option_action(state: &Arc<AppState>, action: &AskOptionAction) -> String {
+    if state
+        .config
+        .try_read()
+        .map(|c| c.security.kill_switch)
+        .unwrap_or(false)
+    {
+        return "（已跳过快捷动作：全局 Kill Switch 已启用）".to_string();
+    }
+    let kind = action.kind.trim().to_ascii_lowercase();
+    let target = action.target.trim().to_ascii_uppercase();
+    if target.is_empty() {
+        return "（已跳过快捷动作：target 为空）".to_string();
+    }
+    match kind.as_str() {
+        "bot_pause" => match state.db.upsert_bot_blueprint(
+            Some(&target),
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            None,
+            None,
+            None,
+            "paused",
+        ) {
+            Ok(_) => format!(" | 已秒执行：暂停 Bot {}", target),
+            Err(e) => format!(" | 快捷动作失败({})：{}", target, e),
+        },
+        "bot_resume" => match state.db.upsert_bot_blueprint(
+            Some(&target),
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            None,
+            None,
+            None,
+            "active",
+        ) {
+            Ok(_) => format!(" | 已秒执行：恢复 Bot {}", target),
+            Err(e) => format!(" | 快捷动作失败({})：{}", target, e),
+        },
+        "bot_clear_pending" => {
+            match state
+                .db
+                .update_bot_blueprint_patrol_state(&target, None, None, Some(""))
+            {
+                Ok(_) => format!(" | 已秒执行：清空 Bot {} 暂存发布", target),
+                Err(e) => format!(" | 快捷动作失败({})：{}", target, e),
+            }
+        }
+        other => format!("（已拦截未授权动作类型 '{}'）", other),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct CreateQuestionParams {
     pub workspace: String,
     pub task_id: String,
@@ -18,6 +97,7 @@ pub struct CreateQuestionParams {
     pub source_agent: String,
     pub question: String,
     pub options: Vec<String>,
+    pub option_actions: Vec<AskOptionAction>,
     pub ttl_hours: u64,
     pub notify_channels: Vec<String>,
 }
@@ -62,6 +142,20 @@ pub async fn create_question_and_notify(
             db.create_async_question(&ws_db, &tid_db, &sk_db, &src_db, &q_db, &opts_db, &exp_db)
         })
         .await?;
+
+    if !params.option_actions.is_empty() {
+        if let Ok(mut reg) = option_action_registry().lock() {
+            let cleaned: Vec<AskOptionAction> = params
+                .option_actions
+                .into_iter()
+                .filter(|a| !a.option.trim().is_empty() && !a.kind.trim().is_empty())
+                .take(10)
+                .collect();
+            if !cleaned.is_empty() {
+                reg.insert(rec.id.clone(), cleaned);
+            }
+        }
+    }
 
     let reply_hint = format!("/reply {} <你的答复>", rec.id);
     let mut im_text = format!("[AI 异步提问 {}]\n{}", rec.id, rec.question);
@@ -235,11 +329,25 @@ pub fn try_handle_inbound_command(
                 .db
                 .answer_async_question(&normalized_id, &resolved_answer, &by)
             {
-                Ok(Some(updated)) => Some(format!(
-                    "已记录答复 [{}]：{}",
-                    updated.id,
-                    updated.answer.unwrap_or_default()
-                )),
+                Ok(Some(updated)) => {
+                    let action_note = option_action_registry()
+                        .lock()
+                        .ok()
+                        .and_then(|mut reg| reg.remove(&normalized_id))
+                        .and_then(|actions| {
+                            actions.into_iter().find(|a| {
+                                a.option.trim().eq_ignore_ascii_case(resolved_answer.trim())
+                            })
+                        })
+                        .map(|act| execute_bound_option_action(state, &act))
+                        .unwrap_or_default();
+                    Some(format!(
+                        "已记录答复 [{}]：{}{}",
+                        updated.id,
+                        updated.answer.unwrap_or_default(),
+                        action_note
+                    ))
+                }
                 Ok(None) => Some(format!(
                     "提问 '{}' 已处理或不存在，无法重复答复",
                     normalized_id
@@ -318,6 +426,7 @@ mod tests {
                 source_agent: "Gemini".to_string(),
                 question: "是否保留旧缓存？".to_string(),
                 options: vec!["保留".to_string(), "清空".to_string()],
+                option_actions: vec![],
                 ttl_hours: 12,
                 notify_channels: vec![],
             },
@@ -341,6 +450,52 @@ mod tests {
         // Duplicate reply rejected cleanly
         let dup = try_handle_inbound_command(&state, &ch, "Alice", "/reply Q-001 1").unwrap();
         assert!(dup.contains("无法重复答复"));
+
+        // Bound whitelisted option_action executes immediately on /reply
+        let bot = state
+            .db
+            .upsert_bot_blueprint(
+                None,
+                "Action Bot",
+                "sre_watchdog",
+                "",
+                "ops-readonly",
+                "L2",
+                "check",
+                "",
+                "hourly",
+                Some(60),
+                None,
+                Some(3),
+                "active",
+            )
+            .unwrap();
+        let q2 = create_question_and_notify(
+            &state,
+            CreateQuestionParams {
+                question: "暂停告警 Bot？".to_string(),
+                options: vec!["立即暂停".to_string(), "继续运行".to_string()],
+                option_actions: vec![AskOptionAction {
+                    option: "立即暂停".to_string(),
+                    kind: "bot_pause".to_string(),
+                    target: bot.id.clone(),
+                }],
+                ttl_hours: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let exec_reply = try_handle_inbound_command(
+            &state,
+            &ch,
+            "Alice",
+            &format!("/reply {} 1", q2.question.id),
+        )
+        .unwrap();
+        assert!(exec_reply.contains("已秒执行：暂停 Bot"));
+        let bot_after = state.db.get_bot_blueprint(&bot.id).unwrap().unwrap();
+        assert_eq!(bot_after.status, "paused");
     }
 
     #[tokio::test]
@@ -360,6 +515,7 @@ mod tests {
                 source_agent: "Gemini".to_string(),
                 question: "Confirm deploy?".to_string(),
                 options: vec![],
+                option_actions: vec![],
                 ttl_hours: 1,
                 notify_channels: vec![],
             },

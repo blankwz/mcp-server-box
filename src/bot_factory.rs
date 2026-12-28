@@ -104,6 +104,45 @@ pub fn builtin_bot_templates() -> Vec<BotTemplate> {
             notify_condition: "仅当目标窗口消失或出现报错弹窗时截图告警",
             default_prompt: "通过 desktop_windows 和 desktop_ui_tree 静默检查目标应用状态，若出现错误弹窗则截屏并通过 ask_user 询问处理方式。",
         },
+        BotTemplate {
+            id: "daily-chief-of-staff",
+            name: "晨间跨端参谋 Bot",
+            role: "chief_of_staff",
+            summary: "联动本机项目任务进度、主机健康与 Gemini 原生 Google Calendar/Gmail，每天合成一份今日优先行动简报。",
+            autonomy_level: "L1",
+            tool_profile: "patrol-only",
+            cadence_hint: "daily",
+            cooldown_mins: 720,
+            max_failures: 3,
+            notify_condition: "每日早间存在今日日程、重要未读邮件或本机待验收/停滞任务时汇报",
+            default_prompt: "直接复用 preflight_snapshots 中的本机待验收任务、停滞任务与主机健康摘要，并结合我的 Google Calendar 今日日程与重要未读 Gmail，输出一份简洁的今日行动简报（最优先 3 件事、深度编码空档与风险提醒）。",
+        },
+        BotTemplate {
+            id: "ci-incident-responder",
+            name: "CI / 告警定位 Bot",
+            role: "ci_responder",
+            summary: "配合 Gemini 邮件触发器或 [McpHome-Bot-Wake] 秒级唤醒，自动读取工作区日志与最近提交定位根因并建任务卡。",
+            autonomy_level: "L2",
+            tool_profile: "coding-core",
+            cadence_hint: "hourly",
+            cooldown_mins: 60,
+            max_failures: 3,
+            notify_condition: "仅当收到 CI 失败告警、唤醒邮件或检测到新增阻塞故障时汇报",
+            default_prompt: "结合触发告警或 preflight_snapshots，拉取对应工作区最近日志与变更定位根因；通过 task_create 记录问题单，并用 ask_user（附带白名单修复选项）推送给我一键拍板。",
+        },
+        BotTemplate {
+            id: "dep-radar",
+            name: "依赖与开源雷达 Bot",
+            role: "dep_radar",
+            summary: "结合 Gemini 全网检索与本机 Cargo.toml / package.json 依赖清单，追踪上游安全补丁与破坏性大版本。",
+            autonomy_level: "L1",
+            tool_profile: "ops-readonly",
+            cadence_hint: "daily",
+            cooldown_mins: 720,
+            max_failures: 3,
+            notify_condition: "仅当核心依赖发布安全更新或破坏性大版本且 memory_notes 未记录时推送",
+            default_prompt: "读取目标工作区的 Cargo.toml 或 package.json 核心依赖，结合最新开源动态筛选出高优先级安全更新或破坏性升级，过滤 memory_notes 已记录项并评估升级影响。",
+        },
     ]
 }
 
@@ -575,9 +614,150 @@ fn collect_local_preflight(
 ) -> Option<BotPreflightSnapshot> {
     match bot.role.as_str() {
         "sre_watchdog" => Some(collect_sre_preflight(bot)),
-        "pm_guardian" | "nightly_coder" => collect_tasks_preflight(state, bot, now),
+        "pm_guardian" | "nightly_coder" | "ci_responder" => {
+            collect_tasks_preflight(state, bot, now)
+        }
+        "chief_of_staff" => {
+            let sre = collect_sre_preflight(bot);
+            let tasks = collect_tasks_preflight(state, bot, now);
+            let triggered = sre.triggered || tasks.as_ref().map(|t| t.triggered).unwrap_or(false);
+            let summary = match &tasks {
+                Some(t) => format!("{}；{}", t.summary, sre.summary),
+                None => sre.summary.clone(),
+            };
+            Some(BotPreflightSnapshot {
+                bot_id: bot.id.clone(),
+                role: bot.role.clone(),
+                workspace: bot.workspace.clone(),
+                triggered,
+                summary,
+                metrics: serde_json::json!({
+                    "sre": sre.metrics,
+                    "tasks": tasks.map(|t| t.metrics).unwrap_or(serde_json::Value::Null),
+                }),
+            })
+        }
         _ => None,
     }
+}
+
+/// 60-second zero-token local preflight watchdog for `builtin:bot-factory`.
+/// Runs local Rust sensors (disk/memory/tasks) with zero LLM cost; when a due bot triggers
+/// and exceeds its wake cooldown, optionally stages a hybrid local Magpie triage summary
+/// and fires a `[McpHome-Bot-Wake]` SMTP email to wake Gemini's email-based schedule in seconds.
+pub fn spawn_bot_watchdog(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        let mut last_wake: std::collections::HashMap<String, DateTime<Utc>> =
+            std::collections::HashMap::new();
+        // Skip immediate tick right at boot
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            if !state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
+                .await
+            {
+                continue;
+            }
+            let st_scan = Arc::clone(&state);
+            let triggered_items: Vec<(BotBlueprintRecord, BotPreflightSnapshot)> =
+                match tokio::task::spawn_blocking(move || {
+                    let now = Utc::now();
+                    let bots = st_scan
+                        .db
+                        .list_bot_blueprints(Some("active"), None, 100)
+                        .unwrap_or_default();
+                    let mut hits = Vec::new();
+                    for bot in bots {
+                        if !is_bot_due(&bot, now) {
+                            continue;
+                        }
+                        if let Some(snap) = collect_local_preflight(&st_scan, &bot, now) {
+                            if snap.triggered {
+                                hits.push((bot, snap));
+                            }
+                        }
+                    }
+                    hits
+                })
+                .await
+                {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+
+            let now = Utc::now();
+            for (bot, snap) in triggered_items {
+                let wake_cd_mins = bot.cooldown_mins.max(15);
+                if let Some(prev) = last_wake.get(&bot.id) {
+                    if now - *prev < Duration::minutes(wake_cd_mins) {
+                        continue;
+                    }
+                }
+                last_wake.insert(bot.id.clone(), now);
+
+                // Hybrid L1 triage: if Magpie is enabled and pending_publish is empty, stage compact preflight summary
+                if bot.pending_publish.trim().is_empty() && state.is_magpie_enabled().await {
+                    let staged = format!(
+                        "[本地哨兵预检 {}] {} | {}",
+                        now.format("%H:%M UTC"),
+                        bot.name,
+                        snap.summary
+                    );
+                    let bid = bot.id.clone();
+                    let _ = state
+                        .db
+                        .run(move |db| {
+                            db.update_bot_blueprint_patrol_state(&bid, None, None, Some(&staged))
+                        })
+                        .await;
+                }
+
+                let subject = format!("[McpHome-Bot-Wake][{}] {}", bot.id, bot.name);
+                let body = format!(
+                    "McpHome 本地零 Token 哨兵检测到异常触发，请云端 AI 立即连回 McpHome 接管研判：\n\nBot ID: {}\n名称: {}\n角色: {}\n工作区: {}\n预检摘要: {}\n指标快照: {}\n\n建议动作: 调用 bot_heartbeat(peer_client=\"Gemini\", bot_id=\"{}\") 读取完整上下文并汇报。",
+                    bot.id,
+                    bot.name,
+                    bot.role,
+                    if bot.workspace.is_empty() { "全局" } else { &bot.workspace },
+                    snap.summary,
+                    snap.metrics,
+                    bot.id
+                );
+                match crate::ops_toolbox::send_bot_wake_email(&state, &subject, &body).await {
+                    Ok(true) => {
+                        tracing::info!(bot_id = %bot.id, "Sent [McpHome-Bot-Wake] email for triggered bot");
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(bot_id = %bot.id, error = %e, "Failed to send [McpHome-Bot-Wake] email");
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Send a test `[McpHome-Bot-Wake][TEST]` email using configured Ops Toolbox SMTP settings.
+pub async fn send_test_wake_email(state: &Arc<AppState>) -> Result<serde_json::Value> {
+    let now = Utc::now();
+    let subject = "[McpHome-Bot-Wake][TEST] 唤醒链路自检";
+    let body = format!(
+        "这是一封来自 mcp-server-box Bot Factory 的测试唤醒邮件（{}）。\n若你的 Gemini 邮件触发器监听了 subject:[McpHome-Bot-Wake]，收到此邮件后将在数秒内自动唤醒并连回 McpHome。",
+        now.to_rfc3339()
+    );
+    let sent = crate::ops_toolbox::send_bot_wake_email(state, subject, &body).await?;
+    Ok(serde_json::json!({
+        "sent": sent,
+        "subject": subject,
+        "detail": if sent {
+            "已发送测试唤醒邮件，请留意 Gemini 邮件触发器在数秒内自动响应"
+        } else {
+            "SMTP 未启用或未配置默认收件人（请先在「运维工具箱 → 邮件通知设置」中开启并填写 SMTP）"
+        }
+    }))
 }
 
 /// Anti-starvation FIFO sort for due bots: never-run bots first, then oldest `last_run_at` ASC, then `id` ASC.
@@ -1310,7 +1490,10 @@ mod tests {
     #[test]
     fn bot_templates_cooldown_and_circuit_breaker_work() {
         let templates = builtin_bot_templates();
-        assert_eq!(templates.len(), 5);
+        assert_eq!(templates.len(), 8);
+        assert!(find_template("daily-chief-of-staff").is_some());
+        assert!(find_template("ci-incident-responder").is_some());
+        assert!(find_template("dep-radar").is_some());
         let sre = find_template("sre-watchdog").unwrap();
         assert_eq!(sre.autonomy_level, "L2");
 

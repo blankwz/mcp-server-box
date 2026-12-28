@@ -75,6 +75,18 @@ export function BotFactoryPage() {
   const [verifying, setVerifying] = useState(false);
   const [showPromptPreview, setShowPromptPreview] = useState(false);
   const [syncingAction, setSyncingAction] = useState<string | null>(null);
+  const [dryRunLoading, setDryRunLoading] = useState(false);
+  const [dryRunResult, setDryRunResult] = useState<{
+    bytes: number;
+    est_tokens: number;
+    payload: {
+      needs_attention?: boolean;
+      attention_reasons?: string[];
+      preflight_snapshots?: Array<{ bot_id: string; role: string; triggered: boolean; summary: string }>;
+      agent_instructions?: string;
+    };
+  } | null>(null);
+  const [testingWakeEmail, setTestingWakeEmail] = useState(false);
 
   // Edit drawer for fine-tuning a bot
   const [editingBot, setEditingBot] = useState<BotBlueprintItem | null>(null);
@@ -678,6 +690,61 @@ export function BotFactoryPage() {
       message.success('已刷新最新连通与归属校验状态');
     } finally {
       setVerifying(false);
+    }
+  };
+
+  const handleDryRunHeartbeat = async () => {
+    setDryRunLoading(true);
+    try {
+      const res = await apiFetch<{
+        bytes: number;
+        est_tokens: number;
+        payload: {
+          needs_attention?: boolean;
+          attention_reasons?: string[];
+          preflight_snapshots?: Array<{
+            bot_id: string;
+            role: string;
+            triggered: boolean;
+            summary: string;
+          }>;
+          agent_instructions?: string;
+        };
+      }>('/api/admin/bots/dry-run-heartbeat', {
+        method: 'POST',
+        body: JSON.stringify({
+          owner_account: selectedAccount?.key || '',
+          peer_client: selectedAccount?.name || 'DryRun',
+          verify_only: false,
+        }),
+      });
+      setDryRunResult(res);
+      message.success(
+        `模拟心跳完成：${res.bytes} 字节（约 ${res.est_tokens} tokens），needs_attention=${String(Boolean(res.payload?.needs_attention))}`
+      );
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '模拟心跳失败');
+    } finally {
+      setDryRunLoading(false);
+    }
+  };
+
+  const handleTestWakeEmail = async () => {
+    setTestingWakeEmail(true);
+    try {
+      const res = await apiFetch<{ sent?: boolean; detail?: string }>(
+        '/api/admin/bots/test-wake-email',
+        { method: 'POST' }
+      );
+      if (res.sent) {
+        message.success(res.detail || '已发送测试唤醒邮件');
+      } else {
+        message.warning(res.detail || 'SMTP 未配置或未启用');
+      }
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '发送测试唤醒邮件失败');
+    } finally {
+      setTestingWakeEmail(false);
     }
   };
 
@@ -1295,7 +1362,57 @@ export function BotFactoryPage() {
                   <Button size="small" onClick={() => setShowPromptPreview((v) => !v)}>
                     {showPromptPreview ? '收起提示词预览' : '查看提示词内容'}
                   </Button>
+                  <Button
+                    size="small"
+                    loading={dryRunLoading}
+                    onClick={() => void handleDryRunHeartbeat()}
+                  >
+                    模拟心跳体检
+                  </Button>
+                  <Button
+                    size="small"
+                    loading={testingWakeEmail}
+                    onClick={() => void handleTestWakeEmail()}
+                  >
+                    测试唤醒邮件
+                  </Button>
                 </div>
+
+                {dryRunResult && (
+                  <div className={styles.iosGroup}>
+                    <div className={styles.iosRow}>
+                      <div className={styles.iosMain}>
+                        <div className={styles.iosTitleLine}>
+                          <span className={styles.iosTitle}>模拟心跳体检结果</span>
+                          <StatusChip tone={dryRunResult.payload?.needs_attention ? 'warning' : 'success'} dot>
+                            {dryRunResult.payload?.needs_attention ? '需唤醒 (needs_attention=true)' : '静默健康 (needs_attention=false)'}
+                          </StatusChip>
+                          <Tag className="mb-mono">
+                            {dryRunResult.bytes} B · ~{dryRunResult.est_tokens} tokens
+                          </Tag>
+                        </div>
+                        <div className={styles.iosDesc}>
+                          触发原因：
+                          {dryRunResult.payload?.attention_reasons?.length
+                            ? dryRunResult.payload.attention_reasons.join('、')
+                            : '无（条件定时将彻底静默）'}
+                        </div>
+                        {dryRunResult.payload?.preflight_snapshots &&
+                          dryRunResult.payload.preflight_snapshots.length > 0 && (
+                            <div className={styles.iosDesc}>
+                              本地预检快照：
+                              {dryRunResult.payload.preflight_snapshots
+                                .map((s) => `[${s.bot_id}] ${s.summary}`)
+                                .join(' | ')}
+                            </div>
+                          )}
+                      </div>
+                      <Button size="small" type="text" onClick={() => setDryRunResult(null)}>
+                        收起
+                      </Button>
+                    </div>
+                  </div>
+                )}
 
                 {showPromptPreview && (
                   <div className="mb-stack-8">

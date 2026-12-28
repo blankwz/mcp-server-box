@@ -670,6 +670,73 @@ pub(super) async fn get_bot_sync_state_api(State(state): State<Arc<AppState>>) -
 }
 
 #[derive(Deserialize)]
+pub(super) struct DryRunHeartbeatReq {
+    owner_account: Option<String>,
+    peer_client: Option<String>,
+    verify_only: Option<bool>,
+}
+
+pub(super) async fn dry_run_bot_heartbeat_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<DryRunHeartbeatReq>,
+) -> Response {
+    let st = Arc::clone(&state);
+    let owner = req
+        .owner_account
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "__legacy__");
+    let peer = req.peer_client.unwrap_or_else(|| "DryRun".to_string());
+    let verify_only = req.verify_only.unwrap_or(false);
+    let res = tokio::task::spawn_blocking(move || {
+        crate::bot_factory::build_bot_heartbeat_scoped(
+            &st,
+            crate::bot_factory::BotHeartbeatOptions {
+                workspace: None,
+                limit: 50,
+                peer_client: Some(&peer),
+                owner_account: owner.as_deref(),
+                caller_account: owner.as_deref(),
+                bot_ids: Vec::new(),
+                include_global: owner.is_none(),
+                verify_only,
+            },
+        )
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("dry-run heartbeat task failed: {}", e))
+    .and_then(|r| r);
+    match res {
+        Ok(payload) => {
+            let serialized = serde_json::to_string(&payload).unwrap_or_default();
+            let bytes = serialized.len();
+            let est_tokens = (bytes / 4).max(1);
+            Json(json!({
+                "payload": payload,
+                "bytes": bytes,
+                "est_tokens": est_tokens,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn test_bot_wake_email_api(State(state): State<Arc<AppState>>) -> Response {
+    match crate::bot_factory::send_test_wake_email(&state).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "sent": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 pub(super) struct UpsertRemoteScheduleReq {
     peer_client: Option<String>,
     remote_id: Option<String>,

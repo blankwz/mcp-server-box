@@ -1133,6 +1133,9 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
     // Spawn background Ops Toolbox scheduler (checks every 30s for due tasks)
     ops_toolbox::spawn_ops_scheduler(Arc::clone(&state));
 
+    // Spawn 60s zero-token Bot Factory local preflight watchdog + SMTP instant wake
+    bot_factory::spawn_bot_watchdog(Arc::clone(&state));
+
     // Discover external Magpie/OpenCode plugin tools asynchronously on startup
     let state_plugins_init = Arc::clone(&state);
     tokio::spawn(async move {

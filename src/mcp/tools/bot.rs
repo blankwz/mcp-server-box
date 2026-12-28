@@ -254,6 +254,10 @@ pub(super) async fn tool_ask_user(
                 .collect()
         })
         .unwrap_or_default();
+    let option_actions: Vec<crate::ask_user::AskOptionAction> = args
+        .get("option_actions")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
     let notify_channels: Vec<String> = args
         .get("notify_channels")
         .and_then(|v| v.as_array())
@@ -289,6 +293,7 @@ pub(super) async fn tool_ask_user(
             source_agent: client.token_name.clone(),
             question: question.to_string(),
             options,
+            option_actions,
             ttl_hours,
             notify_channels,
         },
