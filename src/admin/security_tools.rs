@@ -18,6 +18,7 @@ pub(super) async fn get_security_guards(State(state): State<Arc<AppState>>) -> i
         crate::sandbox::detect_sandbox_capabilities(&cfg.security.sandbox.srt_binary, proxy_addr);
     let sandbox_proxy_events = state.sandbox_proxy.recent_events(30);
     let sandbox_session_domains = state.sandbox_proxy.session_allowed_domains();
+    let local_nic_ips = crate::security::local_interface_ips();
     Json(json!({
         "redaction": cfg.security.redaction,
         "approval": cfg.security.approval,
@@ -27,6 +28,7 @@ pub(super) async fn get_security_guards(State(state): State<Arc<AppState>>) -> i
         "sandbox_session_domains": sandbox_session_domains,
         "max_requests_per_minute": cfg.security.max_requests_per_minute,
         "allowed_hosts": cfg.server.allowed_hosts,
+        "local_nic_ips": local_nic_ips,
         "max_output_bytes": cfg.security.max_output_bytes,
         "desktop_blocked_window_keywords": desktop_blocked_window_keywords,
         "pending_approvals": pending,

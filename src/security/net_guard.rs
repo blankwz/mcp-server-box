@@ -20,18 +20,79 @@ pub fn validate_local_probe_url(raw_url: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+fn parse_ip_literal(raw: &str) -> Option<std::net::IpAddr> {
+    let trimmed = raw.trim();
+    let cleaned = trimmed.strip_prefix("::ffff:").unwrap_or(trimmed);
+    cleaned.parse::<std::net::IpAddr>().ok()
+}
+
+/// Snapshot all non-unspecified/non-multicast IPv4/IPv6 addresses assigned to local network
+/// interfaces (cached for 30s to avoid per-request OS enumeration overhead).
+pub fn local_interface_ips() -> Vec<String> {
+    static CACHE: OnceLock<Mutex<(Instant, Vec<String>, HashSet<String>)>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| {
+        Mutex::new((
+            Instant::now() - Duration::from_secs(60),
+            Vec::new(),
+            HashSet::new(),
+        ))
+    });
+    if let Ok(mut guard) = lock.lock() {
+        if guard.0.elapsed() < Duration::from_secs(30) && !guard.1.is_empty() {
+            return guard.1.clone();
+        }
+        let networks = sysinfo::Networks::new_with_refreshed_list();
+        let mut set = HashSet::new();
+        let mut list = Vec::new();
+        for (_iface, data) in networks.list() {
+            for net in data.ip_networks() {
+                let ip = net.addr;
+                if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+                    continue;
+                }
+                if let std::net::IpAddr::V4(v4) = ip {
+                    if v4.is_link_local() {
+                        continue;
+                    }
+                }
+                let s = ip.to_string().to_ascii_lowercase();
+                if set.insert(s.clone()) {
+                    list.push(s);
+                }
+            }
+        }
+        list.sort();
+        guard.0 = Instant::now();
+        guard.1 = list.clone();
+        guard.2 = set;
+        return list;
+    }
+    Vec::new()
+}
+
+fn is_local_interface_ip(raw: &str) -> bool {
+    let Some(ip) = parse_ip_literal(raw) else {
+        return false;
+    };
+    let needle = ip.to_string().to_ascii_lowercase();
+    local_interface_ips().iter().any(|x| x == &needle)
+}
+
 fn is_loopback_peer(peer_ip: &str) -> bool {
-    let normalized_peer = peer_ip.strip_prefix("::ffff:").unwrap_or(peer_ip).trim();
-    normalized_peer
-        .parse::<std::net::IpAddr>()
+    parse_ip_literal(peer_ip)
         .map(|ip| ip.is_loopback())
         .unwrap_or(false)
 }
 
-/// Extract the trusted request host for DNS Rebinding (`server.allowed_hosts`) validation.
-/// Reverse-proxy host headers (`X-Forwarded-Host`, `Forwarded: host=...`) are ONLY trusted when
-/// the TCP peer is a local loopback address; direct LAN connections always validate the raw `Host` header.
-pub fn extract_trusted_request_host(headers: &http::HeaderMap, peer_ip: &str) -> String {
+fn is_private_or_loopback_ip(raw: &str) -> bool {
+    parse_ip_literal(raw).map(is_non_global_ip).unwrap_or(false)
+}
+
+fn extract_forwarded_host(headers: &http::HeaderMap) -> Option<String> {
     let hdr = |name: &str| -> Option<String> {
         headers
             .get(name)
@@ -40,31 +101,73 @@ pub fn extract_trusted_request_host(headers: &http::HeaderMap, peer_ip: &str) ->
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
     };
-    let is_loopback_peer = is_loopback_peer(peer_ip);
-
-    if is_loopback_peer {
-        let xf_host = hdr("x-forwarded-host")
-            .and_then(|v| v.split(',').next().map(str::trim).map(ToString::to_string))
-            .filter(|s| !s.is_empty());
-        let fwd_host = hdr("forwarded").as_deref().and_then(|raw| {
-            raw.split(',').next().and_then(|entry| {
-                entry.split(';').find_map(|part| {
-                    let (k, v) = part.trim().split_once('=')?;
-                    if k.trim().eq_ignore_ascii_case("host") {
-                        let clean = v.trim().trim_matches('"');
-                        if !clean.is_empty() {
-                            return Some(clean.to_string());
-                        }
+    let xf_host = hdr("x-forwarded-host")
+        .and_then(|v| v.split(',').next().map(str::trim).map(ToString::to_string))
+        .filter(|s| !s.is_empty());
+    let fwd_host = hdr("forwarded").as_deref().and_then(|raw| {
+        raw.split(',').next().and_then(|entry| {
+            entry.split(';').find_map(|part| {
+                let (k, v) = part.trim().split_once('=')?;
+                if k.trim().eq_ignore_ascii_case("host") {
+                    let clean = v.trim().trim_matches('"');
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
                     }
-                    None
-                })
+                }
+                None
             })
-        });
-        if let Some(h) = xf_host.or(fwd_host) {
+        })
+    });
+    xf_host.or(fwd_host)
+}
+
+fn has_reverse_proxy_headers(headers: &http::HeaderMap) -> bool {
+    headers.contains_key("x-forwarded-host")
+        || headers.contains_key("forwarded")
+        || headers.contains_key("cf-connecting-ip")
+        || headers.contains_key("cf-ray")
+        || (headers.contains_key("x-forwarded-proto")
+            && (headers.contains_key("x-forwarded-for") || headers.contains_key("x-real-ip")))
+}
+
+fn is_default_loopback_only_rules(rules: &[String]) -> bool {
+    !rules.is_empty()
+        && rules.iter().all(|r| {
+            matches!(
+                normalize_host_without_port(r).as_str(),
+                "127.0.0.1" | "localhost" | "::1"
+            )
+        })
+}
+
+/// Extract the trusted request host for DNS Rebinding (`server.allowed_hosts`) validation.
+/// Reverse-proxy host headers (`X-Forwarded-Host`, `Forwarded: host=...`) are trusted when:
+/// - the TCP peer is a local loopback address (local reverse proxy / tunnel / frpc), OR
+/// - the raw `Host` header is itself a loopback or private/local IP literal (e.g. Caddy/Nginx
+///   on a LAN router, Docker host, or VPS over WireGuard/Tailscale rewriting `Host` to
+///   `192.168.8.101:8787` while passing the public domain in `X-Forwarded-Host`).
+/// Direct non-loopback connections with a non-IP domain in `Host` (e.g. `Host: attacker.com`)
+/// always validate the raw `Host` header to prevent `X-Forwarded-Host` spoofing.
+pub fn extract_trusted_request_host(headers: &http::HeaderMap, peer_ip: &str) -> String {
+    let raw_host = headers
+        .get(http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_default();
+
+    let norm_raw_host = normalize_host_without_port(&raw_host);
+    let raw_host_is_local_ip = matches!(norm_raw_host.as_str(), "localhost" | "127.0.0.1" | "::1")
+        || is_private_or_loopback_ip(&norm_raw_host)
+        || is_local_interface_ip(&norm_raw_host);
+
+    if is_loopback_peer(peer_ip) || raw_host_is_local_ip {
+        if let Some(h) = extract_forwarded_host(headers) {
             return h;
         }
     }
-    hdr("host").unwrap_or_default()
+    raw_host
 }
 
 /// Normalize a `Host` / `X-Forwarded-Host` header value by stripping port (handling IPv6 `[::1]:8787`),
@@ -153,7 +256,10 @@ pub fn check_allowed_host_for_request(
         .filter(|s| !s.is_empty())
         .collect();
 
-    if !effective_rules.is_empty() {
+    // When the user explicitly configured custom domain rules (i.e. not empty and not just
+    // the factory-default loopback-only list), enforce the allowlist strictly (plus any active
+    // built-in tunnel public host).
+    if !effective_rules.is_empty() && !is_default_loopback_only_rules(&effective_rules) {
         if let Some(th) = active_tunnel_host {
             if !effective_rules.iter().any(|r| r.eq_ignore_ascii_case(&th)) {
                 effective_rules.push(th);
@@ -162,12 +268,21 @@ pub fn check_allowed_host_for_request(
         return check_allowed_host(&effective_rules, &trusted_host);
     }
 
-    // Legacy empty `allowed_hosts`: still defend against browser DNS Rebinding on direct loopback hits
+    // Default (`["127.0.0.1", "localhost", "::1"]` or legacy empty `allowed_hosts`):
+    // Defend against browser DNS Rebinding (direct hits carrying an unknown external domain
+    // without proxy forwarding headers) while seamlessly allowing:
+    // - loopback hosts (`127.0.0.1`, `localhost`, `::1`),
+    // - configured `bind_addr` host and LAN/Tailscale/WireGuard private IP literals (cannot be DNS-rebound),
+    // - active built-in tunnel host, and
+    // - reverse-proxied / tunneled requests (Caddy, Nginx, Cloudflare Tunnel, FRP, Tailscale Serve/Funnel).
     let norm_req = normalize_host_without_port(&trusted_host);
     if norm_req.is_empty() {
         return Ok(());
     }
     if matches!(norm_req.as_str(), "127.0.0.1" | "localhost" | "::1") {
+        return Ok(());
+    }
+    if is_private_or_loopback_ip(&norm_req) || is_local_interface_ip(&norm_req) {
         return Ok(());
     }
     let bind_host = normalize_host_without_port(bind_addr);
@@ -180,13 +295,7 @@ pub fn check_allowed_host_for_request(
             return Ok(());
         }
     }
-    // Allow requests forwarded by a local reverse proxy / Cloudflare Tunnel
-    let via_local_proxy = is_loopback_peer(peer_ip)
-        && (headers.contains_key("x-forwarded-host")
-            || headers.contains_key("cf-connecting-ip")
-            || headers.contains_key("cf-ray")
-            || headers.contains_key("forwarded"));
-    if via_local_proxy {
+    if has_reverse_proxy_headers(headers) {
         return Ok(());
     }
 

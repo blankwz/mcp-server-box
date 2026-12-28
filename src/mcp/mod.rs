@@ -2292,19 +2292,80 @@ pub async fn mcp_auth_middleware(
 
     // DNS Rebinding defense: enforce `server.allowed_hosts` (and default loopback host guard) on `/mcp`
     {
-        let cfg = state.config.read().await;
+        let (allowed_hosts_snap, bind_snap) = {
+            let cfg = state.config.read().await;
+            (cfg.server.allowed_hosts.clone(), cfg.server.bind.clone())
+        };
         let active_tunnel_url = state.tunnel.try_cached_tray_info().1;
         if let Err(err) = crate::security::check_allowed_host_for_request(
-            &cfg.server.allowed_hosts,
-            &cfg.server.bind,
+            &allowed_hosts_snap,
+            &bind_snap,
             active_tunnel_url.as_deref(),
             req.headers(),
             &peer_ip,
         ) {
+            let (err_msg, diag_json) = {
+                let err_msg = err.to_string();
+                let hdr = |name: &str| -> Option<String> {
+                    req.headers()
+                        .get(name)
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.to_string())
+                };
+                tracing::warn!(
+                    method = %req.method(),
+                    path = %req.uri().path(),
+                    peer_ip = %peer_ip,
+                    client_ip = %client_ip,
+                    host = ?hdr("host"),
+                    x_forwarded_host = ?hdr("x-forwarded-host"),
+                    x_forwarded_proto = ?hdr("x-forwarded-proto"),
+                    error = %err_msg,
+                    "MCP HTTP host guard blocked request"
+                );
+                let diag_json = serde_json::json!({
+                    "method": req.method().as_str(),
+                    "path": req.uri().path(),
+                    "http_status": 403,
+                    "peer_ip": peer_ip,
+                    "host": hdr("host"),
+                    "x_forwarded_host": hdr("x-forwarded-host"),
+                    "x_forwarded_proto": hdr("x-forwarded-proto"),
+                    "forwarded": hdr("forwarded"),
+                    "allowed_hosts": allowed_hosts_snap,
+                    "hint": "请求被 server.allowed_hosts（防 DNS Rebinding 保护）拦截。若通过 Caddy/Nginx/FRP/隧道接入，请确保透传 X-Forwarded-Host 与 X-Forwarded-Proto，或在「权限方案 → 运行时安全防护 → 传输与输出预算防护 → Host 白名单」中添加访问域名。"
+                })
+                .to_string();
+                (err_msg, diag_json)
+            };
+            if state
+                .rate_limiter
+                .check_token_rpm(&format!("host_guard_audit:{}", client_ip), 30)
+                .is_ok()
+            {
+                if let Ok(rec) = state
+                    .db
+                    .insert_audit_with_context_async(
+                        "unauthenticated",
+                        &client_ip,
+                        "",
+                        &route_info.request_host,
+                        &route_info.forward_via,
+                        "mcp_host_guard",
+                        &diag_json,
+                        0,
+                        "blocked",
+                        Some(&err_msg),
+                    )
+                    .await
+                {
+                    state.emit_audit(rec);
+                }
+            }
             return (
                 StatusCode::FORBIDDEN,
                 axum::Json(serde_json::json!({
-                    "error": err.to_string(),
+                    "error": err_msg,
                 })),
             )
                 .into_response();
@@ -2485,10 +2546,18 @@ pub async fn mcp_auth_middleware(
             };
             let bind = state.config.read().await.server.bind.clone();
             let inferred_origin = crate::oauth::infer_origin(req.headers(), &bind);
+            let resource_meta_path = req
+                .uri()
+                .path()
+                .strip_prefix("/mcp/g/")
+                .map(|rest| rest.split('/').next().unwrap_or("").trim())
+                .filter(|g| !g.is_empty())
+                .map(|g| format!("/.well-known/oauth-protected-resource/mcp/g/{}", g))
+                .unwrap_or_else(|| "/.well-known/oauth-protected-resource".to_string());
             let www_auth = if code == StatusCode::UNAUTHORIZED {
                 Some(format!(
-                    "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\", scope=\"mcp:low\"",
-                    inferred_origin
+                    "Bearer resource_metadata=\"{}{}\", scope=\"mcp:low\"",
+                    inferred_origin, resource_meta_path
                 ))
             } else {
                 None

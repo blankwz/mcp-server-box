@@ -89,6 +89,7 @@ interface GuardsResponse {
   sandbox_session_domains?: string[];
   max_requests_per_minute: number;
   allowed_hosts?: string[];
+  local_nic_ips?: string[];
   max_output_bytes?: number;
   desktop_blocked_window_keywords?: string[];
   pending_approvals: PendingApprovalItem[];
@@ -116,6 +117,7 @@ export function SecurityGuardsSection() {
   const [proxyEvents, setProxyEvents] = useState<ProxyViolationEvent[]>([]);
   const [maxRpm, setMaxRpm] = useState<number>(0);
   const [allowedHosts, setAllowedHosts] = useState<string[]>([]);
+  const [localNicIps, setLocalNicIps] = useState<string[]>([]);
   const [maxOutputBytes, setMaxOutputBytes] = useState<number>(32768);
   const [blockedWindowKeywords, setBlockedWindowKeywords] = useState<string[]>([]);
   const [pending, setPending] = useState<PendingApprovalItem[]>([]);
@@ -140,6 +142,7 @@ export function SecurityGuardsSection() {
       setProxyEvents(res.sandbox_proxy_events || []);
       setMaxRpm(res.max_requests_per_minute || 0);
       setAllowedHosts(res.allowed_hosts || []);
+      setLocalNicIps(res.local_nic_ips || []);
       setMaxOutputBytes(res.max_output_bytes || 32768);
       setBlockedWindowKeywords(res.desktop_blocked_window_keywords || []);
       setPending(res.pending_approvals || []);
@@ -398,17 +401,22 @@ export function SecurityGuardsSection() {
           <div className={styles.fieldGrid2}>
             <div>
               <div className={styles.fieldLabel}>
-                允许访问 /mcp 的 Host 白名单（留空不限制，防 DNS Rebinding）
+                严格锁定 /mcp 的 Host 白名单（可选；留空或默认时自动放行本机网卡 IP 与反代/隧道）
               </div>
               <Select
                 mode="tags"
                 open={false}
                 suffixIcon={null}
                 className="mb-w-full"
-                placeholder="例如 127.0.0.1, localhost, *.example.com"
+                placeholder="默认自动放行本机网卡与反代域名；仅需严格限制时填写，如 *.example.com"
                 value={allowedHosts}
                 onChange={setAllowedHosts}
               />
+              <div className="mb-text-xs mb-muted">
+                已自动识别本机网卡 IP：
+                {localNicIps.length > 0 ? localNicIps.slice(0, 6).join('、') : '本机回环'}
+                （默认模式下无需手动填写网卡 IP 或反代域名）
+              </div>
             </div>
             <div>
               <div className={styles.fieldLabel}>全局 MCP 工具响应字节上限 (4096 - 524288 B)</div>

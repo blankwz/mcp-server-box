@@ -787,5 +787,69 @@ mod rustxng_hardening_tests {
             "",
             None
         ));
+
+        // External Caddy/Nginx reverse proxy on LAN/VPS/WireGuard forwarding to LAN IP (192.168.8.101:8787)
+        // with X-Forwarded-Host + X-Forwarded-Proto must pass under both default and matching custom rules.
+        let mut caddy_hdrs = http::HeaderMap::new();
+        caddy_hdrs.insert(http::header::HOST, "192.168.8.101:8787".parse().unwrap());
+        caddy_hdrs.insert(
+            "x-forwarded-host",
+            "work101.vps.blank8.win".parse().unwrap(),
+        );
+        caddy_hdrs.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert_eq!(
+            extract_trusted_request_host(&caddy_hdrs, "192.168.8.1"),
+            "work101.vps.blank8.win"
+        );
+        assert!(check_allowed_host_for_request(
+            &defaults,
+            "0.0.0.0:8787",
+            None,
+            &caddy_hdrs,
+            "192.168.8.1"
+        )
+        .is_ok());
+        assert!(check_allowed_host_for_request(
+            &["*.blank8.win".to_string()],
+            "0.0.0.0:8787",
+            None,
+            &caddy_hdrs,
+            "192.168.8.1"
+        )
+        .is_ok());
+        assert!(check_allowed_host_for_request(
+            &["other.example.com".to_string()],
+            "0.0.0.0:8787",
+            None,
+            &caddy_hdrs,
+            "192.168.8.1"
+        )
+        .is_err());
+
+        // Local external proxy (e.g. cloudflared/frpc/Caddy on 127.0.0.1) with default allowed_hosts
+        let mut local_proxy_hdrs = http::HeaderMap::new();
+        local_proxy_hdrs.insert(http::header::HOST, "work101.vps.blank8.win".parse().unwrap());
+        local_proxy_hdrs.insert("x-forwarded-proto", "https".parse().unwrap());
+        local_proxy_hdrs.insert("x-forwarded-for", "34.1.2.3".parse().unwrap());
+        assert!(check_allowed_host_for_request(
+            &defaults,
+            "127.0.0.1:8787",
+            None,
+            &local_proxy_hdrs,
+            "127.0.0.1"
+        )
+        .is_ok());
+
+        // Direct LAN / Tailscale IP literal access (cannot be DNS-rebound) passes with default allowed_hosts
+        let mut lan_ip_hdrs = http::HeaderMap::new();
+        lan_ip_hdrs.insert(http::header::HOST, "192.168.8.101:8787".parse().unwrap());
+        assert!(check_allowed_host_for_request(
+            &defaults,
+            "0.0.0.0:8787",
+            None,
+            &lan_ip_hdrs,
+            "192.168.8.50"
+        )
+        .is_ok());
     }
 }
