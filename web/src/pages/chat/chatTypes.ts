@@ -64,6 +64,7 @@ export interface StoredChatSession {
   workspace: string;
   mode: 'ask' | 'agent';
   model: string;
+  botId?: string;
   presetId?: string;
   temperature?: number;
   pinned?: boolean;

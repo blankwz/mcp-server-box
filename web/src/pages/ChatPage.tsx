@@ -35,13 +35,14 @@ import {
 import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
 import { useNavigation } from '../utils/navigation';
 import { useResponsive } from '../utils/responsive';
+import type { BotBlueprintItem } from './bots/botFactoryTypes';
 import { ProjectTaskSummary, ProjectTasksResp } from './workspaces/ProjectTasksTab';
 import { WorkspaceFileTree } from './chat/WorkspaceFileTree';
 import { ChatOverlays } from './chat/ChatOverlays';
 import { ChatToolsPanel } from './chat/ChatToolsPanel';
 import { ChatSidebar } from './chat/ChatSidebar';
 import { ChatMessageList } from './chat/ChatMessageList';
-import { ChatComposer } from './chat/ChatComposer';
+import { ChatComposer, type PendingPromptItem } from './chat/ChatComposer';
 import { ChatCompareView, type CompareModelRun } from './chat/ChatCompareView';
 import {
   ASSISTANT_PRESETS,
@@ -94,6 +95,10 @@ export function ChatPage() {
 
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [workspace, setWorkspace] = useState<string>(initialSession?.workspace || '');
+  const [bots, setBots] = useState<BotBlueprintItem[]>([]);
+  const [selectedBotId, setSelectedBotId] = useState<string>(initialSession?.botId || '');
+  const [loadingBots, setLoadingBots] = useState<boolean>(false);
+  const [pendingQueue, setPendingQueue] = useState<PendingPromptItem[]>([]);
   const [models, setModels] = useState<MagpieModelItem[]>([]);
   const [cliProviders, setCliProviders] = useState<CliProviderItem[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>(initialSession?.model || '');
@@ -127,6 +132,28 @@ export function ChatPage() {
     () => ASSISTANT_PRESETS.find((p) => p.id === presetId) || ASSISTANT_PRESETS[0],
     [presetId]
   );
+  const activeBot = useMemo(
+    () => bots.find((b) => b.id === selectedBotId) || null,
+    [bots, selectedBotId]
+  );
+
+  const effectiveSystemPrompt = useMemo(() => {
+    const parts: string[] = [];
+    if (activePreset.systemPrompt) parts.push(activePreset.systemPrompt);
+    if (activeBot) {
+      const botLines = [
+        `你当前作为 MCP Server Box Bot 工厂中的智能体「${activeBot.name}」执行对话协作。`,
+        `- 角色类型：${activeBot.role || 'custom'}`,
+        `- 自治等级：${activeBot.autonomy_level || 'L1'}`,
+        activeBot.workspace ? `- 默认负责工作区：${activeBot.workspace}` : '',
+        activeBot.prompt ? `- 核心职责与指令：\n${activeBot.prompt}` : '',
+        activeBot.memory_notes ? `- 历史记忆笔记：\n${activeBot.memory_notes}` : '',
+        activeBot.last_summary ? `- 上次运行摘要：\n${activeBot.last_summary}` : '',
+      ].filter(Boolean);
+      parts.push(botLines.join('\n'));
+    }
+    return parts.join('\n\n') || undefined;
+  }, [activePreset.systemPrompt, activeBot]);
 
   // Persist active conversation to localStorage
   useEffect(() => {
@@ -142,6 +169,7 @@ export function ChatPage() {
         workspace,
         mode,
         model: selectedModel,
+        botId: selectedBotId || undefined,
         presetId,
         temperature,
         pinned: existing?.pinned || false,
@@ -155,7 +183,7 @@ export function ChatPage() {
       saveStoredSessions(next);
       return next;
     });
-  }, [activeChatId, messages, sessionKey, threadId, workspace, mode, selectedModel, presetId, temperature]);
+  }, [activeChatId, messages, sessionKey, threadId, workspace, mode, selectedModel, selectedBotId, presetId, temperature]);
 
   const loadProviders = useCallback(async () => {
     setRefreshingModels(true);
@@ -270,8 +298,21 @@ export function ChatPage() {
     }
   }, []);
 
+  const loadBots = useCallback(async () => {
+    setLoadingBots(true);
+    try {
+      const res = await apiFetch<{ items: BotBlueprintItem[] }>('/api/admin/bots');
+      setBots(res.items || []);
+    } catch {
+      setBots([]);
+    } finally {
+      setLoadingBots(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadProviders();
+    void loadBots();
     void syncServerThreads(false);
     apiFetch<WorkspaceItem[]>('/api/admin/workspaces')
       .then((list) => {
@@ -281,7 +322,7 @@ export function ChatPage() {
         }
       })
       .catch(() => {});
-  }, [loadProviders, syncServerThreads]);
+  }, [loadProviders, loadBots, syncServerThreads]);
 
   useEffect(() => {
     if (!workspace) {
@@ -340,6 +381,7 @@ export function ChatPage() {
     setThreadId(s.threadId || '');
     setMessages(s.messages || []);
     setWorkspace(s.workspace || '');
+    setSelectedBotId(s.botId || '');
     if (s.mode) setMode(s.mode);
     if (s.model) setSelectedModel(s.model);
     setPresetId(s.presetId || 'general');
@@ -696,7 +738,7 @@ export function ChatPage() {
           workspace,
           prompt,
           mentions: { files: filesCopy, task_ids: tasksCopy },
-          system_prompt: activePreset.systemPrompt || undefined,
+          system_prompt: effectiveSystemPrompt,
           temperature,
         }),
       });
@@ -981,6 +1023,65 @@ export function ChatPage() {
     },
     [messages.length, models]
   );
+
+  const handleBotChange = useCallback(
+    (nextBotId: string) => {
+      setSelectedBotId(nextBotId);
+      if (!nextBotId) {
+        message.info('已退出 Bot 角色，切回普通助手');
+        return;
+      }
+      const found = bots.find((b) => b.id === nextBotId);
+      if (!found) return;
+      if (found.workspace && found.workspace !== workspace) {
+        setWorkspace(found.workspace);
+        setMentionFiles([]);
+        setMentionTasks([]);
+      }
+      if ((found.autonomy_level === 'L2' || found.autonomy_level === 'L3') && mode !== 'agent') {
+        setMode('agent');
+      }
+      message.success(
+        `已启用 Bot「${found.name}」${found.workspace ? `（工作区已同步至 ${found.workspace}）` : ''}`
+      );
+    },
+    [bots, workspace, mode]
+  );
+
+  const handleRunBotPrompt = useCallback(
+    (bot: BotBlueprintItem) => {
+      if (!magpieEnabled) {
+        message.warning('请先启用 Magpie 网关');
+        return;
+      }
+      if (!bot.prompt?.trim()) {
+        message.warning(`Bot「${bot.name}」未配置默认任务指令`);
+        return;
+      }
+      setSelectedBotId(bot.id);
+      if (bot.workspace && bot.workspace !== workspace) {
+        setWorkspace(bot.workspace);
+      }
+      const targetMode: 'ask' | 'agent' =
+        bot.autonomy_level === 'L2' || bot.autonomy_level === 'L3' ? 'agent' : mode;
+      void sendMessage(bot.prompt.trim(), targetMode);
+    },
+    [magpieEnabled, workspace, mode]
+  );
+
+  // Auto-dispatch next pending queued prompt once streaming completes
+  useEffect(() => {
+    if (sending || pendingQueue.length === 0) return;
+    const [nextItem, ...rest] = pendingQueue;
+    setPendingQueue(rest);
+    if (nextItem?.text) {
+      if (compareMode) {
+        void runCompareMessage(nextItem.text);
+      } else {
+        void sendMessage(nextItem.text);
+      }
+    }
+  }, [sending, pendingQueue, compareMode]);
 
   const toggleWorkspaceFile = (relPath: string) => {
     setMentionFiles((prev) =>
@@ -1379,8 +1480,26 @@ export function ChatPage() {
             magpieEnabled={magpieEnabled}
             refreshingModels={refreshingModels}
             onRefreshModels={() => void loadProviders()}
-            onManageWorkspaces={() => navigate('workspaces')}
+            onManageWorkspaces={() => navigate('folders')}
             onOpenMagpieSettings={() => navigate('settings', { tab: 'magpie' })}
+            bots={bots}
+            selectedBotId={selectedBotId}
+            onChangeBot={handleBotChange}
+            loadingBots={loadingBots}
+            onRefreshBots={() => void loadBots()}
+            onManageBots={() => navigate('plugin', { id: 'bot-factory' })}
+            onRunBotPrompt={handleRunBotPrompt}
+            pendingQueue={pendingQueue}
+            onEnqueuePrompt={(text) =>
+              setPendingQueue((prev) => [
+                ...prev,
+                { id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, text },
+              ])
+            }
+            onRemovePending={(id) =>
+              setPendingQueue((prev) => prev.filter((item) => item.id !== id))
+            }
+            onClearPending={() => setPendingQueue([])}
           />
         </main>
 

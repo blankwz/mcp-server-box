@@ -1,19 +1,46 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Sender } from '@ant-design/x';
-import { Button, Input, Popover, Space, Spin, Tag, Tooltip } from 'antd';
+import { Button, Input, Modal, Popover, Space, Spin, Tag, Tooltip, message } from 'antd';
 import {
+  ClockCircleOutlined,
+  CloseOutlined,
   FileTextOutlined,
+  RobotOutlined,
   SearchOutlined,
+  SnippetsOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import type { WorkspaceItem } from '../../api';
+import type { BotBlueprintItem } from '../bots/botFactoryTypes';
 import type { ProjectTaskSummary } from '../workspaces/ProjectTasksTab';
 import {
   ComposerModelSelector,
   ComposerProjectSelector,
 } from './ComposerSelectors';
+import { ComposerAddMenu, ComposerImagePeekChip } from './lody/ComposerAddMenu';
+import { ComposerBotSelector } from './lody/ComposerBotSelector';
+import {
+  formatExpandedLocalAttachments,
+  hasFileTransfer,
+  readDroppedTransfer,
+  readLocalFileAsDraft,
+  selectPastedClipboardFiles,
+  type LocalAttachmentDraft,
+} from './lody/fileDrop';
+import {
+  createPastedTextDraft,
+  formatExpandedPastedDrafts,
+  isPastedTextTooLarge,
+  shouldCapturePastedTextDraft,
+  type PastedTextDraft,
+} from './lody/pastedTextDraft';
 import { SLASH_COMMANDS, type MagpieModelItem, type SlashCommandItem } from './chatTypes';
 import styles from './chatWorkspace.module.css';
+
+export interface PendingPromptItem {
+  id: string;
+  text: string;
+}
 
 export interface ChatComposerProps {
   value: string;
@@ -48,9 +75,21 @@ export interface ChatComposerProps {
   onRefreshModels: () => void;
   onManageWorkspaces: () => void;
   onOpenMagpieSettings: () => void;
+  bots: BotBlueprintItem[];
+  selectedBotId: string;
+  onChangeBot: (nextBotId: string) => void;
+  loadingBots: boolean;
+  onRefreshBots: () => void;
+  onManageBots: () => void;
+  onRunBotPrompt: (bot: BotBlueprintItem) => void;
+  pendingQueue: PendingPromptItem[];
+  onEnqueuePrompt: (text: string) => void;
+  onRemovePending: (id: string) => void;
+  onClearPending: () => void;
 }
 
 type InlineMentionCandidate =
+  | { kind: 'bot'; value: string; label: string; sub?: string }
   | { kind: 'file'; value: string; label: string; sub?: string }
   | { kind: 'task'; value: string; label: string; sub?: string };
 
@@ -87,11 +126,27 @@ export function ChatComposer({
   onRefreshModels,
   onManageWorkspaces,
   onOpenMagpieSettings,
+  bots,
+  selectedBotId,
+  onChangeBot,
+  loadingBots,
+  onRefreshBots,
+  onManageBots,
+  onRunBotPrompt,
+  pendingQueue,
+  onEnqueuePrompt,
+  onRemovePending,
+  onClearPending,
 }: ChatComposerProps) {
   const activeWorkspaceObj = useMemo(
     () => workspaces.find((w) => w.name === workspace) || null,
     [workspaces, workspace]
   );
+  const activeBot = useMemo(
+    () => bots.find((b) => b.id === selectedBotId) || null,
+    [bots, selectedBotId]
+  );
+
   const [inlineAtRange, setInlineAtRange] = useState<{
     start: number;
     end: number;
@@ -99,6 +154,23 @@ export function ChatComposer({
   } | null>(null);
   const [inlineIndex, setInlineIndex] = useState(0);
   const [slashOpen, setSlashOpen] = useState(false);
+  const [mentionPopoverOpen, setMentionPopoverOpen] = useState(false);
+
+  // Lody-ported folded long pasted text drafts & local drag/drop attachments
+  const [pastedDrafts, setPastedDrafts] = useState<PastedTextDraft[]>([]);
+  const [editingPasted, setEditingPasted] = useState<PastedTextDraft | null>(null);
+  const [editingPastedText, setEditingPastedText] = useState('');
+  const [localAttachments, setLocalAttachments] = useState<LocalAttachmentDraft[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      for (const att of localAttachments) {
+        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      }
+    };
+  }, [localAttachments]);
 
   const slashQuery = useMemo(() => {
     const trimmed = value.trimStart();
@@ -122,6 +194,21 @@ export function ChatComposer({
   const inlineCandidates = useMemo<InlineMentionCandidate[]>(() => {
     if (!inlineAtRange) return [];
     const q = inlineAtRange.query.trim().toLowerCase();
+    const botHits: InlineMentionCandidate[] = bots
+      .filter(
+        (b) =>
+          !q ||
+          b.name.toLowerCase().includes(q) ||
+          b.id.toLowerCase().includes(q) ||
+          b.role.toLowerCase().includes(q)
+      )
+      .slice(0, 6)
+      .map((b) => ({
+        kind: 'bot',
+        value: b.id,
+        label: `@${b.name}`,
+        sub: `${b.role} · ${b.autonomy_level || 'L1'}`,
+      }));
     const taskHits: InlineMentionCandidate[] = wsTasks
       .filter((t) => !q || t.id.toLowerCase().includes(q) || t.title.toLowerCase().includes(q))
       .slice(0, 6)
@@ -131,14 +218,14 @@ export function ChatComposer({
         label: `@${t.id}`,
         sub: t.title,
       }));
-    const fileHits: InlineMentionCandidate[] = wsFiles.slice(0, 14).map((f) => ({
+    const fileHits: InlineMentionCandidate[] = wsFiles.slice(0, 12).map((f) => ({
       kind: 'file',
       value: f.path,
       label: f.path,
       sub: f.size > 0 ? `${(f.size / 1024).toFixed(1)} KB` : undefined,
     }));
-    return [...fileHits, ...taskHits];
-  }, [inlineAtRange, wsFiles, wsTasks]);
+    return [...botHits, ...fileHits, ...taskHits];
+  }, [inlineAtRange, bots, wsFiles, wsTasks]);
 
   useEffect(() => {
     setInlineIndex(0);
@@ -169,7 +256,9 @@ export function ChatComposer({
   };
 
   const applyMentionCandidate = (item: InlineMentionCandidate) => {
-    if (item.kind === 'file') {
+    if (item.kind === 'bot') {
+      onChangeBot(item.value);
+    } else if (item.kind === 'file') {
       if (!mentionFiles.includes(item.value)) onToggleFile(item.value);
     } else if (!mentionTasks.includes(item.value)) {
       onToggleTask(item.value);
@@ -192,14 +281,120 @@ export function ChatComposer({
     onChange(cmd.template);
   };
 
-  const hasMentions = mentionFiles.length > 0 || mentionTasks.length > 0;
+  const ingestLocalFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const nextDrafts: LocalAttachmentDraft[] = [];
+    for (const file of files.slice(0, 8)) {
+      try {
+        const draft = await readLocalFileAsDraft(file);
+        nextDrafts.push(draft);
+      } catch {
+        message.warning(`无法读取文件：${file.name}`);
+      }
+    }
+    if (nextDrafts.length > 0) {
+      setLocalAttachments((prev) => [...prev, ...nextDrafts].slice(0, 12));
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLElement>) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const text = cd.getData('text/plain') || '';
+    const rawFiles = Array.from(cd.files || []);
+
+    if (rawFiles.length > 0) {
+      const { files } = selectPastedClipboardFiles({ text, files: rawFiles });
+      if (files.length > 0) {
+        e.preventDefault();
+        void ingestLocalFiles(files);
+        return;
+      }
+    }
+
+    if (text && shouldCapturePastedTextDraft(text)) {
+      e.preventDefault();
+      if (isPastedTextTooLarge(text)) {
+        const f = new File([text], `pasted-${Date.now()}.txt`, { type: 'text/plain' });
+        void ingestLocalFiles([f]);
+        message.info('超长粘贴内容（>50K 字）已自动转为文本附件');
+      } else {
+        setPastedDrafts((prev) => [...prev, createPastedTextDraft(text, prev.length + 1)]);
+        message.info('长文本已自动折叠为上下文胶囊，点击可预览或编辑');
+      }
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasFileTransfer(e.dataTransfer)) return;
+    e.preventDefault();
+    if (!isDraggingFiles) setIsDraggingFiles(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setIsDraggingFiles(false);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    setIsDraggingFiles(false);
+    if (!hasFileTransfer(e.dataTransfer)) return;
+    e.preventDefault();
+    const { files, directories } = readDroppedTransfer(e.dataTransfer);
+    if (directories.length > 0) {
+      message.info('文件夹不支持直接拖入附件，请通过上方项目切换绑定为工作区');
+    }
+    if (files.length > 0) {
+      void ingestLocalFiles(files);
+    }
+  };
+
+  const buildFinalMessage = (rawMsg: string): string => {
+    const parts: string[] = [];
+    const trimmed = rawMsg.trim();
+    if (trimmed) parts.push(trimmed);
+    const expandedPasted = formatExpandedPastedDrafts(pastedDrafts);
+    if (expandedPasted) parts.push(expandedPasted);
+    const expandedFiles = formatExpandedLocalAttachments(localAttachments);
+    if (expandedFiles) parts.push(expandedFiles);
+    return parts.join('\n\n');
+  };
+
+  const clearComposerAttachments = () => {
+    setPastedDrafts([]);
+    setLocalAttachments([]);
+  };
+
+  const handleDispatchOrQueue = (rawMsg: string) => {
+    const combined = buildFinalMessage(rawMsg);
+    if (!combined) return;
+    setInlineAtRange(null);
+    setSlashOpen(false);
+
+    if (sending) {
+      onEnqueuePrompt(combined);
+      onChange('');
+      clearComposerAttachments();
+      return;
+    }
+
+    clearComposerAttachments();
+    onSubmit(combined);
+  };
+
+  const totalContextChips =
+    mentionFiles.length +
+    mentionTasks.length +
+    pastedDrafts.length +
+    localAttachments.length;
+  const hasContextChips = totalContextChips > 0;
   const showSlashPopup = (slashOpen || slashQuery !== null) && slashCandidates.length > 0;
   const showAtPopup = Boolean(inlineAtRange);
 
   const mentionPopover = (
     <div className={`mb-stack-8 ${styles.mentionPopoverWrap}`}>
       <span className="mb-text-xs mb-fw-600">
-        @提及项目文件或任务（也可在输入框直接键入 @ 触发补全）
+        @提及项目文件、任务或 Bot（输入框直接键入 @ 即可触发补全）
       </span>
       <Input
         size="small"
@@ -285,10 +480,13 @@ export function ChatComposer({
 
   const senderHeader = (
     <Sender.Header
-      title={`已挂载上下文（${mentionFiles.length + mentionTasks.length}）`}
-      open={hasMentions}
+      title={`已挂载上下文与附件（${totalContextChips}）`}
+      open={hasContextChips}
       onOpenChange={(open) => {
-        if (!open) onClearMentions();
+        if (!open) {
+          onClearMentions();
+          clearComposerAttachments();
+        }
       }}
     >
       <Space size={4} wrap>
@@ -308,13 +506,96 @@ export function ChatComposer({
             @{t}
           </Tag>
         ))}
+        {pastedDrafts.map((draft) => (
+          <Tag
+            key={draft.id}
+            closable
+            color="gold"
+            icon={<SnippetsOutlined />}
+            className={styles.pointerTag}
+            onClick={() => {
+              setEditingPasted(draft);
+              setEditingPastedText(draft.text);
+            }}
+            onClose={(e) => {
+              e.stopPropagation();
+              setPastedDrafts((prev) => prev.filter((d) => d.id !== draft.id));
+            }}
+          >
+            {draft.displayText}
+          </Tag>
+        ))}
+        {localAttachments.map((att) => (
+          <ComposerImagePeekChip
+            key={att.id}
+            attachment={att}
+            onRemove={(id) =>
+              setLocalAttachments((prev) => prev.filter((item) => item.id !== id))
+            }
+          />
+        ))}
       </Space>
     </Sender.Header>
   );
 
   return (
-    <div className={styles.composerDock}>
-      <div className={styles.composerInner}>
+    <div
+      className={styles.composerDock}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className={styles.hiddenFileInput}
+        onChange={(e) => {
+          const picked = Array.from(e.target.files || []);
+          e.target.value = '';
+          void ingestLocalFiles(picked);
+        }}
+      />
+
+      <div
+        className={[
+          styles.composerInner,
+          isDraggingFiles ? styles.dropZoneActive : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+      >
+        {/* Lody-style pending message queue shown while a turn is streaming */}
+        {pendingQueue.length > 0 && (
+          <div className={styles.pendingQueueBar}>
+            <div className={styles.pendingQueueHead}>
+              <Space size={6}>
+                <ClockCircleOutlined />
+                <span>待发消息队列（{pendingQueue.length} 条，当前回复结束后自动依次发送）</span>
+              </Space>
+              <button
+                type="button"
+                className={styles.selectorClearLink}
+                onClick={onClearPending}
+              >
+                清空队列
+              </button>
+            </div>
+            {pendingQueue.map((item, idx) => (
+              <div key={item.id} className={styles.pendingQueueItem}>
+                <span className="mb-text-xs mb-tertiary">#{idx + 1}</span>
+                <span className={styles.pendingQueueText}>{item.text}</span>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<CloseOutlined />}
+                  onClick={() => onRemovePending(item.id)}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
         {showSlashPopup && (
           <div className={styles.popupDropdown}>
             <div className={styles.popupHead}>
@@ -354,14 +635,14 @@ export function ChatComposer({
         {showAtPopup && !showSlashPopup && (
           <div className={styles.popupDropdown}>
             <div className={styles.popupHead}>
-              <span>@提及补全（↑↓ 切换，Enter / Tab 选中，Esc 关闭）</span>
+              <span>@提及 Bot / 文件 / 任务（↑↓ 切换，Enter / Tab 选中，Esc 关闭）</span>
               {loadingFiles && <Spin size="small" />}
             </div>
             {inlineCandidates.length === 0 ? (
               <div className="mb-text-xs mb-muted">
                 {loadingFiles
                   ? '正在检索项目文件...'
-                  : `未找到匹配「${inlineAtRange?.query || ''}」的文件或任务`}
+                  : `未找到匹配「${inlineAtRange?.query || ''}」的 Bot、文件或任务`}
               </div>
             ) : (
               inlineCandidates.map((item, idx) => (
@@ -380,10 +661,17 @@ export function ChatComposer({
                 >
                   <div className={`mb-row ${styles.flex1}`}>
                     <Tag
-                      color={item.kind === 'file' ? 'geekblue' : 'purple'}
+                      color={
+                        item.kind === 'bot'
+                          ? 'green'
+                          : item.kind === 'file'
+                            ? 'geekblue'
+                            : 'purple'
+                      }
+                      icon={item.kind === 'bot' ? <RobotOutlined /> : undefined}
                       className={styles.compactTag}
                     >
-                      {item.kind === 'file' ? '文件' : '任务'}
+                      {item.kind === 'bot' ? 'Bot' : item.kind === 'file' ? '文件' : '任务'}
                     </Tag>
                     <span className="mb-mono mb-text-xs mb-text mb-truncate">{item.label}</span>
                   </div>
@@ -398,7 +686,7 @@ export function ChatComposer({
           </div>
         )}
 
-        {/* Lody-style top context pill row: Project Switcher right above the composer */}
+        {/* Lody-style top context pill row: Project Switcher + Bot (@Role) Switcher */}
         <div className={styles.composerTopRow}>
           <div className={styles.composerTopLeft}>
             <ComposerProjectSelector
@@ -407,15 +695,27 @@ export function ChatComposer({
               onChange={onChangeWorkspace}
               onManageWorkspaces={onManageWorkspaces}
             />
+            <ComposerBotSelector
+              bots={bots}
+              value={selectedBotId}
+              onChange={onChangeBot}
+              onRunBotPrompt={onRunBotPrompt}
+              loading={loadingBots}
+              onRefresh={onRefreshBots}
+              onManageBots={onManageBots}
+            />
             {activeWorkspaceObj?.path && (
-              <span className={`mb-mono ${styles.composerTopPathHint}`} title={activeWorkspaceObj.path}>
+              <span
+                className={`mb-mono ${styles.composerTopPathHint}`}
+                title={activeWorkspaceObj.path}
+              >
                 {activeWorkspaceObj.path}
               </span>
             )}
           </div>
-          {hasMentions && (
+          {hasContextChips && (
             <span className="mb-text-xs mb-muted">
-              已挂载 {mentionFiles.length + mentionTasks.length} 项上下文
+              已挂载 {totalContextChips} 项上下文
             </span>
           )}
         </div>
@@ -426,21 +726,41 @@ export function ChatComposer({
           disabled={disabled}
           header={senderHeader}
           actions={false}
+          onPaste={handlePaste}
           placeholder={
             disabled
               ? 'Magpie 网关未启用，请先点击上方「一键启用」或前往「系统设置 → Magpie 网关」开启'
-              : '输入消息（键入 @ 挂载文件/任务，键入 / 使用快捷指令；Enter 发送，Shift+Enter 换行）'
+              : sending
+                ? 'AI 正在回复，你仍可继续输入并按 Enter 加入待发队列...'
+                : activeBot
+                  ? `与 Bot「${activeBot.name}」对话（支持拖入文件、长文本自动折叠、@ 提及、/ 指令）`
+                  : '输入消息（支持拖入文件、粘贴长文本自动折叠、@ 提及 Bot/文件/任务、/ 指令）'
           }
           footer={({ components }) => {
             const { SendButton, LoadingButton } = components;
             return (
               <div className={styles.composerFooterBar}>
                 <div className={styles.composerFooterLeft}>
-                  <Popover content={mentionPopover} trigger="click" placement="topLeft">
+                  <ComposerAddMenu
+                    disabled={disabled}
+                    hasWorkspace={Boolean(workspace)}
+                    activeBot={activeBot}
+                    onPickLocalFiles={() => fileInputRef.current?.click()}
+                    onOpenMentions={() => setMentionPopoverOpen(true)}
+                    onToggleSlash={() => setSlashOpen((v) => !v)}
+                    onRunBotPrompt={onRunBotPrompt}
+                  />
+                  <Popover
+                    open={mentionPopoverOpen}
+                    onOpenChange={setMentionPopoverOpen}
+                    content={mentionPopover}
+                    trigger="click"
+                    placement="topLeft"
+                  >
                     <Tooltip
                       title={
                         workspace
-                          ? '@提及项目文件或任务'
+                          ? '@提及项目文件、任务或 Bot'
                           : '请先在上方绑定项目以挂载文件或任务'
                       }
                     >
@@ -481,6 +801,16 @@ export function ChatComposer({
                 <div className={styles.composerFooterRight}>
                   {value.length > 0 && (
                     <span className="mb-mono mb-text-xs mb-tertiary">{value.length} 字</span>
+                  )}
+                  {sending && (value.trim().length > 0 || pastedDrafts.length > 0 || localAttachments.length > 0) && (
+                    <Button
+                      size="small"
+                      type="default"
+                      icon={<ClockCircleOutlined />}
+                      onClick={() => handleDispatchOrQueue(value)}
+                    >
+                      加入队列
+                    </Button>
                   )}
                   {sending ? <LoadingButton type="default" /> : <SendButton type="primary" />}
                 </div>
@@ -544,20 +874,64 @@ export function ChatComposer({
                 return;
               }
             }
+            if (
+              sending &&
+              e.key === 'Enter' &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing &&
+              e.keyCode !== 229
+            ) {
+              e.preventDefault();
+              handleDispatchOrQueue(value);
+            }
           }}
           onSubmit={(msg) => {
             if (showSlashPopup || (showAtPopup && inlineCandidates.length > 0)) return;
-            setInlineAtRange(null);
-            setSlashOpen(false);
-            onSubmit(msg);
+            handleDispatchOrQueue(msg);
           }}
           onCancel={onCancel}
         />
 
         <div className={styles.composerFooterHint}>
-          <span>Enter 发送 · Shift+Enter 换行 · 对话中可随时在输入框切换项目与模型</span>
+          <span>
+            Enter 发送 · Shift+Enter 换行 · 拖入文件或粘贴长文本自动折叠 · 支持 Bot 绑定与待发队列
+          </span>
         </div>
       </div>
+
+      <Modal
+        title={editingPasted?.displayText || '编辑折叠文本'}
+        open={Boolean(editingPasted)}
+        onCancel={() => setEditingPasted(null)}
+        onOk={() => {
+          if (!editingPasted) return;
+          const next = editingPastedText.trim();
+          if (!next) {
+            setPastedDrafts((prev) => prev.filter((d) => d.id !== editingPasted.id));
+          } else {
+            const updated = createPastedTextDraft(next, 1, editingPasted.kind);
+            setPastedDrafts((prev) =>
+              prev.map((d, idx) =>
+                d.id === editingPasted.id
+                  ? { ...createPastedTextDraft(next, idx + 1, d.kind), id: d.id }
+                  : d
+              )
+            );
+            void updated;
+          }
+          setEditingPasted(null);
+        }}
+        okText="保存内容"
+        cancelText="取消"
+        width={680}
+      >
+        <Input.TextArea
+          value={editingPastedText}
+          onChange={(e) => setEditingPastedText(e.target.value)}
+          rows={14}
+          className={styles.pastedModalArea}
+        />
+      </Modal>
     </div>
   );
 }
