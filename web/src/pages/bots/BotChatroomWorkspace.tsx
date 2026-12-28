@@ -75,6 +75,9 @@ export function BotChatroomWorkspace({
   const [sending, setSending] = useState(false);
   const [copiedRoomPrompt, setCopiedRoomPrompt] = useState(false);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const didAutoSelectRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const shouldScrollBottomRef = useRef(true);
 
   const channelOptions = useMemo(() => {
     const list: Array<{ key: string; label: string; wsValue: string }> = [
@@ -87,7 +90,9 @@ export function BotChatroomWorkspace({
   }, [workspaces]);
 
   useEffect(() => {
-    if (selectedWs === '__global__' && workspaces.length > 0) {
+    if (didAutoSelectRef.current || workspaces.length === 0) return;
+    didAutoSelectRef.current = true;
+    if (selectedWs === '__global__') {
       const hasGlobalBot = bots.some((b) => !b.workspace.trim() && b.status === 'active');
       if (!hasGlobalBot) {
         const firstActiveWs = workspaces.find((w) =>
@@ -126,32 +131,44 @@ export function BotChatroomWorkspace({
 
   const loadMessages = useCallback(
     async (silent = false) => {
+      const seq = ++requestSeqRef.current;
       if (!silent) setLoadingMsgs(true);
       try {
         const res = await apiFetch<{ items: BotDispatchMessageItem[] }>(
           `/api/admin/bots/messages?workspace=${encodeURIComponent(selectedWs)}&limit=100`
         );
+        if (seq !== requestSeqRef.current) return;
+        const el = feedRef.current;
+        if (el) {
+          const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          if (nearBottom) {
+            shouldScrollBottomRef.current = true;
+          }
+        }
         setMessages(Array.isArray(res.items) ? res.items : []);
       } catch {
         // ignore transient polling errors
       } finally {
-        if (!silent) setLoadingMsgs(false);
+        if (!silent && seq === requestSeqRef.current) setLoadingMsgs(false);
       }
     },
     [selectedWs]
   );
 
   useEffect(() => {
+    setMessages([]);
+    shouldScrollBottomRef.current = true;
     void loadMessages();
     const timer = window.setInterval(() => void loadMessages(true), 10_000);
     return () => window.clearInterval(timer);
   }, [loadMessages]);
 
   useEffect(() => {
-    if (feedRef.current) {
+    if (feedRef.current && shouldScrollBottomRef.current) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight;
+      shouldScrollBottomRef.current = false;
     }
-  }, [messages.length]);
+  }, [messages]);
 
   const handleDispatch = async () => {
     const text = draft.trim();
@@ -200,7 +217,7 @@ export function BotChatroomWorkspace({
   const buildRoomActivationPrompt = () => {
     const mention = mcpMention.trim() || '@McpHome';
     const wakeToken = sanitizeWsWakeToken(selectedWs);
-    const wsArg = selectedWs === '__global__' ? '' : `, workspace="${selectedWs}"`;
+    const wsArg = `, workspace="${selectedWs}"`;
     const peerName = selectedAccount ? selectedAccount.name : 'Gemini';
     const ownerArg =
       selectedAccount && selectedAccount.key !== '__legacy__'

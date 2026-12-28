@@ -962,15 +962,22 @@ pub(super) async fn tool_bot_heartbeat(
     let workspace = arg_str(args, "workspace")
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if let Some(ws) = workspace {
-        let canonical_ws = {
-            let cfg = state.config.read().await;
-            cfg.find_workspace(ws)
-                .map(|w| w.name.clone())
-                .unwrap_or_else(|| ws.to_string())
-        };
-        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
-    }
+    let resolved_ws: Option<String> = if let Some(ws) = workspace {
+        if ws == "__global__" {
+            Some("__global__".to_string())
+        } else {
+            let canonical_ws = {
+                let cfg = state.config.read().await;
+                cfg.find_workspace(ws)
+                    .map(|w| w.name.clone())
+                    .unwrap_or_else(|| ws.to_string())
+            };
+            check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+            Some(canonical_ws)
+        }
+    } else {
+        None
+    };
     let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
@@ -1003,7 +1010,7 @@ pub(super) async fn tool_bot_heartbeat(
         .unwrap_or(false);
 
     let st = Arc::clone(state);
-    let ws_owned = workspace.map(String::from);
+    let ws_owned = resolved_ws;
     let peer_owned = peer_client.map(String::from);
     let owner_owned = owner_account.map(String::from);
     let caller_owned = caller_account.clone();

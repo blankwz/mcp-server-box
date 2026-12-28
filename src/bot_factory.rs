@@ -800,12 +800,15 @@ pub async fn dispatch_bot_task(
     if trimmed_content.is_empty() {
         bail!("任务内容不能为空");
     }
+    if trimmed_content.chars().count() > 4000 {
+        bail!("任务内容过长（最多 4000 字），请精简或写入项目文件后引用路径");
+    }
     let norm_ws = if workspace.trim() == "__global__" {
         String::new()
     } else {
         workspace.trim().to_string()
     };
-    let bid_upper = bot_id.trim().to_ascii_uppercase();
+    let mut bid_upper = bot_id.trim().to_ascii_uppercase();
     let bot_name = if !bid_upper.is_empty() {
         let bid_q = bid_upper.clone();
         state
@@ -815,7 +818,24 @@ pub async fn dispatch_bot_task(
             .map(|b| b.name)
             .unwrap_or_else(|| bid_upper.clone())
     } else {
-        "项目值班 Bot".to_string()
+        // Auto-assign to the first active Bot in this room if one exists
+        let ws_lookup = if norm_ws.is_empty() {
+            "__global__".to_string()
+        } else {
+            norm_ws.clone()
+        };
+        if let Some(auto_bot) = state
+            .db
+            .run(move |db| db.list_bot_blueprints(Some("active"), Some(&ws_lookup), 1))
+            .await?
+            .into_iter()
+            .next()
+        {
+            bid_upper = auto_bot.id;
+            auto_bot.name
+        } else {
+            "项目值班 Bot".to_string()
+        }
     };
 
     let ws_db = norm_ws.clone();
@@ -855,6 +875,16 @@ pub async fn dispatch_bot_task(
             "[McpHome-Bot-Wake][WS:{}][{}] {} 新任务下发 ({})",
             ws_tag, dispatch_id, ws_token, bot_name
         );
+        let hb_ws_arg = if norm_ws.is_empty() {
+            "__global__"
+        } else {
+            norm_ws.as_str()
+        };
+        let record_bot_hint = if bid_upper.is_empty() {
+            "<你的BotID>".to_string()
+        } else {
+            bid_upper.clone()
+        };
         let body = format!(
             "你在 McpHome 项目聊天室下发了新任务，请云端 AI 立即接管执行：\n\n任务单号: {}\n工作区: {}\n目标 Bot: {} ({})\n任务内容:\n{}\n\n执行步骤:\n1. 调用 bot_heartbeat(peer_client=\"Gemini\", workspace=\"{}\"{}) 领取任务（将自动向聊天室回写「已接单」状态）。\n2. 执行完毕后调用 bot_record_run(bot_id=\"{}\", outcome=\"ok\", dispatch_id=\"{}\", stage=\"done\", summary=\"...\", memory_mode=\"append\") 回传结果。",
             dispatch_id,
@@ -862,13 +892,13 @@ pub async fn dispatch_bot_task(
             bot_name,
             if bid_upper.is_empty() { "自动匹配" } else { &bid_upper },
             trimmed_content,
-            norm_ws,
+            hb_ws_arg,
             if bid_upper.is_empty() {
                 String::new()
             } else {
                 format!(", bot_id=\"{}\"", bid_upper)
             },
-            if bid_upper.is_empty() { "B-001" } else { &bid_upper },
+            record_bot_hint,
             dispatch_id
         );
         match crate::ops_toolbox::send_bot_wake_email(state, &subject, &body).await {
@@ -949,9 +979,9 @@ pub async fn dispatch_bot_task(
 /// Send a test `[McpHome-Bot-Wake][TEST]` email using configured Ops Toolbox SMTP settings.
 pub async fn send_test_wake_email(state: &Arc<AppState>) -> Result<serde_json::Value> {
     let now = Utc::now();
-    let subject = "[McpHome-Bot-Wake][TEST] 唤醒链路自检";
+    let subject = "[McpHome-Bot-Wake][TEST] McpHomeWake_global 唤醒链路自检";
     let body = format!(
-        "这是一封来自 mcp-server-box Bot Factory 的测试唤醒邮件（{}）。\n若你的 Gemini 邮件触发器监听了 subject:[McpHome-Bot-Wake]，收到此邮件后将在数秒内自动唤醒并连回 McpHome。",
+        "这是一封来自 mcp-server-box Bot Factory 的测试唤醒邮件（{}）。\n若你的 Gemini 邮件触发器监听了 subject:\"McpHomeWake_global\" 或 subject:\"McpHome-Bot-Wake\"，收到此邮件后将在数秒内自动唤醒并连回 McpHome。",
         now.to_rfc3339()
     );
     let sent = crate::ops_toolbox::send_bot_wake_email(state, subject, &body).await?;
@@ -1160,6 +1190,10 @@ pub fn build_bot_heartbeat_scoped(
         })
         .collect();
 
+    let all_owned_bot_ids: Vec<String> = all_bots
+        .iter()
+        .map(|b| b.id.to_ascii_uppercase())
+        .collect();
     let mut matched_bot_ids: Vec<String> = all_bots
         .iter()
         .filter(|b| b.status == "active")
@@ -1290,13 +1324,14 @@ pub fn build_bot_heartbeat_scoped(
         });
     }
 
+    let non_global_ws = opts.workspace.filter(|w| w.trim() != "__global__");
     let active_patrol_cards = state
         .db
-        .list_patrol_cards(Some("active"), opts.workspace, 50)?;
+        .list_patrol_cards(Some("active"), non_global_ws, 50)?;
     let answered_questions = state
         .db
-        .list_async_questions(Some("answered"), opts.workspace, 20)?;
-    let raw_workers = state.db.list_cli_workers(opts.workspace, None, 10)?;
+        .list_async_questions(Some("answered"), non_global_ws, 20)?;
+    let raw_workers = state.db.list_cli_workers(non_global_ws, None, 10)?;
     let active_workers = trim_active_workers(raw_workers, now);
     let pending_dispatches: Vec<BotDispatchMessageRecord> = state
         .db
@@ -1304,13 +1339,14 @@ pub fn build_bot_heartbeat_scoped(
         .unwrap_or_default()
         .into_iter()
         .filter(|d| {
-            if scoped_bot_ids.is_empty() || d.bot_id.trim().is_empty() {
-                true
-            } else {
-                scoped_bot_ids
-                    .iter()
-                    .any(|id| id == &d.bot_id.trim().to_ascii_uppercase())
+            let d_bid = d.bot_id.trim().to_ascii_uppercase();
+            if d_bid.is_empty() {
+                return true;
             }
+            let scope_ok = scoped_bot_ids.is_empty() || scoped_bot_ids.iter().any(|id| id == &d_bid);
+            let owner_ok = effective_owner.is_empty()
+                || all_owned_bot_ids.iter().any(|id| id == &d_bid);
+            scope_ok && owner_ok
         })
         .collect();
     if !opts.dry_run {
@@ -2393,5 +2429,95 @@ mod tests {
         )
         .unwrap();
         assert!(db.list_pending_bot_dispatches(Some("flowpic"), 20).unwrap().is_empty());
+
+        // Round 4/5 regression tests: __global__ room isolation + cross-account dispatch protection
+        let b_proj = db
+            .upsert_bot_blueprint(
+                None,
+                "Flowpic Bot",
+                "pm_guardian",
+                "flowpic",
+                "patrol-only",
+                "L1",
+                "check",
+                "",
+                "4h",
+                Some(60),
+                None,
+                Some(3),
+                "active",
+            )
+            .unwrap();
+        db.set_bot_owner_account(&b_proj.id, "oauth:cid_a").unwrap();
+        // __global__ blueprint query must NOT return project-bound bots
+        let global_only_bots = db.list_bot_blueprints(None, Some("__global__"), 50).unwrap();
+        assert!(global_only_bots.iter().all(|b| b.workspace.is_empty()));
+
+        let did2 = db.next_bot_dispatch_id().unwrap();
+        db.append_bot_dispatch_message(
+            &did2,
+            "flowpic",
+            &b_proj.id,
+            &b_proj.name,
+            "user_task",
+            "user",
+            "仅限 Account A",
+            "pending",
+        )
+        .unwrap();
+        // Global room heartbeat must NOT steal flowpic's pending dispatch
+        let hb_global = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: Some("__global__"),
+                limit: 20,
+                peer_client: Some("Gemini"),
+                owner_account: Some("oauth:cid_a"),
+                caller_account: Some("oauth:cid_a"),
+                bot_ids: Vec::new(),
+                include_global: false,
+                verify_only: false,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+        assert!(hb_global.pending_dispatches.is_empty());
+
+        // Account B in same workspace must NOT steal Account A's targeted dispatch
+        let hb_other_acct = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: Some("flowpic"),
+                limit: 20,
+                peer_client: Some("Claude"),
+                owner_account: Some("oauth:cid_b"),
+                caller_account: Some("oauth:cid_b"),
+                bot_ids: Vec::new(),
+                include_global: false,
+                verify_only: false,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+        assert!(hb_other_acct.pending_dispatches.is_empty());
+
+        // Account A in flowpic DOES receive its targeted dispatch
+        let hb_owner = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: Some("flowpic"),
+                limit: 20,
+                peer_client: Some("Gemini"),
+                owner_account: Some("oauth:cid_a"),
+                caller_account: Some("oauth:cid_a"),
+                bot_ids: Vec::new(),
+                include_global: false,
+                verify_only: false,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(hb_owner.pending_dispatches.len(), 1);
+        assert_eq!(hb_owner.pending_dispatches[0].dispatch_id, did2);
     }
 }

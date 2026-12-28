@@ -128,8 +128,12 @@ impl Database {
             sql.push_str(&format!(" AND status = ?{}", binds.len()));
         }
         if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
-            binds.push(ws.to_string());
-            sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+            if ws == "__global__" {
+                sql.push_str(" AND workspace = ''");
+            } else {
+                binds.push(ws.to_string());
+                sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+            }
         }
         sql.push_str(&format!(" ORDER BY updated_at DESC LIMIT {}", lim));
         let mut stmt = conn.prepare(&sql)?;
@@ -784,8 +788,12 @@ impl Database {
             sql.push_str(&format!(" AND status = ?{}", binds.len()));
         }
         if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
-            binds.push(ws.to_string());
-            sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+            if ws == "__global__" {
+                sql.push_str(" AND workspace = ''");
+            } else {
+                binds.push(ws.to_string());
+                sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+            }
         }
         sql.push_str(&format!(" ORDER BY updated_at DESC LIMIT {}", lim));
         let mut stmt = conn.prepare(&sql)?;
