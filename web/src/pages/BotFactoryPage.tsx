@@ -535,7 +535,8 @@ export function BotFactoryPage() {
   };
 
   const handleCreateCustomBot = async () => {
-    if (!selectedAccount) return;
+    const targetAccount =
+      selectedAccount || accounts.find((a) => a.kind !== 'legacy') || accounts[0] || null;
     if (!customName.trim() || !customPrompt.trim()) {
       message.warning('请填写名称和你想让 AI 定期检查的内容');
       return;
@@ -550,7 +551,8 @@ export function BotFactoryPage() {
           prompt: customPrompt.trim(),
           notify_condition: '仅在发现异常或需要我确认时通知，正常时静默',
           cooldown_mins: cadenceInfo.mins,
-          owner_account: selectedAccount.key === '__legacy__' ? '' : selectedAccount.key,
+          owner_account:
+            targetAccount && targetAccount.key !== '__legacy__' ? targetAccount.key : '',
         }),
       });
       message.success(`已添加自定义 Bot「${customName.trim()}」`);
@@ -924,6 +926,7 @@ export function BotFactoryPage() {
             setCustomWorkspace(wsName);
             setCustomOpen(true);
           }}
+          onEditBot={(bot) => setEditingBot(bot)}
           onRefreshBots={() => void load(true)}
         />
 

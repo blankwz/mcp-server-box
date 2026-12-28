@@ -355,6 +355,26 @@ pub struct BotHeartbeatOptions<'a> {
     pub bot_ids: Vec<String>,
     pub include_global: bool,
     pub verify_only: bool,
+    pub dry_run: bool,
+}
+
+/// Produce a Gmail-search-safe indivisible token (e.g. `McpHomeWake_flowpic` or `McpHomeWake_global`)
+/// avoiding brackets/colons/hyphens that Gmail query tokenization may split or negate.
+pub fn sanitize_ws_wake_token(workspace: &str) -> String {
+    let raw = workspace.trim();
+    if raw.is_empty() || raw == "__global__" {
+        return "McpHomeWake_global".to_string();
+    }
+    let clean: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let trimmed = clean.trim_matches('_');
+    if trimmed.is_empty() {
+        "McpHomeWake_global".to_string()
+    } else {
+        format!("McpHomeWake_{}", trimmed)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -722,7 +742,11 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                 } else {
                     bot.workspace.trim()
                 };
-                let subject = format!("[McpHome-Bot-Wake][WS:{}][{}] {}", ws_tag, bot.id, bot.name);
+                let ws_token = sanitize_ws_wake_token(&bot.workspace);
+                let subject = format!(
+                    "[McpHome-Bot-Wake][WS:{}][{}] {} {}",
+                    ws_tag, bot.id, ws_token, bot.name
+                );
                 let body = format!(
                     "McpHome 本地零 Token 哨兵检测到异常触发，请云端 AI 立即连回 McpHome 接管研判：\n\nBot ID: {}\n名称: {}\n角色: {}\n工作区: {}\n预检摘要: {}\n指标快照: {}\n\n建议动作: 调用 bot_heartbeat(peer_client=\"Gemini\", workspace=\"{}\", bot_id=\"{}\") 读取完整上下文并汇报。",
                     bot.id,
@@ -826,9 +850,10 @@ pub async fn dispatch_bot_task(
     let mut mail_detail = "已写入项目任务队列，等待定时拉取".to_string();
 
     if send_wake_email {
+        let ws_token = sanitize_ws_wake_token(&norm_ws);
         let subject = format!(
-            "[McpHome-Bot-Wake][WS:{}][{}] 新任务下发 ({})",
-            ws_tag, dispatch_id, bot_name
+            "[McpHome-Bot-Wake][WS:{}][{}] {} 新任务下发 ({})",
+            ws_tag, dispatch_id, ws_token, bot_name
         );
         let body = format!(
             "你在 McpHome 项目聊天室下发了新任务，请云端 AI 立即接管执行：\n\n任务单号: {}\n工作区: {}\n目标 Bot: {} ({})\n任务内容:\n{}\n\n执行步骤:\n1. 调用 bot_heartbeat(peer_client=\"Gemini\", workspace=\"{}\"{}) 领取任务（将自动向聊天室回写「已接单」状态）。\n2. 执行完毕后调用 bot_record_run(bot_id=\"{}\", outcome=\"ok\", dispatch_id=\"{}\", stage=\"done\", summary=\"...\", memory_mode=\"append\") 回传结果。",
@@ -1017,6 +1042,7 @@ pub fn build_bot_heartbeat(
             bot_ids: Vec::new(),
             include_global: false,
             verify_only: false,
+            dry_run: false,
         },
     )
 }
@@ -1097,7 +1123,9 @@ pub fn build_bot_heartbeat_scoped(
         ""
     };
 
-    let _ = state.db.record_bot_heartbeat_meta(peer);
+    if !opts.dry_run {
+        let _ = state.db.record_bot_heartbeat_meta(peer);
+    }
 
     // Fetch full pool (up to 200) BEFORE FIFO sorting so SQL `ORDER BY updated_at DESC` never starves older bots
     let raw_bots = state.db.list_bot_blueprints(None, opts.workspace, 200)?;
@@ -1167,14 +1195,16 @@ pub fn build_bot_heartbeat_scoped(
     } else {
         String::new()
     };
-    let _ = state.db.record_bot_account_heartbeat(
-        effective_owner,
-        peer,
-        caller_account,
-        &matched_bot_ids.join(","),
-        verify_status,
-        &verify_note,
-    );
+    if !opts.dry_run {
+        let _ = state.db.record_bot_account_heartbeat(
+            effective_owner,
+            peer,
+            caller_account,
+            &matched_bot_ids.join(","),
+            verify_status,
+            &verify_note,
+        );
+    }
 
     // Strictly scope pending directives to this owner_account (and bot_id if scoped)
     let pending_directives: Vec<ScheduleDirectiveRecord> = state
@@ -1268,27 +1298,40 @@ pub fn build_bot_heartbeat_scoped(
         .list_async_questions(Some("answered"), opts.workspace, 20)?;
     let raw_workers = state.db.list_cli_workers(opts.workspace, None, 10)?;
     let active_workers = trim_active_workers(raw_workers, now);
-    let pending_dispatches = state
+    let pending_dispatches: Vec<BotDispatchMessageRecord> = state
         .db
         .list_pending_bot_dispatches(opts.workspace, 20)
-        .unwrap_or_default();
-    let ack_sender = if peer.is_empty() { "AI" } else { peer };
-    for d in &pending_dispatches {
-        if d.status == "pending" || d.status == "mail_sent" {
-            let note = format!(
-                "{} 已收到任务 {} 并开始接管执行",
-                ack_sender, d.dispatch_id
-            );
-            let _ = state.db.append_bot_dispatch_message(
-                &d.dispatch_id,
-                &d.workspace,
-                &d.bot_id,
-                &d.bot_name,
-                "received",
-                ack_sender,
-                &note,
-                "received",
-            );
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| {
+            if scoped_bot_ids.is_empty() || d.bot_id.trim().is_empty() {
+                true
+            } else {
+                scoped_bot_ids
+                    .iter()
+                    .any(|id| id == &d.bot_id.trim().to_ascii_uppercase())
+            }
+        })
+        .collect();
+    if !opts.dry_run {
+        let ack_sender = if peer.is_empty() { "AI" } else { peer };
+        for d in &pending_dispatches {
+            if d.status == "pending" || d.status == "mail_sent" {
+                let note = format!(
+                    "{} 已收到任务 {} 并开始接管执行",
+                    ack_sender, d.dispatch_id
+                );
+                let _ = state.db.append_bot_dispatch_message(
+                    &d.dispatch_id,
+                    &d.workspace,
+                    &d.bot_id,
+                    &d.bot_name,
+                    "received",
+                    ack_sender,
+                    &note,
+                    "received",
+                );
+            }
         }
     }
     let preflight_snapshots: Vec<BotPreflightSnapshot> = due_bots
@@ -2024,6 +2067,7 @@ mod tests {
                 bot_ids: Vec::new(),
                 include_global: true,
                 verify_only: false,
+                dry_run: false,
             },
         )
         .unwrap();
@@ -2048,6 +2092,7 @@ mod tests {
                 bot_ids: Vec::new(),
                 include_global: false,
                 verify_only: false,
+                dry_run: false,
             },
         )
         .unwrap();
@@ -2075,6 +2120,7 @@ mod tests {
                 bot_ids: Vec::new(),
                 include_global: false,
                 verify_only: true,
+                dry_run: false,
             },
         )
         .unwrap();
@@ -2152,6 +2198,7 @@ mod tests {
                 bot_ids: vec![b_gem.id.clone()],
                 include_global: false,
                 verify_only: true,
+                dry_run: false,
             },
         )
         .unwrap();
@@ -2271,6 +2318,7 @@ mod tests {
                 bot_ids: Vec::new(),
                 include_global: false,
                 verify_only: true,
+                dry_run: false,
             },
         )
         .unwrap();
@@ -2291,6 +2339,34 @@ mod tests {
             &did, "flowpic", "B-001", "研发 Bot", "mail_sent", "system", "已发邮件", "mail_sent",
         )
         .unwrap();
+        assert_eq!(sanitize_ws_wake_token("flowpic"), "McpHomeWake_flowpic");
+        assert_eq!(sanitize_ws_wake_token(""), "McpHomeWake_global");
+        assert_eq!(sanitize_ws_wake_token("my-proj.v2"), "McpHomeWake_my_proj_v2");
+
+        // dry_run=true must NOT mutate dispatch status or insert a received bubble
+        let hb_dry = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: Some("flowpic"),
+                limit: 20,
+                peer_client: Some("DryRun"),
+                owner_account: None,
+                caller_account: None,
+                bot_ids: Vec::new(),
+                include_global: true,
+                verify_only: false,
+                dry_run: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(hb_dry.pending_dispatches.len(), 1);
+        assert_eq!(
+            db.list_bot_dispatch_messages(Some("flowpic"), None, 20)
+                .unwrap()
+                .len(),
+            2
+        );
+
         let hb_ws = build_bot_heartbeat_scoped(
             &state,
             BotHeartbeatOptions {
@@ -2302,6 +2378,7 @@ mod tests {
                 bot_ids: Vec::new(),
                 include_global: true,
                 verify_only: false,
+                dry_run: false,
             },
         )
         .unwrap();

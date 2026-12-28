@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Select, Switch, Tag, message } from 'antd';
+import { Button, Input, Popconfirm, Select, Switch, Tag, message } from 'antd';
 import {
   CheckOutlined,
   CopyOutlined,
+  DeleteOutlined,
+  EditOutlined,
   PlusOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -32,7 +34,17 @@ interface Props {
   selectedAccount: AIAccountOption | null;
   mcpMention: string;
   onOpenNewBot: (workspaceName: string) => void;
+  onEditBot: (bot: BotBlueprintItem) => void;
   onRefreshBots: () => void;
+}
+
+function sanitizeWsWakeToken(workspace: string): string {
+  const raw = workspace.trim();
+  if (!raw || raw === '__global__') {
+    return 'McpHomeWake_global';
+  }
+  const clean = raw.replace(/[^A-Za-z0-9]/g, '_').replace(/^_+|_+$/g, '');
+  return clean ? `McpHomeWake_${clean}` : 'McpHomeWake_global';
 }
 
 const STAGE_LABEL: Record<string, { label: string; tone: 'accent' | 'success' | 'warning' | 'danger' | 'neutral' }> = {
@@ -51,6 +63,7 @@ export function BotChatroomWorkspace({
   selectedAccount,
   mcpMention,
   onOpenNewBot,
+  onEditBot,
   onRefreshBots,
 }: Props) {
   const [selectedWs, setSelectedWs] = useState<string>('__global__');
@@ -171,9 +184,22 @@ export function BotChatroomWorkspace({
     }
   };
 
+  const handleClearMessages = async () => {
+    try {
+      const res = await apiFetch<{ deleted: number }>(
+        `/api/admin/bots/messages?workspace=${encodeURIComponent(selectedWs)}`,
+        { method: 'DELETE' }
+      );
+      message.success(`已清空本值班室 ${res.deleted} 条记录`);
+      await loadMessages(true);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '清空失败');
+    }
+  };
+
   const buildRoomActivationPrompt = () => {
     const mention = mcpMention.trim() || '@McpHome';
-    const wsTag = selectedWs === '__global__' ? 'global' : selectedWs;
+    const wakeToken = sanitizeWsWakeToken(selectedWs);
     const wsArg = selectedWs === '__global__' ? '' : `, workspace="${selectedWs}"`;
     const peerName = selectedAccount ? selectedAccount.name : 'Gemini';
     const ownerArg =
@@ -183,7 +209,7 @@ export function BotChatroomWorkspace({
     const titlePrefix = selectedWs === '__global__' ? '全局主机' : selectedWs;
     return [
       `${mention} 请把当前这个新对话绑定为「${titlePrefix}」项目的专属值班室，一次性帮我建好以下 2 条互不串台的后台自动化：`,
-      `1) 【秒级任务接单（邮件触发器）】：监听主题包含 "[McpHome-Bot-Wake][WS:${wsTag}]" 的新邮件。收到后立刻调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${wsArg}) 领取 pending_dispatches（自动向聊天室回写「已接单」），执行任务后调用 bot_record_run(..., dispatch_id="D-xxx", stage="done", memory_mode="append") 回写结果并汇报给我。`,
+      `1) 【秒级任务接单（邮件触发器）】：过滤条件设置为 subject:"${wakeToken}"（精准隔离本项目，不与其他项目串台）。收到后立刻调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${wsArg}) 领取 pending_dispatches（自动向聊天室回写「已接单」），执行任务后调用 bot_record_run(..., dispatch_id="D-xxx", stage="done", memory_mode="append") 回写结果并汇报给我。`,
       `2) 【每 4 小时零打扰兜底（条件定时）】：每 4 小时左右检查一次，前置 condition 仅当 bot_heartbeat(peer_client="${peerName}"${ownerArg}${wsArg}).needs_attention == true 时才执行并通知我，健康期彻底静默 0 推送。`,
       `3) 建好后调用 bot_schedule_sync 登记状态，并调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${wsArg}, verify_only=true) 完成握手校验，最后用 1 句话告诉我「${titlePrefix} 专属值班室已就绪」。`,
     ].join('\n');
@@ -278,6 +304,22 @@ export function BotChatroomWorkspace({
             >
               刷新
             </Button>
+            <Popconfirm
+              title={`确认清空「${currentWsLabel}」的全部聊天记录？`}
+              okText="清空"
+              cancelText="取消"
+              disabled={messages.length === 0}
+              onConfirm={() => void handleClearMessages()}
+            >
+              <Button
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                disabled={messages.length === 0}
+              >
+                清空记录
+              </Button>
+            </Popconfirm>
           </div>
         </header>
 
@@ -294,7 +336,17 @@ export function BotChatroomWorkspace({
                 color={targetBotId === b.id ? 'blue' : undefined}
                 onClick={() => setTargetBotId(b.id)}
               >
-                {b.name} ({b.id}) · {b.status === 'active' ? '在线' : b.status}
+                <span>
+                  {b.name} ({b.id}) · {b.status === 'active' ? '在线' : b.status}
+                </span>
+                {' '}
+                <EditOutlined
+                  title="编辑此 Bot"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditBot(b);
+                  }}
+                />
               </Tag>
             ))
           )}

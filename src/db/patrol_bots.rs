@@ -1162,6 +1162,41 @@ impl Database {
         Ok(out)
     }
 
+    pub fn get_bot_dispatch_root(
+        &self,
+        dispatch_id: &str,
+    ) -> Result<Option<BotDispatchMessageRecord>> {
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at
+             FROM bot_dispatch_messages
+             WHERE UPPER(dispatch_id) = ?1 AND stage = 'user_task'
+             ORDER BY id ASC LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![dispatch_id.trim().to_ascii_uppercase()])?;
+        if let Some(r) = rows.next()? {
+            Ok(Some(map_bot_dispatch_message_row(r)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn clear_bot_dispatch_messages(&self, workspace: Option<&str>) -> Result<usize> {
+        let conn = self.write_conn();
+        let n = match workspace.map(str::trim) {
+            Some("__global__") => conn.execute(
+                "DELETE FROM bot_dispatch_messages WHERE workspace = ''",
+                [],
+            )?,
+            Some(ws) if !ws.is_empty() && ws != "*" => conn.execute(
+                "DELETE FROM bot_dispatch_messages WHERE workspace = ?1",
+                params![ws],
+            )?,
+            _ => conn.execute("DELETE FROM bot_dispatch_messages", [])?,
+        };
+        Ok(n)
+    }
+
     pub fn list_pending_bot_dispatches(
         &self,
         workspace: Option<&str>,

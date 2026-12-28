@@ -699,6 +699,7 @@ pub(super) async fn dry_run_bot_heartbeat_api(
                 bot_ids: Vec::new(),
                 include_global: owner.is_none(),
                 verify_only,
+                dry_run: true,
             },
         )
     })
@@ -756,6 +757,25 @@ pub(super) async fn list_bot_messages_api(
         .await
     {
         Ok(items) => Json(json!({ "count": items.len(), "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn clear_bot_messages_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<BotMessagesQuery>,
+) -> Response {
+    let ws = q.workspace;
+    match state
+        .db
+        .run(move |db| db.clear_bot_dispatch_messages(ws.as_deref()))
+        .await
+    {
+        Ok(deleted) => Json(json!({ "ok": true, "deleted": deleted })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

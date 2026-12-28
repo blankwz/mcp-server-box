@@ -1019,6 +1019,7 @@ pub(super) async fn tool_bot_heartbeat(
                 bot_ids,
                 include_global,
                 verify_only,
+                dry_run: false,
             },
         )
     })
@@ -1105,24 +1106,38 @@ pub(super) async fn tool_bot_record_run(
     {
         Some((bot, tripped)) => {
             if let Some(did) = dispatch_id {
-                let stage_str = dispatch_stage.unwrap_or_else(|| {
+                let raw_stage = dispatch_stage.unwrap_or_else(|| {
                     if outcome.eq_ignore_ascii_case("failed") {
                         "failed"
                     } else {
                         "done"
                     }
                 });
+                let stage_norm = match raw_stage.trim().to_ascii_lowercase().as_str() {
+                    "working" | "in_progress" | "running" => "working",
+                    "done" | "completed" | "ok" => "done",
+                    "failed" | "error" => "failed",
+                    _ => "done",
+                };
                 let did_db = did.to_ascii_uppercase();
-                let ws_db = bot.workspace.clone();
+                let did_lookup = did_db.clone();
+                let root_ws = state
+                    .db
+                    .run(move |db| db.get_bot_dispatch_root(&did_lookup))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|r| r.workspace);
+                let ws_db = root_ws.unwrap_or_else(|| bot.workspace.clone());
                 let bid_db = bot.id.clone();
                 let bname_db = bot.name.clone();
                 let sender_db = client.token_name.clone();
                 let content_db = if summary.is_empty() {
-                    format!("任务 {} 状态更新：{}", did_db, stage_str)
+                    format!("任务 {} 状态更新：{}", did_db, stage_norm)
                 } else {
                     summary.to_string()
                 };
-                let stage_db = stage_str.to_string();
+                let stage_db = stage_norm.to_string();
                 let _ = state
                     .db
                     .run(move |db| {
