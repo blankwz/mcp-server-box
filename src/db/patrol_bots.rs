@@ -1043,3 +1043,155 @@ fn map_cli_worker_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CliWorkerReco
         finished_at: row.get(12)?,
     })
 }
+
+fn map_bot_dispatch_message_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<BotDispatchMessageRecord> {
+    Ok(BotDispatchMessageRecord {
+        id: row.get(0)?,
+        dispatch_id: row.get(1)?,
+        workspace: row.get(2)?,
+        bot_id: row.get(3)?,
+        bot_name: row.get(4)?,
+        stage: row.get(5)?,
+        sender: row.get(6)?,
+        content: row.get(7)?,
+        status: row.get(8)?,
+        created_at: row.get(9)?,
+    })
+}
+
+impl Database {
+    pub fn next_bot_dispatch_id(&self) -> Result<String> {
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT dispatch_id FROM bot_dispatch_messages WHERE dispatch_id LIKE 'D-%'",
+        )?;
+        let mut max_num: u64 = 0;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        for r in rows.flatten() {
+            if let Some(rest) = r.strip_prefix("D-") {
+                if let Ok(n) = rest.parse::<u64>() {
+                    if n > max_num {
+                        max_num = n;
+                    }
+                }
+            }
+        }
+        Ok(format!("D-{:03}", max_num + 1))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_bot_dispatch_message(
+        &self,
+        dispatch_id: &str,
+        workspace: &str,
+        bot_id: &str,
+        bot_name: &str,
+        stage: &str,
+        sender: &str,
+        content: &str,
+        status: &str,
+    ) -> Result<BotDispatchMessageRecord> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.write_conn();
+        conn.execute(
+            "INSERT INTO bot_dispatch_messages (dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                dispatch_id.trim(),
+                workspace.trim(),
+                bot_id.trim(),
+                bot_name.trim(),
+                stage.trim(),
+                sender.trim(),
+                content.trim(),
+                status.trim(),
+                now
+            ],
+        )?;
+        let row_id = conn.last_insert_rowid();
+        // Sync latest status onto the root user_task row for fast pending queries
+        conn.execute(
+            "UPDATE bot_dispatch_messages SET status = ?1 WHERE dispatch_id = ?2 AND stage = 'user_task'",
+            params![status.trim(), dispatch_id.trim()],
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at
+             FROM bot_dispatch_messages WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![row_id], map_bot_dispatch_message_row)?)
+    }
+
+    pub fn list_bot_dispatch_messages(
+        &self,
+        workspace: Option<&str>,
+        bot_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<BotDispatchMessageRecord>> {
+        let conn = self.write_conn();
+        let lim = limit.clamp(1, 200) as i64;
+        let mut sql = String::from(
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at
+             FROM bot_dispatch_messages WHERE 1=1",
+        );
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(ws) = workspace {
+            let trimmed = ws.trim();
+            if trimmed == "__global__" {
+                sql.push_str(" AND workspace = ''");
+            } else if !trimmed.is_empty() && trimmed != "*" {
+                binds.push(trimmed.to_string());
+                sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+            }
+        }
+        if let Some(bid) = bot_id.map(str::trim).filter(|s| !s.is_empty()) {
+            binds.push(bid.to_ascii_uppercase());
+            sql.push_str(&format!(" AND UPPER(bot_id) = ?{}", binds.len()));
+        }
+        sql.push_str(&format!(" ORDER BY id DESC LIMIT {}", lim));
+        let mut stmt = conn.prepare(&sql)?;
+        let refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut rows = stmt.query(refs.as_slice())?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(map_bot_dispatch_message_row(r)?);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    pub fn list_pending_bot_dispatches(
+        &self,
+        workspace: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<BotDispatchMessageRecord>> {
+        let conn = self.write_conn();
+        let lim = limit.clamp(1, 50) as i64;
+        let mut sql = String::from(
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at
+             FROM bot_dispatch_messages
+             WHERE stage = 'user_task' AND status IN ('pending', 'mail_sent', 'received', 'working')",
+        );
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            if ws == "__global__" {
+                sql.push_str(" AND workspace = ''");
+            } else {
+                binds.push(ws.to_string());
+                sql.push_str(&format!(" AND workspace = ?{}", binds.len()));
+            }
+        }
+        sql.push_str(&format!(" ORDER BY id ASC LIMIT {}", lim));
+        let mut stmt = conn.prepare(&sql)?;
+        let refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut rows = stmt.query(refs.as_slice())?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(map_bot_dispatch_message_row(r)?);
+        }
+        Ok(out)
+    }
+}

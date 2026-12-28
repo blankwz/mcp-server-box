@@ -42,6 +42,7 @@ import styles from './BotFactoryPage.module.css';
 import wbStyles from './plugins/pluginWorkbench.module.css';
 import { BotEditorDrawerAndModal } from './bots/BotEditorDrawerAndModal';
 import { BotPatrolAndWorkersSection } from './bots/BotPatrolAndWorkersSection';
+import { BotChatroomWorkspace } from './bots/BotChatroomWorkspace';
 import {
   CADENCE_OPTIONS,
   SIMPLE_TEMPLATE_COPY,
@@ -57,6 +58,7 @@ export function BotFactoryPage() {
   const { navigate } = useNavigation();
 
   const [accounts, setAccounts] = useState<AIAccountOption[]>([]);
+  const [viewMode, setViewMode] = useState<'chatroom' | 'accounts'>('chatroom');
   const [selectedAccountKey, setSelectedAccountKey] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [templates, setTemplates] = useState<BotTemplateItem[]>([]);
@@ -887,6 +889,70 @@ export function BotFactoryPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedAccount, customOpen]);
 
+  // ==================== Level 0: Project Bot Chatroom (Default) ====================
+  if (viewMode === 'chatroom' && !selectedAccount) {
+    const primaryAccount =
+      accounts.find((a) => a.kind !== 'legacy') || accounts[0] || null;
+    return (
+      <div className={styles.page}>
+        <div className={styles.topBar}>
+          <div>
+            <h3 className={styles.accountTitle}>项目 Bot 聊天室</h3>
+            <div className={styles.accountSub}>
+              一个项目一个专属值班室：直接下发任务，发邮件、Gemini 接单、执行进展与完成结果全流程自动记录。
+            </div>
+          </div>
+          <div className={styles.actionRow}>
+            <Segmented
+              size="small"
+              value={viewMode}
+              onChange={(v) => setViewMode(v as 'chatroom' | 'accounts')}
+              options={[
+                { label: '项目聊天室', value: 'chatroom' },
+                { label: '账号与高级配置', value: 'accounts' },
+              ]}
+            />
+          </div>
+        </div>
+
+        <BotChatroomWorkspace
+          workspaces={workspaces}
+          bots={bots}
+          selectedAccount={primaryAccount}
+          mcpMention={mcpMention}
+          onOpenNewBot={(wsName) => {
+            setCustomWorkspace(wsName);
+            setCustomOpen(true);
+          }}
+          onRefreshBots={() => void load(true)}
+        />
+
+        <BotEditorDrawerAndModal
+          editingBot={editingBot}
+          savingEdit={savingEdit}
+          accounts={accounts}
+          workspaces={workspaces}
+          cadenceOptions={CADENCE_OPTIONS}
+          onCloseEdit={() => setEditingBot(null)}
+          onChangeEditingBot={setEditingBot}
+          onSaveEdit={() => void handleSaveEdit()}
+          onDeleteBot={(bot) => void handleDeleteBot(bot)}
+          customOpen={customOpen}
+          selectedAccountName={primaryAccount?.name || 'AI 助手'}
+          customName={customName}
+          customWorkspace={customWorkspace}
+          customPrompt={customPrompt}
+          savingCustom={savingCustom}
+          onCloseCustom={() => setCustomOpen(false)}
+          onChangeCustomName={setCustomName}
+          onChangeCustomWorkspace={setCustomWorkspace}
+          onChangeCustomPrompt={setCustomPrompt}
+          onCreateCustomBot={() => void handleCreateCustomBot()}
+        />
+      </div>
+    );
+  }
+
   // ==================== Level 1: Authorized AI Accounts ====================
   if (!selectedAccount) {
     return (
@@ -898,9 +964,20 @@ export function BotFactoryPage() {
               先点选你要用哪个 AI（如 Gemini、Claude），进去打开预设 Bot 开关，再复制一句提示词即可自动定时跑起来。
             </div>
           </div>
-          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
-            刷新
-          </Button>
+          <div className={styles.actionRow}>
+            <Segmented
+              size="small"
+              value={viewMode}
+              onChange={(v) => setViewMode(v as 'chatroom' | 'accounts')}
+              options={[
+                { label: '项目聊天室', value: 'chatroom' },
+                { label: '账号与高级配置', value: 'accounts' },
+              ]}
+            />
+            <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
+              刷新
+            </Button>
+          </div>
         </div>
 
         <div className={wbStyles.telemetryStrip}>

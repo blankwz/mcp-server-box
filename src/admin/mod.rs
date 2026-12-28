@@ -151,6 +151,8 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             "/api/admin/bots/test-wake-email",
             post(test_bot_wake_email_api),
         )
+        .route("/api/admin/bots/messages", get(list_bot_messages_api))
+        .route("/api/admin/bots/dispatch", post(dispatch_bot_task_api))
         .route(
             "/api/admin/bots/remote-schedules",
             post(upsert_remote_schedule_api),

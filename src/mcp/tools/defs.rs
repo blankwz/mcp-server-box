@@ -488,13 +488,13 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                     },
                     "option_actions": {
                         "type": "array",
-                        "description": "Optional whitelisted instant actions bound to specific options (executed in <1s when user replies with that option: kind='bot_pause'|'bot_resume'|'bot_clear_pending', target='<B-xxx>')",
+                        "description": "Optional instant actions on reply: bot_pause, bot_resume, or bot_clear_pending",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "option": { "type": "string", "description": "Exact option text matching an entry in options" },
-                                "kind": { "type": "string", "description": "Whitelisted action kind: bot_pause, bot_resume, or bot_clear_pending" },
-                                "target": { "type": "string", "description": "Target Bot ID (e.g. 'B-001')" }
+                                "option": { "type": "string", "description": "Matching option text" },
+                                "kind": { "type": "string", "description": "bot_pause | bot_resume | bot_clear_pending" },
+                                "target": { "type": "string", "description": "Target Bot ID" }
                             },
                             "required": ["option", "kind", "target"]
                         }
@@ -735,12 +735,12 @@ fn build_all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "bot_delete",
-            "[Plugin: bot-factory] Delete a Bot Blueprint by bot_id (enforces cross-account ownership protection so an AI account cannot delete another account's Bot).",
+            "[Plugin: bot-factory] Delete a Bot Blueprint by bot_id (with cross-account protection).",
             json!({
                 "type": "object",
                 "required": ["bot_id"],
                 "properties": {
-                    "bot_id": { "type": "string", "description": "Bot ID to delete (e.g. 'B-002')" }
+                    "bot_id": { "type": "string", "description": "Bot ID (e.g. 'B-002')" }
                 }
             }),
             ann_write(true),
@@ -761,7 +761,7 @@ fn build_all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "bot_heartbeat",
-            "[Plugin: bot-factory] Smart account-isolated heartbeat for any scheduled Web AI client (Gemini, ChatGPT Tasks, Claude, etc.): returns `needs_attention` (for zero-noise conditional schedules), local zero-token `preflight_snapshots`, strictly matched bots, cross-account mismatch protection, and slim `verify_only` handshake probe.",
+            "[Plugin: bot-factory] Account-isolated heartbeat: returns needs_attention, preflight_snapshots, pending_dispatches, and slim verify_only probe.",
             json!({
                 "type": "object",
                 "properties": {
@@ -787,10 +787,12 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                     "bot_id": { "type": "string", "description": "Bot ID (e.g. 'B-001')" },
                     "outcome": { "type": "string", "description": "Run outcome: ok, skipped, or failed" },
                     "summary": { "type": "string", "description": "Concise summary of this run" },
-                    "memory_notes": { "type": "string", "description": "Optional updated per-Bot memory notes (or new timeline entry when memory_mode='append')" },
-                    "memory_mode": { "type": "string", "description": "How to update memory_notes: 'replace' (default) or 'append' (maintains a rolling 10-line timestamped trend timeline)" },
-                    "watermark": { "type": "string", "description": "Optional updated incremental patrol cursor" },
-                    "pending_publish": { "type": "string", "description": "Staged publish payload (empty string \"\" clears)" }
+                    "memory_notes": { "type": "string", "description": "Updated memory notes (or entry when memory_mode='append')" },
+                    "memory_mode": { "type": "string", "description": "'replace' (default) or 'append' (10-line rolling timeline)" },
+                    "watermark": { "type": "string", "description": "Incremental patrol cursor" },
+                    "pending_publish": { "type": "string", "description": "Staged publish payload (\"\" clears)" },
+                    "dispatch_id": { "type": "string", "description": "Chatroom dispatch ID (e.g. 'D-001')" },
+                    "stage": { "type": "string", "description": "Chatroom stage: working, done, or failed" }
                 }
             }),
             ann_write(false),

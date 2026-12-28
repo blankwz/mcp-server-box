@@ -8,8 +8,9 @@
 
 use crate::config::ChannelConfig;
 use crate::db::{
-    AsyncQuestionRecord, BotAccountHeartbeatRecord, BotBlueprintRecord, BotHeartbeatMeta,
-    CliWorkerRecord, PatrolCardRecord, RemoteScheduleRecord, ScheduleDirectiveRecord,
+    AsyncQuestionRecord, BotAccountHeartbeatRecord, BotBlueprintRecord, BotDispatchMessageRecord,
+    BotHeartbeatMeta, CliWorkerRecord, PatrolCardRecord, RemoteScheduleRecord,
+    ScheduleDirectiveRecord,
 };
 use crate::state::AppState;
 use anyhow::{bail, Result};
@@ -374,6 +375,7 @@ pub struct BotHeartbeatPayload {
     pub unbound_legacy_bot_count: usize,
     pub identity_check: BotHeartbeatIdentityCheck,
     pub due_bots: Vec<BotBlueprintRecord>,
+    pub pending_dispatches: Vec<BotDispatchMessageRecord>,
     pub preflight_snapshots: Vec<BotPreflightSnapshot>,
     pub staged_publish_bots: Vec<StagedPublishEntry>,
     pub active_patrol_cards: Vec<PatrolCardRecord>,
@@ -715,20 +717,40 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                         .await;
                 }
 
-                let subject = format!("[McpHome-Bot-Wake][{}] {}", bot.id, bot.name);
+                let ws_tag = if bot.workspace.trim().is_empty() {
+                    "global"
+                } else {
+                    bot.workspace.trim()
+                };
+                let subject = format!("[McpHome-Bot-Wake][WS:{}][{}] {}", ws_tag, bot.id, bot.name);
                 let body = format!(
-                    "McpHome 本地零 Token 哨兵检测到异常触发，请云端 AI 立即连回 McpHome 接管研判：\n\nBot ID: {}\n名称: {}\n角色: {}\n工作区: {}\n预检摘要: {}\n指标快照: {}\n\n建议动作: 调用 bot_heartbeat(peer_client=\"Gemini\", bot_id=\"{}\") 读取完整上下文并汇报。",
+                    "McpHome 本地零 Token 哨兵检测到异常触发，请云端 AI 立即连回 McpHome 接管研判：\n\nBot ID: {}\n名称: {}\n角色: {}\n工作区: {}\n预检摘要: {}\n指标快照: {}\n\n建议动作: 调用 bot_heartbeat(peer_client=\"Gemini\", workspace=\"{}\", bot_id=\"{}\") 读取完整上下文并汇报。",
                     bot.id,
                     bot.name,
                     bot.role,
-                    if bot.workspace.is_empty() { "全局" } else { &bot.workspace },
+                    ws_tag,
                     snap.summary,
                     snap.metrics,
+                    bot.workspace,
                     bot.id
                 );
                 match crate::ops_toolbox::send_bot_wake_email(&state, &subject, &body).await {
                     Ok(true) => {
-                        tracing::info!(bot_id = %bot.id, "Sent [McpHome-Bot-Wake] email for triggered bot");
+                        tracing::info!(bot_id = %bot.id, workspace = %ws_tag, "Sent [McpHome-Bot-Wake] email for triggered bot");
+                        let ws_db = bot.workspace.clone();
+                        let bid_db = bot.id.clone();
+                        let bname_db = bot.name.clone();
+                        let msg_db = format!("本地哨兵触发异常并已发送秒级唤醒邮件 ({})：{}", subject, snap.summary);
+                        let _ = state
+                            .db
+                            .run(move |db| {
+                                let did = db.next_bot_dispatch_id()?;
+                                db.append_bot_dispatch_message(
+                                    &did, &ws_db, &bid_db, &bname_db, "mail_sent", "system",
+                                    &msg_db, "mail_sent",
+                                )
+                            })
+                            .await;
                     }
                     Ok(false) => {}
                     Err(e) => {
@@ -738,6 +760,165 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
             }
         }
     });
+}
+
+/// Dispatch a human task directly from the Project Bot Chatroom, persist the `user_task` bubble,
+/// immediately fire a `[McpHome-Bot-Wake][WS:<ws>][<D-xxx>]` email to wake Gemini in seconds,
+/// and append a `mail_sent` receipt bubble.
+pub async fn dispatch_bot_task(
+    state: &Arc<AppState>,
+    workspace: &str,
+    bot_id: &str,
+    content: &str,
+    send_wake_email: bool,
+) -> Result<serde_json::Value> {
+    let trimmed_content = content.trim();
+    if trimmed_content.is_empty() {
+        bail!("任务内容不能为空");
+    }
+    let norm_ws = if workspace.trim() == "__global__" {
+        String::new()
+    } else {
+        workspace.trim().to_string()
+    };
+    let bid_upper = bot_id.trim().to_ascii_uppercase();
+    let bot_name = if !bid_upper.is_empty() {
+        let bid_q = bid_upper.clone();
+        state
+            .db
+            .run(move |db| db.get_bot_blueprint(&bid_q))
+            .await?
+            .map(|b| b.name)
+            .unwrap_or_else(|| bid_upper.clone())
+    } else {
+        "项目值班 Bot".to_string()
+    };
+
+    let ws_db = norm_ws.clone();
+    let bid_db = bid_upper.clone();
+    let bname_db = bot_name.clone();
+    let content_db = trimmed_content.to_string();
+    let (dispatch_id, task_msg) = state
+        .db
+        .run(move |db| {
+            let did = db.next_bot_dispatch_id()?;
+            let msg = db.append_bot_dispatch_message(
+                &did,
+                &ws_db,
+                &bid_db,
+                &bname_db,
+                "user_task",
+                "user",
+                &content_db,
+                "pending",
+            )?;
+            Ok((did, msg))
+        })
+        .await?;
+
+    let mut messages = vec![task_msg];
+    let ws_tag = if norm_ws.is_empty() {
+        "global"
+    } else {
+        norm_ws.as_str()
+    };
+    let mut mail_sent = false;
+    let mut mail_detail = "已写入项目任务队列，等待定时拉取".to_string();
+
+    if send_wake_email {
+        let subject = format!(
+            "[McpHome-Bot-Wake][WS:{}][{}] 新任务下发 ({})",
+            ws_tag, dispatch_id, bot_name
+        );
+        let body = format!(
+            "你在 McpHome 项目聊天室下发了新任务，请云端 AI 立即接管执行：\n\n任务单号: {}\n工作区: {}\n目标 Bot: {} ({})\n任务内容:\n{}\n\n执行步骤:\n1. 调用 bot_heartbeat(peer_client=\"Gemini\", workspace=\"{}\"{}) 领取任务（将自动向聊天室回写「已接单」状态）。\n2. 执行完毕后调用 bot_record_run(bot_id=\"{}\", outcome=\"ok\", dispatch_id=\"{}\", stage=\"done\", summary=\"...\", memory_mode=\"append\") 回传结果。",
+            dispatch_id,
+            ws_tag,
+            bot_name,
+            if bid_upper.is_empty() { "自动匹配" } else { &bid_upper },
+            trimmed_content,
+            norm_ws,
+            if bid_upper.is_empty() {
+                String::new()
+            } else {
+                format!(", bot_id=\"{}\"", bid_upper)
+            },
+            if bid_upper.is_empty() { "B-001" } else { &bid_upper },
+            dispatch_id
+        );
+        match crate::ops_toolbox::send_bot_wake_email(state, &subject, &body).await {
+            Ok(true) => {
+                mail_sent = true;
+                mail_detail = format!("已发送秒级唤醒邮件 [WS:{}][{}]，等待 Gemini 接单", ws_tag, dispatch_id);
+                let did_db = dispatch_id.clone();
+                let ws_db = norm_ws.clone();
+                let bid_db = bid_upper.clone();
+                let bname_db = bot_name.clone();
+                let note_db = mail_detail.clone();
+                if let Ok(m) = state
+                    .db
+                    .run(move |db| {
+                        db.append_bot_dispatch_message(
+                            &did_db, &ws_db, &bid_db, &bname_db, "mail_sent", "system", &note_db,
+                            "mail_sent",
+                        )
+                    })
+                    .await
+                {
+                    messages.push(m);
+                }
+            }
+            Ok(false) => {
+                mail_detail = "SMTP 未启用，任务已入队等待 4 小时定时拉取".to_string();
+                let did_db = dispatch_id.clone();
+                let ws_db = norm_ws.clone();
+                let bid_db = bid_upper.clone();
+                let bname_db = bot_name.clone();
+                let note_db = mail_detail.clone();
+                if let Ok(m) = state
+                    .db
+                    .run(move |db| {
+                        db.append_bot_dispatch_message(
+                            &did_db, &ws_db, &bid_db, &bname_db, "system", "system", &note_db,
+                            "pending",
+                        )
+                    })
+                    .await
+                {
+                    messages.push(m);
+                }
+            }
+            Err(e) => {
+                mail_detail = format!("唤醒邮件发送失败（任务已入队）：{}", e);
+                let did_db = dispatch_id.clone();
+                let ws_db = norm_ws.clone();
+                let bid_db = bid_upper.clone();
+                let bname_db = bot_name.clone();
+                let note_db = mail_detail.clone();
+                if let Ok(m) = state
+                    .db
+                    .run(move |db| {
+                        db.append_bot_dispatch_message(
+                            &did_db, &ws_db, &bid_db, &bname_db, "system", "system", &note_db,
+                            "pending",
+                        )
+                    })
+                    .await
+                {
+                    messages.push(m);
+                }
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "dispatch_id": dispatch_id,
+        "workspace": norm_ws,
+        "mail_sent": mail_sent,
+        "mail_detail": mail_detail,
+        "messages": messages,
+    }))
 }
 
 /// Send a test `[McpHome-Bot-Wake][TEST]` email using configured Ops Toolbox SMTP settings.
@@ -892,6 +1073,7 @@ pub fn build_bot_heartbeat_scoped(
                 verify_only: opts.verify_only,
             },
             due_bots: Vec::new(),
+            pending_dispatches: Vec::new(),
             preflight_snapshots: Vec::new(),
             staged_publish_bots: Vec::new(),
             active_patrol_cards: Vec::new(),
@@ -1065,6 +1247,7 @@ pub fn build_bot_heartbeat_scoped(
                 verify_only: true,
             },
             due_bots: Vec::new(),
+            pending_dispatches: Vec::new(),
             preflight_snapshots: Vec::new(),
             staged_publish_bots: Vec::new(),
             active_patrol_cards: Vec::new(),
@@ -1085,12 +1268,38 @@ pub fn build_bot_heartbeat_scoped(
         .list_async_questions(Some("answered"), opts.workspace, 20)?;
     let raw_workers = state.db.list_cli_workers(opts.workspace, None, 10)?;
     let active_workers = trim_active_workers(raw_workers, now);
+    let pending_dispatches = state
+        .db
+        .list_pending_bot_dispatches(opts.workspace, 20)
+        .unwrap_or_default();
+    let ack_sender = if peer.is_empty() { "AI" } else { peer };
+    for d in &pending_dispatches {
+        if d.status == "pending" || d.status == "mail_sent" {
+            let note = format!(
+                "{} 已收到任务 {} 并开始接管执行",
+                ack_sender, d.dispatch_id
+            );
+            let _ = state.db.append_bot_dispatch_message(
+                &d.dispatch_id,
+                &d.workspace,
+                &d.bot_id,
+                &d.bot_name,
+                "received",
+                ack_sender,
+                &note,
+                "received",
+            );
+        }
+    }
     let preflight_snapshots: Vec<BotPreflightSnapshot> = due_bots
         .iter()
         .filter_map(|b| collect_local_preflight(state, b, now))
         .collect();
 
     let mut attention_reasons: Vec<String> = Vec::new();
+    if !pending_dispatches.is_empty() {
+        attention_reasons.push(format!("pending_dispatches:{}", pending_dispatches.len()));
+    }
     if !pending_directives.is_empty() {
         attention_reasons.push(format!("pending_directives:{}", pending_directives.len()));
     }
@@ -1120,6 +1329,12 @@ pub fn build_bot_heartbeat_scoped(
     let needs_attention = !attention_reasons.is_empty();
 
     let mut tips = Vec::new();
+    if !pending_dispatches.is_empty() {
+        tips.push(format!(
+            "USER_DISPATCH: {} user-dispatched task(s) waiting in `pending_dispatches` (auto-marked as received in chatroom). Execute them now and report progress/completion via `bot_record_run(..., dispatch_id=\"D-xxx\", stage=\"working\"|\"done\"|\"failed\")`.",
+            pending_dispatches.len()
+        ));
+    }
     if !pending_directives.is_empty() {
         tips.push(format!(
             "PRIORITY: {} reverse schedule directive(s) pending for this account. Apply via your native schedule tools (create/update/pause/resume/delete/create_one_off), call `patrol_directive_ack`, and report the updated schedule via `bot_schedule_sync`.",
@@ -1172,6 +1387,7 @@ pub fn build_bot_heartbeat_scoped(
             verify_only: false,
         },
         due_bots,
+        pending_dispatches,
         preflight_snapshots,
         staged_publish_bots,
         active_patrol_cards,
@@ -2063,5 +2279,42 @@ mod tests {
         assert!(hb_empty.needs_attention);
         assert!(hb_empty.due_bots.is_empty());
         assert!(hb_empty.active_workers.is_empty());
+
+        // 5-stage chatroom dispatch lifecycle: user_task -> mail_sent -> received (auto on heartbeat) -> done
+        let did = db.next_bot_dispatch_id().unwrap();
+        assert_eq!(did, "D-001");
+        db.append_bot_dispatch_message(
+            &did, "flowpic", "B-001", "研发 Bot", "user_task", "user", "加一个 SVG 导出", "pending",
+        )
+        .unwrap();
+        db.append_bot_dispatch_message(
+            &did, "flowpic", "B-001", "研发 Bot", "mail_sent", "system", "已发邮件", "mail_sent",
+        )
+        .unwrap();
+        let hb_ws = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: Some("flowpic"),
+                limit: 20,
+                peer_client: Some("Gemini"),
+                owner_account: None,
+                caller_account: None,
+                bot_ids: Vec::new(),
+                include_global: true,
+                verify_only: false,
+            },
+        )
+        .unwrap();
+        assert!(hb_ws.needs_attention);
+        assert_eq!(hb_ws.pending_dispatches.len(), 1);
+        assert!(hb_ws.agent_instructions.contains("USER_DISPATCH"));
+        let msgs = db.list_bot_dispatch_messages(Some("flowpic"), None, 20).unwrap();
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[2].stage, "received");
+        db.append_bot_dispatch_message(
+            &did, "flowpic", "B-001", "研发 Bot", "done", "Gemini", "已完成 SVG 导出", "done",
+        )
+        .unwrap();
+        assert!(db.list_pending_bot_dispatches(Some("flowpic"), 20).unwrap().is_empty());
     }
 }

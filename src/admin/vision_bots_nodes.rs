@@ -737,6 +737,59 @@ pub(super) async fn test_bot_wake_email_api(State(state): State<Arc<AppState>>) 
 }
 
 #[derive(Deserialize)]
+pub(super) struct BotMessagesQuery {
+    workspace: Option<String>,
+    bot_id: Option<String>,
+    limit: Option<usize>,
+}
+
+pub(super) async fn list_bot_messages_api(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<BotMessagesQuery>,
+) -> Response {
+    let ws = q.workspace;
+    let bid = q.bot_id;
+    let limit = q.limit.unwrap_or(100);
+    match state
+        .db
+        .run(move |db| db.list_bot_dispatch_messages(ws.as_deref(), bid.as_deref(), limit))
+        .await
+    {
+        Ok(items) => Json(json!({ "count": items.len(), "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct DispatchBotTaskReq {
+    workspace: Option<String>,
+    bot_id: Option<String>,
+    content: String,
+    send_wake_email: Option<bool>,
+}
+
+pub(super) async fn dispatch_bot_task_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<DispatchBotTaskReq>,
+) -> Response {
+    let ws = req.workspace.unwrap_or_default();
+    let bid = req.bot_id.unwrap_or_default();
+    let send_wake = req.send_wake_email.unwrap_or(true);
+    match crate::bot_factory::dispatch_bot_task(&state, &ws, &bid, &req.content, send_wake).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 pub(super) struct UpsertRemoteScheduleReq {
     peer_client: Option<String>,
     remote_id: Option<String>,

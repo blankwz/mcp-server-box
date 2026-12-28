@@ -319,6 +319,22 @@ CREATE TABLE IF NOT EXISTS bot_account_heartbeats (
     total_heartbeats    INTEGER NOT NULL DEFAULT 0,
     updated_at          TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS bot_dispatch_messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    dispatch_id TEXT NOT NULL,
+    workspace   TEXT NOT NULL DEFAULT '',
+    bot_id      TEXT NOT NULL DEFAULT '',
+    bot_name    TEXT NOT NULL DEFAULT '',
+    stage       TEXT NOT NULL,
+    sender      TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending',
+    created_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_dispatch_ws ON bot_dispatch_messages(workspace, id DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_dispatch_did ON bot_dispatch_messages(dispatch_id, id ASC);
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -456,6 +472,23 @@ pub struct BotAccountHeartbeatRecord {
     pub last_verify_note: String,
     pub total_heartbeats: i64,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BotDispatchMessageRecord {
+    pub id: i64,
+    pub dispatch_id: String,
+    pub workspace: String,
+    pub bot_id: String,
+    pub bot_name: String,
+    /// One of: `user_task`, `mail_sent`, `received`, `working`, `done`, `failed`, `system`
+    pub stage: String,
+    /// `user`, `system`, or peer client name (e.g. `Gemini`)
+    pub sender: String,
+    pub content: String,
+    /// Task lifecycle status: `pending`, `mail_sent`, `received`, `working`, `done`, `failed`
+    pub status: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

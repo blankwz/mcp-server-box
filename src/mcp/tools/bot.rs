@@ -1047,6 +1047,12 @@ pub(super) async fn tool_bot_record_run(
         .unwrap_or_else(|| "replace".to_string());
     let watermark = arg_str(args, "watermark");
     let pending_publish = arg_str(args, "pending_publish");
+    let dispatch_id = arg_str(args, "dispatch_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let dispatch_stage = arg_str(args, "stage")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     // Cross-account write protection: prevent Account B from recording runs on Account A's Bot
     let caller_account = {
@@ -1097,11 +1103,42 @@ pub(super) async fn tool_bot_record_run(
     )
     .await?
     {
-        Some((bot, tripped)) => Ok(serde_json::to_string_pretty(&json!({
-            "ok": true,
-            "tripped_circuit_breaker": tripped,
-            "bot": bot,
-        }))?),
+        Some((bot, tripped)) => {
+            if let Some(did) = dispatch_id {
+                let stage_str = dispatch_stage.unwrap_or_else(|| {
+                    if outcome.eq_ignore_ascii_case("failed") {
+                        "failed"
+                    } else {
+                        "done"
+                    }
+                });
+                let did_db = did.to_ascii_uppercase();
+                let ws_db = bot.workspace.clone();
+                let bid_db = bot.id.clone();
+                let bname_db = bot.name.clone();
+                let sender_db = client.token_name.clone();
+                let content_db = if summary.is_empty() {
+                    format!("任务 {} 状态更新：{}", did_db, stage_str)
+                } else {
+                    summary.to_string()
+                };
+                let stage_db = stage_str.to_string();
+                let _ = state
+                    .db
+                    .run(move |db| {
+                        db.append_bot_dispatch_message(
+                            &did_db, &ws_db, &bid_db, &bname_db, &stage_db, &sender_db,
+                            &content_db, &stage_db,
+                        )
+                    })
+                    .await;
+            }
+            Ok(serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "tripped_circuit_breaker": tripped,
+                "bot": bot,
+            }))?)
+        }
         None => bail!("NOT_FOUND: bot '{}' not found", bot_id),
     }
 }
