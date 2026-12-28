@@ -137,23 +137,31 @@ export function ChatPage() {
     [bots, selectedBotId]
   );
 
-  const effectiveSystemPrompt = useMemo(() => {
-    const parts: string[] = [];
-    if (activePreset.systemPrompt) parts.push(activePreset.systemPrompt);
-    if (activeBot) {
-      const botLines = [
-        `你当前作为 MCP Server Box Bot 工厂中的智能体「${activeBot.name}」执行对话协作。`,
-        `- 角色类型：${activeBot.role || 'custom'}`,
-        `- 自治等级：${activeBot.autonomy_level || 'L1'}`,
-        activeBot.workspace ? `- 默认负责工作区：${activeBot.workspace}` : '',
-        activeBot.prompt ? `- 核心职责与指令：\n${activeBot.prompt}` : '',
-        activeBot.memory_notes ? `- 历史记忆笔记：\n${activeBot.memory_notes}` : '',
-        activeBot.last_summary ? `- 上次运行摘要：\n${activeBot.last_summary}` : '',
-      ].filter(Boolean);
-      parts.push(botLines.join('\n'));
-    }
-    return parts.join('\n\n') || undefined;
-  }, [activePreset.systemPrompt, activeBot]);
+  const buildEffectiveSystemPrompt = useCallback(
+    (bot: BotBlueprintItem | null): string | undefined => {
+      const parts: string[] = [];
+      if (activePreset.systemPrompt) parts.push(activePreset.systemPrompt);
+      if (bot) {
+        const botLines = [
+          `你当前作为 MCP Server Box Bot 工厂中的智能体「${bot.name}」执行对话协作。`,
+          `- 角色类型：${bot.role || 'custom'}`,
+          `- 自治等级：${bot.autonomy_level || 'L1'}`,
+          bot.workspace ? `- 默认负责工作区：${bot.workspace}` : '',
+          bot.prompt ? `- 核心职责与指令：\n${bot.prompt}` : '',
+          bot.memory_notes ? `- 历史记忆笔记：\n${bot.memory_notes}` : '',
+          bot.last_summary ? `- 上次运行摘要：\n${bot.last_summary}` : '',
+        ].filter(Boolean);
+        parts.push(botLines.join('\n'));
+      }
+      return parts.join('\n\n') || undefined;
+    },
+    [activePreset.systemPrompt]
+  );
+
+  const effectiveSystemPrompt = useMemo(
+    () => buildEffectiveSystemPrompt(activeBot),
+    [buildEffectiveSystemPrompt, activeBot]
+  );
 
   // Persist active conversation to localStorage
   useEffect(() => {
@@ -364,6 +372,7 @@ export function ChatPage() {
   const startNewChat = () => {
     abortRef.current?.abort();
     setSending(false);
+    setPendingQueue([]);
     setActiveChatId(`chat_${Date.now()}`);
     setSessionKey('');
     setThreadId('');
@@ -376,6 +385,7 @@ export function ChatPage() {
   const selectSession = (s: StoredChatSession) => {
     abortRef.current?.abort();
     setSending(false);
+    setPendingQueue([]);
     setActiveChatId(s.id);
     setSessionKey(s.sessionKey || '');
     setThreadId(s.threadId || '');
@@ -436,6 +446,7 @@ export function ChatPage() {
     abortRef.current = null;
     compareAbortRefs.current.forEach((c) => c.abort());
     compareAbortRefs.current = [];
+    setPendingQueue([]);
     setSending(false);
     setCompareRuns((prev) =>
       prev.map((r) => (r.status === 'streaming' ? { ...r, status: 'done' } : r))
@@ -658,7 +669,8 @@ export function ChatPage() {
     overridePrompt?: string,
     overrideMode?: 'ask' | 'agent',
     skipAppendUser?: boolean,
-    resetThread?: boolean
+    resetThread?: boolean,
+    overrides?: { workspace?: string; systemPrompt?: string }
   ) => {
     const prompt = (overridePrompt ?? inputText).trim();
     if (!prompt || sending) return;
@@ -735,10 +747,10 @@ export function ChatPage() {
           thread_id: effectiveThreadId,
           mode: activeMode,
           model: selectedModel,
-          workspace,
+          workspace: overrides?.workspace ?? workspace,
           prompt,
           mentions: { files: filesCopy, task_ids: tasksCopy },
-          system_prompt: effectiveSystemPrompt,
+          system_prompt: overrides?.systemPrompt ?? effectiveSystemPrompt,
           temperature,
         }),
       });
@@ -1058,15 +1070,21 @@ export function ChatPage() {
         message.warning(`Bot「${bot.name}」未配置默认任务指令`);
         return;
       }
+      const targetWorkspace = bot.workspace || workspace;
       setSelectedBotId(bot.id);
       if (bot.workspace && bot.workspace !== workspace) {
         setWorkspace(bot.workspace);
+        setMentionFiles([]);
+        setMentionTasks([]);
       }
       const targetMode: 'ask' | 'agent' =
         bot.autonomy_level === 'L2' || bot.autonomy_level === 'L3' ? 'agent' : mode;
-      void sendMessage(bot.prompt.trim(), targetMode);
+      void sendMessage(bot.prompt.trim(), targetMode, false, false, {
+        workspace: targetWorkspace,
+        systemPrompt: buildEffectiveSystemPrompt(bot),
+      });
     },
-    [magpieEnabled, workspace, mode]
+    [magpieEnabled, workspace, mode, buildEffectiveSystemPrompt]
   );
 
   // Auto-dispatch next pending queued prompt once streaming completes

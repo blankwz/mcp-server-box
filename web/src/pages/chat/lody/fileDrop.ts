@@ -127,6 +127,8 @@ export interface LocalAttachmentDraft {
 }
 
 const MAX_TEXT_ATTACHMENT_BYTES = 120_000;
+const BINARY_FILE_EXT_RE =
+  /\.(exe|dll|so|dylib|bin|zip|tar|gz|7z|rar|pdf|docx?|xlsx?|pptx?|mp3|mp4|mov|avi|mkv|wav|woff2?|ttf|otf|ico|sqlite|db)$/i;
 
 export async function readLocalFileAsDraft(file: File): Promise<LocalAttachmentDraft> {
   const id =
@@ -145,15 +147,22 @@ export async function readLocalFileAsDraft(file: File): Promise<LocalAttachmentD
     };
   }
 
-  const rawText = await file.text();
-  const truncated = rawText.length > MAX_TEXT_ATTACHMENT_BYTES;
-  const content = truncated ? rawText.slice(0, MAX_TEXT_ATTACHMENT_BYTES) : rawText;
+  if (BINARY_FILE_EXT_RE.test(file.name)) {
+    throw new Error(`暂不支持直接读取二进制文件：${file.name}`);
+  }
+
+  const slice = file.size > MAX_TEXT_ATTACHMENT_BYTES ? file.slice(0, MAX_TEXT_ATTACHMENT_BYTES) : file;
+  const rawText = await slice.text();
+  if (rawText.includes('\u0000')) {
+    throw new Error(`检测到二进制内容，无法作为文本附带：${file.name}`);
+  }
+  const truncated = file.size > MAX_TEXT_ATTACHMENT_BYTES;
   return {
     id,
     name: file.name || 'attachment.txt',
     size: file.size,
     kind: 'text',
-    content,
+    content: rawText,
     truncated,
   };
 }

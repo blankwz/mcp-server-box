@@ -161,6 +161,8 @@ export function ChatComposer({
   const [editingPasted, setEditingPasted] = useState<PastedTextDraft | null>(null);
   const [editingPastedText, setEditingPastedText] = useState('');
   const [localAttachments, setLocalAttachments] = useState<LocalAttachmentDraft[]>([]);
+  const localAttachmentsRef = useRef<LocalAttachmentDraft[]>([]);
+  localAttachmentsRef.current = localAttachments;
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -173,13 +175,14 @@ export function ChatComposer({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [value]);
 
+  // Revoke remaining object URLs only on unmount (never on state updates)
   useEffect(() => {
     return () => {
-      for (const att of localAttachments) {
+      for (const att of localAttachmentsRef.current) {
         if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
       }
     };
-  }, [localAttachments]);
+  }, []);
 
   const slashQuery = useMemo(() => {
     const trimmed = value.trimStart();
@@ -297,12 +300,20 @@ export function ChatComposer({
       try {
         const draft = await readLocalFileAsDraft(file);
         nextDrafts.push(draft);
-      } catch {
-        message.warning(`无法读取文件：${file.name}`);
+      } catch (err: any) {
+        message.warning(err?.message || `无法读取文件：${file.name}`);
       }
     }
     if (nextDrafts.length > 0) {
-      setLocalAttachments((prev) => [...prev, ...nextDrafts].slice(0, 12));
+      setLocalAttachments((prev) => {
+        const merged = [...prev, ...nextDrafts];
+        const kept = merged.slice(0, 12);
+        const dropped = merged.slice(12);
+        for (const d of dropped) {
+          if (d.previewUrl) URL.revokeObjectURL(d.previewUrl);
+        }
+        return kept;
+      });
     }
   };
 
@@ -369,9 +380,22 @@ export function ChatComposer({
     return parts.join('\n\n');
   };
 
+  const removeLocalAttachment = (id: string) => {
+    setLocalAttachments((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
   const clearComposerAttachments = () => {
     setPastedDrafts([]);
-    setLocalAttachments([]);
+    setLocalAttachments((prev) => {
+      for (const att of prev) {
+        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      }
+      return [];
+    });
   };
 
   const handleDispatchOrQueue = (rawMsg: string) => {
@@ -387,6 +411,7 @@ export function ChatComposer({
       return;
     }
 
+    onChange('');
     clearComposerAttachments();
     onSubmit(combined);
   };
@@ -730,9 +755,7 @@ export function ChatComposer({
                 <ComposerImagePeekChip
                   key={att.id}
                   attachment={att}
-                  onRemove={(id) =>
-                    setLocalAttachments((prev) => prev.filter((item) => item.id !== id))
-                  }
+                  onRemove={removeLocalAttachment}
                 />
               ))}
               {totalContextChips > 1 && (
@@ -952,7 +975,6 @@ export function ChatComposer({
           if (!next) {
             setPastedDrafts((prev) => prev.filter((d) => d.id !== editingPasted.id));
           } else {
-            const updated = createPastedTextDraft(next, 1, editingPasted.kind);
             setPastedDrafts((prev) =>
               prev.map((d, idx) =>
                 d.id === editingPasted.id
@@ -960,7 +982,6 @@ export function ChatComposer({
                   : d
               )
             );
-            void updated;
           }
           setEditingPasted(null);
         }}
