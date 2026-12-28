@@ -56,6 +56,7 @@ export function BotFactoryPage() {
 
   const [accounts, setAccounts] = useState<AIAccountOption[]>([]);
   const [selectedAccountKey, setSelectedAccountKey] = useState<string | null>(null);
+  const [selectedWs, setSelectedWs] = useState<string>('__global__');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'bots' | 'schedule' | 'diagnostics' | 'cards'>('bots');
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
@@ -224,19 +225,27 @@ export function BotFactoryPage() {
     [currentAccountBots]
   );
 
+  const activeRoomWs = selectedWs === '__global__' ? '' : selectedWs;
+  const activeRoomLabel = selectedWs === '__global__' ? '全局主机值班室' : selectedWs;
+
+  const currentRoomBots = useMemo(
+    () => currentAccountBots.filter((b) => (b.workspace || '').trim() === activeRoomWs),
+    [currentAccountBots, activeRoomWs]
+  );
+
   const primaryTemplateBots = useMemo(() => {
     const map = new Map<string, BotBlueprintItem>();
     for (const tpl of templates) {
-      const found = currentAccountBots.find((b) => b.role === tpl.role);
+      const found = currentRoomBots.find((b) => b.role === tpl.role);
       if (found) map.set(tpl.id, found);
     }
     return map;
-  }, [currentAccountBots, templates]);
+  }, [currentRoomBots, templates]);
 
   const extraAccountBots = useMemo(() => {
     const matchedIds = new Set(Array.from(primaryTemplateBots.values()).map((b) => b.id));
-    return currentAccountBots.filter((b) => !matchedIds.has(b.id));
-  }, [currentAccountBots, primaryTemplateBots]);
+    return currentRoomBots.filter((b) => !matchedIds.has(b.id));
+  }, [currentRoomBots, primaryTemplateBots]);
 
   const heartbeatForAccount = useCallback(
     (accKey?: string): BotAccountHeartbeat | null => {
@@ -455,8 +464,10 @@ export function BotFactoryPage() {
     if (!selectedAccount) return;
     setTogglingKey(tpl.id);
     try {
-      const existing = currentAccountBots.find((b) => b.role === tpl.role);
+      const existing = currentRoomBots.find((b) => b.role === tpl.role);
       const ownerVal = selectedAccount.key === '__legacy__' ? '' : selectedAccount.key;
+      const baseTitle = SIMPLE_TEMPLATE_COPY[tpl.id]?.title || tpl.name;
+      const scopedName = activeRoomWs ? `${activeRoomWs} · ${baseTitle}` : baseTitle;
       if (checked) {
         if (existing) {
           await apiFetch('/api/admin/bots', {
@@ -472,12 +483,14 @@ export function BotFactoryPage() {
             method: 'POST',
             body: JSON.stringify({
               template_id: tpl.id,
+              name: scopedName,
+              workspace: activeRoomWs,
               owner_account: ownerVal,
               cooldown_mins: cadenceInfo.mins,
             }),
           });
         }
-        message.success(`已开启「${SIMPLE_TEMPLATE_COPY[tpl.id]?.title || tpl.name}」`);
+        message.success(`已为「${activeRoomLabel}」开启「${baseTitle}」`);
       } else if (existing) {
         await apiFetch('/api/admin/bots', {
           method: 'POST',
@@ -486,7 +499,7 @@ export function BotFactoryPage() {
             status: 'paused',
           }),
         });
-        message.success(`已关闭「${SIMPLE_TEMPLATE_COPY[tpl.id]?.title || tpl.name}」`);
+        message.success(`已关闭「${existing.name}」`);
         const remainingActive = activeAccountBots.filter((b) => b.id !== existing.id).length;
         await maybeAutoPauseRemoteIfNoneActive(remainingActive);
       }
@@ -1095,6 +1108,8 @@ export function BotFactoryPage() {
 
       <BotChatroomWorkspace
         workspaces={workspaces}
+        selectedWs={selectedWs}
+        onSelectWs={setSelectedWs}
         bots={currentAccountBots}
         workers={workers}
         selectedAccount={selectedAccount}
@@ -1112,7 +1127,7 @@ export function BotFactoryPage() {
       />
 
       <Drawer
-        title={`聊天室设置 · ${selectedAccount.name}`}
+        title={`聊天室设置 · ${selectedAccount.name} · ${activeRoomLabel}`}
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         width={760}
@@ -1123,15 +1138,23 @@ export function BotFactoryPage() {
           items={[
             {
               key: 'bots',
-              label: `Bot 开关 (${activeAccountBots.length})`,
+              label: `本室子 Bot (${currentRoomBots.filter((b) => b.status === 'active').length})`,
               children: (
                 <div className="mb-stack-12">
                   <div className={styles.stepHeader}>
                     <div className={styles.iosDesc}>
-                      直接拨动开关启用预设 Bot，无需复杂参数；需要个性化时点右上角「自定义 Bot」或行内「微调」。
+                      当前作用域：<strong>{activeRoomLabel}</strong>。每个项目开启的预设 Bot 都是独立子 Bot（独立记忆、独立冷却与独立巡检记录），互不干扰。
                     </div>
-                    <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setCustomOpen(true)}>
-                      自定义 Bot
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<PlusOutlined />}
+                      onClick={() => {
+                        setCustomWorkspace(activeRoomWs);
+                        setCustomOpen(true);
+                      }}
+                    >
+                      新建自定义 Bot
                     </Button>
                   </div>
 

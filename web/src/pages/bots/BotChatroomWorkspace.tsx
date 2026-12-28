@@ -37,6 +37,8 @@ type FeedEntry =
 
 interface Props {
   workspaces: WorkspaceItem[];
+  selectedWs: string;
+  onSelectWs: (ws: string) => void;
   bots: BotBlueprintItem[];
   workers: CliWorkerItem[];
   selectedAccount: AIAccountOption | null;
@@ -68,6 +70,8 @@ const STAGE_LABEL: Record<string, { label: string; tone: 'accent' | 'success' | 
 
 export function BotChatroomWorkspace({
   workspaces,
+  selectedWs,
+  onSelectWs,
   bots,
   workers,
   selectedAccount,
@@ -77,10 +81,10 @@ export function BotChatroomWorkspace({
   onOpenSettings,
   onRefreshBots,
 }: Props) {
-  const [selectedWs, setSelectedWs] = useState<string>('__global__');
   const [feedFilter, setFeedFilter] = useState<'all' | 'messages' | 'workers'>('all');
   const [messages, setMessages] = useState<BotDispatchMessageItem[]>([]);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
+  const [nudging, setNudging] = useState(false);
   const [targetBotId, setTargetBotId] = useState<string>('');
   const [draft, setDraft] = useState('');
   const [sendWakeEmail, setSendWakeEmail] = useState(true);
@@ -111,11 +115,11 @@ export function BotChatroomWorkspace({
           bots.some((b) => b.workspace === w.name && b.status === 'active')
         );
         if (firstActiveWs) {
-          setSelectedWs(firstActiveWs.name);
+          onSelectWs(firstActiveWs.name);
         }
       }
     }
-  }, [workspaces, bots, selectedWs]);
+  }, [workspaces, bots, selectedWs, onSelectWs]);
 
   const roomBots = useMemo(() => {
     const wantWs = selectedWs === '__global__' ? '' : selectedWs;
@@ -239,6 +243,37 @@ export function BotChatroomWorkspace({
     }
   };
 
+  const unackedCount = useMemo(
+    () =>
+      messages.filter(
+        (m) => m.stage === 'user_task' && (m.status === 'pending' || m.status === 'mail_sent')
+      ).length,
+    [messages]
+  );
+
+  const handleNudge = async () => {
+    setNudging(true);
+    try {
+      const res = await apiFetch<{ sent: boolean; count: number; detail: string }>(
+        '/api/admin/bots/nudge',
+        {
+          method: 'POST',
+          body: JSON.stringify({ workspace: selectedWs }),
+        }
+      );
+      if (res.sent) {
+        message.success(res.detail);
+      } else {
+        message.info(res.detail);
+      }
+      await loadMessages(true);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '补发唤醒失败');
+    } finally {
+      setNudging(false);
+    }
+  };
+
   const handleClearMessages = async () => {
     try {
       const res = await apiFetch<{ deleted: number }>(
@@ -303,7 +338,7 @@ export function BotChatroomWorkspace({
                 key={ch.key}
                 type="button"
                 className={`${styles.channelItem} ${isSelected ? styles.channelItemActive : ''}`}
-                onClick={() => setSelectedWs(ch.key)}
+                onClick={() => onSelectWs(ch.key)}
               >
                 <div className={styles.channelMain}>
                   <span className={styles.channelName}>{ch.label}</span>
@@ -338,8 +373,17 @@ export function BotChatroomWorkspace({
               icon={<SettingOutlined />}
               onClick={() => onOpenSettings('bots')}
             >
-              管理 Bot 与定时
+              管理本室 Bot
             </Button>
+            {unackedCount > 0 && (
+              <Button
+                size="small"
+                loading={nudging}
+                onClick={() => void handleNudge()}
+              >
+                补发唤醒 ({unackedCount})
+              </Button>
+            )}
             <Button
               size="small"
               icon={<PlusOutlined />}

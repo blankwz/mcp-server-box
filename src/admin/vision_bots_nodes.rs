@@ -810,6 +810,26 @@ pub(super) async fn dispatch_bot_task_api(
 }
 
 #[derive(Deserialize)]
+pub(super) struct NudgeRoomReq {
+    workspace: Option<String>,
+}
+
+pub(super) async fn nudge_bot_room_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<NudgeRoomReq>,
+) -> Response {
+    let ws = req.workspace.unwrap_or_default();
+    match crate::bot_factory::nudge_room_dispatches(&state, &ws).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "sent": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 pub(super) struct UpsertRemoteScheduleReq {
     peer_client: Option<String>,
     remote_id: Option<String>,

@@ -672,6 +672,9 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         let mut last_wake: std::collections::HashMap<String, DateTime<Utc>> =
             std::collections::HashMap::new();
+        // Per-workspace auto-retry tracker for unacknowledged dispatches: (retry_count, last_retry_at)
+        let mut dispatch_retry: std::collections::HashMap<String, (u32, DateTime<Utc>)> =
+            std::collections::HashMap::new();
         // Skip immediate tick right at boot
         interval.tick().await;
         loop {
@@ -789,8 +792,160 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                     }
                 }
             }
+
+            // Auto-retry coalesced wake emails for chatroom dispatches stuck unacknowledged >= 5 mins
+            // (recovers cleanly from upstream Gmail email-trigger debounce/rate-limiting)
+            let pending_all = state
+                .db
+                .run(|db| db.list_pending_bot_dispatches(None, 50))
+                .await
+                .unwrap_or_default();
+            let mut stuck_by_ws: std::collections::HashMap<String, Vec<BotDispatchMessageRecord>> =
+                std::collections::HashMap::new();
+            for d in pending_all {
+                if d.status == "pending" || d.status == "mail_sent" {
+                    stuck_by_ws.entry(d.workspace.clone()).or_default().push(d);
+                }
+            }
+            // Clear retry state for workspaces that no longer have unacknowledged dispatches
+            dispatch_retry.retain(|ws, _| stuck_by_ws.contains_key(ws));
+            for (ws_key, items) in stuck_by_ws {
+                let oldest_age_ok = items.iter().any(|d| {
+                    DateTime::parse_from_rfc3339(&d.created_at)
+                        .map(|t| now - t.with_timezone(&Utc) >= Duration::minutes(5))
+                        .unwrap_or(false)
+                });
+                if !oldest_age_ok {
+                    continue;
+                }
+                let (prev_count, prev_ts) = dispatch_retry
+                    .get(&ws_key)
+                    .copied()
+                    .unwrap_or((0, now - Duration::hours(1)));
+                if prev_count >= 3 || now - prev_ts < Duration::minutes(8) {
+                    continue;
+                }
+                let attempt = prev_count + 1;
+                if let Ok(true) = send_room_nudge_email(&state, &ws_key, &items, Some(attempt)).await {
+                    dispatch_retry.insert(ws_key, (attempt, now));
+                }
+            }
         }
     });
+}
+
+/// Send a coalesced wake email for unacknowledged pending dispatches in a room
+/// (used by both the 60s watchdog auto-retry and the manual "补发唤醒" button).
+pub async fn send_room_nudge_email(
+    state: &Arc<AppState>,
+    workspace: &str,
+    items: &[BotDispatchMessageRecord],
+    auto_attempt: Option<u32>,
+) -> Result<bool> {
+    if items.is_empty() {
+        return Ok(false);
+    }
+    let norm_ws = if workspace.trim() == "__global__" {
+        String::new()
+    } else {
+        workspace.trim().to_string()
+    };
+    let ws_tag = if norm_ws.is_empty() {
+        "global"
+    } else {
+        norm_ws.as_str()
+    };
+    let hb_ws_arg = if norm_ws.is_empty() {
+        "__global__"
+    } else {
+        norm_ws.as_str()
+    };
+    let ws_token = sanitize_ws_wake_token(&norm_ws);
+    let ids: Vec<&str> = items.iter().map(|d| d.dispatch_id.as_str()).collect();
+    let tag = match auto_attempt {
+        Some(n) => format!("Retry-{}", n),
+        None => "Nudge".to_string(),
+    };
+    let subject = format!(
+        "[McpHome-Bot-Wake][WS:{}][{}] {} 补发唤醒 ({} 条待接单: {})",
+        ws_tag,
+        tag,
+        ws_token,
+        items.len(),
+        ids.join(",")
+    );
+    let mut lines = Vec::new();
+    for d in items {
+        lines.push(format!("- [{}] {}", d.dispatch_id, d.content));
+    }
+    let body = format!(
+        "以下任务在 McpHome「{}」值班室仍处于待接单状态，请云端 AI 立即接管处理：\n\n{}\n\n执行步骤:\n1. 调用 bot_heartbeat(peer_client=\"Gemini\", workspace=\"{}\") 一次性领取全部待办（自动回写「已接单」）。\n2. 完成后调用 bot_record_run(dispatch_id=\"...\", outcome=\"ok\", stage=\"done\", summary=\"...\", memory_mode=\"append\") 回传结果。",
+        ws_tag,
+        lines.join("\n"),
+        hb_ws_arg
+    );
+    let sent = crate::ops_toolbox::send_bot_wake_email(state, &subject, &body).await?;
+    if sent {
+        let first = &items[0];
+        let did_db = first.dispatch_id.clone();
+        let ws_db = norm_ws.clone();
+        let bid_db = first.bot_id.clone();
+        let bname_db = first.bot_name.clone();
+        let note = match auto_attempt {
+            Some(n) => format!(
+                "超过 5 分钟未接单，本地哨兵已自动补发第 {} 次唤醒邮件（合并 {} 条：{}）",
+                n,
+                items.len(),
+                ids.join("、")
+            ),
+            None => format!(
+                "已手动补发唤醒邮件（合并 {} 条待接单：{}）",
+                items.len(),
+                ids.join("、")
+            ),
+        };
+        let _ = state
+            .db
+            .run(move |db| {
+                db.append_bot_dispatch_message(
+                    &did_db, &ws_db, &bid_db, &bname_db, "mail_sent", "system", &note, "mail_sent",
+                )
+            })
+            .await;
+    }
+    Ok(sent)
+}
+
+pub async fn nudge_room_dispatches(state: &Arc<AppState>, workspace: &str) -> Result<serde_json::Value> {
+    let ws_query = if workspace.trim().is_empty() {
+        "__global__".to_string()
+    } else {
+        workspace.trim().to_string()
+    };
+    let items: Vec<BotDispatchMessageRecord> = state
+        .db
+        .run(move |db| db.list_pending_bot_dispatches(Some(&ws_query), 20))
+        .await?
+        .into_iter()
+        .filter(|d| d.status == "pending" || d.status == "mail_sent")
+        .collect();
+    if items.is_empty() {
+        return Ok(serde_json::json!({
+            "sent": false,
+            "count": 0,
+            "detail": "当前聊天室没有待接单任务，无需补发唤醒",
+        }));
+    }
+    let sent = send_room_nudge_email(state, workspace, &items, None).await?;
+    Ok(serde_json::json!({
+        "sent": sent,
+        "count": items.len(),
+        "detail": if sent {
+            format!("已补发唤醒邮件（合并 {} 条待接单任务）", items.len())
+        } else {
+            "SMTP 未启用或未配置收件人".to_string()
+        },
+    }))
 }
 
 /// Dispatch a human task directly from the Project Bot Chatroom, persist the `user_task` bubble,

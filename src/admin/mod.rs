@@ -156,6 +156,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             get(list_bot_messages_api).delete(clear_bot_messages_api),
         )
         .route("/api/admin/bots/dispatch", post(dispatch_bot_task_api))
+        .route("/api/admin/bots/nudge", post(nudge_bot_room_api))
         .route(
             "/api/admin/bots/remote-schedules",
             post(upsert_remote_schedule_api),

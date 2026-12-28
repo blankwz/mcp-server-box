@@ -1079,10 +1079,9 @@ pub(super) async fn tool_bot_record_run(
     client: &AuthenticatedClient,
     args: &JsonObject,
 ) -> Result<String> {
-    let bot_id = arg_str(args, "bot_id")
+    let bot_id_opt = arg_str(args, "bot_id")
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("missing required argument: bot_id"))?;
+        .filter(|s| !s.is_empty());
     let outcome = arg_str(args, "outcome")
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1100,6 +1099,72 @@ pub(super) async fn tool_bot_record_run(
     let dispatch_stage = arg_str(args, "stage")
         .map(str::trim)
         .filter(|s| !s.is_empty());
+
+    // If bot_id is omitted/empty but dispatch_id is given (e.g. room without a dedicated Bot yet),
+    // resolve from the dispatch root or record directly to the chatroom without crashing!
+    let resolved_bot_id: Option<String> = if let Some(bid) = bot_id_opt {
+        Some(bid.to_ascii_uppercase())
+    } else if let Some(did) = dispatch_id {
+        let did_u = did.to_ascii_uppercase();
+        let root = state
+            .db
+            .run(move |db| db.get_bot_dispatch_root(&did_u))
+            .await?;
+        if let Some(r) = root {
+            if !r.bot_id.trim().is_empty() {
+                Some(r.bot_id.trim().to_ascii_uppercase())
+            } else {
+                let raw_stage = dispatch_stage.unwrap_or_else(|| {
+                    if outcome.eq_ignore_ascii_case("failed") {
+                        "failed"
+                    } else {
+                        "done"
+                    }
+                });
+                let stage_norm = match raw_stage.trim().to_ascii_lowercase().as_str() {
+                    "working" | "in_progress" | "running" => "working",
+                    "done" | "completed" | "ok" => "done",
+                    "failed" | "error" => "failed",
+                    _ => "done",
+                };
+                let did_db = r.dispatch_id.clone();
+                let ws_db = r.workspace.clone();
+                let bname_db = if r.bot_name.trim().is_empty() {
+                    "项目值班 Bot".to_string()
+                } else {
+                    r.bot_name.clone()
+                };
+                let sender_db = client.token_name.clone();
+                let content_db = if summary.is_empty() {
+                    format!("任务 {} 状态更新：{}", did_db, stage_norm)
+                } else {
+                    summary.to_string()
+                };
+                let stage_db = stage_norm.to_string();
+                let msg = state
+                    .db
+                    .run(move |db| {
+                        db.append_bot_dispatch_message(
+                            &did_db, &ws_db, "", &bname_db, &stage_db, &sender_db, &content_db,
+                            &stage_db,
+                        )
+                    })
+                    .await?;
+                return Ok(serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "dispatch_only": true,
+                    "dispatch_id": msg.dispatch_id,
+                    "stage": msg.stage,
+                }))?);
+            }
+        } else {
+            bail!("missing required argument: bot_id");
+        }
+    } else {
+        bail!("missing required argument: bot_id");
+    };
+    let bot_id_owned = resolved_bot_id.unwrap();
+    let bot_id = bot_id_owned.as_str();
 
     // Cross-account write protection: prevent Account B from recording runs on Account A's Bot
     let caller_account = {
