@@ -255,7 +255,7 @@ export function SettingsPage({ onRequireRelogin, onRefreshStatus }: SettingsPage
         mcp_icon_url: trimmedIcon || null,
       }),
     });
-    message.success('MCP 默认名称与图标已保存');
+    message.success('MCP 默认名称与图标已保存（已连接的 Gemini 需重新连接或重新授权才会刷新图标缓存）');
     setIdentityDirty(false);
     let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement | null;
     if (!link) {

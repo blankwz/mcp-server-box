@@ -3,7 +3,11 @@ import { Button, Collapse, Form, FormInstance, Input, InputNumber, Select, Toolt
 import { CheckCircleFilled, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { SystemSettings } from '../../api';
 import { Banner, Section, StatusChip } from '../../components/ui';
-import { DEFAULT_PREVIEW_ICON_URI, PRESET_MCP_ICONS } from '../../utils/mcpIcons';
+import {
+  DEFAULT_PREVIEW_ICON_URI,
+  normalizeGoogleDriveIconUrl,
+  PRESET_MCP_ICONS,
+} from '../../utils/mcpIcons';
 import styles from './settings.module.css';
 
 export interface GeneralSettingsSectionsProps {
@@ -31,10 +35,13 @@ export function GeneralSettingsSections({
   netForm,
   onNetDirty,
 }: GeneralSettingsSectionsProps) {
-  const activePreset = PRESET_MCP_ICONS.find((item) => item.dataUri === mcpIconUrl);
-  const previewIconSrc = mcpIconUrl.trim() || DEFAULT_PREVIEW_ICON_URI;
+  const trimmedIconUrl = mcpIconUrl.trim();
+  const activePreset = PRESET_MCP_ICONS.find(
+    (item) => item.publicUrl === trimmedIconUrl || item.dataUri === trimmedIconUrl
+  );
+  const previewIconSrc = activePreset?.dataUri || trimmedIconUrl || DEFAULT_PREVIEW_ICON_URI;
   const isExternalIconUrl =
-    mcpIconUrl.trim().startsWith('http://') || mcpIconUrl.trim().startsWith('https://');
+    trimmedIconUrl.startsWith('http://') || trimmedIconUrl.startsWith('https://');
   const [netAdvOpen, setNetAdvOpen] = useState(false);
   const ipWhitelistWatch = Form.useWatch('ip_whitelist', netForm) as string[] | undefined;
   const hasIpWhitelist =
@@ -129,17 +136,17 @@ export function GeneralSettingsSections({
 
               <div className={styles.presetGrid}>
                 {PRESET_MCP_ICONS.map((preset) => {
-                  const selected = mcpIconUrl === preset.dataUri;
+                  const selected = activePreset?.id === preset.id;
                   return (
                     <Tooltip key={preset.id} title={preset.desc}>
                       <div
                         role="button"
                         tabIndex={0}
-                        onClick={() => onIconUrlChange(preset.dataUri)}
+                        onClick={() => onIconUrlChange(preset.publicUrl)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            onIconUrlChange(preset.dataUri);
+                            onIconUrlChange(preset.publicUrl);
                           }
                         }}
                         className={
@@ -160,28 +167,27 @@ export function GeneralSettingsSections({
 
             <div>
               <div className="mb-row-wrap mb-mb-4">
-                <span className={styles.fieldLabel}>自定义图标来源</span>
+                <span className={styles.fieldLabel}>自定义图标地址（支持直接粘贴 Google Drive 分享链接）</span>
+                {activePreset && <StatusChip tone="accent">当前预设：{activePreset.name}</StatusChip>}
                 {mcpIconUrl && !activePreset && !isExternalIconUrl && (
-                  <StatusChip tone="success">已上传自定义图片</StatusChip>
+                  <StatusChip tone="success">已上传本地图片</StatusChip>
                 )}
               </div>
               <Input
                 allowClear
                 value={isExternalIconUrl ? mcpIconUrl : ''}
-                placeholder={
-                  activePreset
-                    ? `当前使用预设图标：${activePreset.name}（也可直接粘贴 https:// 图片链接）`
-                    : mcpIconUrl
-                      ? '当前使用已上传的本地图片（也可粘贴 https:// 图片链接覆盖）'
-                      : '可选：粘贴 https://… 图标 URL，或点击上方「上传自定义图标」'
-                }
-                onChange={(e) => onIconUrlChange(e.target.value)}
+                placeholder="粘贴 Google Drive 分享链接或 https://lh3.googleusercontent.com/d/<文件ID>=s128"
+                onChange={(e) => onIconUrlChange(normalizeGoogleDriveIconUrl(e.target.value))}
               />
               <div className="mb-text-xs mb-muted mb-mt-4">
-                上传图片会自动等比缩放为 128×128 紧凑图标保存至{' '}
-                <code className="mb-mono">config.toml</code>。
+                Gemini 网页版 CSP 仅允许加载 Google 旗下域名图片。如需使用自定义图标：将 PNG 上传至 Google Drive → 右键共享设为「知道链接的任何人（查看者）」→ 复制分享链接直接粘贴到上方输入框，系统会自动转换为{' '}
+                <code className="mb-mono">https://lh3.googleusercontent.com/d/&lt;文件ID&gt;=s128</code>。
               </div>
             </div>
+
+            <Banner tone="info">
+              修改 MCP 名称或切换图标后，服务端会立即生效；但已连接的 Gemini 网页版客户端会缓存旧图标与名称，不会自动同步，需在 Gemini 中重新连接 / 重新授权该 MCP（或删除后重新添加）才会刷新显示。
+            </Banner>
           </div>
         </Section>
       </div>

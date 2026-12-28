@@ -3,6 +3,7 @@ export interface PresetMcpIcon {
   name: string;
   desc: string;
   dataUri: string;
+  publicUrl: string;
 }
 
 function svgToDataUri(svg: string): string {
@@ -14,11 +15,34 @@ function svgToDataUri(svg: string): string {
   return `data:image/svg+xml;base64,${btoa(binary)}`;
 }
 
+/**
+ * Convert common Google Drive share links into direct `lh3.googleusercontent.com` image URLs
+ * permitted by Gemini Web's `img-src` Content Security Policy.
+ */
+export function normalizeGoogleDriveIconUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const fileMatch = trimmed.match(
+    /^https?:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,})(?:\/|\?|$)/i
+  );
+  if (fileMatch) {
+    return `https://lh3.googleusercontent.com/d/${fileMatch[1]}=s128`;
+  }
+  const idMatch = trimmed.match(
+    /^https?:\/\/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([A-Za-z0-9_-]{10,})/i
+  );
+  if (idMatch) {
+    return `https://lh3.googleusercontent.com/d/${idMatch[1]}=s128`;
+  }
+  return raw;
+}
+
 export const PRESET_MCP_ICONS: PresetMcpIcon[] = [
   {
     id: 'mcp-cube',
     name: '经典魔方蓝',
-    desc: '默认 MCP Box 几何立方体',
+    desc: '默认 MCP Box 几何立方体（Google Drive 托管直链，兼容 Gemini CSP）',
+    publicUrl: 'https://lh3.googleusercontent.com/d/1Gz-APAcv5gu7_IqskQeLnAtm3le15pE4=s128',
     dataUri: svgToDataUri(`
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
         <defs>
@@ -36,7 +60,8 @@ export const PRESET_MCP_ICONS: PresetMcpIcon[] = [
   {
     id: 'terminal-geek',
     name: '终端极客',
-    desc: '暗黑终端命令行风格',
+    desc: '暗黑终端命令行风格（Google Drive 托管直链，兼容 Gemini CSP）',
+    publicUrl: 'https://lh3.googleusercontent.com/d/1TdSCzEYwgCiJApf1jhG_sINYRF4diZqe=s128',
     dataUri: svgToDataUri(`
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
         <defs>
@@ -53,66 +78,10 @@ export const PRESET_MCP_ICONS: PresetMcpIcon[] = [
     `),
   },
   {
-    id: 'security-shield',
-    name: '安全盾牌',
-    desc: '强调权限网关与守护感',
-    dataUri: svgToDataUri(`
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-        <defs>
-          <linearGradient id="g3" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#0D9488"/>
-            <stop offset="100%" stop-color="#0891B2"/>
-          </linearGradient>
-        </defs>
-        <rect width="64" height="64" rx="16" fill="url(#g3)"/>
-        <path d="M32 13L47 19.5V31.5C47 41.2 40.6 48.6 32 52C23.4 48.6 17 41.2 17 31.5V19.5L32 13Z" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linejoin="round"/>
-        <path d="M25.5 32.5L30 37L39 27.5" fill="none" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    `),
-  },
-  {
-    id: 'desktop-workbench',
-    name: '桌面工作台',
-    desc: '本地开发机与桌面联调',
-    dataUri: svgToDataUri(`
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-        <defs>
-          <linearGradient id="g4" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#0284C7"/>
-            <stop offset="100%" stop-color="#4338CA"/>
-          </linearGradient>
-        </defs>
-        <rect width="64" height="64" rx="16" fill="url(#g4)"/>
-        <rect x="13" y="16" width="38" height="26" rx="4" fill="none" stroke="#FFFFFF" stroke-width="3.2"/>
-        <line x1="25" y1="49" x2="39" y2="49" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round"/>
-        <line x1="32" y1="42" x2="32" y2="49" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round"/>
-        <circle cx="24" cy="29" r="3" fill="#38BDF8"/>
-        <line x1="31" y1="26" x2="43" y2="26" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
-        <line x1="31" y1="32" x2="39" y2="32" stroke="#E0F2FE" stroke-width="2.6" stroke-linecap="round"/>
-      </svg>
-    `),
-  },
-  {
-    id: 'lightning-engine',
-    name: '闪电引擎',
-    desc: '高能暖橙自动化执行感',
-    dataUri: svgToDataUri(`
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-        <defs>
-          <linearGradient id="g5" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#F59E0B"/>
-            <stop offset="100%" stop-color="#EA580C"/>
-          </linearGradient>
-        </defs>
-        <rect width="64" height="64" rx="16" fill="url(#g5)"/>
-        <path d="M35.5 13L19 35H31L28.5 51L45 29H33L35.5 13Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="1.5" stroke-linejoin="round"/>
-      </svg>
-    `),
-  },
-  {
     id: 'minimal-dark',
     name: '极简节点',
-    desc: '黑白极简拓扑连接徽章',
+    desc: '黑白极简拓扑连接徽章（Google Drive 托管直链，兼容 Gemini CSP）',
+    publicUrl: 'https://lh3.googleusercontent.com/d/1O0kFH0N87kSbcKZgqU4LS_MSYNJHKJa_=s128',
     dataUri: svgToDataUri(`
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
         <rect width="64" height="64" rx="16" fill="#18181B"/>
