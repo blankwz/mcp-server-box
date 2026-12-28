@@ -678,7 +678,7 @@ impl Database {
                 "UPDATE bot_blueprints
                  SET name = CASE WHEN ?1 != '' THEN ?1 ELSE name END,
                      role = CASE WHEN ?2 != '' THEN ?2 ELSE role END,
-                     workspace = CASE WHEN ?3 != '' THEN ?3 ELSE workspace END,
+                     workspace = CASE WHEN ?3 = '__global__' THEN '' WHEN ?3 != '' THEN ?3 ELSE workspace END,
                      tool_profile = CASE WHEN ?4 != '' THEN ?4 ELSE tool_profile END,
                      autonomy_level = CASE WHEN ?5 != '' THEN ?5 ELSE autonomy_level END,
                      prompt = CASE WHEN ?6 != '' THEN ?6 ELSE prompt END,
@@ -720,7 +720,7 @@ impl Database {
                     id,
                     name,
                     if role.is_empty() { "custom" } else { role },
-                    workspace,
+                    if workspace == "__global__" { "" } else { workspace },
                     if tool_profile.is_empty() {
                         "patrol-only"
                     } else {

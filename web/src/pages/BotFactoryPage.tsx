@@ -577,7 +577,7 @@ export function BotFactoryPage() {
         body: JSON.stringify({
           bot_id: editingBot.id,
           name: editingBot.name,
-          workspace: editingBot.workspace,
+          workspace: editingBot.workspace || '__global__',
           cooldown_mins: editingBot.cooldown_mins,
           notify_condition: editingBot.notify_condition,
           prompt: editingBot.prompt,

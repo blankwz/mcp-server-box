@@ -711,6 +711,8 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                 };
 
             let now = Utc::now();
+            // Prune stale watchdog entries older than 7 days to keep memory bounded
+            last_wake.retain(|_, ts| now - *ts < Duration::days(7));
             for (bot, snap) in triggered_items {
                 let wake_cd_mins = bot.cooldown_mins.max(15);
                 if let Some(prev) = last_wake.get(&bot.id) {
@@ -718,7 +720,6 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                         continue;
                     }
                 }
-                last_wake.insert(bot.id.clone(), now);
 
                 // Hybrid L1 triage: if Magpie is enabled and pending_publish is empty, stage compact preflight summary
                 if bot.pending_publish.trim().is_empty() && state.is_magpie_enabled().await {
@@ -742,6 +743,11 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                 } else {
                     bot.workspace.trim()
                 };
+                let hb_ws = if bot.workspace.trim().is_empty() {
+                    "__global__"
+                } else {
+                    bot.workspace.trim()
+                };
                 let ws_token = sanitize_ws_wake_token(&bot.workspace);
                 let subject = format!(
                     "[McpHome-Bot-Wake][WS:{}][{}] {} {}",
@@ -755,11 +761,12 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                     ws_tag,
                     snap.summary,
                     snap.metrics,
-                    bot.workspace,
+                    hb_ws,
                     bot.id
                 );
                 match crate::ops_toolbox::send_bot_wake_email(&state, &subject, &body).await {
                     Ok(true) => {
+                        last_wake.insert(bot.id.clone(), now);
                         tracing::info!(bot_id = %bot.id, workspace = %ws_tag, "Sent [McpHome-Bot-Wake] email for triggered bot");
                         let ws_db = bot.workspace.clone();
                         let bid_db = bot.id.clone();
@@ -2519,5 +2526,25 @@ mod tests {
         .unwrap();
         assert_eq!(hb_owner.pending_dispatches.len(), 1);
         assert_eq!(hb_owner.pending_dispatches[0].dispatch_id, did2);
+
+        // Round 8 regression test: clearing Bot workspace back to global via "__global__" sentinel
+        let moved_global = db
+            .upsert_bot_blueprint(
+                Some(&b_proj.id),
+                "",
+                "",
+                "__global__",
+                "",
+                "",
+                "",
+                "",
+                "",
+                None,
+                None,
+                None,
+                "",
+            )
+            .unwrap();
+        assert_eq!(moved_global.workspace, "");
     }
 }

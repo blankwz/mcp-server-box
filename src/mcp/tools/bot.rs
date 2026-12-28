@@ -701,15 +701,54 @@ pub(super) async fn tool_bot_create(
         })
         .transpose()?;
 
-    let workspace = arg_str(args, "workspace").unwrap_or("").trim().to_string();
-    if !workspace.is_empty() {
+    let raw_workspace = arg_str(args, "workspace").unwrap_or("").trim().to_string();
+    let workspace = if raw_workspace.is_empty() || raw_workspace == "__global__" {
+        raw_workspace
+    } else {
         let canonical_ws = {
             let cfg = state.config.read().await;
-            cfg.find_workspace(&workspace)
+            cfg.find_workspace(&raw_workspace)
                 .map(|w| w.name.clone())
-                .unwrap_or_else(|| workspace.clone())
+                .unwrap_or_else(|| raw_workspace.clone())
         };
         check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+        canonical_ws
+    };
+
+    // Strict cross-account ownership protection BEFORE mutating bot_blueprints
+    let caller_account = {
+        let cfg = state.config.read().await;
+        crate::security::resolve_caller_account_key(&cfg, client)
+    };
+    let explicit_owner = arg_str(args, "owner_account")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (Some(req_owner), Some(ref caller)) = (explicit_owner, &caller_account) {
+        if req_owner != caller.as_str() {
+            bail!(
+                "ACCOUNT_MISMATCH: 当前连接账号 '{}' 无权将 Bot 归属设置为其他账号 '{}'。",
+                caller,
+                req_owner
+            );
+        }
+    }
+    if let (Some(bid), Some(ref caller)) = (bot_id, &caller_account) {
+        let bid_check = bid.to_ascii_uppercase();
+        if let Some(existing) = state
+            .db
+            .run(move |db| db.get_bot_blueprint(&bid_check))
+            .await?
+        {
+            let b_owner = existing.owner_account.trim();
+            if !b_owner.is_empty() && b_owner != caller.as_str() {
+                bail!(
+                    "ACCOUNT_MISMATCH: Bot '{}' 属于 AI 账号 '{}'，当前连接账号 '{}' 无权修改或接管。",
+                    existing.id,
+                    b_owner,
+                    caller
+                );
+            }
+        }
     }
 
     let name = arg_str(args, "name")
@@ -802,13 +841,6 @@ pub(super) async fn tool_bot_create(
             Ok(rec)
         })
         .await?;
-    let caller_account = {
-        let cfg = state.config.read().await;
-        crate::security::resolve_caller_account_key(&cfg, client)
-    };
-    let explicit_owner = arg_str(args, "owner_account")
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let target_owner = explicit_owner.or(caller_account.as_deref());
     if let Some(owner) = target_owner {
         if bot_id.is_none() || explicit_owner.is_some() {
@@ -910,15 +942,22 @@ pub(super) async fn tool_bot_list(
     let workspace = arg_str(args, "workspace")
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if let Some(ws) = workspace {
-        let canonical_ws = {
-            let cfg = state.config.read().await;
-            cfg.find_workspace(ws)
-                .map(|w| w.name.clone())
-                .unwrap_or_else(|| ws.to_string())
-        };
-        check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
-    }
+    let resolved_ws: Option<String> = if let Some(ws) = workspace {
+        if ws == "__global__" {
+            Some("__global__".to_string())
+        } else {
+            let canonical_ws = {
+                let cfg = state.config.read().await;
+                cfg.find_workspace(ws)
+                    .map(|w| w.name.clone())
+                    .unwrap_or_else(|| ws.to_string())
+            };
+            check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+            Some(canonical_ws)
+        }
+    } else {
+        None
+    };
     let caller_account = {
         let cfg = state.config.read().await;
         crate::security::resolve_caller_account_key(&cfg, client)
@@ -932,7 +971,7 @@ pub(super) async fn tool_bot_list(
         .map(|n| n as usize)
         .unwrap_or(50);
     let st_db = status.map(String::from);
-    let ws_db = workspace.map(String::from);
+    let ws_db = resolved_ws;
     let mut items = state
         .db
         .run(move |db| db.list_bot_blueprints(st_db.as_deref(), ws_db.as_deref(), 200))

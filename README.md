@@ -158,15 +158,15 @@ Windows、macOS 和 Linux 都支持。桌面端可以带系统托盘运行，Lin
 - **隧道自愈看门狗**：当开启内网穿透自动启动时，后台每 60 秒自动检查隧道进程与公网 `/healthz` 存活状态，连续失败自动拉起隧道并通过 IM 通道发送离线与恢复通知。
 - **验证门禁自动回滚与统一运行时间线**：`fs_apply_edits` 支持 `auto_rollback_on_verify_fail: true`，验证命令失败时自动按 `batch_id` 回滚本批次全部文件改动；也可随时调用 `fs_rollback_batch` 一键回滚任意批次，或通过 `run_timeline` 查看对话、文件快照、Worker 与巡检卡片的统一时间线。
 
-### Bot 工厂与跨端自动化（v0.44.0 - v0.46.0）
+### Bot 工厂与跨端自动化（v0.44.0 - v0.46.3）
 
-- **项目 Bot 聊天室与 5 态任务生命周期（v0.46.0）**：Bot 工厂默认进入「一项目一值班室」聊天界面。左侧按项目分频道，中间为持久化 SQLite 聊天流（`bot_dispatch_messages`），底部可随时 `@不同 Bot` 下发任务；从「用户下发任务」→「发送 `[McpHome-Bot-Wake][WS:<项目>]` 唤醒邮件」→「Gemini 心跳自动回写已接单」→「执行中进展」→「最终完成/失败交付」全程自动留痕，不同项目 1 对 1 隔离不混上下文。
+- **项目 Bot 聊天室与 5 态任务生命周期（v0.46.0 - v0.46.3）**：Bot 工厂默认进入「一项目一值班室」聊天界面。左侧按项目分频道，中间为持久化 SQLite 聊天流（`bot_dispatch_messages`），底部可随时 `@不同 Bot` 下发任务；从「用户下发任务」→「发送含 Gmail 安全隔离令牌 `McpHomeWake_<项目>` 的唤醒邮件」→「Gemini 心跳自动回写已接单」→「执行中进展」→「最终完成/失败交付」全程自动留痕，不同项目与不同 AI 账号严格隔离不串台。
 - **8 套内置多角色 Bot 模板**：除本机运维哨兵（`sre-watchdog`）、夜间研发（`nightly-coder`）、项目管家（`pm-guardian`）、情报策展（`intel-curator`）与桌面值守（`desktop-rpa`）外，新增 3 套面向 Gemini 跨端协作的专属模板：晨间跨端参谋（`daily-chief-of-staff`，聚合本机任务/主机健康与日历邮件）、CI/告警自动定位（`ci-incident-responder`）和依赖与开源雷达（`dep-radar`）。
 - **零打扰条件心跳与本地零 Token 预检**：`bot_heartbeat` 在本机直接采集 `preflight_snapshots`（磁盘、内存、待验收与超 48h 停滞任务），并输出顶层 `needs_attention` 布尔标志，可直接对接 Gemini 原生 `condition` 条件定时实现健康期零消息推送；`verify_only` 握手自检自动剔除冗余载荷并对 0 命中给出 `VERIFY_EMPTY_WARNING`。
-- **60 秒本地 Rust 哨兵 + SMTP 秒级唤醒**：后台每 60 秒零 Token 运行本地预检，触发阈值时自动复用运维工具箱 SMTP 发送带 `[WS:<项目>]` 标签的 `[McpHome-Bot-Wake]` 邮件，配合 Gemini 邮件触发器可在数秒内打破小时级定时限制并唤醒云端研判；控制台支持一键「模拟心跳体检」与「测试唤醒邮件」。
-- **滚动趋势时间线、`bot_delete` 与 `ask_user` 秒级自愈**：`bot_record_run` 支持 `memory_mode="append"` 滚动保留最近 10 条带时间戳的状态记录，并支持 `dispatch_id` / `stage` 直接向聊天室写入进展与结单气泡；新增带跨账号防误删保护的 `bot_delete` 工具；`ask_user` 支持为选项绑定受控白名单快捷动作（`option_actions`），在 IM 回复对应选项后本机 1 秒内即时执行并回传结果。
+- **60 秒本地 Rust 哨兵 + SMTP 秒级唤醒**：后台每 60 秒零 Token 运行本地预检，触发阈值时自动复用运维工具箱 SMTP 发送带 `McpHomeWake_<项目>` 令牌的 `[McpHome-Bot-Wake]` 邮件，配合 Gemini 邮件触发器可在数秒内打破小时级定时限制并唤醒云端研判；控制台支持只读「模拟心跳体检」与「测试唤醒邮件」。
+- **滚动趋势时间线、`bot_delete` 与 `ask_user` 秒级自愈**：`bot_record_run` 支持 `memory_mode="append"` 滚动保留最近 10 条带时间戳的状态记录，并支持 `dispatch_id` / `stage` 直接向聊天室写入进展与结单气泡；新增带跨账号防误删/防篡改保护的 `bot_delete` 与 `bot_create`；`ask_user` 支持为选项绑定受控白名单快捷动作（`option_actions`），在 IM 回复对应选项后本机 1 秒内即时执行并回传结果。
 
-### 内置插件一览（v0.46.0）
+### 内置插件一览（v0.46.3）
 
 | 插件标识 | 中文名称 | 核心能力 |
 | --- | --- | --- |
