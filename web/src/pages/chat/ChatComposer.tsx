@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Sender } from '@ant-design/x';
 import { Button, Input, Modal, Popover, Space, Spin, Tag, Tooltip, message } from 'antd';
 import {
+  ArrowUpOutlined,
   ClockCircleOutlined,
   CloseOutlined,
   FileTextOutlined,
@@ -163,6 +163,15 @@ export function ChatComposer({
   const [localAttachments, setLocalAttachments] = useState<LocalAttachmentDraft[]>([]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Auto-resize Lody-style borderless textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [value]);
 
   useEffect(() => {
     return () => {
@@ -478,65 +487,9 @@ export function ChatComposer({
     </div>
   );
 
-  const senderHeader = (
-    <Sender.Header
-      title={`已挂载上下文与附件（${totalContextChips}）`}
-      open={hasContextChips}
-      onOpenChange={(open) => {
-        if (!open) {
-          onClearMentions();
-          clearComposerAttachments();
-        }
-      }}
-    >
-      <Space size={4} wrap>
-        {mentionFiles.map((f) => (
-          <Tag
-            key={f}
-            closable
-            color="geekblue"
-            icon={<FileTextOutlined />}
-            onClose={() => onToggleFile(f)}
-          >
-            @{f}
-          </Tag>
-        ))}
-        {mentionTasks.map((t) => (
-          <Tag key={t} closable color="purple" onClose={() => onToggleTask(t)}>
-            @{t}
-          </Tag>
-        ))}
-        {pastedDrafts.map((draft) => (
-          <Tag
-            key={draft.id}
-            closable
-            color="gold"
-            icon={<SnippetsOutlined />}
-            className={styles.pointerTag}
-            onClick={() => {
-              setEditingPasted(draft);
-              setEditingPastedText(draft.text);
-            }}
-            onClose={(e) => {
-              e.stopPropagation();
-              setPastedDrafts((prev) => prev.filter((d) => d.id !== draft.id));
-            }}
-          >
-            {draft.displayText}
-          </Tag>
-        ))}
-        {localAttachments.map((att) => (
-          <ComposerImagePeekChip
-            key={att.id}
-            attachment={att}
-            onRemove={(id) =>
-              setLocalAttachments((prev) => prev.filter((item) => item.id !== id))
-            }
-          />
-        ))}
-      </Space>
-    </Sender.Header>
-  );
+  const canSend =
+    !disabled &&
+    (value.trim().length > 0 || pastedDrafts.length > 0 || localAttachments.length > 0);
 
   return (
     <div
@@ -720,182 +673,272 @@ export function ChatComposer({
           )}
         </div>
 
-        <Sender
-          value={value}
-          loading={sending}
-          disabled={disabled}
-          header={senderHeader}
-          actions={false}
-          onPaste={handlePaste}
-          placeholder={
-            disabled
-              ? 'Magpie 网关未启用，请先点击上方「一键启用」或前往「系统设置 → Magpie 网关」开启'
-              : sending
-                ? 'AI 正在回复，你仍可继续输入并按 Enter 加入待发队列...'
-                : activeBot
-                  ? `与 Bot「${activeBot.name}」对话（支持拖入文件、长文本自动折叠、@ 提及、/ 指令）`
-                  : '输入消息（支持拖入文件、粘贴长文本自动折叠、@ 提及 Bot/文件/任务、/ 指令）'
-          }
-          footer={({ components }) => {
-            const { SendButton, LoadingButton } = components;
-            return (
-              <div className={styles.composerFooterBar}>
-                <div className={styles.composerFooterLeft}>
-                  <ComposerAddMenu
-                    disabled={disabled}
-                    hasWorkspace={Boolean(workspace)}
-                    activeBot={activeBot}
-                    onPickLocalFiles={() => fileInputRef.current?.click()}
-                    onOpenMentions={() => setMentionPopoverOpen(true)}
-                    onToggleSlash={() => setSlashOpen((v) => !v)}
-                    onRunBotPrompt={onRunBotPrompt}
-                  />
-                  <Popover
-                    open={mentionPopoverOpen}
-                    onOpenChange={setMentionPopoverOpen}
-                    content={mentionPopover}
-                    trigger="click"
-                    placement="topLeft"
-                  >
-                    <Tooltip
-                      title={
-                        workspace
-                          ? '@提及项目文件、任务或 Bot'
-                          : '请先在上方绑定项目以挂载文件或任务'
-                      }
-                    >
-                      <Button
-                        type="text"
-                        size="small"
-                        disabled={!workspace}
-                        icon={<FileTextOutlined />}
-                      >
-                        @
-                      </Button>
-                    </Tooltip>
-                  </Popover>
-                  <Tooltip title="快捷指令模板（/review, /fix, /refactor...）">
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<ThunderboltOutlined />}
-                      onClick={() => setSlashOpen((v) => !v)}
-                    >
-                      /
-                    </Button>
-                  </Tooltip>
-                  <span className={styles.footerDivider} aria-hidden="true" />
-                  <ComposerModelSelector
-                    models={models}
-                    value={selectedModel}
-                    onChange={onChangeModel}
-                    compareMode={compareMode}
-                    compareModels={compareModels}
-                    onChangeCompareModels={onChangeCompareModels}
-                    magpieEnabled={magpieEnabled}
-                    refreshing={refreshingModels}
-                    onRefresh={onRefreshModels}
-                    onOpenSettings={onOpenMagpieSettings}
-                  />
-                </div>
-                <div className={styles.composerFooterRight}>
-                  {value.length > 0 && (
-                    <span className="mb-mono mb-text-xs mb-tertiary">{value.length} 字</span>
-                  )}
-                  {sending && (value.trim().length > 0 || pastedDrafts.length > 0 || localAttachments.length > 0) && (
-                    <Button
-                      size="small"
-                      type="default"
-                      icon={<ClockCircleOutlined />}
-                      onClick={() => handleDispatchOrQueue(value)}
-                    >
-                      加入队列
-                    </Button>
-                  )}
-                  {sending ? <LoadingButton type="default" /> : <SendButton type="primary" />}
-                </div>
-              </div>
-            );
-          }}
-          onChange={(nextVal) => {
-            onChange(nextVal);
-            detectTriggers(nextVal);
-          }}
-          onKeyDown={(e) => {
-            if (showSlashPopup) {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setInlineIndex((i) => (i + 1) % slashCandidates.length);
-                return;
-              }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setInlineIndex((i) => (i - 1 + slashCandidates.length) % slashCandidates.length);
-                return;
-              }
-              if (
-                (e.key === 'Enter' || e.key === 'Tab') &&
-                !e.nativeEvent.isComposing &&
-                e.keyCode !== 229
-              ) {
-                e.preventDefault();
-                applySlashCommand(slashCandidates[inlineIndex] || slashCandidates[0]);
-                return;
-              }
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                setSlashOpen(false);
-                return;
-              }
-            }
-            if (showAtPopup && inlineCandidates.length > 0) {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setInlineIndex((i) => (i + 1) % inlineCandidates.length);
-                return;
-              }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setInlineIndex((i) => (i - 1 + inlineCandidates.length) % inlineCandidates.length);
-                return;
-              }
-              if (
-                (e.key === 'Enter' || e.key === 'Tab') &&
-                !e.nativeEvent.isComposing &&
-                e.keyCode !== 229
-              ) {
-                e.preventDefault();
-                applyMentionCandidate(inlineCandidates[inlineIndex] || inlineCandidates[0]);
-                return;
-              }
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                setInlineAtRange(null);
-                return;
-              }
-            }
-            if (
-              sending &&
-              e.key === 'Enter' &&
-              !e.shiftKey &&
-              !e.nativeEvent.isComposing &&
-              e.keyCode !== 229
-            ) {
-              e.preventDefault();
-              handleDispatchOrQueue(value);
-            }
-          }}
-          onSubmit={(msg) => {
-            if (showSlashPopup || (showAtPopup && inlineCandidates.length > 0)) return;
-            handleDispatchOrQueue(msg);
-          }}
-          onCancel={onCancel}
-        />
+        {/* Lody-faithful floating elevated composer card */}
+        <div
+          className={[
+            styles.lodyComposerCard,
+            disabled ? styles.lodyComposerCardDisabled : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
+        >
+          {hasContextChips && (
+            <div className={styles.lodyChipStrip}>
+              {mentionFiles.map((f) => (
+                <Tag
+                  key={f}
+                  closable
+                  color="geekblue"
+                  icon={<FileTextOutlined />}
+                  className={styles.compactTag}
+                  onClose={() => onToggleFile(f)}
+                >
+                  @{f}
+                </Tag>
+              ))}
+              {mentionTasks.map((t) => (
+                <Tag
+                  key={t}
+                  closable
+                  color="purple"
+                  className={styles.compactTag}
+                  onClose={() => onToggleTask(t)}
+                >
+                  @{t}
+                </Tag>
+              ))}
+              {pastedDrafts.map((draft) => (
+                <Tag
+                  key={draft.id}
+                  closable
+                  color="gold"
+                  icon={<SnippetsOutlined />}
+                  className={styles.pointerTag}
+                  onClick={() => {
+                    setEditingPasted(draft);
+                    setEditingPastedText(draft.text);
+                  }}
+                  onClose={(e) => {
+                    e.stopPropagation();
+                    setPastedDrafts((prev) => prev.filter((d) => d.id !== draft.id));
+                  }}
+                >
+                  {draft.displayText}
+                </Tag>
+              ))}
+              {localAttachments.map((att) => (
+                <ComposerImagePeekChip
+                  key={att.id}
+                  attachment={att}
+                  onRemove={(id) =>
+                    setLocalAttachments((prev) => prev.filter((item) => item.id !== id))
+                  }
+                />
+              ))}
+              {totalContextChips > 1 && (
+                <button
+                  type="button"
+                  className={styles.lodyClearChipsBtn}
+                  onClick={() => {
+                    onClearMentions();
+                    clearComposerAttachments();
+                  }}
+                >
+                  全部清空
+                </button>
+              )}
+            </div>
+          )}
 
-        <div className={styles.composerFooterHint}>
-          <span>
-            Enter 发送 · Shift+Enter 换行 · 拖入文件或粘贴长文本自动折叠 · 支持 Bot 绑定与待发队列
-          </span>
+          <textarea
+            ref={textareaRef}
+            rows={2}
+            value={value}
+            disabled={disabled}
+            onPaste={handlePaste}
+            placeholder={
+              disabled
+                ? 'Magpie 网关未启用，请先点击上方「一键启用」或前往网关设置开启'
+                : sending
+                  ? 'AI 正在回复，你仍可继续输入并按 Enter 加入待发队列...'
+                  : activeBot
+                    ? `给 Bot「${activeBot.name}」发消息...（@ 提及、/ 指令、支持拖入文件与长文本折叠）`
+                    : '输入消息...（@ 提及 Bot / 文件 / 任务，/ 快捷指令，支持拖入文件）'
+            }
+            className={styles.lodyTextarea}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              onChange(nextVal);
+              detectTriggers(nextVal);
+            }}
+            onKeyDown={(e) => {
+              if (showSlashPopup) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setInlineIndex((i) => (i + 1) % slashCandidates.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setInlineIndex((i) => (i - 1 + slashCandidates.length) % slashCandidates.length);
+                  return;
+                }
+                if (
+                  (e.key === 'Enter' || e.key === 'Tab') &&
+                  !e.nativeEvent.isComposing &&
+                  e.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  applySlashCommand(slashCandidates[inlineIndex] || slashCandidates[0]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setSlashOpen(false);
+                  return;
+                }
+              }
+              if (showAtPopup && inlineCandidates.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setInlineIndex((i) => (i + 1) % inlineCandidates.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setInlineIndex((i) => (i - 1 + inlineCandidates.length) % inlineCandidates.length);
+                  return;
+                }
+                if (
+                  (e.key === 'Enter' || e.key === 'Tab') &&
+                  !e.nativeEvent.isComposing &&
+                  e.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  applyMentionCandidate(inlineCandidates[inlineIndex] || inlineCandidates[0]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setInlineAtRange(null);
+                  return;
+                }
+              }
+              if (
+                e.key === 'Enter' &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229
+              ) {
+                e.preventDefault();
+                if (canSend) {
+                  handleDispatchOrQueue(value);
+                }
+              }
+            }}
+          />
+
+          <div className={styles.composerFooterBar}>
+            <div className={styles.composerFooterLeft}>
+              <ComposerAddMenu
+                disabled={disabled}
+                hasWorkspace={Boolean(workspace)}
+                activeBot={activeBot}
+                onPickLocalFiles={() => fileInputRef.current?.click()}
+                onOpenMentions={() => setMentionPopoverOpen(true)}
+                onToggleSlash={() => setSlashOpen((v) => !v)}
+                onRunBotPrompt={onRunBotPrompt}
+              />
+              <Popover
+                open={mentionPopoverOpen}
+                onOpenChange={setMentionPopoverOpen}
+                content={mentionPopover}
+                trigger="click"
+                placement="topLeft"
+              >
+                <Tooltip
+                  title={
+                    workspace
+                      ? '@提及项目文件、任务或 Bot'
+                      : '请先在上方绑定项目以挂载文件或任务'
+                  }
+                >
+                  <button
+                    type="button"
+                    disabled={disabled || !workspace}
+                    className={styles.lodyGhostIconBtn}
+                  >
+                    <FileTextOutlined />
+                    <span>@</span>
+                  </button>
+                </Tooltip>
+              </Popover>
+              <Tooltip title="快捷指令模板（/review, /fix, /refactor...）">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  className={styles.lodyGhostIconBtn}
+                  onClick={() => setSlashOpen((v) => !v)}
+                >
+                  <ThunderboltOutlined />
+                  <span>/</span>
+                </button>
+              </Tooltip>
+              <span className={styles.footerDivider} aria-hidden="true" />
+              <ComposerModelSelector
+                models={models}
+                value={selectedModel}
+                onChange={onChangeModel}
+                compareMode={compareMode}
+                compareModels={compareModels}
+                onChangeCompareModels={onChangeCompareModels}
+                magpieEnabled={magpieEnabled}
+                refreshing={refreshingModels}
+                onRefresh={onRefreshModels}
+                onOpenSettings={onOpenMagpieSettings}
+              />
+            </div>
+
+            <div className={styles.composerFooterRight}>
+              {value.length > 0 && (
+                <span className="mb-mono mb-text-xs mb-tertiary">{value.length} 字</span>
+              )}
+              {sending && canSend && (
+                <button
+                  type="button"
+                  className={styles.lodyQueueBtn}
+                  onClick={() => handleDispatchOrQueue(value)}
+                >
+                  <ClockCircleOutlined />
+                  <span>加入队列</span>
+                </button>
+              )}
+              {sending ? (
+                <Tooltip title="停止生成">
+                  <button
+                    type="button"
+                    aria-label="停止生成"
+                    className={styles.lodySendBtn}
+                    onClick={onCancel}
+                  >
+                    <span className={styles.lodyStopSquare} />
+                  </button>
+                </Tooltip>
+              ) : (
+                <Tooltip title="发送（Enter，Shift+Enter 换行）">
+                  <button
+                    type="button"
+                    aria-label="发送消息"
+                    disabled={!canSend}
+                    className={styles.lodySendBtn}
+                    onClick={() => handleDispatchOrQueue(value)}
+                  >
+                    <ArrowUpOutlined />
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 

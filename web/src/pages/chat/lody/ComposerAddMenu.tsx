@@ -4,7 +4,7 @@
  * - packages/components/src/components/chat/composer-image-peek.tsx
  */
 import { useState } from 'react';
-import { Button, Popover, Tag, Tooltip } from 'antd';
+import { Popover, Tag, Tooltip } from 'antd';
 import {
   FileTextOutlined,
   PaperClipOutlined,
@@ -110,13 +110,14 @@ export function ComposerAddMenu({
       overlayClassName={styles.selectorPopoverOverlay}
     >
       <Tooltip title={open ? undefined : '添加文件、提及上下文或快捷指令'}>
-        <Button
-          type="text"
-          size="small"
+        <button
+          type="button"
           disabled={disabled}
-          icon={<PlusOutlined />}
           aria-label="添加附件或快捷操作"
-        />
+          className={styles.lodyGhostIconBtn}
+        >
+          <PlusOutlined />
+        </button>
       </Tooltip>
     </Popover>
   );
