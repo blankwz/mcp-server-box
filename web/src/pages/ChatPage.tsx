@@ -43,6 +43,7 @@ import { ChatToolsPanel } from './chat/ChatToolsPanel';
 import { ChatSidebar } from './chat/ChatSidebar';
 import { ChatMessageList } from './chat/ChatMessageList';
 import { ChatComposer, type PendingPromptItem } from './chat/ChatComposer';
+import { loadChatDraft } from './chat/lody/composerDrafts';
 import { ChatCompareView, type CompareModelRun } from './chat/ChatCompareView';
 import {
   ASSISTANT_PRESETS,
@@ -114,7 +115,9 @@ export function ChatPage() {
   const [sessionKey, setSessionKey] = useState<string>(initialSession?.sessionKey || '');
   const [threadId, setThreadId] = useState<string>(initialSession?.threadId || '');
   const [messages, setMessages] = useState<ChatTurnMessage[]>(initialSession?.messages || []);
-  const [inputText, setInputText] = useState('');
+  const [inputText, setInputText] = useState(() =>
+    loadChatDraft(initialSession?.id || '')
+  );
   const [sending, setSending] = useState(false);
 
   const [mentionFiles, setMentionFiles] = useState<string[]>([]);
@@ -373,7 +376,9 @@ export function ChatPage() {
     abortRef.current?.abort();
     setSending(false);
     setPendingQueue([]);
-    setActiveChatId(`chat_${Date.now()}`);
+    const nextId = `chat_${Date.now()}`;
+    setActiveChatId(nextId);
+    setInputText('');
     setSessionKey('');
     setThreadId('');
     setMessages([]);
@@ -387,6 +392,7 @@ export function ChatPage() {
     setSending(false);
     setPendingQueue([]);
     setActiveChatId(s.id);
+    setInputText(loadChatDraft(s.id));
     setSessionKey(s.sessionKey || '');
     setThreadId(s.threadId || '');
     setMessages(s.messages || []);
@@ -1518,6 +1524,8 @@ export function ChatPage() {
               setPendingQueue((prev) => prev.filter((item) => item.id !== id))
             }
             onClearPending={() => setPendingQueue([])}
+            activeChatId={activeChatId}
+            sessionTotalTokens={sessionStats.totalTokens}
           />
         </main>
 

@@ -1213,3 +1213,101 @@
   font-family: var(--mb-font-mono);
   font-size: 12.5px;
 }
+
+/* LobeChat hover-revealed Expand button & expanded writing mode */
+.lodyExpandBtn {
+  position: absolute;
+  top: var(--mb-space-8);
+  right: var(--mb-space-8);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--mb-radius-chip);
+  background: transparent;
+  color: var(--mb-text-tertiary);
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--mb-dur-fast) var(--mb-ease),
+    background-color var(--mb-dur-fast) var(--mb-ease),
+    color var(--mb-dur-fast) var(--mb-ease);
+}
+
+.lodyComposerCard:hover .lodyExpandBtn,
+.lodyExpandBtn:focus-visible,
+.lodyExpandBtnActive {
+  opacity: 1;
+}
+
+.lodyExpandBtn:hover {
+  background: var(--mb-bg-muted);
+  color: var(--mb-text);
+}
+
+.lodyTextareaExpanded {
+  min-height: 240px;
+  max-height: 420px;
+}
+
+/* Open WebUI send-key toggle pill & Roo-Code compact context progress bar */
+.sendKeyToggle {
+  border: none;
+  background: transparent;
+  color: var(--mb-text-tertiary);
+  font-size: 11px;
+  padding: 2px var(--mb-space-4);
+  border-radius: var(--mb-radius-chip);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--mb-dur-fast) var(--mb-ease),
+    color var(--mb-dur-fast) var(--mb-ease);
+}
+
+.sendKeyToggle:hover {
+  background: var(--mb-bg-muted);
+  color: var(--mb-text-secondary);
+}
+
+.contextMeterWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mb-space-4);
+  font-size: 11px;
+  color: var(--mb-text-tertiary);
+  user-select: none;
+}
+
+.contextMeterProgress {
+  width: 54px;
+  height: 4px;
+  appearance: none;
+  border: none;
+  border-radius: 999px;
+  background: var(--mb-bg-muted);
+  overflow: hidden;
+}
+
+.contextMeterProgress::-webkit-progress-bar {
+  background: var(--mb-bg-muted);
+  border-radius: 999px;
+}
+
+.contextMeterProgress::-webkit-progress-value {
+  background: var(--mb-accent);
+  border-radius: 999px;
+  transition: width var(--mb-dur-fast) var(--mb-ease);
+}
+
+.contextMeterProgressWarn::-webkit-progress-value {
+  background: var(--mb-warning-text);
+}
+
+.contextMeterProgressDanger::-webkit-progress-value {
+  background: var(--mb-danger-text);
+}

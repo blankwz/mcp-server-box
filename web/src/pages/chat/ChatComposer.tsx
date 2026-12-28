@@ -4,6 +4,8 @@ import {
   ArrowUpOutlined,
   ClockCircleOutlined,
   CloseOutlined,
+  CompressOutlined,
+  ExpandOutlined,
   FileTextOutlined,
   RobotOutlined,
   SearchOutlined,
@@ -34,7 +36,15 @@ import {
   shouldCapturePastedTextDraft,
   type PastedTextDraft,
 } from './lody/pastedTextDraft';
-import { SLASH_COMMANDS, type MagpieModelItem, type SlashCommandItem } from './chatTypes';
+import {
+  clearChatDraft,
+  loadCtrlEnterToSend,
+  loadInputHistory,
+  pushInputHistory,
+  saveChatDraft,
+  saveCtrlEnterToSend,
+} from './lody/composerDrafts';
+import { SLASH_COMMANDS, fmtTokens, type MagpieModelItem, type SlashCommandItem } from './chatTypes';
 import styles from './chatWorkspace.module.css';
 
 export interface PendingPromptItem {
@@ -86,6 +96,8 @@ export interface ChatComposerProps {
   onEnqueuePrompt: (text: string) => void;
   onRemovePending: (id: string) => void;
   onClearPending: () => void;
+  activeChatId: string;
+  sessionTotalTokens?: number;
 }
 
 type InlineMentionCandidate =
@@ -137,6 +149,8 @@ export function ChatComposer({
   onEnqueuePrompt,
   onRemovePending,
   onClearPending,
+  activeChatId,
+  sessionTotalTokens = 0,
 }: ChatComposerProps) {
   const activeWorkspaceObj = useMemo(
     () => workspaces.find((w) => w.name === workspace) || null,
@@ -164,16 +178,37 @@ export function ChatComposer({
   const localAttachmentsRef = useRef<LocalAttachmentDraft[]>([]);
   localAttachmentsRef.current = localAttachments;
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [ctrlEnterToSend, setCtrlEnterToSend] = useState<boolean>(() => loadCtrlEnterToSend());
+  const [promptHistory, setPromptHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const [tempDraftBeforeHistory, setTempDraftBeforeHistory] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Scoped prompt history (LobeChat user/agent isolation + Roo-Code Up/Down recall)
+  useEffect(() => {
+    setPromptHistory(loadInputHistory({ workspace, botId: selectedBotId }));
+    setHistoryIndex(-1);
+    setTempDraftBeforeHistory('');
+  }, [workspace, selectedBotId]);
+
+  // Persist unsent draft per chatId (LobeChat draftStorage)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveChatDraft(activeChatId, value);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [activeChatId, value]);
 
   // Auto-resize Lody-style borderless textarea
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    const maxH = expanded ? 420 : 200;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [value]);
+    el.style.height = `${Math.min(el.scrollHeight, maxH)}px`;
+  }, [value, expanded]);
 
   // Revoke remaining object URLs only on unmount (never on state updates)
   useEffect(() => {
@@ -403,6 +438,13 @@ export function ChatComposer({
     if (!combined) return;
     setInlineAtRange(null);
     setSlashOpen(false);
+
+    if (rawMsg.trim()) {
+      setPromptHistory(pushInputHistory({ workspace, botId: selectedBotId }, rawMsg));
+    }
+    setHistoryIndex(-1);
+    setTempDraftBeforeHistory('');
+    clearChatDraft(activeChatId);
 
     if (sending) {
       onEnqueuePrompt(combined);
@@ -691,11 +733,33 @@ export function ChatComposer({
               </span>
             )}
           </div>
-          {hasContextChips && (
+          {sessionTotalTokens > 0 ? (
+            <Tooltip
+              title={`当前会话累计上下文消耗：${fmtTokens(sessionTotalTokens)} tokens（按 128K 参考窗口估算）`}
+            >
+              <div className={styles.contextMeterWrap}>
+                <span className="mb-mono">{fmtTokens(sessionTotalTokens)}</span>
+                <progress
+                  max={100}
+                  value={Math.min(100, Math.round((sessionTotalTokens / 128_000) * 100))}
+                  className={[
+                    styles.contextMeterProgress,
+                    sessionTotalTokens > 100_000
+                      ? styles.contextMeterProgressDanger
+                      : sessionTotalTokens > 70_000
+                        ? styles.contextMeterProgressWarn
+                        : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                />
+              </div>
+            </Tooltip>
+          ) : hasContextChips ? (
             <span className="mb-text-xs mb-muted">
               已挂载 {totalContextChips} 项上下文
             </span>
-          )}
+          ) : null}
         </div>
 
         {/* Lody-faithful floating elevated composer card */}
@@ -707,6 +771,24 @@ export function ChatComposer({
             .filter(Boolean)
             .join(' ')}
         >
+          <Tooltip title={expanded ? '收起编辑区 (Esc)' : '展开大编辑区'}>
+            <button
+              type="button"
+              aria-label={expanded ? '收起编辑区' : '展开大编辑区'}
+              className={[
+                styles.lodyExpandBtn,
+                expanded ? styles.lodyExpandBtnActive : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              onClick={() => {
+                setExpanded((v) => !v);
+                textareaRef.current?.focus();
+              }}
+            >
+              {expanded ? <CompressOutlined /> : <ExpandOutlined />}
+            </button>
+          </Tooltip>
           {hasContextChips && (
             <div className={styles.lodyChipStrip}>
               {mentionFiles.map((f) => (
@@ -775,7 +857,7 @@ export function ChatComposer({
 
           <textarea
             ref={textareaRef}
-            rows={2}
+            rows={expanded ? 8 : 2}
             value={value}
             disabled={disabled}
             onPaste={handlePaste}
@@ -783,18 +865,30 @@ export function ChatComposer({
               disabled
                 ? 'Magpie 网关未启用，请先点击上方「一键启用」或前往网关设置开启'
                 : sending
-                  ? 'AI 正在回复，你仍可继续输入并按 Enter 加入待发队列...'
+                  ? 'AI 正在回复，你仍可继续输入并加入待发队列...'
                   : activeBot
-                    ? `给 Bot「${activeBot.name}」发消息...（@ 提及、/ 指令、支持拖入文件与长文本折叠）`
-                    : '输入消息...（@ 提及 Bot / 文件 / 任务，/ 快捷指令，支持拖入文件）'
+                    ? `给 Bot「${activeBot.name}」发消息...（↑ 回溯历史，@ 提及，/ 指令）`
+                    : '输入消息...（↑ 回溯历史，@ 提及 Bot / 文件 / 任务，/ 快捷指令）'
             }
-            className={styles.lodyTextarea}
+            className={[
+              styles.lodyTextarea,
+              expanded ? styles.lodyTextareaExpanded : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
             onChange={(e) => {
               const nextVal = e.target.value;
+              if (historyIndex !== -1) {
+                setHistoryIndex(-1);
+                setTempDraftBeforeHistory('');
+              }
               onChange(nextVal);
               detectTriggers(nextVal);
             }}
             onKeyDown={(e) => {
+              const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
+              if (isComposing) return;
+
               if (showSlashPopup) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
@@ -806,11 +900,7 @@ export function ChatComposer({
                   setInlineIndex((i) => (i - 1 + slashCandidates.length) % slashCandidates.length);
                   return;
                 }
-                if (
-                  (e.key === 'Enter' || e.key === 'Tab') &&
-                  !e.nativeEvent.isComposing &&
-                  e.keyCode !== 229
-                ) {
+                if (e.key === 'Enter' || e.key === 'Tab') {
                   e.preventDefault();
                   applySlashCommand(slashCandidates[inlineIndex] || slashCandidates[0]);
                   return;
@@ -832,11 +922,7 @@ export function ChatComposer({
                   setInlineIndex((i) => (i - 1 + inlineCandidates.length) % inlineCandidates.length);
                   return;
                 }
-                if (
-                  (e.key === 'Enter' || e.key === 'Tab') &&
-                  !e.nativeEvent.isComposing &&
-                  e.keyCode !== 229
-                ) {
+                if (e.key === 'Enter' || e.key === 'Tab') {
                   e.preventDefault();
                   applyMentionCandidate(inlineCandidates[inlineIndex] || inlineCandidates[0]);
                   return;
@@ -847,12 +933,66 @@ export function ChatComposer({
                   return;
                 }
               }
+
+              // Open WebUI staged Escape hierarchy: close popups -> collapse expanded editor
+              if (e.key === 'Escape') {
+                if (expanded) {
+                  e.preventDefault();
+                  setExpanded(false);
+                  return;
+                }
+              }
+
+              // Roo-Code + LobeChat Up/Down prompt history navigation (only on first/last line)
+              const el = e.currentTarget;
               if (
-                e.key === 'Enter' &&
+                e.key === 'ArrowUp' &&
                 !e.shiftKey &&
-                !e.nativeEvent.isComposing &&
-                e.keyCode !== 229
+                !e.ctrlKey &&
+                !e.metaKey &&
+                promptHistory.length > 0 &&
+                el.selectionStart === el.selectionEnd &&
+                !value.slice(0, el.selectionStart).includes('\n')
               ) {
+                e.preventDefault();
+                if (historyIndex === -1) {
+                  setTempDraftBeforeHistory(value);
+                  setHistoryIndex(0);
+                  onChange(promptHistory[0]);
+                } else if (historyIndex + 1 < promptHistory.length) {
+                  const nextIdx = historyIndex + 1;
+                  setHistoryIndex(nextIdx);
+                  onChange(promptHistory[nextIdx]);
+                }
+                return;
+              }
+              if (
+                e.key === 'ArrowDown' &&
+                historyIndex !== -1 &&
+                !e.shiftKey &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                el.selectionStart === el.selectionEnd &&
+                !value.slice(el.selectionEnd).includes('\n')
+              ) {
+                e.preventDefault();
+                if (historyIndex > 0) {
+                  const nextIdx = historyIndex - 1;
+                  setHistoryIndex(nextIdx);
+                  onChange(promptHistory[nextIdx]);
+                } else {
+                  setHistoryIndex(-1);
+                  onChange(tempDraftBeforeHistory);
+                  setTempDraftBeforeHistory('');
+                }
+                return;
+              }
+
+              const shouldSend = ctrlEnterToSend
+                ? e.key === 'Enter' && (e.ctrlKey || e.metaKey)
+                : e.key === 'Enter' && !e.shiftKey;
+
+              if (shouldSend) {
                 e.preventDefault();
                 if (canSend) {
                   handleDispatchOrQueue(value);
@@ -926,6 +1066,25 @@ export function ChatComposer({
               {value.length > 0 && (
                 <span className="mb-mono mb-text-xs mb-tertiary">{value.length} 字</span>
               )}
+              <Tooltip
+                title={
+                  ctrlEnterToSend
+                    ? '当前：Ctrl+Enter 发送，Enter 换行（点击切换为 Enter 发送）'
+                    : '当前：Enter 发送，Shift+Enter 换行（点击切换为 Ctrl+Enter 发送）'
+                }
+              >
+                <button
+                  type="button"
+                  className={styles.sendKeyToggle}
+                  onClick={() => {
+                    const next = !ctrlEnterToSend;
+                    setCtrlEnterToSend(next);
+                    saveCtrlEnterToSend(next);
+                  }}
+                >
+                  {ctrlEnterToSend ? 'Ctrl+Enter' : 'Enter'}
+                </button>
+              </Tooltip>
               {sending && canSend && (
                 <button
                   type="button"
@@ -948,7 +1107,13 @@ export function ChatComposer({
                   </button>
                 </Tooltip>
               ) : (
-                <Tooltip title="发送（Enter，Shift+Enter 换行）">
+                <Tooltip
+                  title={
+                    ctrlEnterToSend
+                      ? '发送（Ctrl+Enter，Enter 换行）'
+                      : '发送（Enter，Shift+Enter 换行）'
+                  }
+                >
                   <button
                     type="button"
                     aria-label="发送消息"
