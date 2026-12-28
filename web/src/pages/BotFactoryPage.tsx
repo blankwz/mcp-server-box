@@ -67,7 +67,7 @@ export function BotFactoryPage() {
 
   const [loading, setLoading] = useState(false);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
-  const [cadenceKey, setCadenceKey] = useState<CadenceKey>('10m');
+  const [cadenceKey, setCadenceKey] = useState<CadenceKey>('1h');
   const [scheduleScopeMode, setScheduleScopeMode] = useState<'account' | 'per_bot'>('account');
   const [mcpMention, setMcpMention] = useState('@McpHome');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
@@ -170,6 +170,26 @@ export function BotFactoryPage() {
     () => accounts.find((a) => a.key === selectedAccountKey) || null,
     [accounts, selectedAccountKey]
   );
+
+  const isGeminiAccount = useMemo(() => {
+    if (!selectedAccount) return false;
+    const text = `${selectedAccount.name} ${selectedAccount.appName}`.toLowerCase();
+    return text.includes('gemini');
+  }, [selectedAccount]);
+
+  const availableCadenceOptions = useMemo(
+    () =>
+      isGeminiAccount
+        ? CADENCE_OPTIONS.filter((c) => c.mins >= 60)
+        : CADENCE_OPTIONS,
+    [isGeminiAccount]
+  );
+
+  useEffect(() => {
+    if (isGeminiAccount && (cadenceKey === '10m' || cadenceKey === '30m')) {
+      setCadenceKey('1h');
+    }
+  }, [isGeminiAccount, cadenceKey]);
 
   const botsForAccount = useCallback(
     (accKey?: string) => {
@@ -595,13 +615,14 @@ export function BotFactoryPage() {
       : cadenceInfo.cron;
 
     return [
-      `${mention} 请为我创建（或更新）1 个专属后台定时任务「${scheduleTitle}」：`,
-      `- 定时频率：${botCadenceLabel}（参考 cron：${botCadenceCron}，如平台不支持该间隔则取最接近的频率）`,
+      `${mention} 请为我创建（或更新）1 个专属后台条件定时任务「${scheduleTitle}」：`,
+      `- 定时频率：${botCadenceLabel}（参考 cron：${botCadenceCron}；Gemini 最高支持每小时一次，若平台不支持更短间隔请取 1 小时）`,
+      `- 零打扰前置条件（condition）：调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${botScopeArg}) 后，仅当返回的 needs_attention == true（有待处理指令、暂存发布或预检触发异常）时才执行并通知我；若 needs_attention == false 则彻底静默不发消息。`,
       `- 精确绑定范围：仅限本 AI 账号（${peerName}）下的 ${activeNames}，不要跑其他账号或其他 Bot`,
-      `- 每次定时触发时：必须调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${botScopeArg})；若有待同步指令先执行并回执；只执行本账号已到点的目标 Bot 并调用 bot_record_run 回写结果，没事就回复 1 行静默确认，有异常再详细提醒我。`,
+      `- 触发后执行动作：优先直接复用心跳返回的 preflight_snapshots 预检快照（减少重复工具调用）；若有待同步指令先执行并回执；执行完毕后调用 bot_record_run(..., memory_mode="append") 滚动记录状态时间线。`,
       `- 【开启自检两步走】建好定时后，请立即连续执行以下 2 步完成连通校验：`,
       `  1) 调用 bot_schedule_sync(peer_client="${peerName}"${ownerArg}, name="${scheduleTitle}", cadence="${botCadenceCron}", status="active"${syncBotIdsArg}) 登记本账号定时状态；`,
-      `  2) 调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${botScopeArg}, verify_only=true) 做一次归属握手自检（若返回 ACCOUNT_MISMATCH 请立刻提醒我切错 AI 账号了）；`,
+      `  2) 调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${botScopeArg}, verify_only=true) 做一次归属握手自检（若返回 ACCOUNT_MISMATCH 或 VERIFY_EMPTY_WARNING 请立刻明确提醒我）；`,
       `- 完成后只需用 1 句话告诉我「已开启并校验通过（命中 Bot ID）」即可。`,
     ].join('\n');
   };
@@ -1241,12 +1262,15 @@ export function BotFactoryPage() {
             {scheduleScopeMode === 'account' ? (
               <>
                 <div>
-                  <div className={styles.fieldLabel}>希望远端 AI 多久巡检一次？</div>
+                  <div className={styles.fieldLabel}>
+                    希望远端 AI 多久巡检一次？
+                    {isGeminiAccount ? '（Gemini 定时原生最低间隔为 1 小时）' : ''}
+                  </div>
                   <Segmented
                     block
                     value={cadenceKey}
                     onChange={(v) => void handleChangeCadence(v as CadenceKey)}
-                    options={CADENCE_OPTIONS.map((c) => ({ label: c.label, value: c.value }))}
+                    options={availableCadenceOptions.map((c) => ({ label: c.label, value: c.value }))}
                   />
                 </div>
 

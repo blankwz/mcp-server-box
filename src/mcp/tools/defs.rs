@@ -721,6 +721,18 @@ fn build_all_tool_definitions() -> Vec<Tool> {
             ann_write(false),
         ),
         make_tool(
+            "bot_delete",
+            "[Plugin: bot-factory] Delete a Bot Blueprint by bot_id (enforces cross-account ownership protection so an AI account cannot delete another account's Bot).",
+            json!({
+                "type": "object",
+                "required": ["bot_id"],
+                "properties": {
+                    "bot_id": { "type": "string", "description": "Bot ID to delete (e.g. 'B-002')" }
+                }
+            }),
+            ann_write(true),
+        ),
+        make_tool(
             "bot_list",
             "[Plugin: bot-factory] List configured Bot Blueprints scoped to the current AI account (or pass owner_account='all' for all accounts).",
             json!({
@@ -736,7 +748,7 @@ fn build_all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "bot_heartbeat",
-            "[Plugin: bot-factory] Smart account-isolated heartbeat for any scheduled Web AI client (Gemini, ChatGPT Tasks, Claude, etc.): strictly matches the authenticated AI account (and optional bot_id/bot_ids) with cross-account mismatch protection and verify_only activation probe.",
+            "[Plugin: bot-factory] Smart account-isolated heartbeat for any scheduled Web AI client (Gemini, ChatGPT Tasks, Claude, etc.): returns `needs_attention` (for zero-noise conditional schedules), local zero-token `preflight_snapshots`, strictly matched bots, cross-account mismatch protection, and slim `verify_only` handshake probe.",
             json!({
                 "type": "object",
                 "properties": {
@@ -762,7 +774,8 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                     "bot_id": { "type": "string", "description": "Bot ID (e.g. 'B-001')" },
                     "outcome": { "type": "string", "description": "Run outcome: ok, skipped, or failed" },
                     "summary": { "type": "string", "description": "Concise summary of this run" },
-                    "memory_notes": { "type": "string", "description": "Optional updated per-Bot memory notes" },
+                    "memory_notes": { "type": "string", "description": "Optional updated per-Bot memory notes (or new timeline entry when memory_mode='append')" },
+                    "memory_mode": { "type": "string", "description": "How to update memory_notes: 'replace' (default) or 'append' (maintains a rolling 10-line timestamped trend timeline)" },
                     "watermark": { "type": "string", "description": "Optional updated incremental patrol cursor" },
                     "pending_publish": { "type": "string", "description": "Staged publish payload (empty string \"\" clears)" }
                 }

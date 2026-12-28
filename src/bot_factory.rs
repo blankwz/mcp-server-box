@@ -318,10 +318,24 @@ pub struct BotHeartbeatOptions<'a> {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct BotPreflightSnapshot {
+    pub bot_id: String,
+    pub role: String,
+    pub workspace: String,
+    pub triggered: bool,
+    pub summary: String,
+    pub metrics: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct BotHeartbeatPayload {
     pub server_time_utc: String,
+    pub needs_attention: bool,
+    pub attention_reasons: Vec<String>,
+    pub unbound_legacy_bot_count: usize,
     pub identity_check: BotHeartbeatIdentityCheck,
     pub due_bots: Vec<BotBlueprintRecord>,
+    pub preflight_snapshots: Vec<BotPreflightSnapshot>,
     pub staged_publish_bots: Vec<StagedPublishEntry>,
     pub active_patrol_cards: Vec<PatrolCardRecord>,
     pub cooling_down_count: usize,
@@ -330,6 +344,240 @@ pub struct BotHeartbeatPayload {
     pub answered_questions: Vec<AsyncQuestionRecord>,
     pub active_workers: Vec<CliWorkerRecord>,
     pub agent_instructions: String,
+}
+
+pub fn truncate_utf8(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}... [truncated]", prefix)
+    } else {
+        prefix
+    }
+}
+
+pub fn append_memory_timeline(
+    existing: &str,
+    entry: &str,
+    now: DateTime<Utc>,
+    max_entries: usize,
+) -> String {
+    let clean_entry = entry.replace(['\r', '\n'], " ").trim().to_string();
+    if clean_entry.is_empty() {
+        return existing.to_string();
+    }
+    let stamp = now.format("%Y-%m-%d %H:%M UTC");
+    let line = format!("[{}] {}", stamp, truncate_utf8(&clean_entry, 240));
+    let mut lines: Vec<String> = existing
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    lines.push(line);
+    let cap = max_entries.clamp(1, 50);
+    if lines.len() > cap {
+        let drop_n = lines.len() - cap;
+        lines.drain(0..drop_n);
+    }
+    lines.join("\n")
+}
+
+pub fn trim_active_workers(
+    workers: Vec<CliWorkerRecord>,
+    now: DateTime<Utc>,
+) -> Vec<CliWorkerRecord> {
+    let cutoff = now - Duration::hours(24);
+    workers
+        .into_iter()
+        .filter(|w| {
+            if w.status == "running" {
+                return true;
+            }
+            let ts = w
+                .finished_at
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(w.created_at.as_str());
+            DateTime::parse_from_rfc3339(ts)
+                .map(|dt| dt.with_timezone(&Utc) >= cutoff)
+                .unwrap_or(false)
+        })
+        .map(|mut w| {
+            w.prompt = truncate_utf8(&w.prompt, 200);
+            w.output_tail = truncate_utf8(&w.output_tail, 300);
+            w
+        })
+        .collect()
+}
+
+fn collect_sre_preflight(bot: &BotBlueprintRecord) -> BotPreflightSnapshot {
+    use sysinfo::{Disks, System};
+    let mut sys = System::new();
+    sys.refresh_memory();
+    let total_mb = sys.total_memory() / (1024 * 1024);
+    let used_mb = sys.used_memory() / (1024 * 1024);
+    let mem_pct = if total_mb > 0 {
+        (used_mb as f64 / total_mb as f64) * 100.0
+    } else {
+        0.0
+    };
+    let disks = Disks::new_with_refreshed_list();
+    let mut low_disks: Vec<serde_json::Value> = Vec::new();
+    for d in disks.list() {
+        let total = d.total_space();
+        if total == 0 {
+            continue;
+        }
+        let avail = d.available_space();
+        let free_pct = (avail as f64 / total as f64) * 100.0;
+        if free_pct < 15.0 {
+            low_disks.push(serde_json::json!({
+                "mount": d.mount_point().to_string_lossy(),
+                "avail_gb": format!("{:.2}", avail as f64 / 1_073_741_824.0),
+                "total_gb": format!("{:.2}", total as f64 / 1_073_741_824.0),
+                "free_pct": format!("{:.1}", free_pct),
+            }));
+        }
+    }
+    let triggered = !low_disks.is_empty() || mem_pct >= 92.0;
+    let summary = if triggered {
+        format!(
+            "主机预检异常：内存 {:.1}% ({}/{} MB)，低空间磁盘 {} 个",
+            mem_pct,
+            used_mb,
+            total_mb,
+            low_disks.len()
+        )
+    } else {
+        format!(
+            "主机预检正常：内存 {:.1}% ({}/{} MB)，所有磁盘剩余 >= 15%",
+            mem_pct, used_mb, total_mb
+        )
+    };
+    BotPreflightSnapshot {
+        bot_id: bot.id.clone(),
+        role: bot.role.clone(),
+        workspace: bot.workspace.clone(),
+        triggered,
+        summary,
+        metrics: serde_json::json!({
+            "memory_used_mb": used_mb,
+            "memory_total_mb": total_mb,
+            "memory_pct": format!("{:.1}", mem_pct),
+            "low_disks": low_disks,
+        }),
+    }
+}
+
+fn collect_tasks_preflight(
+    state: &Arc<AppState>,
+    bot: &BotBlueprintRecord,
+    now: DateTime<Utc>,
+) -> Option<BotPreflightSnapshot> {
+    let cfg = state.config.try_read().ok()?;
+    let target_ws: Vec<(&str, &std::path::Path)> = if !bot.workspace.trim().is_empty() {
+        cfg.find_workspace(bot.workspace.trim())
+            .map(|w| vec![(w.name.as_str(), std::path::Path::new(w.path.as_str()))])
+            .unwrap_or_default()
+    } else {
+        cfg.workspaces
+            .iter()
+            .take(10)
+            .map(|w| (w.name.as_str(), std::path::Path::new(w.path.as_str())))
+            .collect()
+    };
+    if target_ws.is_empty() {
+        return None;
+    }
+    let stale_cutoff = now - Duration::hours(48);
+    let mut in_review_ids: Vec<String> = Vec::new();
+    let mut stale_in_progress_ids: Vec<String> = Vec::new();
+    let mut high_todo_ids: Vec<String> = Vec::new();
+
+    for (ws_name, root) in target_ws {
+        let tasks_dir = root.join(".mcp-server-box").join("tasks");
+        let Ok(rd) = std::fs::read_dir(&tasks_dir) else {
+            continue;
+        };
+        for entry in rd.flatten().take(200) {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut status = String::new();
+            let mut priority = String::new();
+            for line in text.lines().take(20) {
+                let l = line.trim();
+                if let Some(v) = l.strip_prefix("status:") {
+                    status = v.trim().trim_matches('"').to_ascii_lowercase();
+                } else if let Some(v) = l.strip_prefix("priority:") {
+                    priority = v.trim().trim_matches('"').to_ascii_lowercase();
+                }
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("task");
+            let tag = format!("{}:{}", ws_name, stem);
+            if status == "in_review" {
+                in_review_ids.push(tag);
+            } else if status == "in_progress" {
+                let is_stale = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .map(|mt| DateTime::<Utc>::from(mt) < stale_cutoff)
+                    .unwrap_or(false);
+                if is_stale {
+                    stale_in_progress_ids.push(tag);
+                }
+            } else if status == "todo" && (priority == "high" || priority == "urgent") {
+                high_todo_ids.push(tag);
+            }
+        }
+    }
+
+    let triggered = if bot.role == "nightly_coder" {
+        !high_todo_ids.is_empty()
+    } else {
+        !in_review_ids.is_empty() || !stale_in_progress_ids.is_empty()
+    };
+    let summary = format!(
+        "任务预检：待验收 {} 项，超48h停滞 {} 项，高优待办 {} 项",
+        in_review_ids.len(),
+        stale_in_progress_ids.len(),
+        high_todo_ids.len()
+    );
+    Some(BotPreflightSnapshot {
+        bot_id: bot.id.clone(),
+        role: bot.role.clone(),
+        workspace: bot.workspace.clone(),
+        triggered,
+        summary,
+        metrics: serde_json::json!({
+            "in_review_count": in_review_ids.len(),
+            "in_review_sample": in_review_ids.into_iter().take(10).collect::<Vec<_>>(),
+            "stale_in_progress_count": stale_in_progress_ids.len(),
+            "stale_in_progress_sample": stale_in_progress_ids.into_iter().take(10).collect::<Vec<_>>(),
+            "high_todo_count": high_todo_ids.len(),
+            "high_todo_sample": high_todo_ids.into_iter().take(10).collect::<Vec<_>>(),
+        }),
+    })
+}
+
+fn collect_local_preflight(
+    state: &Arc<AppState>,
+    bot: &BotBlueprintRecord,
+    now: DateTime<Utc>,
+) -> Option<BotPreflightSnapshot> {
+    match bot.role.as_str() {
+        "sre_watchdog" => Some(collect_sre_preflight(bot)),
+        "pm_guardian" | "nightly_coder" => collect_tasks_preflight(state, bot, now),
+        _ => None,
+    }
 }
 
 /// Anti-starvation FIFO sort for due bots: never-run bots first, then oldest `last_run_at` ASC, then `id` ASC.
@@ -450,6 +698,9 @@ pub fn build_bot_heartbeat_scoped(
         );
         return Ok(BotHeartbeatPayload {
             server_time_utc: now.to_rfc3339(),
+            needs_attention: true,
+            attention_reasons: vec!["account_mismatch".to_string()],
+            unbound_legacy_bot_count: 0,
             identity_check: BotHeartbeatIdentityCheck {
                 caller_account: caller_account.to_string(),
                 requested_owner_account: requested_owner.to_string(),
@@ -461,6 +712,7 @@ pub fn build_bot_heartbeat_scoped(
                 verify_only: opts.verify_only,
             },
             due_bots: Vec::new(),
+            preflight_snapshots: Vec::new(),
             staged_publish_bots: Vec::new(),
             active_patrol_cards: Vec::new(),
             cooling_down_count: 0,
@@ -486,9 +738,16 @@ pub fn build_bot_heartbeat_scoped(
     let _ = state.db.record_bot_heartbeat_meta(peer);
 
     // Fetch full pool (up to 200) BEFORE FIFO sorting so SQL `ORDER BY updated_at DESC` never starves older bots
-    let all_bots: Vec<BotBlueprintRecord> = state
-        .db
-        .list_bot_blueprints(None, opts.workspace, 200)?
+    let raw_bots = state.db.list_bot_blueprints(None, opts.workspace, 200)?;
+    let unbound_legacy_bot_count = if !effective_owner.is_empty() {
+        raw_bots
+            .iter()
+            .filter(|b| b.status == "active" && b.owner_account.trim().is_empty())
+            .count()
+    } else {
+        0
+    };
+    let all_bots: Vec<BotBlueprintRecord> = raw_bots
         .into_iter()
         .filter(|b| {
             let owner_ok = if !effective_owner.is_empty() {
@@ -521,17 +780,28 @@ pub fn build_bot_heartbeat_scoped(
     let (due_bots, staged_publish_bots, cooling_down_count, tripped_bots) =
         partition_heartbeat_bots(all_bots, now, opts.limit.clamp(1, 100));
 
-    let verify_status = if opts.verify_only { "verified" } else { "ok" };
+    let verify_status = if opts.verify_only {
+        if matched_bot_ids.is_empty() {
+            "empty"
+        } else {
+            "verified"
+        }
+    } else {
+        "ok"
+    };
     let verify_note = if opts.verify_only {
-        format!(
-            "自检握手成功，精准命中 {} 个活跃 Bot ({})",
-            matched_bot_ids.len(),
-            if matched_bot_ids.is_empty() {
-                "无活跃Bot".to_string()
-            } else {
+        if matched_bot_ids.is_empty() {
+            format!(
+                "连通但命中 0 个活跃 Bot（未绑定历史 Bot: {}）",
+                unbound_legacy_bot_count
+            )
+        } else {
+            format!(
+                "自检握手成功，精准命中 {} 个活跃 Bot ({})",
+                matched_bot_ids.len(),
                 matched_bot_ids.join(",")
-            }
-        )
+            )
+        }
     } else {
         String::new()
     };
@@ -573,61 +843,144 @@ pub fn build_bot_heartbeat_scoped(
         })
         .collect();
 
+    if opts.verify_only {
+        let instruction = if matched_bot_ids.is_empty() {
+            let legacy_hint = if unbound_legacy_bot_count > 0 {
+                format!(
+                    " 检测到 {} 个未绑定账号的历史 Bot，可用 bot_create(bot_id=..., owner_account='{}') 一键认领。",
+                    unbound_legacy_bot_count, effective_owner
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "VERIFY_EMPTY_WARNING: 账号归属校验连通，但当前账号 ('{}') 下命中 0 个活跃 Bot！{} 请勿误报已开启成功，先在 Bot 工厂为本账号开启或认领至少 1 个 Bot。",
+                if effective_owner.is_empty() { "global" } else { effective_owner },
+                legacy_hint
+            )
+        } else {
+            format!(
+                "VERIFY_ONLY_OK: 账号归属校验通过（effective_owner='{}', 命中活跃 Bot: [{}]）。请勿执行耗时巡检，直接用 1 句话向用户确认该账号的 Bot 定时任务已成功开启并连通即可。",
+                if effective_owner.is_empty() { "global" } else { effective_owner },
+                matched_bot_ids.join(", ")
+            )
+        };
+        return Ok(BotHeartbeatPayload {
+            server_time_utc: now.to_rfc3339(),
+            needs_attention: matched_bot_ids.is_empty() || !pending_directives.is_empty(),
+            attention_reasons: if matched_bot_ids.is_empty() {
+                vec!["verify_empty_bots".to_string()]
+            } else {
+                Vec::new()
+            },
+            unbound_legacy_bot_count,
+            identity_check: BotHeartbeatIdentityCheck {
+                caller_account: caller_account.to_string(),
+                requested_owner_account: requested_owner.to_string(),
+                effective_owner_account: effective_owner.to_string(),
+                matched: true,
+                mismatch_reason: String::new(),
+                scoped_bot_ids,
+                matched_bot_ids,
+                verify_only: true,
+            },
+            due_bots: Vec::new(),
+            preflight_snapshots: Vec::new(),
+            staged_publish_bots: Vec::new(),
+            active_patrol_cards: Vec::new(),
+            cooling_down_count,
+            tripped_bots: Vec::new(),
+            pending_directives,
+            answered_questions: Vec::new(),
+            active_workers: Vec::new(),
+            agent_instructions: instruction,
+        });
+    }
+
     let active_patrol_cards = state
         .db
         .list_patrol_cards(Some("active"), opts.workspace, 50)?;
     let answered_questions = state
         .db
         .list_async_questions(Some("answered"), opts.workspace, 20)?;
-    let active_workers = state.db.list_cli_workers(opts.workspace, None, 10)?;
+    let raw_workers = state.db.list_cli_workers(opts.workspace, None, 10)?;
+    let active_workers = trim_active_workers(raw_workers, now);
+    let preflight_snapshots: Vec<BotPreflightSnapshot> = due_bots
+        .iter()
+        .filter_map(|b| collect_local_preflight(state, b, now))
+        .collect();
+
+    let mut attention_reasons: Vec<String> = Vec::new();
+    if !pending_directives.is_empty() {
+        attention_reasons.push(format!("pending_directives:{}", pending_directives.len()));
+    }
+    if !staged_publish_bots.is_empty() {
+        attention_reasons.push(format!("staged_publish:{}", staged_publish_bots.len()));
+    }
+    if !tripped_bots.is_empty() {
+        attention_reasons.push(format!("tripped_bots:{}", tripped_bots.len()));
+    }
+    if !answered_questions.is_empty() {
+        attention_reasons.push(format!("answered_questions:{}", answered_questions.len()));
+    }
+    if !active_patrol_cards.is_empty() {
+        attention_reasons.push(format!("active_patrol_cards:{}", active_patrol_cards.len()));
+    }
+    let preflight_triggered_count = preflight_snapshots.iter().filter(|p| p.triggered).count();
+    if preflight_triggered_count > 0 {
+        attention_reasons.push(format!("preflight_triggered:{}", preflight_triggered_count));
+    }
+    let unpreflighted_due_count = due_bots
+        .iter()
+        .filter(|b| !preflight_snapshots.iter().any(|p| p.bot_id == b.id))
+        .count();
+    if unpreflighted_due_count > 0 {
+        attention_reasons.push(format!("due_bots_need_ai:{}", unpreflighted_due_count));
+    }
+    let needs_attention = !attention_reasons.is_empty();
 
     let mut tips = Vec::new();
-    if opts.verify_only {
+    if !pending_directives.is_empty() {
         tips.push(format!(
-            "VERIFY_ONLY_OK: 账号归属校验通过（effective_owner='{}', 命中活跃 Bot: [{}]）。请勿执行耗时巡检，直接用 1 句话向用户确认该账号的 Bot 定时任务已成功开启并连通即可。",
-            if effective_owner.is_empty() { "global" } else { effective_owner },
-            matched_bot_ids.join(", ")
+            "PRIORITY: {} reverse schedule directive(s) pending for this account. Apply via your native schedule tools (create/update/pause/resume/delete/create_one_off), call `patrol_directive_ack`, and report the updated schedule via `bot_schedule_sync`.",
+            pending_directives.len()
         ));
+    }
+    if !staged_publish_bots.is_empty() {
+        tips.push(format!(
+            "PUBLISH_QUEUE: {} Bot(s) have staged `pending_publish` payloads ready for lightweight delivery; flush them without re-reading raw diffs and clear with `bot_record_run(..., pending_publish=\"\")`.",
+            staged_publish_bots.len()
+        ));
+    }
+    if !due_bots.is_empty() {
+        tips.push(format!(
+            "{} due Bot(s) ready in FIFO order for this account. Reuse `preflight_snapshots` directly to avoid redundant tool calls, honor each Bot's `watermark`, `active_window_hours`, `autonomy_level` (L1/L2/L3), and `notify_condition`, then update via `bot_record_run(..., memory_mode=\"append\")`.",
+            due_bots.len()
+        ));
+    }
+    if !active_patrol_cards.is_empty() {
+        tips.push(format!(
+            "{} custom active patrol card(s) attached; inspect and record via `patrol_card_upsert(..., mark_checked=true)`.",
+            active_patrol_cards.len()
+        ));
+    }
+    if !tripped_bots.is_empty() {
+        tips.push(format!(
+            "ALERT: {} Bot(s) tripped circuit breaker after consecutive failures and need human review.",
+            tripped_bots.len()
+        ));
+    }
+    if !needs_attention {
+        tips.push("ALL_CLEAR (needs_attention=false): All bots for this account are healthy or cooling down; stay silent in conditional schedules or reply with 1 quiet line.".to_string());
     } else {
-        if !pending_directives.is_empty() {
-            tips.push(format!(
-                "PRIORITY: {} reverse schedule directive(s) pending for this account. Apply via your native schedule tools (create/update/pause/resume/delete/create_one_off), call `patrol_directive_ack`, and report the updated schedule via `bot_schedule_sync`.",
-                pending_directives.len()
-            ));
-        }
-        if !staged_publish_bots.is_empty() {
-            tips.push(format!(
-                "PUBLISH_QUEUE: {} Bot(s) have staged `pending_publish` payloads ready for lightweight delivery; flush them without re-reading raw diffs and clear with `bot_record_run(..., pending_publish=\"\")`.",
-                staged_publish_bots.len()
-            ));
-        }
-        if !due_bots.is_empty() {
-            tips.push(format!(
-                "{} due Bot(s) ready in FIFO order for this account. Honor each Bot's `watermark` (incremental scan only), `active_window_hours`, `autonomy_level` (L1/L2/L3), and `notify_condition`, then update `watermark` via `bot_record_run`.",
-                due_bots.len()
-            ));
-        }
-        if !active_patrol_cards.is_empty() {
-            tips.push(format!(
-                "{} custom active patrol card(s) attached; inspect and record via `patrol_card_upsert(..., mark_checked=true)`.",
-                active_patrol_cards.len()
-            ));
-        }
-        if !tripped_bots.is_empty() {
-            tips.push(format!(
-                "ALERT: {} Bot(s) tripped circuit breaker after consecutive failures and need human review.",
-                tripped_bots.len()
-            ));
-        }
-        if tips.is_empty() {
-            tips.push("All bots for this account are either cooling down or idle; keep your reply to a single quiet line (no pollution).".to_string());
-        } else {
-            tips.push("Keep your response ultra-brief (1-2 lines) unless a Bot's notify_condition explicitly triggers.".to_string());
-        }
+        tips.push("Keep your response ultra-brief (1-2 lines) unless a Bot's notify_condition explicitly triggers.".to_string());
     }
 
     Ok(BotHeartbeatPayload {
         server_time_utc: now.to_rfc3339(),
+        needs_attention,
+        attention_reasons,
+        unbound_legacy_bot_count,
         identity_check: BotHeartbeatIdentityCheck {
             caller_account: caller_account.to_string(),
             requested_owner_account: requested_owner.to_string(),
@@ -636,9 +989,10 @@ pub fn build_bot_heartbeat_scoped(
             mismatch_reason: String::new(),
             scoped_bot_ids,
             matched_bot_ids,
-            verify_only: opts.verify_only,
+            verify_only: false,
         },
         due_bots,
+        preflight_snapshots,
         staged_publish_bots,
         active_patrol_cards,
         cooling_down_count,
@@ -1442,5 +1796,89 @@ mod tests {
         assert_ne!(rs1.id, rs2.id);
         assert_eq!(rs1.owner_account, "oauth:cid_gem");
         assert_eq!(rs2.owner_account, "oauth:cid_claude");
+    }
+
+    #[test]
+    fn verify_only_empty_warns_and_trims_stale_workers_and_memory_timeline() {
+        let now = Utc::now();
+        // Memory timeline caps to max_entries and strips newlines
+        let mut notes = String::new();
+        for i in 1..=12 {
+            notes = append_memory_timeline(&notes, &format!("sample #{}\nextra", i), now, 10);
+        }
+        let lines: Vec<&str> = notes.lines().collect();
+        assert_eq!(lines.len(), 10);
+        assert!(lines[0].contains("sample #3 extra"));
+        assert!(lines[9].contains("sample #12 extra"));
+
+        // trim_active_workers drops workers finished >24h ago, keeps running & recent, and truncates long text
+        let long_prompt = "字".repeat(400);
+        let stale_worker = CliWorkerRecord {
+            id: "W-OLD".to_string(),
+            workspace: "w".to_string(),
+            engine: "claude".to_string(),
+            prompt: long_prompt.clone(),
+            task_id: String::new(),
+            worktree_path: String::new(),
+            branch: String::new(),
+            status: "completed".to_string(),
+            exit_code: Some(0),
+            output_tail: long_prompt.clone(),
+            preview_url: String::new(),
+            created_at: (now - Duration::days(7)).to_rfc3339(),
+            finished_at: Some((now - Duration::days(7)).to_rfc3339()),
+        };
+        let running_worker = CliWorkerRecord {
+            id: "W-RUN".to_string(),
+            status: "running".to_string(),
+            finished_at: None,
+            ..stale_worker.clone()
+        };
+        let trimmed = trim_active_workers(vec![stale_worker, running_worker], now);
+        assert_eq!(trimmed.len(), 1);
+        assert_eq!(trimmed[0].id, "W-RUN");
+        assert!(trimmed[0].prompt.ends_with("... [truncated]"));
+        assert!(trimmed[0].output_tail.ends_with("... [truncated]"));
+
+        // verify_only with 0 matched bots emits VERIFY_EMPTY_WARNING and reports unbound_legacy_bot_count
+        let dir = tempdir().unwrap();
+        let cfg = crate::config::AppConfig::new_default("admin", "tok", dir.path());
+        let db = Arc::new(crate::db::Database::open_in_memory().unwrap());
+        db.upsert_bot_blueprint(
+            None,
+            "Legacy Global Bot",
+            "pm_guardian",
+            "",
+            "patrol-only",
+            "L1",
+            "check",
+            "",
+            "daily",
+            Some(60),
+            None,
+            Some(3),
+            "active",
+        )
+        .unwrap();
+        let state = AppState::new(dir.path().join("config.toml"), cfg, Arc::clone(&db));
+        let hb_empty = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: None,
+                limit: 20,
+                peer_client: Some("Gemini"),
+                owner_account: Some("oauth:cid_empty"),
+                caller_account: Some("oauth:cid_empty"),
+                bot_ids: Vec::new(),
+                include_global: false,
+                verify_only: true,
+            },
+        )
+        .unwrap();
+        assert!(hb_empty.agent_instructions.contains("VERIFY_EMPTY_WARNING"));
+        assert_eq!(hb_empty.unbound_legacy_bot_count, 1);
+        assert!(hb_empty.needs_attention);
+        assert!(hb_empty.due_bots.is_empty());
+        assert!(hb_empty.active_workers.is_empty());
     }
 }

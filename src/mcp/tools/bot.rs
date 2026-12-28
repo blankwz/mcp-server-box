@@ -712,7 +712,10 @@ pub(super) async fn tool_bot_create(
         .filter(|s| !s.is_empty())
         .or_else(|| tpl.as_ref().map(|t| t.name))
         .unwrap_or("");
-    let role = tpl.as_ref().map(|t| t.role).unwrap_or("custom");
+    let role = tpl
+        .as_ref()
+        .map(|t| t.role)
+        .unwrap_or_else(|| if bot_id.is_some() { "" } else { "custom" });
     let prompt = arg_str(args, "prompt")
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -816,6 +819,51 @@ pub(super) async fn tool_bot_create(
         }
     }
     Ok(serde_json::to_string_pretty(&rec)?)
+}
+
+pub(super) async fn tool_bot_delete(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    let bot_id = arg_str(args, "bot_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing required argument: bot_id"))?;
+    let bid_upper = bot_id.to_ascii_uppercase();
+    let caller_account = {
+        let cfg = state.config.read().await;
+        crate::security::resolve_caller_account_key(&cfg, client)
+    };
+    let bid_check = bid_upper.clone();
+    let existing = state
+        .db
+        .run(move |db| db.get_bot_blueprint(&bid_check))
+        .await?;
+    let Some(bot) = existing else {
+        bail!("NOT_FOUND: bot '{}' not found", bot_id);
+    };
+    if let Some(ref caller) = caller_account {
+        let b_owner = bot.owner_account.trim();
+        if !b_owner.is_empty() && b_owner != caller.as_str() {
+            bail!(
+                "ACCOUNT_MISMATCH: Bot '{}' 属于 AI 账号 '{}'，当前连接账号 '{}' 无权删除，避免跨账号误删。",
+                bot.id,
+                b_owner,
+                caller
+            );
+        }
+    }
+    let bid_del = bid_upper.clone();
+    let deleted = state
+        .db
+        .run(move |db| db.delete_bot_blueprint(&bid_del))
+        .await?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "deleted": deleted,
+        "bot_id": bid_upper,
+        "name": bot.name,
+    }))?)
 }
 
 fn parse_bot_ids_value(val: Option<&serde_json::Value>) -> Vec<String> {
@@ -988,7 +1036,10 @@ pub(super) async fn tool_bot_record_run(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("missing required argument: outcome"))?;
     let summary = arg_str(args, "summary").unwrap_or("").trim();
-    let memory_notes = arg_str(args, "memory_notes");
+    let memory_notes_raw = arg_str(args, "memory_notes");
+    let memory_mode = arg_str(args, "memory_mode")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "replace".to_string());
     let watermark = arg_str(args, "watermark");
     let pending_publish = arg_str(args, "pending_publish");
 
@@ -997,31 +1048,45 @@ pub(super) async fn tool_bot_record_run(
         let cfg = state.config.read().await;
         crate::security::resolve_caller_account_key(&cfg, client)
     };
-    if let Some(ref caller) = caller_account {
-        let bid_upper = bot_id.to_ascii_uppercase();
-        if let Some(existing) = state
-            .db
-            .run(move |db| db.get_bot_blueprint(&bid_upper))
-            .await?
-        {
-            let b_owner = existing.owner_account.trim();
-            if !b_owner.is_empty() && b_owner != caller.as_str() {
-                bail!(
-                    "ACCOUNT_MISMATCH: Bot '{}' 属于 AI 账号 '{}'，当前连接账号 '{}' 无权回写其运行记录，避免跨账号错乱。",
-                    existing.id,
-                    b_owner,
-                    caller
-                );
-            }
+    let bid_upper = bot_id.to_ascii_uppercase();
+    let existing_bot = state
+        .db
+        .run(move |db| db.get_bot_blueprint(&bid_upper))
+        .await?;
+    if let (Some(ref caller), Some(ref existing)) = (&caller_account, &existing_bot) {
+        let b_owner = existing.owner_account.trim();
+        if !b_owner.is_empty() && b_owner != caller.as_str() {
+            bail!(
+                "ACCOUNT_MISMATCH: Bot '{}' 属于 AI 账号 '{}'，当前连接账号 '{}' 无权回写其运行记录，避免跨账号错乱。",
+                existing.id,
+                b_owner,
+                caller
+            );
         }
     }
+    let computed_memory_notes: Option<String> = match (memory_notes_raw, memory_mode.as_str()) {
+        (Some(entry), "append") => {
+            let prev = existing_bot
+                .as_ref()
+                .map(|b| b.memory_notes.as_str())
+                .unwrap_or("");
+            Some(crate::bot_factory::append_memory_timeline(
+                prev,
+                entry,
+                chrono::Utc::now(),
+                10,
+            ))
+        }
+        (Some(full), _) => Some(full.to_string()),
+        (None, _) => None,
+    };
 
     match crate::bot_factory::record_run_and_alert_if_tripped(
         state,
         bot_id,
         outcome,
         summary,
-        memory_notes,
+        computed_memory_notes.as_deref(),
         watermark,
         pending_publish,
     )

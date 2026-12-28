@@ -1438,6 +1438,7 @@ pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
             "workspace_list"
                 | "bot_templates"
                 | "bot_create"
+                | "bot_delete"
                 | "bot_list"
                 | "bot_heartbeat"
                 | "bot_record_run"
@@ -1613,7 +1614,7 @@ const READONLY_TOOLS: [&str; 50] = [
     "device_ping",
 ];
 
-const MEDIUM_TOOLS: [&str; 31] = [
+const MEDIUM_TOOLS: [&str; 32] = [
     "model_ask",
     "ask_user",
     "preview_expose_port",
@@ -1640,6 +1641,7 @@ const MEDIUM_TOOLS: [&str; 31] = [
     "fs_undo_edit",
     "expose_manage",
     "bot_create",
+    "bot_delete",
     "bot_record_run",
     "bot_schedule_sync",
     "gemini_api_run",

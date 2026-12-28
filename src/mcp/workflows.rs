@@ -7,7 +7,7 @@ use rmcp::model::{Prompt, PromptMessage, PromptMessageRole};
 pub const SLIM_SERVER_INSTRUCTIONS: &str = "\
 mcp-server-box remote development & ops MCP server with token-bound security policies.\n\
 - Discovery: Call `workspace_list` (or read `mcpbox://workspaces`) to list authorized workspaces/aliases, `skill_list` for local skills, and `policy_self_inspect` for active permissions & command whitelists.\n\
-- Optional Workflows: For structured Tasks/Worktree/Vision workflows, load built-in MCP prompts (`mcpbox_workflow_tasks`, `mcpbox_workflow_worktree`, `mcpbox_workflow_vision`) on demand instead of guessing conventions.\n\
+- Optional Workflows: For structured Tasks/Worktree/Vision/Bot workflows, load built-in MCP prompts (`mcpbox_workflow_tasks`, `mcpbox_workflow_worktree`, `mcpbox_workflow_vision`, `mcpbox_workflow_bots`) on demand instead of guessing conventions.\n\
 - Strict No-Autonomous-Delegation: NEVER autonomously call `worker_dispatch` or `model_ask` unless the user explicitly asks and approves the target model/engine.\n\
 - Disconnect Recovery: If this MCP server disconnects mid-conversation and cannot auto-reconnect, output a fenced code block with `@<MCP server name> <user's exact original message>` for one-click retry.";
 
@@ -43,6 +43,15 @@ pub const BUILTIN_WORKFLOW_PROMPTS: &[BuiltinWorkflowPrompt] = &[
         body: "Project Vision & Multi-Model Conventions:\n\
 1. Every workspace may keep `.mcp-server-box/VISION.md` with 4 sections: (1) Purpose, (2) Problems solved, (3) Ideal final form, (4) Remaining todos. If missing when onboarding a project, offer to interview the user or draft it from README.md and task history.\n\
 2. Multi-Model Orchestration (`model_list`, `model_ask`, `session_list`): ONLY when explicitly instructed by the user, reuse `continuation_id` for follow-up turns, share `session_key` across worker threads, and pass local workspace paths via `files` instead of pasting large source blocks.",
+    },
+    BuiltinWorkflowPrompt {
+        name: "mcpbox_workflow_bots",
+        description: "Zero-copy-paste Bot Factory setup & Gemini conditional zero-noise patrol loop (bot_create/heartbeat/record_run/schedule_sync/delete).",
+        body: "Bot Factory & Scheduled AI Patrol Workflow:\n\
+1. Create or claim a Bot directly in chat with `bot_create` (defaults to current caller account; partial updates preserve existing `role`). Use `bot_delete` to remove obsolete test bots.\n\
+2. Set up a native conditional schedule (e.g. Gemini `schedules:create_time_based`, minimum 1-hour cadence) with `condition` checking whether `bot_heartbeat(peer_client=..., bot_id=...).needs_attention` is true—ensuring true zero-noise silence when healthy.\n\
+3. Sync the created schedule back with `bot_schedule_sync` and verify connectivity with `bot_heartbeat(..., verify_only=true)` (confirm `VERIFY_ONLY_OK` and non-empty `matched_bot_ids`).\n\
+4. On each triggered run, consume `preflight_snapshots` directly to avoid redundant tool calls, then record results via `bot_record_run(..., memory_mode=\"append\")` to build a rolling trend timeline.",
     },
 ];
 

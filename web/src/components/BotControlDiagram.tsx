@@ -113,9 +113,10 @@ export function BotControlDiagram({ syncState, loading, onRefresh }: Props) {
 
     if (kind === 'bootstrap') {
       return [
-        `${mention} 请为我创建（或更新）1 个名为「McpHome 总巡检」的后台定时任务：`,
-        `- 触发频率：${cadence}（参考 cron: ${cron}，若平台不支持分钟级则取最接近频率）`,
-        `- 定时任务执行内容：调用 bot_heartbeat(peer_client="${peerParam}")；若有 pending_directives 先执行自身定时增删改停并调用 patrol_directive_ack + bot_schedule_sync；若 due_bots 或 active_patrol_cards 有触发项再执行并回写；无事则仅回复 1 行静默确认。`,
+        `${mention} 请为我创建（或更新）1 个名为「McpHome 总巡检」的后台条件定时任务：`,
+        `- 触发频率：${cadence}（参考 cron: ${cron}，Gemini 等平台最低支持每小时一次，若不支持分钟级请取 1 小时）`,
+        `- 零打扰前置条件（condition）：调用 bot_heartbeat(peer_client="${peerParam}")，仅当 needs_attention == true 时触发执行并汇报，否则彻底静默不推送。`,
+        `- 定时任务执行内容：若有 pending_directives 先执行自身定时增删改停并调用 patrol_directive_ack + bot_schedule_sync；直接复用 preflight_snapshots 执行到期 Bot 并调用 bot_record_run(..., memory_mode="append") 回写滚动时间线。`,
         `- 建好定时后，请立即调用 bot_schedule_sync(peer_client="${peerParam}", name="McpHome 总巡检", cadence="${cron}", status="active") 把定时信息同步回 McpHome${isGenericPeer ? '（请把 peer_client 替换为你当前所在平台名）' : ''}。`,
         `- 会话防污染约束：仅执行上述工具调用，最终回复不超过 2 行，勿展开解释（建议在新建临时会话执行，用完即可删除）。`,
       ].join('\n');

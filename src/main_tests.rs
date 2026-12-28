@@ -280,6 +280,7 @@ fn test_tool_profile_filtering_and_watchdog_threshold() {
     ));
     assert!(crate::security::is_mutating_or_exec_tool("worker_dispatch"));
     assert!(crate::security::is_mutating_or_exec_tool("bot_create"));
+    assert!(crate::security::is_mutating_or_exec_tool("bot_delete"));
     assert!(crate::security::is_mutating_or_exec_tool("bot_record_run"));
     assert!(crate::security::is_mutating_or_exec_tool(
         "bot_schedule_sync"
@@ -298,7 +299,7 @@ fn test_tool_profile_filtering_and_watchdog_threshold() {
 #[test]
 fn test_all_tools_have_annotations_and_valid_gemini_schemas() {
     let tools = crate::mcp::tools::all_tool_definitions();
-    assert_eq!(tools.len(), 95);
+    assert_eq!(tools.len(), 96);
     let full_policy = crate::config::default_policies()
         .into_iter()
         .find(|p| p.id == "full")

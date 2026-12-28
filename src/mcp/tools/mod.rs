@@ -167,6 +167,7 @@ pub async fn dispatch_tool(
         "run_timeline" => bot::tool_run_timeline(state, client, args).await?,
         "bot_templates" => bot::tool_bot_templates().await?,
         "bot_create" => bot::tool_bot_create(state, client, args).await?,
+        "bot_delete" => bot::tool_bot_delete(state, client, args).await?,
         "bot_list" => bot::tool_bot_list(state, client, args).await?,
         "bot_heartbeat" => bot::tool_bot_heartbeat(state, client, args).await?,
         "bot_record_run" => bot::tool_bot_record_run(state, client, args).await?,

@@ -425,6 +425,7 @@ pub(super) fn build_builtin_plugin(entry: &PluginEntry) -> LoadedPlugin {
             tools: vec![
                 "bot_templates".to_string(),
                 "bot_create".to_string(),
+                "bot_delete".to_string(),
                 "bot_list".to_string(),
                 "bot_heartbeat".to_string(),
                 "bot_record_run".to_string(),
