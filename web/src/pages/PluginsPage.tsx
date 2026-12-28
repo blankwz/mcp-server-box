@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { Button, Collapse, Popconfirm, Segmented, Switch, Tooltip } from 'antd';
 import {
   AppstoreOutlined,
+  ArrowDownOutlined,
+  ArrowUpOutlined,
   CloudDownloadOutlined,
   CodeOutlined,
   DeleteOutlined,
@@ -321,6 +323,31 @@ export function PluginsPage() {
                             >
                               选项
                             </Button>
+                            {shouldFoldDisabled && (
+                              <>
+                                <Tooltip title="上移（同步侧边栏顺序）">
+                                  <Button
+                                    size="small"
+                                    type="text"
+                                    icon={<ArrowUpOutlined />}
+                                    disabled={ctrl.plugins.findIndex((x) => x.id === p.id) <= 0}
+                                    onClick={() => void ctrl.handleMovePlugin(p.id, 'up')}
+                                  />
+                                </Tooltip>
+                                <Tooltip title="下移（同步侧边栏顺序）">
+                                  <Button
+                                    size="small"
+                                    type="text"
+                                    icon={<ArrowDownOutlined />}
+                                    disabled={
+                                      ctrl.plugins.findIndex((x) => x.id === p.id) >=
+                                      ctrl.plugins.length - 1
+                                    }
+                                    onClick={() => void ctrl.handleMovePlugin(p.id, 'down')}
+                                  />
+                                </Tooltip>
+                              </>
+                            )}
                           </div>
 
                           {!p.builtin && (

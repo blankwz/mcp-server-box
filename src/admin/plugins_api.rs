@@ -47,6 +47,25 @@ pub(super) async fn reload_plugins_api(State(state): State<Arc<AppState>>) -> im
     }))
 }
 
+#[derive(Deserialize)]
+pub(super) struct ReorderPluginsReq {
+    order: Vec<String>,
+}
+
+pub(super) async fn reorder_plugins_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ReorderPluginsReq>,
+) -> impl IntoResponse {
+    match state.plugins.reorder_plugins(&req.order).await {
+        Ok(plugins) => Json(json!({ "reordered": true, "plugins": plugins })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub(super) async fn scan_local_magpie_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.plugins.scan_local_magpie_plugins())
 }

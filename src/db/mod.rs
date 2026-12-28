@@ -277,6 +277,7 @@ CREATE TABLE IF NOT EXISTS bot_blueprints (
     active_window_hours  INTEGER NOT NULL DEFAULT 0,
     pending_publish      TEXT NOT NULL DEFAULT '',
     owner_account        TEXT NOT NULL DEFAULT '',
+    bot_kind             TEXT NOT NULL DEFAULT '',
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL
 );
@@ -330,6 +331,7 @@ CREATE TABLE IF NOT EXISTS bot_dispatch_messages (
     sender      TEXT NOT NULL,
     content     TEXT NOT NULL,
     status      TEXT NOT NULL DEFAULT 'pending',
+    task_id     TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL
 );
 
@@ -432,6 +434,8 @@ pub struct BotBlueprintRecord {
     pub pending_publish: String,
     #[serde(default)]
     pub owner_account: String,
+    #[serde(default)]
+    pub bot_kind: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -488,6 +492,8 @@ pub struct BotDispatchMessageRecord {
     pub content: String,
     /// Task lifecycle status: `pending`, `mail_sent`, `received`, `working`, `done`, `failed`
     pub status: String,
+    #[serde(default)]
+    pub task_id: String,
     pub created_at: String,
 }
 
@@ -1126,6 +1132,25 @@ impl Database {
             if !cols.iter().any(|c| c == "owner_account") {
                 conn.execute(
                     "ALTER TABLE bot_blueprints ADD COLUMN owner_account TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            if !cols.iter().any(|c| c == "bot_kind") {
+                conn.execute(
+                    "ALTER TABLE bot_blueprints ADD COLUMN bot_kind TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+        }
+        // Migrate bot_dispatch_messages (task_id)
+        if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(bot_dispatch_messages)") {
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .flatten()
+                .collect();
+            if !cols.is_empty() && !cols.iter().any(|c| c == "task_id") {
+                conn.execute(
+                    "ALTER TABLE bot_dispatch_messages ADD COLUMN task_id TEXT NOT NULL DEFAULT ''",
                     [],
                 )?;
             }

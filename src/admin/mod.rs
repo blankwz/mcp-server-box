@@ -478,6 +478,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/plugins", get(list_plugins_api))
         .route("/api/admin/plugins/add", post(add_plugin_api))
         .route("/api/admin/plugins/reload", post(reload_plugins_api))
+        .route("/api/admin/plugins/reorder", post(reorder_plugins_api))
         .route(
             "/api/admin/plugins/local-magpie",
             get(scan_local_magpie_api),

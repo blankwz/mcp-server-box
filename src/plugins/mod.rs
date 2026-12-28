@@ -25,6 +25,7 @@ pub const BUILTIN_GEMINI_WEB: &str = "builtin:gemini-web";
 
 pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_AI_CHAT,
+    BUILTIN_BOT_FACTORY,
     BUILTIN_SESSIONS_USAGE,
     BUILTIN_MAGPIE_GATEWAY,
     BUILTIN_QUICK_PHRASES,
@@ -33,7 +34,6 @@ pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_RUSTXNG,
     BUILTIN_OPS_TOOLBOX,
     BUILTIN_CHANNELS,
-    BUILTIN_BOT_FACTORY,
     BUILTIN_GEMINI_API,
     BUILTIN_GEMINI_WEB,
 ];
@@ -482,6 +482,47 @@ impl PluginManager {
             .find(|p| p.id == id_or_spec || p.spec == id_or_spec)
             .cloned()
             .ok_or_else(|| anyhow!("重载后未找到插件"))
+    }
+
+    pub async fn reorder_plugins(&self, order: &[String]) -> Result<Vec<LoadedPlugin>> {
+        if order.is_empty() {
+            return Ok(self.list_plugins().await);
+        }
+        {
+            let loaded = self.loaded.read().await;
+            let mut rank_map: HashMap<String, usize> = HashMap::new();
+            for (idx, raw) in order.iter().enumerate() {
+                let key = raw.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                if let Some(p) = loaded.iter().find(|p| p.id == key || p.spec == key) {
+                    rank_map.entry(p.spec.clone()).or_insert(idx);
+                } else {
+                    rank_map.entry(key.to_string()).or_insert(idx);
+                }
+            }
+            drop(loaded);
+
+            let mut pf = self.state.write().await;
+            let mut indexed: Vec<(usize, usize, PluginEntry)> = pf
+                .plugins
+                .drain(..)
+                .enumerate()
+                .map(|(orig_idx, entry)| {
+                    let rank = rank_map
+                        .get(&entry.spec)
+                        .copied()
+                        .unwrap_or(usize::MAX / 2 + orig_idx);
+                    (rank, orig_idx, entry)
+                })
+                .collect();
+            indexed.sort_by_key(|(rank, orig_idx, _)| (*rank, *orig_idx));
+            pf.plugins = indexed.into_iter().map(|(_, _, e)| e).collect();
+            Self::write_file_sync(&self.file_path, &pf)?;
+        }
+        self.reload().await;
+        Ok(self.list_plugins().await)
     }
 
     pub async fn get_plugin_options(&self, id_or_spec: &str) -> Result<Value> {

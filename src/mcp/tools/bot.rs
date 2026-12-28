@@ -1141,6 +1141,10 @@ pub(super) async fn tool_bot_record_run(
                     summary.to_string()
                 };
                 let stage_db = stage_norm.to_string();
+                let did_sync = did_db.clone();
+                let stage_sync = stage_db.clone();
+                let sender_sync = sender_db.clone();
+                let content_sync = content_db.clone();
                 let msg = state
                     .db
                     .run(move |db| {
@@ -1150,6 +1154,14 @@ pub(super) async fn tool_bot_record_run(
                         )
                     })
                     .await?;
+                crate::bot_factory::sync_dispatch_stage_to_task(
+                    state,
+                    &did_sync,
+                    &stage_sync,
+                    &sender_sync,
+                    &content_sync,
+                )
+                .await;
                 return Ok(serde_json::to_string_pretty(&json!({
                     "ok": true,
                     "dispatch_only": true,
@@ -1249,6 +1261,10 @@ pub(super) async fn tool_bot_record_run(
                     summary.to_string()
                 };
                 let stage_db = stage_norm.to_string();
+                let did_sync = did_db.clone();
+                let stage_sync = stage_db.clone();
+                let sender_sync = sender_db.clone();
+                let content_sync = content_db.clone();
                 let _ = state
                     .db
                     .run(move |db| {
@@ -1258,6 +1274,14 @@ pub(super) async fn tool_bot_record_run(
                         )
                     })
                     .await;
+                crate::bot_factory::sync_dispatch_stage_to_task(
+                    state,
+                    &did_sync,
+                    &stage_sync,
+                    &sender_sync,
+                    &content_sync,
+                )
+                .await;
             }
             Ok(serde_json::to_string_pretty(&json!({
                 "ok": true,

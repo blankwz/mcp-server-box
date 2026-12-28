@@ -75,6 +75,7 @@ export interface BotSyncState {
   recommended_cadence: string;
   loop_health: 'active' | 'paused' | 'stale' | 'unbound' | string;
   deadlock_warning: boolean;
+  room_latest_activity?: Record<string, string>;
 }
 
 type PromptKind = 'bootstrap' | 'extract' | 'flush';

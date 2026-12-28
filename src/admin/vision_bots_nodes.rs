@@ -790,6 +790,7 @@ pub(super) struct DispatchBotTaskReq {
     bot_id: Option<String>,
     content: String,
     send_wake_email: Option<bool>,
+    task_id: Option<String>,
 }
 
 pub(super) async fn dispatch_bot_task_api(
@@ -799,7 +800,16 @@ pub(super) async fn dispatch_bot_task_api(
     let ws = req.workspace.unwrap_or_default();
     let bid = req.bot_id.unwrap_or_default();
     let send_wake = req.send_wake_email.unwrap_or(true);
-    match crate::bot_factory::dispatch_bot_task(&state, &ws, &bid, &req.content, send_wake).await {
+    match crate::bot_factory::dispatch_bot_task(
+        &state,
+        &ws,
+        &bid,
+        &req.content,
+        send_wake,
+        req.task_id.as_deref(),
+    )
+    .await
+    {
         Ok(val) => Json(val).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -1035,6 +1045,7 @@ pub(super) struct UpsertBotReq {
     max_failures: Option<i64>,
     status: Option<String>,
     owner_account: Option<String>,
+    bot_kind: Option<String>,
 }
 
 pub(super) async fn upsert_bot_api(
@@ -1148,6 +1159,13 @@ pub(super) async fn upsert_bot_api(
         .max_failures
         .or_else(|| tpl.as_ref().map(|t| t.max_failures));
     let owner_opt = req.owner_account.clone();
+    let kind_opt = req
+        .bot_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| tpl.as_ref().map(|t| t.bot_kind.to_string()));
     match state
         .db
         .run(move |db| {
@@ -1175,6 +1193,11 @@ pub(super) async fn upsert_bot_api(
             }
             if let Some(owner) = owner_opt.as_deref() {
                 if let Ok(Some(updated)) = db.set_bot_owner_account(&bot.id, owner) {
+                    bot = updated;
+                }
+            }
+            if let Some(kind) = kind_opt.as_deref() {
+                if let Ok(Some(updated)) = db.set_bot_kind(&bot.id, kind) {
                     bot = updated;
                 }
             }

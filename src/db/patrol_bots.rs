@@ -747,7 +747,7 @@ impl Database {
             )?;
         }
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account, bot_kind
              FROM bot_blueprints WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![id], map_bot_blueprint_row)?)
@@ -757,7 +757,7 @@ impl Database {
     pub fn get_bot_blueprint(&self, id: &str) -> Result<Option<BotBlueprintRecord>> {
         let conn = self.write_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account, bot_kind
              FROM bot_blueprints WHERE id = ?1",
         )?;
         let mut rows = stmt.query(params![id])?;
@@ -777,7 +777,7 @@ impl Database {
         let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account FROM bot_blueprints WHERE 1=1",
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account, bot_kind FROM bot_blueprints WHERE 1=1",
         );
         let mut binds: Vec<String> = Vec::new();
         if let Some(st) = status
@@ -857,7 +857,7 @@ impl Database {
             ],
         )?;
         let mut stmt = conn.prepare_cached(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account, bot_kind
              FROM bot_blueprints WHERE id = ?1",
         )?;
         let rec = stmt.query_row(params![id], map_bot_blueprint_row)?;
@@ -898,7 +898,7 @@ impl Database {
             return Ok(None);
         }
         let mut stmt = conn.prepare_cached(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account, bot_kind
              FROM bot_blueprints WHERE id = ?1",
         )?;
         Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
@@ -919,7 +919,7 @@ impl Database {
             return Ok(None);
         }
         let mut stmt = conn.prepare_cached(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account, bot_kind
              FROM bot_blueprints WHERE id = ?1",
         )?;
         Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
@@ -940,7 +940,32 @@ impl Database {
             return Ok(None);
         }
         let mut stmt = conn.prepare_cached(
-            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account, bot_kind
+             FROM bot_blueprints WHERE id = ?1",
+        )?;
+        Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
+    }
+
+    pub fn set_bot_kind(
+        &self,
+        id: &str,
+        bot_kind: &str,
+    ) -> Result<Option<BotBlueprintRecord>> {
+        let norm = match bot_kind.trim().to_ascii_lowercase().as_str() {
+            "workflow" => "workflow",
+            _ => "patrol",
+        };
+        let now = Utc::now().to_rfc3339();
+        let conn = self.write_conn();
+        let n = conn.execute(
+            "UPDATE bot_blueprints SET bot_kind = ?1, updated_at = ?2 WHERE id = ?3",
+            params![norm, now, id],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, role, workspace, tool_profile, autonomy_level, prompt, notify_condition, cadence_hint, cooldown_mins, memory_notes, consecutive_failures, max_failures, status, last_run_at, last_outcome, last_summary, watermark, active_window_hours, pending_publish, created_at, updated_at, owner_account, bot_kind
              FROM bot_blueprints WHERE id = ?1",
         )?;
         Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
@@ -954,10 +979,21 @@ impl Database {
 }
 
 fn map_bot_blueprint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotBlueprintRecord> {
+    let role: String = row.get(2)?;
+    let raw_kind: String = row.get(23).unwrap_or_default();
+    let bot_kind = if raw_kind.trim().is_empty() {
+        if role.starts_with("workflow") {
+            "workflow".to_string()
+        } else {
+            "patrol".to_string()
+        }
+    } else {
+        raw_kind
+    };
     Ok(BotBlueprintRecord {
         id: row.get(0)?,
         name: row.get(1)?,
-        role: row.get(2)?,
+        role,
         workspace: row.get(3)?,
         tool_profile: row.get(4)?,
         autonomy_level: row.get(5)?,
@@ -978,6 +1014,7 @@ fn map_bot_blueprint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotBluepri
         created_at: row.get(20)?,
         updated_at: row.get(21)?,
         owner_account: row.get(22).unwrap_or_default(),
+        bot_kind,
     })
 }
 
@@ -1066,6 +1103,7 @@ fn map_bot_dispatch_message_row(
         content: row.get(7)?,
         status: row.get(8)?,
         created_at: row.get(9)?,
+        task_id: row.get(10).unwrap_or_default(),
     })
 }
 
@@ -1103,9 +1141,17 @@ impl Database {
     ) -> Result<BotDispatchMessageRecord> {
         let now = Utc::now().to_rfc3339();
         let conn = self.write_conn();
+        // Inherit existing task_id for this dispatch_id if already linked
+        let inherited_task_id: String = conn
+            .query_row(
+                "SELECT task_id FROM bot_dispatch_messages WHERE dispatch_id = ?1 AND task_id != '' ORDER BY id ASC LIMIT 1",
+                params![dispatch_id.trim()],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap_or_default();
         conn.execute(
-            "INSERT INTO bot_dispatch_messages (dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO bot_dispatch_messages (dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, task_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 dispatch_id.trim(),
                 workspace.trim(),
@@ -1115,6 +1161,7 @@ impl Database {
                 sender.trim(),
                 content.trim(),
                 status.trim(),
+                inherited_task_id,
                 now
             ],
         )?;
@@ -1125,10 +1172,39 @@ impl Database {
             params![status.trim(), dispatch_id.trim()],
         )?;
         let mut stmt = conn.prepare(
-            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
              FROM bot_dispatch_messages WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![row_id], map_bot_dispatch_message_row)?)
+    }
+
+    pub fn set_bot_dispatch_task_id(&self, dispatch_id: &str, task_id: &str) -> Result<()> {
+        let conn = self.write_conn();
+        conn.execute(
+            "UPDATE bot_dispatch_messages SET task_id = ?1 WHERE UPPER(dispatch_id) = ?2",
+            params![task_id.trim(), dispatch_id.trim().to_ascii_uppercase()],
+        )?;
+        Ok(())
+    }
+
+    pub fn latest_dispatch_activity_by_workspace(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT workspace, MAX(created_at) FROM bot_dispatch_messages GROUP BY workspace",
+        )?;
+        let mut map = std::collections::HashMap::new();
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for r in rows.flatten() {
+            let key = if r.0.trim().is_empty() {
+                "__global__".to_string()
+            } else {
+                r.0
+            };
+            map.insert(key, r.1);
+        }
+        Ok(map)
     }
 
     pub fn list_bot_dispatch_messages(
@@ -1140,7 +1216,7 @@ impl Database {
         let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
-            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
              FROM bot_dispatch_messages WHERE 1=1",
         );
         let mut binds: Vec<String> = Vec::new();
@@ -1176,7 +1252,7 @@ impl Database {
     ) -> Result<Option<BotDispatchMessageRecord>> {
         let conn = self.write_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
              FROM bot_dispatch_messages
              WHERE UPPER(dispatch_id) = ?1 AND stage = 'user_task'
              ORDER BY id ASC LIMIT 1",
@@ -1213,7 +1289,7 @@ impl Database {
         let conn = self.write_conn();
         let lim = limit.clamp(1, 50) as i64;
         let mut sql = String::from(
-            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
              FROM bot_dispatch_messages
              WHERE stage = 'user_task' AND status IN ('pending', 'mail_sent', 'received', 'working')",
         );

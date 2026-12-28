@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
+  Collapse,
   Drawer,
   Input,
   Popconfirm,
@@ -95,6 +96,7 @@ export function BotFactoryPage() {
 
   // Simple modal to add a custom bot
   const [customOpen, setCustomOpen] = useState(false);
+  const [customKind, setCustomKind] = useState<'workflow' | 'patrol'>('workflow');
   const [customName, setCustomName] = useState('');
   const [customWorkspace, setCustomWorkspace] = useState('');
   const [customPrompt, setCustomPrompt] = useState('');
@@ -233,19 +235,34 @@ export function BotFactoryPage() {
     [currentAccountBots, activeRoomWs]
   );
 
+  const workflowTemplates = useMemo(
+    () => templates.filter((t) => t.bot_kind === 'workflow'),
+    [templates]
+  );
+
+  const patrolTemplates = useMemo(
+    () => templates.filter((t) => t.bot_kind !== 'workflow'),
+    [templates]
+  );
+
   const primaryTemplateBots = useMemo(() => {
     const map = new Map<string, BotBlueprintItem>();
     for (const tpl of templates) {
-      const found = currentRoomBots.find((b) => b.role === tpl.role);
+      const pool = tpl.bot_kind === 'workflow' ? currentAccountBots : currentRoomBots;
+      const found = pool.find((b) => b.role === tpl.role);
       if (found) map.set(tpl.id, found);
     }
     return map;
-  }, [currentRoomBots, templates]);
+  }, [currentAccountBots, currentRoomBots, templates]);
 
   const extraAccountBots = useMemo(() => {
     const matchedIds = new Set(Array.from(primaryTemplateBots.values()).map((b) => b.id));
-    return currentRoomBots.filter((b) => !matchedIds.has(b.id));
-  }, [currentRoomBots, primaryTemplateBots]);
+    return currentAccountBots.filter(
+      (b) =>
+        !matchedIds.has(b.id) &&
+        (b.bot_kind === 'workflow' || (b.workspace || '').trim() === activeRoomWs)
+    );
+  }, [currentAccountBots, activeRoomWs, primaryTemplateBots]);
 
   const heartbeatForAccount = useCallback(
     (accKey?: string): BotAccountHeartbeat | null => {
@@ -464,10 +481,14 @@ export function BotFactoryPage() {
     if (!selectedAccount) return;
     setTogglingKey(tpl.id);
     try {
-      const existing = currentRoomBots.find((b) => b.role === tpl.role);
+      const existing = (tpl.bot_kind === 'workflow' ? currentAccountBots : currentRoomBots).find(
+        (b) => b.role === tpl.role
+      );
       const ownerVal = selectedAccount.key === '__legacy__' ? '' : selectedAccount.key;
       const baseTitle = SIMPLE_TEMPLATE_COPY[tpl.id]?.title || tpl.name;
-      const scopedName = activeRoomWs ? `${activeRoomWs} · ${baseTitle}` : baseTitle;
+      const isWorkflowTpl = tpl.bot_kind === 'workflow';
+      const scopedName = !isWorkflowTpl && activeRoomWs ? `${activeRoomWs} · ${baseTitle}` : baseTitle;
+      const scopedWs = isWorkflowTpl ? '' : activeRoomWs;
       if (checked) {
         if (existing) {
           await apiFetch('/api/admin/bots', {
@@ -476,6 +497,7 @@ export function BotFactoryPage() {
               bot_id: existing.id,
               status: 'active',
               owner_account: ownerVal,
+              bot_kind: isWorkflowTpl ? 'workflow' : 'patrol',
             }),
           });
         } else {
@@ -484,13 +506,18 @@ export function BotFactoryPage() {
             body: JSON.stringify({
               template_id: tpl.id,
               name: scopedName,
-              workspace: activeRoomWs,
+              workspace: scopedWs,
               owner_account: ownerVal,
-              cooldown_mins: cadenceInfo.mins,
+              bot_kind: isWorkflowTpl ? 'workflow' : 'patrol',
+              cooldown_mins: isWorkflowTpl ? 0 : cadenceInfo.mins,
             }),
           });
         }
-        message.success(`已为「${activeRoomLabel}」开启「${baseTitle}」`);
+        message.success(
+          isWorkflowTpl
+            ? `已开启流程 Bot「${baseTitle}」（所有项目通用）`
+            : `已为「${activeRoomLabel}」开启「${baseTitle}」`
+        );
       } else if (existing) {
         await apiFetch('/api/admin/bots', {
           method: 'POST',
@@ -554,19 +581,23 @@ export function BotFactoryPage() {
     }
     setSavingCustom(true);
     try {
+      const isWf = customKind === 'workflow';
       await apiFetch('/api/admin/bots', {
         method: 'POST',
         body: JSON.stringify({
           name: customName.trim(),
-          workspace: customWorkspace,
+          bot_kind: customKind,
+          workspace: isWf ? '' : customWorkspace,
           prompt: customPrompt.trim(),
-          notify_condition: '仅在发现异常或需要我确认时通知，正常时静默',
-          cooldown_mins: cadenceInfo.mins,
+          notify_condition: isWf
+            ? '按需触发，任务完成后汇报结果'
+            : '仅在发现异常或需要我确认时通知，正常时静默',
+          cooldown_mins: isWf ? 0 : cadenceInfo.mins,
           owner_account:
             targetAccount && targetAccount.key !== '__legacy__' ? targetAccount.key : '',
         }),
       });
-      message.success(`已添加自定义 Bot「${customName.trim()}」`);
+      message.success(`已添加自定义${isWf ? '流程' : '值守'} Bot「${customName.trim()}」`);
       setCustomName('');
       setCustomWorkspace('');
       setCustomPrompt('');
@@ -583,13 +614,15 @@ export function BotFactoryPage() {
     if (!editingBot) return;
     setSavingEdit(true);
     try {
+      const isWf = editingBot.bot_kind === 'workflow';
       await apiFetch('/api/admin/bots', {
         method: 'POST',
         body: JSON.stringify({
           bot_id: editingBot.id,
           name: editingBot.name,
-          workspace: editingBot.workspace || '__global__',
-          cooldown_mins: editingBot.cooldown_mins,
+          bot_kind: isWf ? 'workflow' : 'patrol',
+          workspace: isWf ? '__global__' : editingBot.workspace || '__global__',
+          cooldown_mins: isWf ? 0 : editingBot.cooldown_mins,
           notify_condition: editingBot.notify_condition,
           prompt: editingBot.prompt,
           owner_account: editingBot.owner_account ?? '',
@@ -1112,6 +1145,7 @@ export function BotFactoryPage() {
         onSelectWs={setSelectedWs}
         bots={currentAccountBots}
         workers={workers}
+        roomActivity={syncState?.room_latest_activity || {}}
         selectedAccount={selectedAccount}
         mcpMention={mcpMention}
         onOpenNewBot={(wsName) => {
@@ -1138,12 +1172,12 @@ export function BotFactoryPage() {
           items={[
             {
               key: 'bots',
-              label: `本室子 Bot (${currentRoomBots.filter((b) => b.status === 'active').length})`,
+              label: `Bot 开关 (${activeAccountBots.length})`,
               children: (
-                <div className="mb-stack-12">
+                <div className="mb-stack-16">
                   <div className={styles.stepHeader}>
                     <div className={styles.iosDesc}>
-                      当前作用域：<strong>{activeRoomLabel}</strong>。每个项目开启的预设 Bot 都是独立子 Bot（独立记忆、独立冷却与独立巡检记录），互不干扰。
+                      <strong>流程 Bot</strong>（按需发项目名即跑，跨项目通用）与 <strong>值守 Bot</strong>（当前项目 <strong>{activeRoomLabel}</strong> 后台定时巡检）分开管理。
                     </div>
                     <Button
                       size="small"
@@ -1158,130 +1192,145 @@ export function BotFactoryPage() {
                     </Button>
                   </div>
 
-                  <div className={styles.iosGroup}>
-                    {templates.map((tpl) => {
-                      const copy = SIMPLE_TEMPLATE_COPY[tpl.id] || { title: tpl.name, desc: tpl.summary };
-                      const existing = primaryTemplateBots.get(tpl.id);
-                      const isOn = existing?.status === 'active';
-                      const isTripped = existing?.status === 'tripped';
-                      const isCovered = existing ? isBotCoveredBySchedules(existing.id, accountRemoteSchedules) : false;
-                      return (
-                        <div key={tpl.id} className={styles.iosRow}>
-                          <div className={styles.iosMain}>
-                            <div className={styles.iosTitleLine}>
-                              <span className={styles.iosTitle}>{copy.title}</span>
-                              {existing && <Tag className="mb-mono">{existing.id}</Tag>}
-                              {existing?.workspace && <Tag>{existing.workspace}</Tag>}
-                              {isOn && isCovered && (
-                                <StatusChip tone="success" dot>
-                                  已绑定定时
-                                </StatusChip>
-                              )}
-                              {isTripped && <StatusChip tone="danger">连续失败已暂停，重新打开可恢复</StatusChip>}
-                            </div>
-                            <div className={styles.iosDesc}>{copy.desc}</div>
-                            {existing && (existing.last_run_at || existing.last_summary) && (
-                              <div className={styles.botMetaRow}>
-                                {existing.last_run_at && (
-                                  <span className="mb-text-xs mb-muted">
-                                    最近运行：<RelativeTime value={existing.last_run_at} />
-                                  </span>
-                                )}
-                                {existing.last_summary && (
-                                  <span className="mb-text-xs mb-muted">结果：{existing.last_summary}</span>
-                                )}
+                  <div className="mb-stack-8">
+                    <div className={styles.iosTitle}>流程 Bot · 提示词流水线（不跑定时，发项目名即执行）</div>
+                    <div className={styles.iosGroup}>
+                      {workflowTemplates.map((tpl) => {
+                        const copy = SIMPLE_TEMPLATE_COPY[tpl.id] || { title: tpl.name, desc: tpl.summary };
+                        const existing = primaryTemplateBots.get(tpl.id);
+                        const isOn = existing?.status === 'active';
+                        return (
+                          <div key={tpl.id} className={styles.iosRow}>
+                            <div className={styles.iosMain}>
+                              <div className={styles.iosTitleLine}>
+                                <span className={styles.iosTitle}>{copy.title}</span>
+                                <Tag color="blue">流程</Tag>
+                                {existing && <Tag className="mb-mono">{existing.id}</Tag>}
                               </div>
-                            )}
-                          </div>
-                          <div className={styles.iosRight}>
-                            {existing && isOn && scheduleScopeMode === 'per_bot' && (
-                              <Button
-                                size="small"
-                                icon={copiedBotId === existing.id ? <CheckOutlined /> : <CopyOutlined />}
-                                onClick={() => void handleCopyStartPrompt(existing)}
-                              >
-                                {copiedBotId === existing.id ? '已复制' : '单独定时'}
-                              </Button>
-                            )}
-                            {existing && (
-                              <Button
-                                size="small"
-                                type="text"
-                                icon={<SettingOutlined />}
-                                onClick={() => setEditingBot({ ...existing })}
-                              >
-                                微调
-                              </Button>
-                            )}
-                            <Switch
-                              checked={isOn}
-                              loading={togglingKey === tpl.id}
-                              onChange={(checked) => void handleToggleTemplate(tpl, checked)}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-
-                    {extraAccountBots.map((bot) => {
-                      const isOn = bot.status === 'active';
-                      const isCovered = isBotCoveredBySchedules(bot.id, accountRemoteSchedules);
-                      return (
-                        <div key={bot.id} className={styles.iosRow}>
-                          <div className={styles.iosMain}>
-                            <div className={styles.iosTitleLine}>
-                              <span className={styles.iosTitle}>{bot.name}</span>
-                              <Tag className="mb-mono">{bot.id}</Tag>
-                              <Tag>自定义</Tag>
-                              {bot.workspace && <Tag>{bot.workspace}</Tag>}
-                              {isOn && isCovered && (
-                                <StatusChip tone="success" dot>
-                                  已绑定定时
-                                </StatusChip>
-                              )}
+                              <div className={styles.iosDesc}>{copy.desc}</div>
                             </div>
-                            <div className={styles.iosDesc}>{bot.prompt}</div>
-                            {(bot.last_run_at || bot.last_summary) && (
-                              <div className={styles.botMetaRow}>
-                                {bot.last_run_at && (
-                                  <span className="mb-text-xs mb-muted">
-                                    最近运行：<RelativeTime value={bot.last_run_at} />
-                                  </span>
-                                )}
-                                {bot.last_summary && (
-                                  <span className="mb-text-xs mb-muted">结果：{bot.last_summary}</span>
-                                )}
-                              </div>
-                            )}
+                            <div className={styles.iosRight}>
+                              {existing && (
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<SettingOutlined />}
+                                  onClick={() => setEditingBot({ ...existing })}
+                                >
+                                  改提示词
+                                </Button>
+                              )}
+                              <Switch
+                                checked={isOn}
+                                loading={togglingKey === tpl.id}
+                                onChange={(checked) => void handleToggleTemplate(tpl, checked)}
+                              />
+                            </div>
                           </div>
-                          <div className={styles.iosRight}>
-                            {isOn && scheduleScopeMode === 'per_bot' && (
-                              <Button
-                                size="small"
-                                icon={copiedBotId === bot.id ? <CheckOutlined /> : <CopyOutlined />}
-                                onClick={() => void handleCopyStartPrompt(bot)}
-                              >
-                                {copiedBotId === bot.id ? '已复制' : '单独定时'}
-                              </Button>
-                            )}
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<SettingOutlined />}
-                              onClick={() => setEditingBot({ ...bot })}
-                            >
-                              微调
-                            </Button>
-                            <Switch
-                              checked={isOn}
-                              loading={togglingKey === bot.id}
-                              onChange={(checked) => void handleToggleExistingBot(bot, checked)}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
+
+                  <div className="mb-stack-8">
+                    <div className={styles.iosTitle}>值守 Bot · 后台定时巡检（作用域：{activeRoomLabel}）</div>
+                    <div className={styles.iosGroup}>
+                      {patrolTemplates.map((tpl) => {
+                        const copy = SIMPLE_TEMPLATE_COPY[tpl.id] || { title: tpl.name, desc: tpl.summary };
+                        const existing = primaryTemplateBots.get(tpl.id);
+                        const isOn = existing?.status === 'active';
+                        const isTripped = existing?.status === 'tripped';
+                        const isCovered = existing ? isBotCoveredBySchedules(existing.id, accountRemoteSchedules) : false;
+                        return (
+                          <div key={tpl.id} className={styles.iosRow}>
+                            <div className={styles.iosMain}>
+                              <div className={styles.iosTitleLine}>
+                                <span className={styles.iosTitle}>{copy.title}</span>
+                                {existing && <Tag className="mb-mono">{existing.id}</Tag>}
+                                {existing?.workspace && <Tag>{existing.workspace}</Tag>}
+                                {isOn && isCovered && (
+                                  <StatusChip tone="success" dot>
+                                    已绑定定时
+                                  </StatusChip>
+                                )}
+                                {isTripped && <StatusChip tone="danger">连续失败已暂停，重新打开可恢复</StatusChip>}
+                              </div>
+                              <div className={styles.iosDesc}>{copy.desc}</div>
+                              {existing && (existing.last_run_at || existing.last_summary) && (
+                                <div className={styles.botMetaRow}>
+                                  {existing.last_run_at && (
+                                    <span className="mb-text-xs mb-muted">
+                                      最近运行：<RelativeTime value={existing.last_run_at} />
+                                    </span>
+                                  )}
+                                  {existing.last_summary && (
+                                    <span className="mb-text-xs mb-muted">结果：{existing.last_summary}</span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            <div className={styles.iosRight}>
+                              {existing && (
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<SettingOutlined />}
+                                  onClick={() => setEditingBot({ ...existing })}
+                                >
+                                  微调
+                                </Button>
+                              )}
+                              <Switch
+                                checked={isOn}
+                                loading={togglingKey === tpl.id}
+                                onChange={(checked) => void handleToggleTemplate(tpl, checked)}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {extraAccountBots.length > 0 && (
+                    <div className="mb-stack-8">
+                      <div className={styles.iosTitle}>自定义 Bot</div>
+                      <div className={styles.iosGroup}>
+                        {extraAccountBots.map((bot) => {
+                          const isOn = bot.status === 'active';
+                          const isWf = bot.bot_kind === 'workflow';
+                          return (
+                            <div key={bot.id} className={styles.iosRow}>
+                              <div className={styles.iosMain}>
+                                <div className={styles.iosTitleLine}>
+                                  <span className={styles.iosTitle}>{bot.name}</span>
+                                  <Tag className="mb-mono">{bot.id}</Tag>
+                                  <Tag color={isWf ? 'blue' : undefined}>{isWf ? '流程' : '值守'}</Tag>
+                                  {bot.workspace && <Tag>{bot.workspace}</Tag>}
+                                </div>
+                                <div className={styles.iosDesc}>{bot.prompt}</div>
+                              </div>
+                              <div className={styles.iosRight}>
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<SettingOutlined />}
+                                  onClick={() => setEditingBot({ ...bot })}
+                                >
+                                  微调
+                                </Button>
+                                <Switch
+                                  checked={isOn}
+                                  loading={togglingKey === bot.id}
+                                  onChange={(checked) => void handleToggleExistingBot(bot, checked)}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ),
             },
@@ -1290,200 +1339,162 @@ export function BotFactoryPage() {
               label: `定时与激活 (${accountHealth.activeRemoteCount})`,
               children: (
                 <div className="mb-stack-16">
-                  <div className={styles.verifyGrid}>
-                    <div className={styles.verifyStep}>
-                      <div className={styles.verifyStepHeader}>
-                        <span className={styles.verifyStepTitle}>1. 本地 Bot 开关</span>
-                        <StatusChip tone={activeAccountBots.length > 0 ? 'success' : 'neutral'} dot>
-                          {activeAccountBots.length > 0 ? `已开 ${activeAccountBots.length} 个` : '未开启'}
-                        </StatusChip>
-                      </div>
-                      <div className={styles.iosDesc}>
-                        {activeBotIds.length > 0 ? `锁定 ID：${activeBotIds.join('、')}` : '请先在「Bot 开关」打开至少 1 个 Bot'}
-                      </div>
+                  <Banner tone={accountHealth.status === 'active' ? 'success' : 'info'}>
+                    <div>
+                      <strong>它是干什么的？</strong> 云端 Gemini 不能被本机直接调用，所以只需要复制下方口令给 Gemini 建好两条自动规则：
+                      <strong> ① 发任务时靠邮件秒级醒来接单</strong>；
+                      <strong> ② 没人发任务时按设定频率静默巡检兜底</strong>（健康期 0 打扰）。
                     </div>
+                  </Banner>
 
-                    <div className={styles.verifyStep}>
-                      <div className={styles.verifyStepHeader}>
-                        <span className={styles.verifyStepTitle}>2. 远端定时回执</span>
-                        <StatusChip
-                          tone={
-                            allActiveCovered
-                              ? 'success'
-                              : accountHealth.activeRemoteCount > 0
-                                ? 'warning'
-                                : 'neutral'
-                          }
-                          dot
-                        >
-                          {allActiveCovered
-                            ? '已登记并覆盖'
-                            : accountHealth.activeRemoteCount > 0
-                              ? `已覆盖 ${coveredBotCount}/${activeAccountBots.length}`
-                              : '未收到回执'}
-                        </StatusChip>
+                  <div className={styles.iosGroup}>
+                    <div className={styles.iosRow}>
+                      <div className={styles.iosMain}>
+                        <div className={styles.iosTitleLine}>
+                          <span className={styles.iosTitle}>当前激活状态</span>
+                          <StatusChip tone={healthTone} dot>
+                            {accountHealth.label}
+                          </StatusChip>
+                          {accountLastHeartbeat && (
+                            <span className="mb-text-xs mb-muted">
+                              最近心跳 <RelativeTime value={accountLastHeartbeat} />
+                            </span>
+                          )}
+                        </div>
+                        <div className={styles.iosDesc}>
+                          已开启 {activeAccountBots.length} 个 Bot · 已绑定 {accountHealth.activeRemoteCount} 条远端自动规则
+                        </div>
                       </div>
-                      <div className={styles.iosDesc}>
-                        {accountHealth.activeRemoteCount > 0
-                          ? `已绑定 ${accountHealth.activeRemoteCount} 条本账号专属定时`
-                          : '发完启动提示词后，AI 会自动回传定时状态'}
-                      </div>
-                    </div>
-
-                    <div className={styles.verifyStep}>
-                      <div className={styles.verifyStepHeader}>
-                        <span className={styles.verifyStepTitle}>3. 心跳归属校验</span>
-                        <StatusChip tone={healthTone} dot>
-                          {accountHealth.status === 'mismatch'
-                            ? '串号已拦截'
-                            : accountHealth.status === 'active'
-                              ? '归属一致'
-                              : '等待握手'}
-                        </StatusChip>
-                      </div>
-                      <div className={styles.iosDesc}>
-                        {accountHealth.status === 'mismatch'
-                          ? `误用账号：${accountHb?.last_caller_account || '未知'}`
-                          : accountLastHeartbeat
-                            ? `命中：${accountHb?.last_bot_ids || '本账号全部活跃 Bot'}`
-                            : '复制「自检探针」发给远端 AI 可立刻验证连通'}
-                      </div>
+                      <Button
+                        type="primary"
+                        icon={copiedPrompt ? <CheckOutlined /> : <CopyOutlined />}
+                        disabled={activeAccountBots.length === 0}
+                        onClick={() => void handleCopyStartPrompt()}
+                      >
+                        {copiedPrompt ? '已复制激活口令' : '一键复制激活口令'}
+                      </Button>
                     </div>
                   </div>
 
-                  {activeAccountBots.length === 0 ? (
-                    <Banner tone="info">
-                      请先在「Bot 开关」中至少打开 1 个 Bot，再添加远端定时。
-                    </Banner>
-                  ) : (
-                    <>
-                      <div>
-                        <div className={styles.fieldLabel}>定时拆分粒度（防错乱）</div>
-                        <Segmented
-                          block
-                          value={scheduleScopeMode}
-                          onChange={(v) => setScheduleScopeMode(v as 'account' | 'per_bot')}
-                          options={[
-                            { label: '合并 1 个定时（锁定本账号全部已开 Bot）', value: 'account' },
-                            { label: '单 Bot 独立定时（1 对 1 细分）', value: 'per_bot' },
-                          ]}
-                        />
-                      </div>
-
-                      {scheduleScopeMode === 'account' ? (
-                        <>
-                          <div>
-                            <div className={styles.fieldLabel}>
-                              希望远端 AI 多久巡检一次？
-                              {isGeminiAccount ? '（Gemini 定时原生最低间隔为 1 小时）' : ''}
-                            </div>
-                            <Segmented
-                              block
-                              value={cadenceKey}
-                              onChange={(v) => void handleChangeCadence(v as CadenceKey)}
-                              options={availableCadenceOptions.map((c) => ({ label: c.label, value: c.value }))}
-                            />
-                          </div>
-
-                          <div className={styles.actionRow}>
-                            <Button
-                              type="primary"
-                              icon={copiedPrompt ? <CheckOutlined /> : <CopyOutlined />}
-                              onClick={() => void handleCopyStartPrompt()}
-                            >
-                              {copiedPrompt ? '已复制启动提示词' : '一键复制启动提示词'}
-                            </Button>
-                            <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopyVerifyProbe()}>
-                              复制自检探针
-                            </Button>
-                            <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopyPullPrompt()}>
-                              核对远端已有定时
-                            </Button>
-                            <Button size="small" onClick={() => setShowPromptPreview((v) => !v)}>
-                              {showPromptPreview ? '收起预览' : '查看提示词'}
-                            </Button>
-                          </div>
-
-                          {showPromptPreview && (
-                            <div className="mb-stack-8">
-                              <div>
-                                <div className={styles.fieldLabel}>远端 AI 中的 MCP 呼出名（默认 @McpHome）</div>
-                                <Input
-                                  className="mb-w-full"
-                                  size="small"
-                                  value={mcpMention}
-                                  onChange={(e) => setMcpMention(e.target.value)}
-                                  placeholder="@McpHome"
-                                />
-                              </div>
-                              <CodeBlock code={buildStartPrompt()} language="text" />
-                            </div>
-                          )}
-                        </>
-                      ) : (
-                        <div className={styles.iosGroup}>
-                          {activeAccountBots.map((bot) => {
-                            const covered = isBotCoveredBySchedules(bot.id, accountRemoteSchedules);
-                            return (
-                              <div key={bot.id} className={styles.iosRow}>
-                                <div className={styles.iosMain}>
-                                  <div className={styles.iosTitleLine}>
-                                    <span className={styles.iosTitle}>{bot.name}</span>
-                                    <Tag className="mb-mono">{bot.id}</Tag>
-                                    <StatusChip tone={covered ? 'success' : 'neutral'} dot>
-                                      {covered ? '已登记定时' : '待启动'}
-                                    </StatusChip>
-                                  </div>
-                                  <div className={styles.iosDesc}>
-                                    专属任务名：McpHome·{selectedAccount.name}·{bot.name}({bot.id})
-                                  </div>
-                                </div>
-                                <Button
-                                  type="primary"
-                                  size="small"
-                                  icon={copiedBotId === bot.id ? <CheckOutlined /> : <CopyOutlined />}
-                                  onClick={() => void handleCopyStartPrompt(bot)}
-                                >
-                                  {copiedBotId === bot.id ? '已复制' : '复制本 Bot 提示词'}
-                                </Button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  {accountRemoteSchedules.length > 0 && (
-                    <div className="mb-stack-8">
-                      <div className={styles.iosTitle}>已登记的远端定时任务</div>
-                      <div className={styles.iosGroup}>
-                        {accountRemoteSchedules.map((rs) => (
-                          <div key={rs.id} className={styles.iosRow}>
-                            <div className={styles.iosMain}>
-                              <div className={styles.iosTitleLine}>
-                                <span className="mb-text-sm">
-                                  <strong>{rs.name}</strong>
-                                </span>
-                                <Tag>{rs.peer_client}</Tag>
-                                {rs.cadence && <Tag>{rs.cadence}</Tag>}
-                                {rs.bot_ids && <Tag className="mb-mono">{rs.bot_ids}</Tag>}
-                                <StatusChip tone={rs.status === 'active' ? 'success' : 'neutral'}>
-                                  {rs.status === 'active' ? '运行中' : '已暂停'}
-                                </StatusChip>
-                              </div>
-                            </div>
-                            <Popconfirm
-                              title="移除这条本地记录？（不会直接删除远端定时）"
-                              onConfirm={() => void handleDeleteRemoteSchedule(rs.id)}
-                            >
-                              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-                            </Popconfirm>
-                          </div>
-                        ))}
-                      </div>
+                  <div>
+                    <div className={styles.fieldLabel}>
+                      后台兜底巡检频率（仅影响「值守 Bot」；「流程 Bot」按需触发不耗定时额度）
+                      {isGeminiAccount ? ' · Gemini 最低间隔 1 小时' : ''}
                     </div>
-                  )}
+                    <Segmented
+                      block
+                      value={cadenceKey}
+                      onChange={(v) => void handleChangeCadence(v as CadenceKey)}
+                      options={availableCadenceOptions.map((c) => ({ label: c.label, value: c.value }))}
+                    />
+                  </div>
+
+                  <Collapse
+                    size="small"
+                    items={[
+                      {
+                        key: 'advanced',
+                        label: `高级选项（提示词预览、自检探针、单 Bot 独立定时、已登记规则 ${accountRemoteSchedules.length} 条）`,
+                        children: (
+                          <div className="mb-stack-12">
+                            <div className={styles.actionRow}>
+                              <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopyVerifyProbe()}>
+                                复制自检探针
+                              </Button>
+                              <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopyPullPrompt()}>
+                                核对远端已有定时
+                              </Button>
+                              <Button size="small" onClick={() => setShowPromptPreview((v) => !v)}>
+                                {showPromptPreview ? '收起提示词' : '查看原始提示词'}
+                              </Button>
+                            </div>
+
+                            {showPromptPreview && (
+                              <div className="mb-stack-8">
+                                <div>
+                                  <div className={styles.fieldLabel}>远端 AI 中的 MCP 呼出名（默认 @McpHome）</div>
+                                  <Input
+                                    className="mb-w-full"
+                                    size="small"
+                                    value={mcpMention}
+                                    onChange={(e) => setMcpMention(e.target.value)}
+                                    placeholder="@McpHome"
+                                  />
+                                </div>
+                                <CodeBlock code={buildStartPrompt()} language="text" />
+                              </div>
+                            )}
+
+                            <div>
+                              <div className={styles.fieldLabel}>定时拆分粒度</div>
+                              <Segmented
+                                block
+                                size="small"
+                                value={scheduleScopeMode}
+                                onChange={(v) => setScheduleScopeMode(v as 'account' | 'per_bot')}
+                                options={[
+                                  { label: '合并 1 个定时（推荐）', value: 'account' },
+                                  { label: '单 Bot 独立定时', value: 'per_bot' },
+                                ]}
+                              />
+                            </div>
+
+                            {scheduleScopeMode === 'per_bot' && activeAccountBots.length > 0 && (
+                              <div className={styles.iosGroup}>
+                                {activeAccountBots.map((bot) => (
+                                  <div key={bot.id} className={styles.iosRow}>
+                                    <div className={styles.iosMain}>
+                                      <div className={styles.iosTitleLine}>
+                                        <span className={styles.iosTitle}>{bot.name}</span>
+                                        <Tag className="mb-mono">{bot.id}</Tag>
+                                      </div>
+                                    </div>
+                                    <Button
+                                      size="small"
+                                      icon={copiedBotId === bot.id ? <CheckOutlined /> : <CopyOutlined />}
+                                      onClick={() => void handleCopyStartPrompt(bot)}
+                                    >
+                                      {copiedBotId === bot.id ? '已复制' : '复制单 Bot 口令'}
+                                    </Button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {accountRemoteSchedules.length > 0 && (
+                              <div className="mb-stack-8">
+                                <div className={styles.iosTitle}>已登记的远端定时任务</div>
+                                <div className={styles.iosGroup}>
+                                  {accountRemoteSchedules.map((rs) => (
+                                    <div key={rs.id} className={styles.iosRow}>
+                                      <div className={styles.iosMain}>
+                                        <div className={styles.iosTitleLine}>
+                                          <span className="mb-text-sm">
+                                            <strong>{rs.name}</strong>
+                                          </span>
+                                          <Tag>{rs.peer_client}</Tag>
+                                          {rs.cadence && <Tag>{rs.cadence}</Tag>}
+                                          <StatusChip tone={rs.status === 'active' ? 'success' : 'neutral'}>
+                                            {rs.status === 'active' ? '运行中' : '已暂停'}
+                                          </StatusChip>
+                                        </div>
+                                      </div>
+                                      <Popconfirm
+                                        title="移除这条本地记录？（不会直接删除远端定时）"
+                                        onConfirm={() => void handleDeleteRemoteSchedule(rs.id)}
+                                      >
+                                        <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                                      </Popconfirm>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ),
+                      },
+                    ]}
+                  />
                 </div>
               ),
             },
@@ -1648,11 +1659,13 @@ export function BotFactoryPage() {
         onDeleteBot={(bot) => void handleDeleteBot(bot)}
         customOpen={customOpen}
         selectedAccountName={selectedAccount.name}
+        customKind={customKind}
         customName={customName}
         customWorkspace={customWorkspace}
         customPrompt={customPrompt}
         savingCustom={savingCustom}
         onCloseCustom={() => setCustomOpen(false)}
+        onChangeCustomKind={setCustomKind}
         onChangeCustomName={setCustomName}
         onChangeCustomWorkspace={setCustomWorkspace}
         onChangeCustomPrompt={setCustomPrompt}

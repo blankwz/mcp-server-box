@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Checkbox, Input, Popconfirm, Select, Tooltip, message } from 'antd';
+import { Button, Checkbox, Input, Popconfirm, Popover, Select, Tooltip, message } from 'antd';
 import {
   CheckCircleOutlined,
   CopyOutlined,
@@ -8,9 +8,10 @@ import {
   LeftOutlined,
   PlusOutlined,
   RightOutlined,
+  RobotOutlined,
   RollbackOutlined,
 } from '@ant-design/icons';
-import { SnapshotItem, WorkspaceItem } from '../../api';
+import { SnapshotItem, WorkspaceItem, apiFetch } from '../../api';
 import { DetailDrawer, ListSkeleton, RelativeTime, Section, StatusChip } from '../../components/ui';
 import { PromptLibraryPicker, appendPromptToBody } from './PromptLibraryPicker';
 import {
@@ -155,6 +156,46 @@ export function TaskEditorDrawer({
   onOpenSnapshotDiff,
 }: TaskEditorDrawerProps) {
   const [newSubtask, setNewSubtask] = useState('');
+  const [dispatchPopoverOpen, setDispatchPopoverOpen] = useState(false);
+  const [dispatchBots, setDispatchBots] = useState<Array<{ id: string; name: string; bot_kind?: string; workspace: string; status: string }>>([]);
+  const [dispatchBotId, setDispatchBotId] = useState<string>('');
+  const [dispatchingToBot, setDispatchingToBot] = useState(false);
+
+  const loadDispatchBots = async () => {
+    try {
+      const res = await apiFetch<{ items: Array<{ id: string; name: string; bot_kind?: string; workspace: string; status: string }> }>('/api/admin/bots');
+      setDispatchBots(Array.isArray(res.items) ? res.items : []);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDispatchToBot = async () => {
+    if (!editingTask) return;
+    setDispatchingToBot(true);
+    try {
+      const content = `${formTitle}\n\n${formBody}`.trim().slice(0, 3800);
+      const res = await apiFetch<{ dispatch_id: string; mail_detail: string }>(
+        '/api/admin/bots/dispatch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            workspace: editingTask.workspace,
+            bot_id: dispatchBotId,
+            content,
+            task_id: editingTask.id,
+            send_wake_email: true,
+          }),
+        }
+      );
+      message.success(`已派给 Bot (${res.dispatch_id})：${res.mail_detail}`);
+      setDispatchPopoverOpen(false);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '派给 Bot 失败');
+    } finally {
+      setDispatchingToBot(false);
+    }
+  };
 
   const checklistItems = useMemo(() => parseChecklist(formBody), [formBody]);
   const checklistDone = useMemo(
@@ -261,6 +302,55 @@ export function TaskEditorDrawer({
                 复制 AI 指令
               </Button>
             )}
+            <Popover
+              trigger="click"
+              open={dispatchPopoverOpen}
+              onOpenChange={(next) => {
+                setDispatchPopoverOpen(next);
+                if (next) void loadDispatchBots();
+              }}
+              content={
+                <div className="mb-stack-8" style={{ width: 260 }}>
+                  <div className="mb-text-xs mb-muted">
+                    将任务 {editingTask.id} 派发到 Bot 工厂执行，进展与结果将自动回写到本任务卡。
+                  </div>
+                  <Select
+                    size="small"
+                    className="mb-w-full"
+                    value={dispatchBotId || '__auto__'}
+                    onChange={(v) => setDispatchBotId(v === '__auto__' ? '' : v)}
+                    options={[
+                      { label: '自动指派本项目值班 Bot', value: '__auto__' },
+                      ...dispatchBots
+                        .filter(
+                          (b) =>
+                            b.status === 'active' &&
+                            (b.bot_kind === 'workflow' ||
+                              !b.workspace ||
+                              b.workspace === editingTask.workspace)
+                        )
+                        .map((b) => ({
+                          label: `${b.bot_kind === 'workflow' ? '[流程] ' : ''}${b.name} (${b.id})`,
+                          value: b.id,
+                        })),
+                    ]}
+                  />
+                  <Button
+                    size="small"
+                    type="primary"
+                    block
+                    loading={dispatchingToBot}
+                    onClick={() => void handleDispatchToBot()}
+                  >
+                    确认派单并唤醒
+                  </Button>
+                </div>
+              }
+            >
+              <Button size="small" icon={<RobotOutlined />}>
+                派给 Bot
+              </Button>
+            </Popover>
             {onDelete && (
               <Popconfirm
                 title={`确认删除任务 ${editingTask.id}？`}

@@ -2,6 +2,7 @@ export interface BotTemplateItem {
   id: string;
   name: string;
   role: string;
+  bot_kind?: 'workflow' | 'patrol' | string;
   summary: string;
   autonomy_level: string;
   tool_profile: string;
@@ -15,6 +16,7 @@ export interface BotBlueprintItem {
   id: string;
   name: string;
   role: string;
+  bot_kind?: 'workflow' | 'patrol' | string;
   workspace: string;
   tool_profile: string;
   autonomy_level: string;
@@ -72,6 +74,26 @@ export const CADENCE_OPTIONS = [
 export type CadenceKey = (typeof CADENCE_OPTIONS)[number]['value'];
 
 export const SIMPLE_TEMPLATE_COPY: Record<string, { title: string; desc: string }> = {
+  'workflow-review-fix-commit': {
+    title: 'Review → 修复 → 提交',
+    desc: '发给它项目名，自动完成代码审查、修复高优缺陷、跑编译测试并规范提交。',
+  },
+  'workflow-perf-100x': {
+    title: '性能 100x 优化',
+    desc: '发给它项目名，自动定位耗时/渲染/打包瓶颈，逐项重构优化并对比验证。',
+  },
+  'workflow-ui-100x': {
+    title: 'UI 美化 100x 重塑',
+    desc: '发给它项目名，自动审视排版、色彩、间距与交互反馈，系统打磨高级质感。',
+  },
+  'workflow-root-cause-fix': {
+    title: '排障根因修复',
+    desc: '发给它项目名或报错现象，自动查日志与提交定位根因、最小修复并防回归。',
+  },
+  'workflow-refactor-docs': {
+    title: '项目整理与重构',
+    desc: '发给它项目名，自动清理死代码、拆分臃肿模块并补齐清晰的架构与文档。',
+  },
   'sre-watchdog': {
     title: '运维哨兵',
     desc: '自动盯住电脑负载、磁盘空间、端口与报错日志，正常静默，出异常才提醒你。',

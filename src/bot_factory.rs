@@ -28,6 +28,7 @@ pub struct BotTemplate {
     pub id: &'static str,
     pub name: &'static str,
     pub role: &'static str,
+    pub bot_kind: &'static str,
     pub summary: &'static str,
     pub autonomy_level: &'static str,
     pub tool_profile: &'static str,
@@ -40,10 +41,83 @@ pub struct BotTemplate {
 
 pub fn builtin_bot_templates() -> Vec<BotTemplate> {
     vec![
+        // === 流程 Bot（提示词流水线 · 按需发项目名即跑） ===
+        BotTemplate {
+            id: "workflow-review-fix-commit",
+            name: "Review → 修复 → 提交 Bot",
+            role: "workflow_review_fix",
+            bot_kind: "workflow",
+            summary: "收到项目名后自动执行：全量/增量代码审查 → 修复高优缺陷 → 编译与测试验证 → 规范 Git 提交。",
+            autonomy_level: "L3",
+            tool_profile: "coding-core",
+            cadence_hint: "on-demand",
+            cooldown_mins: 0,
+            max_failures: 3,
+            notify_condition: "按需触发，任务完成后汇报变更摘要与提交哈希",
+            default_prompt: "针对指定项目按以下 4 步流水线自动执行：\n1. 【代码审查】检查最近变更与核心模块，排查逻辑缺陷、边界漏洞、错误处理缺失与安全隐患，列出高优问题清单。\n2. 【逐项修复】使用最小且干净的改动逐个修复已确认的问题，不破坏原有接口。\n3. 【编译与测试验证】运行项目对应的构建与测试命令（如 cargo check/test、npm run build 等），确保全部通过。\n4. 【规范提交】检查 git status 与 diff，确保不误提交临时文件，按规范 commit message 本地提交，并向我汇报修复项、验证结果与 commit ID。",
+        },
+        BotTemplate {
+            id: "workflow-perf-100x",
+            name: "性能 100x 优化 Bot",
+            role: "workflow_perf_100x",
+            bot_kind: "workflow",
+            summary: "收到项目名后自动定位耗时热点、多余 IO/渲染与包体积瓶颈，逐项优化并做量化对比验证。",
+            autonomy_level: "L3",
+            tool_profile: "coding-core",
+            cadence_hint: "on-demand",
+            cooldown_mins: 0,
+            max_failures: 3,
+            notify_condition: "按需触发，优化完成后汇报瓶颈清单与前后对比",
+            default_prompt: "针对指定项目执行深度性能优化流水线：\n1. 【热点审计】扫描启动耗时、核心接口/SQL 查询、循环分配、锁竞争、前端重复渲染与打包体积，排出 Top 5 真实瓶颈。\n2. 【精准重构】针对每个瓶颈实施高收益优化（缓存、批量合并、异步并发、懒加载、索引或数据结构升级），保持代码可读与行为等价。\n3. 【回归验证】运行测试与构建，确保功能零回归，并用可观测指标（耗时/体积/请求数）总结优化前后对比。",
+        },
+        BotTemplate {
+            id: "workflow-ui-100x",
+            name: "UI 美化 100x 重塑 Bot",
+            role: "workflow_ui_100x",
+            bot_kind: "workflow",
+            summary: "收到项目名后自动审视前端排版、视觉层次、色彩间距、交互反馈与响应式细节，统一打磨高级质感。",
+            autonomy_level: "L3",
+            tool_profile: "coding-core",
+            cadence_hint: "on-demand",
+            cooldown_mins: 0,
+            max_failures: 3,
+            notify_condition: "按需触发，美化完成后汇报视觉改动清单",
+            default_prompt: "针对指定项目执行 UI/UX 高级质感重塑流水线：\n1. 【界面体检】审查核心页面的信息层级、留白节奏、配色对比度、组件对齐、空状态/加载态与交互反馈，指出最影响观感的痛点。\n2. 【系统打磨】遵循项目现有设计语言与 CSS Token，统一圆角/阴影/字号/间距，优化表单与列表的扫视效率及响应式适配。\n3. 【构建验证】确保前端类型检查与生产构建零报错，并汇总视觉与体验提升点。",
+        },
+        BotTemplate {
+            id: "workflow-root-cause-fix",
+            name: "排障根因修复 Bot",
+            role: "workflow_bugfix",
+            bot_kind: "workflow",
+            summary: "收到项目名或报错现象后，自动查日志与最近提交定位根因，最小改动修复并补齐防回归测试。",
+            autonomy_level: "L3",
+            tool_profile: "coding-core",
+            cadence_hint: "on-demand",
+            cooldown_mins: 0,
+            max_failures: 3,
+            notify_condition: "按需触发，定位并修复后汇报根因与验证结果",
+            default_prompt: "针对指定项目的故障或报错执行排障流水线：\n1. 【根因定位】结合报错信息、日志与最近 git 提交定位直接原因与深层根因，不猜不蒙。\n2. 【精准修复】以最小影响面修复根因，避免引入副作用。\n3. 【防回归验证】补充针对性单元测试或验证步骤，跑通构建与测试后汇报根因与修复详情。",
+        },
+        BotTemplate {
+            id: "workflow-refactor-docs",
+            name: "项目整理与重构 Bot",
+            role: "workflow_refactor",
+            bot_kind: "workflow",
+            summary: "收到项目名后自动清理死代码、拆分臃肿大文件、消除重复逻辑并补齐清晰的架构与使用文档。",
+            autonomy_level: "L3",
+            tool_profile: "coding-core",
+            cadence_hint: "on-demand",
+            cooldown_mins: 0,
+            max_failures: 3,
+            notify_condition: "按需触发，整理完成后汇报重构摘要",
+            default_prompt: "针对指定项目执行代码整洁与文档化流水线：\n1. 【结构梳理】找出过长文件、重复逻辑、未使用代码与过时配置。\n2. 【安全重构】按职责拆分模块、消除坏味道，保持外部行为完全一致。\n3. 【验证与文档】跑通全部测试与构建，更新 README/关键注释，并汇报整理成果。",
+        },
+        // === 值守 Bot（定时运维 · 后台静默巡检） ===
         BotTemplate {
             id: "sre-watchdog",
             name: "运维哨兵 Bot",
             role: "sre_watchdog",
+            bot_kind: "patrol",
             summary: "定时巡检主机负载、磁盘、关键端口与错误日志；正常静默，异常时自动提议重启并加密巡检频率。",
             autonomy_level: "L2",
             tool_profile: "ops-readonly",
@@ -57,6 +131,7 @@ pub fn builtin_bot_templates() -> Vec<BotTemplate> {
             id: "nightly-coder",
             name: "夜间研发 Bot",
             role: "nightly_coder",
+            bot_kind: "patrol",
             summary: "自动领取高优待办任务，在隔离 Git Worktree 中拉起无头 CLI 编码与测试，成功后暴露手机预览链接。",
             autonomy_level: "L3",
             tool_profile: "coding-core",
@@ -70,6 +145,7 @@ pub fn builtin_bot_templates() -> Vec<BotTemplate> {
             id: "pm-guardian",
             name: "项目管家 Bot",
             role: "pm_guardian",
+            bot_kind: "patrol",
             summary: "对照项目 VISION.md 与任务看板，揪出超时卡住或待验收任务，把阻塞问题变成单选题推给手机拍板。",
             autonomy_level: "L1",
             tool_profile: "patrol-only",
@@ -83,6 +159,7 @@ pub fn builtin_bot_templates() -> Vec<BotTemplate> {
             id: "intel-curator",
             name: "情报策展 Bot",
             role: "intel_curator",
+            bot_kind: "patrol",
             summary: "按关注主题定时检索最新开源动态与技术更新，去重过滤水文并提炼 3 句话高价值摘要。",
             autonomy_level: "L1",
             tool_profile: "full",
@@ -96,6 +173,7 @@ pub fn builtin_bot_templates() -> Vec<BotTemplate> {
             id: "desktop-rpa",
             name: "桌面值守 Bot",
             role: "desktop_rpa",
+            bot_kind: "patrol",
             summary: "后台无感检查本机桌面软件窗口状态，不抢鼠标；仅在出现异常弹窗时截图告警等待指令。",
             autonomy_level: "L2",
             tool_profile: "desktop-rpa",
@@ -109,6 +187,7 @@ pub fn builtin_bot_templates() -> Vec<BotTemplate> {
             id: "daily-chief-of-staff",
             name: "晨间跨端参谋 Bot",
             role: "chief_of_staff",
+            bot_kind: "patrol",
             summary: "联动本机项目任务进度、主机健康与 Gemini 原生 Google Calendar/Gmail，每天合成一份今日优先行动简报。",
             autonomy_level: "L1",
             tool_profile: "patrol-only",
@@ -122,6 +201,7 @@ pub fn builtin_bot_templates() -> Vec<BotTemplate> {
             id: "ci-incident-responder",
             name: "CI / 告警定位 Bot",
             role: "ci_responder",
+            bot_kind: "patrol",
             summary: "配合 Gemini 邮件触发器或 [McpHome-Bot-Wake] 秒级唤醒，自动读取工作区日志与最近提交定位根因并建任务卡。",
             autonomy_level: "L2",
             tool_profile: "coding-core",
@@ -135,6 +215,7 @@ pub fn builtin_bot_templates() -> Vec<BotTemplate> {
             id: "dep-radar",
             name: "依赖与开源雷达 Bot",
             role: "dep_radar",
+            bot_kind: "patrol",
             summary: "结合 Gemini 全网检索与本机 Cargo.toml / package.json 依赖清单，追踪上游安全补丁与破坏性大版本。",
             autonomy_level: "L1",
             tool_profile: "ops-readonly",
@@ -235,6 +316,7 @@ pub struct BotSyncStatePayload {
     pub recommended_cadence: String,
     pub loop_health: String,
     pub deadlock_warning: bool,
+    pub room_latest_activity: std::collections::HashMap<String, String>,
 }
 
 pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
@@ -289,6 +371,10 @@ pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
     };
 
     let deadlock_warning = !pending_directives.is_empty() && loop_health != "active";
+    let room_latest_activity = state
+        .db
+        .latest_dispatch_activity_by_workspace()
+        .unwrap_or_default();
 
     Ok(BotSyncStatePayload {
         server_time_utc: now.to_rfc3339(),
@@ -304,12 +390,17 @@ pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
         recommended_cadence: rec_cadence.to_string(),
         loop_health: loop_health.to_string(),
         deadlock_warning,
+        room_latest_activity,
     })
 }
 
 /// Returns true if an active bot is due to run (not inside its cooldown window).
 pub fn is_bot_due(bot: &BotBlueprintRecord, now: DateTime<Utc>) -> bool {
     if bot.status != "active" {
+        return false;
+    }
+    // On-demand workflow bots never fire background scheduled patrols; they only respond to dispatches.
+    if bot.bot_kind == "workflow" {
         return false;
     }
     if bot.cooldown_mins <= 0 {
@@ -948,7 +1039,68 @@ pub async fn nudge_room_dispatches(state: &Arc<AppState>, workspace: &str) -> Re
     }))
 }
 
+/// Sync a Bot dispatch stage transition (`received`, `working`, `done`, `failed`) back into its
+/// linked project Markdown task file (if any) so detailed progress lives inside the unified Tasks board.
+pub async fn sync_dispatch_stage_to_task(
+    state: &Arc<AppState>,
+    dispatch_id: &str,
+    stage: &str,
+    actor: &str,
+    note: &str,
+) {
+    let did = dispatch_id.trim().to_ascii_uppercase();
+    if did.is_empty() {
+        return;
+    }
+    let root = state
+        .db
+        .run(move |db| db.get_bot_dispatch_root(&did))
+        .await
+        .ok()
+        .flatten();
+    let Some(root) = root else {
+        return;
+    };
+    let ws_name = root.workspace.trim().to_string();
+    let task_id = root.task_id.trim().to_string();
+    if ws_name.is_empty() || task_id.is_empty() {
+        return;
+    }
+    let ws_root = {
+        let cfg = state.config.read().await;
+        cfg.workspaces
+            .iter()
+            .find(|w| w.name == ws_name || w.aliases.iter().any(|a| a == &ws_name))
+            .map(|w| std::path::PathBuf::from(&w.path))
+    };
+    let Some(ws_root) = ws_root else {
+        return;
+    };
+    let next_status = match stage.trim().to_ascii_lowercase().as_str() {
+        "received" | "working" => Some("in_progress".to_string()),
+        "done" => Some("in_review".to_string()),
+        "failed" => Some("blocked".to_string()),
+        _ => None,
+    };
+    let clean_note = format!("[Bot {} · {}] {}", root.dispatch_id, stage, note.trim());
+    let patch = crate::tasks::TaskUpdatePatch {
+        status: next_status,
+        progress_note: Some(clean_note),
+        actor: Some(if actor.trim().is_empty() {
+            "Bot".to_string()
+        } else {
+            actor.trim().to_string()
+        }),
+        ..Default::default()
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::tasks::update_workspace_task(&ws_root, &task_id, patch)
+    })
+    .await;
+}
+
 /// Dispatch a human task directly from the Project Bot Chatroom, persist the `user_task` bubble,
+/// automatically create or link a project Markdown task card so full details stay unified in Tasks,
 /// immediately fire a `[McpHome-Bot-Wake][WS:<ws>][<D-xxx>]` email to wake Gemini in seconds,
 /// and append a `mail_sent` receipt bubble.
 pub async fn dispatch_bot_task(
@@ -957,6 +1109,7 @@ pub async fn dispatch_bot_task(
     bot_id: &str,
     content: &str,
     send_wake_email: bool,
+    existing_task_id: Option<&str>,
 ) -> Result<serde_json::Value> {
     let trimmed_content = content.trim();
     if trimmed_content.is_empty() {
@@ -971,40 +1124,43 @@ pub async fn dispatch_bot_task(
         workspace.trim().to_string()
     };
     let mut bid_upper = bot_id.trim().to_ascii_uppercase();
-    let bot_name = if !bid_upper.is_empty() {
+    let target_bot: Option<BotBlueprintRecord> = if !bid_upper.is_empty() {
         let bid_q = bid_upper.clone();
         state
             .db
             .run(move |db| db.get_bot_blueprint(&bid_q))
             .await?
-            .map(|b| b.name)
-            .unwrap_or_else(|| bid_upper.clone())
     } else {
-        // Auto-assign to the first active Bot in this room if one exists
         let ws_lookup = if norm_ws.is_empty() {
             "__global__".to_string()
         } else {
             norm_ws.clone()
         };
-        if let Some(auto_bot) = state
+        state
             .db
             .run(move |db| db.list_bot_blueprints(Some("active"), Some(&ws_lookup), 1))
             .await?
             .into_iter()
             .next()
-        {
-            bid_upper = auto_bot.id;
-            auto_bot.name
-        } else {
-            "项目值班 Bot".to_string()
-        }
     };
+    let bot_name = if let Some(ref b) = target_bot {
+        bid_upper = b.id.clone();
+        b.name.clone()
+    } else if !bid_upper.is_empty() {
+        bid_upper.clone()
+    } else {
+        "项目值班 Bot".to_string()
+    };
+    let workflow_prompt_hint = target_bot
+        .as_ref()
+        .filter(|b| b.bot_kind == "workflow" && !b.prompt.trim().is_empty())
+        .map(|b| b.prompt.trim().to_string());
 
     let ws_db = norm_ws.clone();
     let bid_db = bid_upper.clone();
     let bname_db = bot_name.clone();
     let content_db = trimmed_content.to_string();
-    let (dispatch_id, task_msg) = state
+    let (dispatch_id, mut task_msg) = state
         .db
         .run(move |db| {
             let did = db.next_bot_dispatch_id()?;
@@ -1021,6 +1177,90 @@ pub async fn dispatch_bot_task(
             Ok((did, msg))
         })
         .await?;
+
+    // Auto-create or link a unified project Markdown task card when dispatching to a concrete workspace
+    let mut linked_task_id = existing_task_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_default();
+    if !norm_ws.is_empty() {
+        let ws_root = {
+            let cfg = state.config.read().await;
+            cfg.workspaces
+                .iter()
+                .find(|w| w.name == norm_ws || w.aliases.iter().any(|a| a == &norm_ws))
+                .map(|w| std::path::PathBuf::from(&w.path))
+        };
+        if let Some(ws_root) = ws_root {
+            if !linked_task_id.is_empty() {
+                let tid_c = linked_task_id.clone();
+                let note = format!(
+                    "已通过 Bot 工厂派单 [{}] 给 {} ({})",
+                    dispatch_id,
+                    bot_name,
+                    if bid_upper.is_empty() { "自动指派" } else { &bid_upper }
+                );
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::tasks::update_workspace_task(
+                        &ws_root,
+                        &tid_c,
+                        crate::tasks::TaskUpdatePatch {
+                            status: Some("in_progress".to_string()),
+                            progress_note: Some(note),
+                            actor: Some("Bot 工厂".to_string()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .await;
+            } else {
+                let first_line = trimmed_content
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or(trimmed_content)
+                    .trim();
+                let short_line: String = first_line.chars().take(52).collect();
+                let title = if workflow_prompt_hint.is_some() {
+                    format!("[{}] {}", bot_name, short_line)
+                } else {
+                    short_line
+                };
+                let mut md_body = format!(
+                    "## Bot 派单详情\n\n- 派单号: `{}`\n- 目标 Bot: `{}` ({})\n\n### 用户指令\n\n{}\n",
+                    dispatch_id,
+                    bot_name,
+                    if bid_upper.is_empty() { "自动指派" } else { &bid_upper },
+                    trimmed_content
+                );
+                if let Some(ref wf) = workflow_prompt_hint {
+                    md_body.push_str(&format!("\n### 绑定流程提示词\n\n{}\n", wf));
+                }
+                if let Ok(Ok(created)) = tokio::task::spawn_blocking(move || {
+                    crate::tasks::create_workspace_task(
+                        &ws_root,
+                        &title,
+                        Some("medium"),
+                        Some(&md_body),
+                        None,
+                    )
+                })
+                .await
+                {
+                    linked_task_id = created.id;
+                }
+            }
+            if !linked_task_id.is_empty() {
+                let did_link = dispatch_id.clone();
+                let tid_link = linked_task_id.clone();
+                let _ = state
+                    .db
+                    .run(move |db| db.set_bot_dispatch_task_id(&did_link, &tid_link))
+                    .await;
+                task_msg.task_id = linked_task_id.clone();
+            }
+        }
+    }
 
     let mut messages = vec![task_msg];
     let ws_tag = if norm_ws.is_empty() {
@@ -1047,13 +1287,24 @@ pub async fn dispatch_bot_task(
         } else {
             bid_upper.clone()
         };
+        let task_line = if linked_task_id.is_empty() {
+            String::new()
+        } else {
+            format!("关联任务卡: {}\n", linked_task_id)
+        };
+        let workflow_section = match workflow_prompt_hint {
+            Some(ref wf) => format!("\n绑定流程提示词（请严格按以下流程执行）:\n{}\n", wf),
+            None => String::new(),
+        };
         let body = format!(
-            "你在 McpHome 项目聊天室下发了新任务，请云端 AI 立即接管执行：\n\n任务单号: {}\n工作区: {}\n目标 Bot: {} ({})\n任务内容:\n{}\n\n执行步骤:\n1. 调用 bot_heartbeat(peer_client=\"Gemini\", workspace=\"{}\"{}) 领取任务（将自动向聊天室回写「已接单」状态）。\n2. 执行完毕后调用 bot_record_run(bot_id=\"{}\", outcome=\"ok\", dispatch_id=\"{}\", stage=\"done\", summary=\"...\", memory_mode=\"append\") 回传结果。",
+            "你在 McpHome 项目聊天室下发了新任务，请云端 AI 立即接管执行：\n\n任务单号: {}\n{}工作区: {}\n目标 Bot: {} ({})\n任务内容:\n{}{}\n\n执行步骤:\n1. 调用 bot_heartbeat(peer_client=\"Gemini\", workspace=\"{}\"{}) 领取任务（将自动向聊天室回写「已接单」状态）。\n2. 执行完毕后调用 bot_record_run(bot_id=\"{}\", outcome=\"ok\", dispatch_id=\"{}\", stage=\"done\", summary=\"...\", memory_mode=\"append\") 回传结果（结果将自动同步回关联任务卡）。",
             dispatch_id,
+            task_line,
             ws_tag,
             bot_name,
             if bid_upper.is_empty() { "自动匹配" } else { &bid_upper },
             trimmed_content,
+            workflow_section,
             hb_ws_arg,
             if bid_upper.is_empty() {
                 String::new()
@@ -1131,6 +1382,7 @@ pub async fn dispatch_bot_task(
     Ok(serde_json::json!({
         "ok": true,
         "dispatch_id": dispatch_id,
+        "task_id": linked_task_id,
         "workspace": norm_ws,
         "mail_sent": mail_sent,
         "mail_detail": mail_detail,
@@ -1947,7 +2199,10 @@ mod tests {
     #[test]
     fn bot_templates_cooldown_and_circuit_breaker_work() {
         let templates = builtin_bot_templates();
-        assert_eq!(templates.len(), 8);
+        assert_eq!(templates.len(), 13);
+        assert!(find_template("workflow-review-fix-commit").is_some());
+        assert!(find_template("workflow-perf-100x").is_some());
+        assert!(find_template("workflow-ui-100x").is_some());
         assert!(find_template("daily-chief-of-staff").is_some());
         assert!(find_template("ci-incident-responder").is_some());
         assert!(find_template("dep-radar").is_some());

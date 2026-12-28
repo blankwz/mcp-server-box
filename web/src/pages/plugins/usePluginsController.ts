@@ -145,6 +145,26 @@ export function usePluginsController() {
     }
   };
 
+  const handleMovePlugin = async (pluginId: string, direction: 'up' | 'down') => {
+    const idx = plugins.findIndex((p) => p.id === pluginId);
+    if (idx < 0) return;
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= plugins.length) return;
+    const nextOrder = plugins.map((p) => p.id);
+    const tmp = nextOrder[idx];
+    nextOrder[idx] = nextOrder[swapIdx];
+    nextOrder[swapIdx] = tmp;
+    try {
+      await apiFetch('/api/admin/plugins/reorder', {
+        method: 'POST',
+        body: JSON.stringify({ order: nextOrder }),
+      });
+      await refreshPlugins();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '调整插件顺序失败');
+    }
+  };
+
   const openLocalMagpieModal = async () => {
     setLocalMagpieOpen(true);
     setLocalMagpieLoading(true);
@@ -374,6 +394,7 @@ export function usePluginsController() {
     openDetailDrawer,
     loadDiscover,
     handleReloadAll,
+    handleMovePlugin,
     openLocalMagpieModal,
     handleToggle,
     handleRemove,
