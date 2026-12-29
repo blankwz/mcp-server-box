@@ -1138,6 +1138,9 @@ export function BotFactoryPage() {
         templates={templates}
         workers={workers}
         roomActivity={syncState?.room_latest_activity || {}}
+        roomActiveCounts={syncState?.room_active_counts || {}}
+        botActiveCounts={syncState?.bot_active_counts || {}}
+        accountConnected={accountHealth.status === 'active'}
         selectedAccount={selectedAccount}
         mcpMention={mcpMention}
         onOpenNewBot={(wsName) => {

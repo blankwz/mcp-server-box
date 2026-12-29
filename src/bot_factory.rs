@@ -317,6 +317,8 @@ pub struct BotSyncStatePayload {
     pub loop_health: String,
     pub deadlock_warning: bool,
     pub room_latest_activity: std::collections::HashMap<String, String>,
+    pub room_active_counts: std::collections::HashMap<String, crate::db::ActiveDispatchCount>,
+    pub bot_active_counts: std::collections::HashMap<String, crate::db::ActiveDispatchCount>,
 }
 
 pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
@@ -375,6 +377,10 @@ pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
         .db
         .latest_dispatch_activity_by_workspace()
         .unwrap_or_default();
+    let (room_active_counts, bot_active_counts) = state
+        .db
+        .active_dispatch_counts()
+        .unwrap_or_default();
 
     Ok(BotSyncStatePayload {
         server_time_utc: now.to_rfc3339(),
@@ -391,6 +397,8 @@ pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
         loop_health: loop_health.to_string(),
         deadlock_warning,
         room_latest_activity,
+        room_active_counts,
+        bot_active_counts,
     })
 }
 
@@ -3438,5 +3446,26 @@ mod tests {
         assert!(cancelled.is_some());
         assert_eq!(cancelled.unwrap().status, "cancelled");
         assert!(state.db.cancel_bot_dispatch(&did_q).unwrap().is_none());
+
+        // Active dispatch counts reflect the still-received dispatch on `fav`
+        let (by_ws, by_bot) = state.db.active_dispatch_counts().unwrap();
+        assert_eq!(by_ws.get("fav").map(|c| c.running), Some(1));
+        assert_eq!(by_bot.get(&wf_bot.id).map(|c| c.running), Some(1));
+
+        // Non-force cancel rejects `received` dispatch, while force=true terminates it and frees concurrency lock
+        assert!(state.db.cancel_bot_dispatch(&did_wf).unwrap().is_none());
+        let forced = state
+            .db
+            .cancel_bot_dispatch_with_options(&did_wf, true)
+            .unwrap();
+        assert!(forced.is_some());
+        assert_eq!(forced.unwrap().status, "cancelled");
+        assert!(state
+            .db
+            .find_running_workspace_dispatch("fav")
+            .unwrap()
+            .is_none());
+        let (by_ws_after, _) = state.db.active_dispatch_counts().unwrap();
+        assert_eq!(by_ws_after.get("fav").map(|c| c.running).unwrap_or(0), 0);
     }
 }

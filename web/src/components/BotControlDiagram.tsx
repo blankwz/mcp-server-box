@@ -61,6 +61,12 @@ export interface ScheduleDirectiveSummary {
   acked_at?: string | null;
 }
 
+export interface ActiveDispatchCount {
+  running: number;
+  waiting: number;
+  queued: number;
+}
+
 export interface BotSyncState {
   server_time_utc: string;
   heartbeat_meta: BotHeartbeatMeta;
@@ -76,6 +82,8 @@ export interface BotSyncState {
   loop_health: 'active' | 'paused' | 'stale' | 'unbound' | string;
   deadlock_warning: boolean;
   room_latest_activity?: Record<string, string>;
+  room_active_counts?: Record<string, ActiveDispatchCount>;
+  bot_active_counts?: Record<string, ActiveDispatchCount>;
 }
 
 type PromptKind = 'bootstrap' | 'extract' | 'flush';

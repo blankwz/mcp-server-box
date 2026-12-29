@@ -840,27 +840,67 @@ pub(super) async fn nudge_bot_room_api(
     }
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct CancelBotDispatchReq {
+    #[serde(default)]
+    force: bool,
+}
+
 pub(super) async fn cancel_bot_dispatch_api(
     State(state): State<Arc<AppState>>,
     Path(dispatch_id): Path<String>,
+    body: Option<Json<CancelBotDispatchReq>>,
 ) -> Response {
     let did = dispatch_id.trim().to_ascii_uppercase();
+    let force = body.map(|b| b.0.force).unwrap_or(false);
     match state
         .db
         .run(move |db| {
-            let prev_status = db
-                .get_bot_dispatch_root(&did)?
-                .map(|r| r.status)
-                .unwrap_or_default();
-            let cancelled = db.cancel_bot_dispatch(&did)?;
-            Ok((prev_status, cancelled))
+            let root = db.get_bot_dispatch_root(&did)?;
+            let prev_status = root.as_ref().map(|r| r.status.clone()).unwrap_or_default();
+            let linked_task_id = root.as_ref().map(|r| r.task_id.clone()).unwrap_or_default();
+            let cancelled = db.cancel_bot_dispatch_with_options(&did, force)?;
+            Ok((prev_status, linked_task_id, cancelled))
         })
         .await
     {
-        Ok((prev_status, Some(rec))) => {
-            // Only promote the next queued task if the cancelled task held an active slot
-            // (pending/mail_sent) and no other dispatch is currently running in this workspace.
-            let was_active_slot = matches!(prev_status.as_str(), "pending" | "mail_sent");
+        Ok((prev_status, linked_task_id, Some(rec))) => {
+            // Sync cancellation note to the linked Markdown task card if present
+            if !linked_task_id.trim().is_empty() && !rec.workspace.trim().is_empty() {
+                let ws_root = {
+                    let cfg = state.config.read().await;
+                    cfg.workspaces
+                        .iter()
+                        .find(|w| {
+                            w.name == rec.workspace
+                                || w.aliases.iter().any(|a| a == &rec.workspace)
+                        })
+                        .map(|w| std::path::PathBuf::from(&w.path))
+                };
+                if let Some(ws_root) = ws_root {
+                    let tid = linked_task_id.clone();
+                    let note = rec.content.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = crate::tasks::update_workspace_task(
+                            &ws_root,
+                            &tid,
+                            crate::tasks::TaskUpdatePatch {
+                                progress_note: Some(note),
+                                actor: Some("Bot 工厂".to_string()),
+                                ..Default::default()
+                            },
+                        );
+                    })
+                    .await;
+                }
+            }
+            // Promote the next queued task if the cancelled task held an active slot
+            // (pending/mail_sent/received/working) and no other dispatch is currently running.
+            let was_active_slot = matches!(
+                prev_status.as_str(),
+                "pending" | "mail_sent" | "received" | "working"
+            );
+            let mut promoted_id: Option<String> = None;
             if was_active_slot && !rec.workspace.trim().is_empty() {
                 let ws_q = rec.workspace.clone();
                 if let Ok(Some(next_d)) = state
@@ -873,6 +913,7 @@ pub(super) async fn cancel_bot_dispatch_api(
                     })
                     .await
                 {
+                    promoted_id = Some(next_d.dispatch_id.clone());
                     let _ = crate::bot_factory::send_room_nudge_email(
                         &state,
                         &rec.workspace,
@@ -882,12 +923,25 @@ pub(super) async fn cancel_bot_dispatch_api(
                     .await;
                 }
             }
-            Json(json!({ "ok": true, "cancelled": true, "dispatch_id": rec.dispatch_id }))
-                .into_response()
+            Json(json!({
+                "ok": true,
+                "cancelled": true,
+                "forced": force,
+                "dispatch_id": rec.dispatch_id,
+                "promoted_dispatch_id": promoted_id,
+            }))
+            .into_response()
         }
-        Ok((_, None)) => (
+        Ok((_, _, None)) => (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "该任务不存在或已进入执行/终态，无法取消" })),
+            Json(json!({
+                "ok": false,
+                "error": if force {
+                    "该任务不存在或已处于终态，无法终止"
+                } else {
+                    "该任务不存在或已进入执行/终态，无法取消（如需终止执行中任务请使用强制终止）"
+                }
+            })),
         )
             .into_response(),
         Err(e) => (

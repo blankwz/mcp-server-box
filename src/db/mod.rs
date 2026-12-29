@@ -497,6 +497,13 @@ pub struct BotDispatchMessageRecord {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActiveDispatchCount {
+    pub running: usize,
+    pub waiting: usize,
+    pub queued: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpsReportRow {
     #[serde(default)]

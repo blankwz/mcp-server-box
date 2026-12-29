@@ -1449,9 +1449,71 @@ impl Database {
         Ok(rows.flatten().collect())
     }
 
+    /// Aggregate currently active (non-terminal) `user_task` dispatches by workspace and by bot_id.
+    pub fn active_dispatch_counts(
+        &self,
+    ) -> Result<(
+        std::collections::HashMap<String, ActiveDispatchCount>,
+        std::collections::HashMap<String, ActiveDispatchCount>,
+    )> {
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT workspace, bot_id, status FROM bot_dispatch_messages
+             WHERE stage = 'user_task'
+               AND status IN ('pending', 'mail_sent', 'queued', 'received', 'working')",
+        )?;
+        let mut by_ws: std::collections::HashMap<String, ActiveDispatchCount> =
+            std::collections::HashMap::new();
+        let mut by_bot: std::collections::HashMap<String, ActiveDispatchCount> =
+            std::collections::HashMap::new();
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows.flatten() {
+            let (ws_raw, bot_raw, status) = row;
+            let ws_key = if ws_raw.trim().is_empty() {
+                "__global__".to_string()
+            } else {
+                ws_raw.trim().to_string()
+            };
+            let ws_entry = by_ws.entry(ws_key).or_default();
+            match status.as_str() {
+                "received" | "working" => ws_entry.running += 1,
+                "pending" | "mail_sent" => ws_entry.waiting += 1,
+                "queued" => ws_entry.queued += 1,
+                _ => {}
+            }
+            let bot_key = bot_raw.trim().to_string();
+            if !bot_key.is_empty() {
+                let bot_entry = by_bot.entry(bot_key).or_default();
+                match status.as_str() {
+                    "received" | "working" => bot_entry.running += 1,
+                    "pending" | "mail_sent" => bot_entry.waiting += 1,
+                    "queued" => bot_entry.queued += 1,
+                    _ => {}
+                }
+            }
+        }
+        Ok((by_ws, by_bot))
+    }
+
     /// Cancel a pending/mail_sent/queued dispatch so Gemini will no longer claim it.
     /// Returns the cancelled root record if cancellable, or None if not found / already terminal.
     pub fn cancel_bot_dispatch(&self, dispatch_id: &str) -> Result<Option<BotDispatchMessageRecord>> {
+        self.cancel_bot_dispatch_with_options(dispatch_id, false)
+    }
+
+    /// Cancel a dispatch; when `force` is true, also allows forcefully terminating a stuck
+    /// `received` or `working` dispatch so the workspace concurrency lock can be released immediately.
+    pub fn cancel_bot_dispatch_with_options(
+        &self,
+        dispatch_id: &str,
+        force: bool,
+    ) -> Result<Option<BotDispatchMessageRecord>> {
         let did = dispatch_id.trim().to_ascii_uppercase();
         if did.is_empty() {
             return Ok(None);
@@ -1459,13 +1521,22 @@ impl Database {
         let Some(root) = self.get_bot_dispatch_root(&did)? else {
             return Ok(None);
         };
-        if !matches!(
-            root.status.as_str(),
-            "pending" | "mail_sent" | "queued"
-        ) {
+        let allowed = if force {
+            matches!(
+                root.status.as_str(),
+                "pending" | "mail_sent" | "queued" | "received" | "working"
+            )
+        } else {
+            matches!(root.status.as_str(), "pending" | "mail_sent" | "queued")
+        };
+        if !allowed {
             return Ok(None);
         }
-        let note = format!("用户已手动取消待执行任务 {}", did);
+        let note = if matches!(root.status.as_str(), "received" | "working") {
+            format!("用户已强制终止执行中任务 {}，已释放并发锁", did)
+        } else {
+            format!("用户已手动取消待执行任务 {}", did)
+        };
         let rec = self.append_bot_dispatch_message(
             &did,
             &root.workspace,
