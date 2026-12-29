@@ -1254,6 +1254,212 @@ pub async fn sync_dispatch_stage_to_task(
                 .await;
         }
     }
+
+    // Zoes-style Delegation Auto-Aggregation: if this settled dispatch is a delegated child,
+    // automatically report its outcome back onto the parent dispatch timeline.
+    if stage == "done" || stage == "failed" {
+        notify_parent_on_child_settle(state, dispatch_id, stage, note).await;
+    }
+}
+
+pub const MAX_DELEGATION_DEPTH: usize = 3;
+pub const MAX_DELEGATED_CHILDREN: usize = 6;
+
+/// Delegate a sub-task from an existing parent dispatch (`D-xxx`) to another Bot or workspace,
+/// enforcing Zoes-style depth (<= 3) and fan-out (<= 6) guardrails.
+pub async fn delegate_bot_subtask(
+    state: &Arc<AppState>,
+    parent_dispatch_id: &str,
+    workspace: &str,
+    bot_id: &str,
+    content: &str,
+    send_wake_email: bool,
+) -> Result<serde_json::Value> {
+    let pid = parent_dispatch_id.trim().to_ascii_uppercase();
+    if pid.is_empty() {
+        bail!("parent_dispatch_id 不能为空");
+    }
+    let pid_chk = pid.clone();
+    let (parent_root, depth, existing_children) = state
+        .db
+        .run(move |db| {
+            let root = db.get_bot_dispatch_root(&pid_chk)?;
+            let depth = db.dispatch_delegation_depth(&pid_chk)?;
+            let children = db.list_child_bot_dispatches(&pid_chk)?;
+            Ok((root, depth, children))
+        })
+        .await?;
+    let Some(parent_root) = parent_root else {
+        bail!("主任务 {} 不存在", pid);
+    };
+    if depth >= MAX_DELEGATION_DEPTH {
+        bail!(
+            "委派深度已达上限（最大 {} 层），禁止继续嵌套委派以防死循环",
+            MAX_DELEGATION_DEPTH
+        );
+    }
+    if existing_children.len() >= MAX_DELEGATED_CHILDREN {
+        bail!(
+            "主任务 {} 的委派子任务数已达上限（最多 {} 个）",
+            pid,
+            MAX_DELEGATED_CHILDREN
+        );
+    }
+    let target_ws = if workspace.trim().is_empty() {
+        parent_root.workspace.clone()
+    } else {
+        workspace.trim().to_string()
+    };
+    let mut res = dispatch_bot_task(state, &target_ws, bot_id, content, send_wake_email, None).await?;
+    let child_did = res
+        .get("dispatch_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if !child_did.is_empty() {
+        let child_did_db = child_did.clone();
+        let pid_db = pid.clone();
+        let _ = state
+            .db
+            .run(move |db| db.set_bot_dispatch_parent_id(&child_did_db, &pid_db))
+            .await;
+
+        let child_bot_name = res
+            .get("message")
+            .and_then(|m| m.get("bot_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Bot")
+            .to_string();
+        let p_ws = parent_root.workspace.clone();
+        let p_bid = parent_root.bot_id.clone();
+        let p_bname = parent_root.bot_name.clone();
+        let p_status = parent_root.status.clone();
+        let pid_log = pid.clone();
+        let ws_label = if target_ws.is_empty() || target_ws == "__global__" {
+            "全局主机"
+        } else {
+            &target_ws
+        };
+        let note = format!(
+            "已委派子任务 {} → {}（项目：{}）：{}",
+            child_did,
+            child_bot_name,
+            ws_label,
+            truncate_utf8(content.trim(), 120)
+        );
+        let _ = state
+            .db
+            .run(move |db| {
+                db.append_bot_dispatch_message(
+                    &pid_log,
+                    &p_ws,
+                    &p_bid,
+                    &p_bname,
+                    "working",
+                    "system",
+                    &note,
+                    if p_status == "done" || p_status == "failed" || p_status == "cancelled" {
+                        &p_status
+                    } else {
+                        "working"
+                    },
+                )
+            })
+            .await;
+    }
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("parent_dispatch_id".to_string(), serde_json::json!(pid));
+        obj.insert("delegation_depth".to_string(), serde_json::json!(depth + 1));
+    }
+    Ok(res)
+}
+
+/// Automatically report a settled child dispatch (`done` / `failed`) back to its parent dispatch,
+/// and append a consolidated aggregation summary once all delegated children have settled.
+pub async fn notify_parent_on_child_settle(
+    state: &Arc<AppState>,
+    child_dispatch_id: &str,
+    child_stage: &str,
+    child_summary: &str,
+) {
+    let cid = child_dispatch_id.trim().to_ascii_uppercase();
+    if cid.is_empty() {
+        return;
+    }
+    let cid_q = cid.clone();
+    let Some(child_root) = state
+        .db
+        .run(move |db| db.get_bot_dispatch_root(&cid_q))
+        .await
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let pid = child_root.parent_dispatch_id.trim().to_ascii_uppercase();
+    if pid.is_empty() {
+        return;
+    }
+    let pid_q = pid.clone();
+    let Ok((Some(parent_root), siblings)) = state
+        .db
+        .run(move |db| {
+            let p = db.get_bot_dispatch_root(&pid_q)?;
+            let children = db.list_child_bot_dispatches(&pid_q)?;
+            Ok((p, children))
+        })
+        .await
+    else {
+        return;
+    };
+    let total = siblings.len();
+    let settled = siblings
+        .iter()
+        .filter(|s| matches!(s.status.as_str(), "done" | "failed" | "cancelled"))
+        .count();
+    let failed_cnt = siblings.iter().filter(|s| s.status == "failed").count();
+    let status_zh = if child_stage == "failed" { "失败" } else { "已完成" };
+    let mut note = format!(
+        "子任务 {}（{}）{}（进度 {}/{}）：{}",
+        cid,
+        child_root.bot_name,
+        status_zh,
+        settled,
+        total,
+        truncate_utf8(child_summary.trim(), 220)
+    );
+    if total > 0 && settled == total {
+        note.push_str(&format!(
+            "\n\n[全部委派子任务已结束] 共 {} 项，成功 {} 项，失败 {} 项。",
+            total,
+            total.saturating_sub(failed_cnt),
+            failed_cnt
+        ));
+    }
+    let p_ws = parent_root.workspace.clone();
+    let p_bid = parent_root.bot_id.clone();
+    let p_bname = parent_root.bot_name.clone();
+    let p_status = parent_root.status.clone();
+    let keep_status = if matches!(p_status.as_str(), "done" | "failed" | "cancelled") {
+        p_status
+    } else {
+        "working".to_string()
+    };
+    let _ = state
+        .db
+        .run(move |db| {
+            db.append_bot_dispatch_message(
+                &pid,
+                &p_ws,
+                &p_bid,
+                &p_bname,
+                "working",
+                "system",
+                &note,
+                &keep_status,
+            )
+        })
+        .await;
 }
 
 /// Dispatch a human task directly from the Project Bot Chatroom, persist the `user_task` bubble,
@@ -3504,5 +3710,31 @@ mod tests {
         assert!(verify_bot_webhook_token("hash_v1", "B-001", &tok_a));
         assert!(!verify_bot_webhook_token("hash_v1", "B-001", &tok_b));
         assert!(!verify_bot_webhook_token("hash_v2", "B-001", &tok_a));
+
+        // Parent-Child delegation linkage & depth calculation
+        let child_did = state.db.next_bot_dispatch_id().unwrap();
+        state
+            .db
+            .append_bot_dispatch_message(
+                &child_did,
+                "fav",
+                &wf_bot.id,
+                &wf_bot.name,
+                "user_task",
+                "user",
+                "delegated child check",
+                "pending",
+            )
+            .unwrap();
+        state
+            .db
+            .set_bot_dispatch_parent_id(&child_did, &did_wf)
+            .unwrap();
+        assert_eq!(state.db.dispatch_delegation_depth(&did_wf).unwrap(), 0);
+        assert_eq!(state.db.dispatch_delegation_depth(&child_did).unwrap(), 1);
+        let children = state.db.list_child_bot_dispatches(&did_wf).unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].dispatch_id, child_did);
+        assert_eq!(children[0].parent_dispatch_id, did_wf);
     }
 }

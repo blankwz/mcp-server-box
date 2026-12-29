@@ -1442,6 +1442,7 @@ pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
                 | "bot_list"
                 | "bot_heartbeat"
                 | "bot_record_run"
+                | "bot_delegate"
                 | "bot_schedule_sync"
                 | "patrol_heartbeat"
                 | "patrol_card_upsert"
@@ -1614,7 +1615,7 @@ const READONLY_TOOLS: [&str; 50] = [
     "device_ping",
 ];
 
-const MEDIUM_TOOLS: [&str; 32] = [
+const MEDIUM_TOOLS: [&str; 33] = [
     "model_ask",
     "ask_user",
     "preview_expose_port",
@@ -1643,6 +1644,7 @@ const MEDIUM_TOOLS: [&str; 32] = [
     "bot_create",
     "bot_delete",
     "bot_record_run",
+    "bot_delegate",
     "bot_schedule_sync",
     "gemini_api_run",
     "gemini_web_chat",

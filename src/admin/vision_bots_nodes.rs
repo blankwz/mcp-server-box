@@ -840,6 +840,69 @@ pub(super) async fn nudge_bot_room_api(
     }
 }
 
+pub(super) async fn list_bot_dispatch_children_api(
+    State(state): State<Arc<AppState>>,
+    Path(dispatch_id): Path<String>,
+) -> Response {
+    let did = dispatch_id.trim().to_ascii_uppercase();
+    match state
+        .db
+        .run(move |db| {
+            let root = db.get_bot_dispatch_root(&did)?;
+            let children = db.list_child_bot_dispatches(&did)?;
+            Ok((root, children))
+        })
+        .await
+    {
+        Ok((root, children)) => Json(json!({
+            "dispatch_id": dispatch_id.trim().to_ascii_uppercase(),
+            "parent_dispatch_id": root.map(|r| r.parent_dispatch_id).unwrap_or_default(),
+            "children": children,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct DelegateSubtaskReq {
+    #[serde(default)]
+    workspace: String,
+    #[serde(default)]
+    bot_id: String,
+    content: String,
+    #[serde(default = "default_true_flag")]
+    send_wake_email: bool,
+}
+
+pub(super) async fn delegate_bot_subtask_api(
+    State(state): State<Arc<AppState>>,
+    Path(dispatch_id): Path<String>,
+    Json(req): Json<DelegateSubtaskReq>,
+) -> Response {
+    match crate::bot_factory::delegate_bot_subtask(
+        &state,
+        &dispatch_id,
+        &req.workspace,
+        &req.bot_id,
+        &req.content,
+        req.send_wake_email,
+    )
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub(super) struct CancelBotDispatchReq {
     #[serde(default)]

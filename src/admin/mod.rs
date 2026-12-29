@@ -162,6 +162,14 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             post(cancel_bot_dispatch_api),
         )
         .route(
+            "/api/admin/bots/dispatch/{dispatch_id}/children",
+            get(list_bot_dispatch_children_api),
+        )
+        .route(
+            "/api/admin/bots/dispatch/{dispatch_id}/delegate",
+            post(delegate_bot_subtask_api),
+        )
+        .route(
             "/api/admin/bots/{id}/webhook",
             get(get_bot_webhook_info_api),
         )

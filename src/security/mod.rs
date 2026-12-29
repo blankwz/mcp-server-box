@@ -162,6 +162,7 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "bot_create"
             | "bot_delete"
             | "bot_record_run"
+            | "bot_delegate"
             | "bot_schedule_sync"
             | "gemini_web_keepalive"
     )

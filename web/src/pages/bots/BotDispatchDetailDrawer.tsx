@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Popconfirm, Steps, message } from 'antd';
+import { Button, Input, Popconfirm, Select, Steps, Tag, message } from 'antd';
 import {
+  BranchesOutlined,
   ClockCircleOutlined,
   CopyOutlined,
   DiffOutlined,
@@ -12,9 +13,10 @@ import {
 } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { AuditRecord, SnapshotItem, apiFetch } from '../../api';
+import { AuditRecord, SnapshotItem, WorkspaceItem, apiFetch } from '../../api';
 import { DetailDrawer, ListSkeleton, RelativeTime, Section, StatusChip } from '../../components/ui';
 import type { BotDispatchMessageItem } from './BotChatroomWorkspace';
+import type { BotBlueprintItem } from './botFactoryTypes';
 
 export interface GroupedBotDispatch {
   dispatchId: string;
@@ -22,6 +24,7 @@ export interface GroupedBotDispatch {
   botId: string;
   botName: string;
   taskId: string;
+  parentDispatchId?: string;
   promptContent: string;
   latestStage: string;
   latestStatus: string;
@@ -80,6 +83,8 @@ function computeStepProgress(dispatch: GroupedBotDispatch): {
 interface Props {
   open: boolean;
   dispatch: GroupedBotDispatch | null;
+  workspaces?: WorkspaceItem[];
+  bots?: BotBlueprintItem[];
   onClose: () => void;
   onResend: (d: GroupedBotDispatch) => void;
   onFillEdit?: (d: GroupedBotDispatch) => void;
@@ -87,11 +92,15 @@ interface Props {
   onFollowUp: (d: GroupedBotDispatch) => void;
   onOpenTaskCard: (workspace: string, taskId: string) => void;
   onOpenSnapshotDiff?: (snapshotId: number) => void;
+  onSelectDispatchId?: (dispatchId: string) => void;
+  onRefreshMessages?: () => void;
 }
 
 export function BotDispatchDetailDrawer({
   open,
   dispatch,
+  workspaces = [],
+  bots = [],
   onClose,
   onResend,
   onFillEdit,
@@ -99,10 +108,19 @@ export function BotDispatchDetailDrawer({
   onFollowUp,
   onOpenTaskCard,
   onOpenSnapshotDiff,
+  onSelectDispatchId,
+  onRefreshMessages,
 }: Props) {
   const [loadingTrace, setLoadingTrace] = useState(false);
   const [audits, setAudits] = useState<AuditRecord[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
+  const [children, setChildren] = useState<BotDispatchMessageItem[]>([]);
+  const [parentId, setParentId] = useState<string>('');
+  const [delegateOpen, setDelegateOpen] = useState(false);
+  const [delegateWs, setDelegateWs] = useState<string>('');
+  const [delegateBotId, setDelegateBotId] = useState<string>('');
+  const [delegateContent, setDelegateContent] = useState<string>('');
+  const [delegating, setDelegating] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<number | 'all' | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
@@ -124,6 +142,9 @@ export function BotDispatchDetailDrawer({
       prevDispatchIdRef.current = '';
       setAudits([]);
       setSnapshots([]);
+      setChildren([]);
+      setParentId('');
+      setDelegateOpen(false);
       return;
     }
     let cancelled = false;
@@ -134,11 +155,13 @@ export function BotDispatchDetailDrawer({
       if (showSkeleton) {
         setAudits([]);
         setSnapshots([]);
+        setChildren([]);
+        setParentId('');
         setLoadingTrace(true);
       }
       try {
         const ws = dispatchWs && dispatchWs !== '__global__' ? dispatchWs : '';
-        const [audRes, snapRes] = await Promise.all([
+        const [audRes, snapRes, childRes] = await Promise.all([
           apiFetch<{ items?: AuditRecord[] } | AuditRecord[]>(
             `/api/admin/audits?limit=30${ws ? `&workspace=${encodeURIComponent(ws)}` : ''}`
           ).catch(() => []),
@@ -147,6 +170,9 @@ export function BotDispatchDetailDrawer({
                 `/api/admin/workspaces/${encodeURIComponent(ws)}/tasks/${encodeURIComponent(dispatchTaskId)}/snapshots`
               ).catch(() => ({ snapshots: [] as SnapshotItem[] }))
             : Promise.resolve({ snapshots: [] as SnapshotItem[] }),
+          apiFetch<{ parent_dispatch_id?: string; children?: BotDispatchMessageItem[] }>(
+            `/api/admin/bots/dispatch/${encodeURIComponent(dispatchId)}/children`
+          ).catch(() => ({ parent_dispatch_id: '', children: [] as BotDispatchMessageItem[] })),
         ]);
         if (cancelled) return;
         const parsedStart = Date.parse(dispatchCreatedAt);
@@ -168,6 +194,8 @@ export function BotDispatchDetailDrawer({
             : [];
         setAudits(rawAudits.filter((a) => inWindow(a.timestamp)).slice(0, 15));
         setSnapshots(Array.isArray(snapRes?.snapshots) ? snapRes.snapshots : []);
+        setChildren(Array.isArray(childRes?.children) ? childRes.children : []);
+        setParentId(childRes?.parent_dispatch_id || dispatch?.parentDispatchId || '');
       } finally {
         if (!cancelled) setLoadingTrace(false);
       }
@@ -274,6 +302,42 @@ export function BotDispatchDetailDrawer({
       message.error(e instanceof Error ? e.message : '批量回滚失败');
     } finally {
       setRollingBackId(null);
+    }
+  };
+
+  const handleDelegateSubtask = async () => {
+    if (!dispatchId || !delegateContent.trim()) {
+      message.warning('请输入委派给子 Bot 的任务内容');
+      return;
+    }
+    setDelegating(true);
+    try {
+      const res = await apiFetch<{ dispatch_id?: string; queued?: boolean }>(
+        `/api/admin/bots/dispatch/${encodeURIComponent(dispatchId)}/delegate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            workspace: delegateWs || (dispatchWs !== '__global__' ? dispatchWs : ''),
+            bot_id: delegateBotId,
+            content: delegateContent.trim(),
+            send_wake_email: true,
+          }),
+        }
+      );
+      message.success(
+        `已拆分委派子任务 ${res.dispatch_id || ''}${res.queued ? '（已加入项目队列）' : ''}`
+      );
+      setDelegateContent('');
+      setDelegateOpen(false);
+      const childRes = await apiFetch<{ children?: BotDispatchMessageItem[] }>(
+        `/api/admin/bots/dispatch/${encodeURIComponent(dispatchId)}/children`
+      ).catch(() => ({ children: [] as BotDispatchMessageItem[] }));
+      setChildren(Array.isArray(childRes.children) ? childRes.children : []);
+      onRefreshMessages?.();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '委派子任务失败');
+    } finally {
+      setDelegating(false);
     }
   };
 
@@ -400,7 +464,18 @@ export function BotDispatchDetailDrawer({
                 className="mb-row"
                 style={{ justifyContent: 'space-between', marginBottom: 10, fontSize: 12 }}
               >
-                <span className="mb-muted">执行阶段</span>
+                <div className="mb-row" style={{ gap: 8 }}>
+                  <span className="mb-muted">执行阶段</span>
+                  {parentId && (
+                    <Tag
+                      className="mb-mono"
+                      style={{ marginInlineEnd: 0, cursor: onSelectDispatchId ? 'pointer' : 'default' }}
+                      onClick={() => onSelectDispatchId?.(parentId)}
+                    >
+                      由主任务 {parentId} 委派
+                    </Tag>
+                  )}
+                </div>
                 {durationText && (
                   <span className="mb-mono mb-muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <ClockCircleOutlined />
@@ -422,6 +497,118 @@ export function BotDispatchDetailDrawer({
               />
             </div>
           )}
+
+          <Section title={`委派子任务 (${children.filter((c) => c.status === 'done').length}/${children.length})`}>
+            <div className="mb-stack-8">
+              <div className="mb-row" style={{ justifyContent: 'space-between' }}>
+                <span className="mb-text-xs mb-muted">
+                  可拆分任务并行委派给其他 Bot 或项目，子任务完成后自动汇总回本单
+                </span>
+                <Button
+                  size="small"
+                  icon={<BranchesOutlined />}
+                  onClick={() => {
+                    setDelegateWs(dispatchWs && dispatchWs !== '__global__' ? dispatchWs : '');
+                    setDelegateOpen((v) => !v);
+                  }}
+                >
+                  {delegateOpen ? '收起' : '拆分委派'}
+                </Button>
+              </div>
+              {delegateOpen && (
+                <div
+                  className="mb-stack-8"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: '1px solid var(--mb-border)',
+                    background: 'var(--mb-bg-subtle)',
+                  }}
+                >
+                  <div className="mb-row" style={{ gap: 8 }}>
+                    <Select
+                      size="small"
+                      allowClear
+                      showSearch
+                      style={{ flex: 1 }}
+                      placeholder="目标项目（留空沿用当前）"
+                      value={delegateWs || undefined}
+                      onChange={(v) => setDelegateWs(v || '')}
+                      options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
+                    />
+                    <Select
+                      size="small"
+                      allowClear
+                      style={{ flex: 1 }}
+                      placeholder="目标 Bot（留空自动指派）"
+                      value={delegateBotId || undefined}
+                      onChange={(v) => setDelegateBotId(v || '')}
+                      options={bots.map((b) => ({ label: b.name, value: b.id }))}
+                    />
+                  </div>
+                  <div className="mb-row" style={{ gap: 8 }}>
+                    <Input
+                      size="small"
+                      value={delegateContent}
+                      onChange={(e) => setDelegateContent(e.target.value)}
+                      placeholder="输入委派子任务要求（回车下发）..."
+                      onPressEnter={() => void handleDelegateSubtask()}
+                    />
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={delegating}
+                      onClick={() => void handleDelegateSubtask()}
+                    >
+                      委派
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {children.length > 0 && (
+                <div className="mb-stack-8">
+                  {children.map((ch) => {
+                    const chMeta = getDispatchStatusMeta(ch.status);
+                    return (
+                      <div
+                        key={ch.dispatch_id}
+                        className="mb-row"
+                        style={{
+                          justifyContent: 'space-between',
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          border: '1px solid var(--mb-border)',
+                          cursor: onSelectDispatchId ? 'pointer' : 'default',
+                          gap: 8,
+                        }}
+                        onClick={() => onSelectDispatchId?.(ch.dispatch_id)}
+                      >
+                        <div className="mb-row" style={{ gap: 6, minWidth: 0 }}>
+                          <span className="mb-mono mb-text-xs">{ch.dispatch_id}</span>
+                          <StatusChip tone={chMeta.tone} dot>
+                            {chMeta.label}
+                          </StatusChip>
+                          <Tag style={{ marginInlineEnd: 0 }}>
+                            {ch.workspace || '全局主机'}
+                          </Tag>
+                          <span
+                            className="mb-text-xs mb-muted"
+                            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                            title={ch.content}
+                          >
+                            {ch.bot_name}: {ch.content}
+                          </span>
+                        </div>
+                        <span className="mb-text-xs mb-muted" style={{ flexShrink: 0 }}>
+                          <RelativeTime value={ch.created_at} />
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </Section>
 
           <Section title="流程与回执">
             <div className="mb-stack-8">

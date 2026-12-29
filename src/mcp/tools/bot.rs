@@ -1297,6 +1297,46 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+pub(super) async fn tool_bot_delegate(
+    state: &Arc<AppState>,
+    args: &JsonObject,
+) -> Result<String> {
+    let parent_dispatch_id = args
+        .get("parent_dispatch_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing required parameter 'parent_dispatch_id'"))?;
+    let content = args
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing required parameter 'content'"))?;
+    let workspace = args
+        .get("workspace")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let bot_id = args
+        .get("bot_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let send_wake_email = args
+        .get("send_wake_email")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let val = crate::bot_factory::delegate_bot_subtask(
+        state,
+        parent_dispatch_id,
+        workspace,
+        bot_id,
+        content,
+        send_wake_email,
+    )
+    .await?;
+    Ok(serde_json::to_string_pretty(&val)?)
+}
+
 pub(super) async fn tool_bot_schedule_sync(
     state: &Arc<AppState>,
     client: &AuthenticatedClient,

@@ -798,6 +798,22 @@ fn build_all_tool_definitions() -> Vec<Tool> {
             ann_write(false),
         ),
         make_tool(
+            "bot_delegate",
+            "[Plugin: bot-factory] Delegate a sub-task from an active parent dispatch (D-xxx) to another Bot or workspace with depth/fan-out guardrails and automatic parent aggregation upon completion.",
+            json!({
+                "type": "object",
+                "required": ["parent_dispatch_id", "content"],
+                "properties": {
+                    "parent_dispatch_id": { "type": "string", "description": "Parent dispatch ID (e.g. 'D-010')" },
+                    "content": { "type": "string", "description": "Clear sub-task instructions for the delegated child Bot" },
+                    "workspace": { "type": "string", "description": "Optional target workspace (defaults to parent dispatch workspace)" },
+                    "bot_id": { "type": "string", "description": "Optional target Bot ID (e.g. 'B-003'); omits for auto-assignment" },
+                    "send_wake_email": { "type": "boolean", "description": "Whether to send wake email for the delegated sub-task (default: true)" }
+                }
+            }),
+            ann_write(false),
+        ),
+        make_tool(
             "bot_schedule_sync",
             "[Plugin: bot-factory] Sync remote scheduled task state from any Web AI client (e.g. Gemini, ChatGPT Tasks, Claude) into McpHome's local schedule registry so the control diagram shows real peer timer status.",
             json!({

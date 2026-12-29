@@ -429,6 +429,7 @@ pub(super) fn build_builtin_plugin(entry: &PluginEntry) -> LoadedPlugin {
                 "bot_list".to_string(),
                 "bot_heartbeat".to_string(),
                 "bot_record_run".to_string(),
+                "bot_delegate".to_string(),
                 "bot_schedule_sync".to_string(),
                 "patrol_heartbeat".to_string(),
                 "patrol_card_upsert".to_string(),

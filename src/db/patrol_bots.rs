@@ -1104,6 +1104,7 @@ fn map_bot_dispatch_message_row(
         status: row.get(8)?,
         created_at: row.get(9)?,
         task_id: row.get(10).unwrap_or_default(),
+        parent_dispatch_id: row.get(11).unwrap_or_default(),
     })
 }
 
@@ -1141,7 +1142,7 @@ impl Database {
     ) -> Result<BotDispatchMessageRecord> {
         let now = Utc::now().to_rfc3339();
         let conn = self.write_conn();
-        // Inherit existing task_id for this dispatch_id if already linked
+        // Inherit existing task_id & parent_dispatch_id for this dispatch_id if already linked
         let inherited_task_id: String = conn
             .query_row(
                 "SELECT task_id FROM bot_dispatch_messages WHERE dispatch_id = ?1 AND task_id != '' ORDER BY id ASC LIMIT 1",
@@ -1149,9 +1150,16 @@ impl Database {
                 |r| r.get::<_, String>(0),
             )
             .unwrap_or_default();
+        let inherited_parent_id: String = conn
+            .query_row(
+                "SELECT parent_dispatch_id FROM bot_dispatch_messages WHERE dispatch_id = ?1 AND parent_dispatch_id != '' ORDER BY id ASC LIMIT 1",
+                params![dispatch_id.trim()],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap_or_default();
         conn.execute(
-            "INSERT INTO bot_dispatch_messages (dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, task_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO bot_dispatch_messages (dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, task_id, parent_dispatch_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 dispatch_id.trim(),
                 workspace.trim(),
@@ -1162,6 +1170,7 @@ impl Database {
                 content.trim(),
                 status.trim(),
                 inherited_task_id,
+                inherited_parent_id,
                 now
             ],
         )?;
@@ -1172,7 +1181,7 @@ impl Database {
             params![status.trim(), dispatch_id.trim()],
         )?;
         let mut stmt = conn.prepare(
-            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id, parent_dispatch_id
              FROM bot_dispatch_messages WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![row_id], map_bot_dispatch_message_row)?)
@@ -1185,6 +1194,67 @@ impl Database {
             params![task_id.trim(), dispatch_id.trim().to_ascii_uppercase()],
         )?;
         Ok(())
+    }
+
+    pub fn set_bot_dispatch_parent_id(
+        &self,
+        dispatch_id: &str,
+        parent_dispatch_id: &str,
+    ) -> Result<()> {
+        let conn = self.write_conn();
+        conn.execute(
+            "UPDATE bot_dispatch_messages SET parent_dispatch_id = ?1 WHERE UPPER(dispatch_id) = ?2",
+            params![
+                parent_dispatch_id.trim().to_ascii_uppercase(),
+                dispatch_id.trim().to_ascii_uppercase()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_child_bot_dispatches(
+        &self,
+        parent_dispatch_id: &str,
+    ) -> Result<Vec<BotDispatchMessageRecord>> {
+        let pid = parent_dispatch_id.trim().to_ascii_uppercase();
+        if pid.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id, parent_dispatch_id
+             FROM bot_dispatch_messages
+             WHERE UPPER(parent_dispatch_id) = ?1 AND stage = 'user_task'
+             ORDER BY id ASC",
+        )?;
+        let mut rows = stmt.query(params![pid])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(map_bot_dispatch_message_row(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn dispatch_delegation_depth(&self, dispatch_id: &str) -> Result<usize> {
+        let mut cur = dispatch_id.trim().to_ascii_uppercase();
+        let mut depth = 0usize;
+        let conn = self.write_conn();
+        while !cur.is_empty() && depth < 10 {
+            let parent: String = conn
+                .query_row(
+                    "SELECT parent_dispatch_id FROM bot_dispatch_messages WHERE UPPER(dispatch_id) = ?1 AND stage = 'user_task' ORDER BY id ASC LIMIT 1",
+                    params![cur],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap_or_default();
+            let p_clean = parent.trim().to_ascii_uppercase();
+            if p_clean.is_empty() || p_clean == cur {
+                break;
+            }
+            depth += 1;
+            cur = p_clean;
+        }
+        Ok(depth)
     }
 
     pub fn latest_dispatch_activity_by_workspace(
@@ -1216,7 +1286,7 @@ impl Database {
         let conn = self.write_conn();
         let lim = limit.clamp(1, 200) as i64;
         let mut sql = String::from(
-            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id, parent_dispatch_id
              FROM bot_dispatch_messages WHERE 1=1",
         );
         let mut binds: Vec<String> = Vec::new();
@@ -1252,7 +1322,7 @@ impl Database {
     ) -> Result<Option<BotDispatchMessageRecord>> {
         let conn = self.write_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id, parent_dispatch_id
              FROM bot_dispatch_messages
              WHERE UPPER(dispatch_id) = ?1 AND stage = 'user_task'
              ORDER BY id ASC LIMIT 1",
@@ -1300,7 +1370,7 @@ impl Database {
         let conn = self.write_conn();
         let lim = limit.clamp(1, 50) as i64;
         let mut sql = String::from(
-            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id, parent_dispatch_id
              FROM bot_dispatch_messages
              WHERE stage = 'user_task' AND status IN ('pending', 'mail_sent', 'received', 'working')",
         );
@@ -1338,7 +1408,7 @@ impl Database {
         let active_cutoff = (Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
         let conn = self.write_conn();
         let mut stmt = conn.prepare(
-            "SELECT r.id, r.dispatch_id, r.workspace, r.bot_id, r.bot_name, r.stage, r.sender, r.content, r.status, r.created_at, r.task_id
+            "SELECT r.id, r.dispatch_id, r.workspace, r.bot_id, r.bot_name, r.stage, r.sender, r.content, r.status, r.created_at, r.task_id, r.parent_dispatch_id
              FROM bot_dispatch_messages r
              WHERE r.workspace = ?1
                AND r.stage = 'user_task'
@@ -1368,7 +1438,7 @@ impl Database {
         let conn = self.write_conn();
         let next_opt = {
             let mut stmt = conn.prepare(
-                "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
+                "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id, parent_dispatch_id
                  FROM bot_dispatch_messages
                  WHERE workspace = ?1 AND stage = 'user_task' AND status = 'queued'
                  ORDER BY id ASC LIMIT 1",

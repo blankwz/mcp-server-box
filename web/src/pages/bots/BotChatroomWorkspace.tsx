@@ -59,6 +59,7 @@ export interface BotDispatchMessageItem {
   content: string;
   status: string;
   task_id?: string;
+  parent_dispatch_id?: string;
   created_at: string;
 }
 
@@ -629,6 +630,7 @@ export function BotChatroomWorkspace({
       const latest = events[events.length - 1];
       const userEv = events.find((e) => e.stage === 'user_task') || first;
       const taskId = events.find((e) => e.task_id)?.task_id || '';
+      const parentDispatchId = events.find((e) => e.parent_dispatch_id)?.parent_dispatch_id || '';
       const botId = events.find((e) => e.bot_id)?.bot_id || first.bot_id || '';
       const botName = events.find((e) => e.bot_name)?.bot_name || first.bot_name || botId;
       const workspace = events.find((e) => e.workspace)?.workspace || '__global__';
@@ -660,6 +662,7 @@ export function BotChatroomWorkspace({
         botId,
         botName,
         taskId,
+        parentDispatchId,
         promptContent: userEv.content || '',
         latestStage: latest.stage,
         latestStatus,
@@ -1739,6 +1742,15 @@ export function BotChatroomWorkspace({
                             {primaryLabel}
                           </span>
                           <span className={styles.monoId}>{d.dispatchId}</span>
+                          {d.parentDispatchId && (
+                            <Tag
+                              className="mb-mono"
+                              style={{ marginInlineEnd: 0, fontSize: 11 }}
+                              title={`由主任务 ${d.parentDispatchId} 委派`}
+                            >
+                              子任务 ← {d.parentDispatchId}
+                            </Tag>
+                          )}
                           {d.taskId && d.workspace && d.workspace !== '__global__' && (
                             <Tag
                               className="mb-mono"
@@ -2068,6 +2080,8 @@ export function BotChatroomWorkspace({
       <BotDispatchDetailDrawer
         open={Boolean(activeDetailDispatch)}
         dispatch={activeDetailDispatch}
+        workspaces={workspaces}
+        bots={bots}
         onClose={() => setDetailDispatchId(null)}
         onResend={(d) => void handleResendDispatch(d)}
         onFillEdit={(d) => handleFillEdit(d)}
@@ -2081,6 +2095,17 @@ export function BotChatroomWorkspace({
         }}
         onOpenTaskCard={(ws, taskId) => void openTaskDrawer(ws, taskId)}
         onOpenSnapshotDiff={(snapId) => void handleOpenSnapshotDiff(snapId)}
+        onSelectDispatchId={(targetId) => {
+          if (groupedDispatches.some((g) => g.dispatchId === targetId)) {
+            setDetailDispatchId(targetId);
+          } else {
+            message.info(`目标任务 ${targetId} 位于其他项目/Bot 视图，可切换后查看`);
+          }
+        }}
+        onRefreshMessages={() => {
+          void loadMessages(true);
+          onRefreshBots();
+        }}
       />
 
       <TaskEditorDrawer

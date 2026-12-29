@@ -332,6 +332,7 @@ CREATE TABLE IF NOT EXISTS bot_dispatch_messages (
     content     TEXT NOT NULL,
     status      TEXT NOT NULL DEFAULT 'pending',
     task_id     TEXT NOT NULL DEFAULT '',
+    parent_dispatch_id TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL
 );
 
@@ -494,6 +495,8 @@ pub struct BotDispatchMessageRecord {
     pub status: String,
     #[serde(default)]
     pub task_id: String,
+    #[serde(default)]
+    pub parent_dispatch_id: String,
     pub created_at: String,
 }
 
@@ -1158,6 +1161,12 @@ impl Database {
             if !cols.is_empty() && !cols.iter().any(|c| c == "task_id") {
                 conn.execute(
                     "ALTER TABLE bot_dispatch_messages ADD COLUMN task_id TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            if !cols.is_empty() && !cols.iter().any(|c| c == "parent_dispatch_id") {
+                conn.execute(
+                    "ALTER TABLE bot_dispatch_messages ADD COLUMN parent_dispatch_id TEXT NOT NULL DEFAULT ''",
                     [],
                 )?;
             }
