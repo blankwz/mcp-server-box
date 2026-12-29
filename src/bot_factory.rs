@@ -1063,42 +1063,44 @@ pub async fn sync_dispatch_stage_to_task(
     };
     let ws_name = root.workspace.trim().to_string();
     let task_id = root.task_id.trim().to_string();
-    if ws_name.is_empty() || task_id.is_empty() {
+    if ws_name.is_empty() {
         return;
     }
-    let ws_root = {
-        let cfg = state.config.read().await;
-        cfg.workspaces
-            .iter()
-            .find(|w| w.name == ws_name || w.aliases.iter().any(|a| a == &ws_name))
-            .map(|w| std::path::PathBuf::from(&w.path))
-    };
-    let Some(ws_root) = ws_root else {
-        return;
-    };
-    let next_status = match stage.trim().to_ascii_lowercase().as_str() {
-        "received" | "working" => Some("in_progress".to_string()),
-        "done" => Some("in_review".to_string()),
-        "failed" => Some("blocked".to_string()),
-        _ => None,
-    };
-    let clean_note = format!("[Bot {} · {}] {}", root.dispatch_id, stage, note.trim());
-    let patch = crate::tasks::TaskUpdatePatch {
-        status: next_status,
-        progress_note: Some(clean_note),
-        actor: Some(if actor.trim().is_empty() {
-            "Bot".to_string()
-        } else {
-            actor.trim().to_string()
-        }),
-        ..Default::default()
-    };
-    let _ = tokio::task::spawn_blocking(move || {
-        crate::tasks::update_workspace_task(&ws_root, &task_id, patch)
-    })
-    .await;
+    if !task_id.is_empty() {
+        let ws_root = {
+            let cfg = state.config.read().await;
+            cfg.workspaces
+                .iter()
+                .find(|w| w.name == ws_name || w.aliases.iter().any(|a| a == &ws_name))
+                .map(|w| std::path::PathBuf::from(&w.path))
+        };
+        if let Some(ws_root) = ws_root {
+            let next_status = match stage.trim().to_ascii_lowercase().as_str() {
+                "received" | "working" => Some("in_progress".to_string()),
+                "done" => Some("in_review".to_string()),
+                "failed" => Some("blocked".to_string()),
+                _ => None,
+            };
+            let clean_note = format!("[Bot {} · {}] {}", root.dispatch_id, stage, note.trim());
+            let patch = crate::tasks::TaskUpdatePatch {
+                status: next_status,
+                progress_note: Some(clean_note),
+                actor: Some(if actor.trim().is_empty() {
+                    "Bot".to_string()
+                } else {
+                    actor.trim().to_string()
+                }),
+                ..Default::default()
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::tasks::update_workspace_task(&ws_root, &task_id, patch)
+            })
+            .await;
+        }
+    }
 
-    // Auto-promote next queued dispatch for this workspace when the running task finishes
+    // Always auto-promote next queued dispatch for this workspace when the running task finishes,
+    // even if the finished dispatch had no linked Markdown task_id.
     let stage_lc = stage.trim().to_ascii_lowercase();
     if stage_lc == "done" || stage_lc == "failed" {
         let ws_q = ws_name.clone();
@@ -1334,9 +1336,10 @@ pub async fn dispatch_bot_task(
 
     let recent_wake_did: Option<String> = if !is_queued && send_wake_email {
         let ws_chk = norm_ws.clone();
+        let is_wf_channel = workflow_prompt_hint.is_some();
         state
             .db
-            .run(move |db| db.find_recent_inflight_wake_mail(&ws_chk, 25))
+            .run(move |db| db.find_recent_inflight_wake_mail(&ws_chk, 25, is_wf_channel))
             .await
             .ok()
             .flatten()
@@ -3294,8 +3297,49 @@ mod tests {
             .unwrap();
         let inflight = state
             .db
-            .find_recent_inflight_wake_mail("fav", 25)
+            .find_recent_inflight_wake_mail("fav", 25, true)
             .unwrap();
         assert_eq!(inflight.as_deref(), Some(did_wf.as_str()));
+
+        // Concurrency guard + queued FIFO promotion check
+        state
+            .db
+            .append_bot_dispatch_message(
+                &did_wf,
+                "fav",
+                &wf_bot.id,
+                &wf_bot.name,
+                "received",
+                "Gemini",
+                "started",
+                "received",
+            )
+            .unwrap();
+        assert!(state
+            .db
+            .find_running_workspace_dispatch("fav")
+            .unwrap()
+            .is_some());
+        let did_q = state.db.next_bot_dispatch_id().unwrap();
+        state
+            .db
+            .append_bot_dispatch_message(
+                &did_q,
+                "fav",
+                &wf_bot.id,
+                &wf_bot.name,
+                "user_task",
+                "user",
+                "queued follow-up",
+                "queued",
+            )
+            .unwrap();
+        let promoted = state
+            .db
+            .promote_next_queued_workspace_dispatch("fav")
+            .unwrap()
+            .unwrap();
+        assert_eq!(promoted.dispatch_id, did_q);
+        assert_eq!(promoted.status, "pending");
     }
 }

@@ -1333,14 +1333,23 @@ impl Database {
         if ws.is_empty() || ws == "__global__" {
             return Ok(None);
         }
+        // Only treat a task as actively running if its latest activity is within 30 minutes,
+        // preventing abandoned/disconnected sessions from deadlocking future dispatches forever.
+        let active_cutoff = (Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
         let conn = self.write_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
-             FROM bot_dispatch_messages
-             WHERE workspace = ?1 AND stage = 'user_task' AND status IN ('received', 'working')
-             ORDER BY id ASC LIMIT 1",
+            "SELECT r.id, r.dispatch_id, r.workspace, r.bot_id, r.bot_name, r.stage, r.sender, r.content, r.status, r.created_at, r.task_id
+             FROM bot_dispatch_messages r
+             WHERE r.workspace = ?1
+               AND r.stage = 'user_task'
+               AND r.status IN ('received', 'working')
+               AND EXISTS (
+                 SELECT 1 FROM bot_dispatch_messages m
+                 WHERE m.dispatch_id = r.dispatch_id AND m.created_at >= ?2
+               )
+             ORDER BY r.id ASC LIMIT 1",
         )?;
-        let mut rows = stmt.query(params![ws])?;
+        let mut rows = stmt.query(params![ws, active_cutoff])?;
         if let Some(r) = rows.next()? {
             Ok(Some(map_bot_dispatch_message_row(r)?))
         } else {
@@ -1390,11 +1399,23 @@ impl Database {
         &self,
         workspace: &str,
         within_secs: i64,
+        include_global_channel: bool,
     ) -> Result<Option<String>> {
         let cutoff = (Utc::now() - chrono::Duration::seconds(within_secs.max(1))).to_rfc3339();
         let ws = workspace.trim();
         let conn = self.write_conn();
-        let mut stmt = conn.prepare(
+        let sql = if include_global_channel {
+            "SELECT m.dispatch_id
+             FROM bot_dispatch_messages m
+             JOIN bot_dispatch_messages root
+               ON root.dispatch_id = m.dispatch_id AND root.stage = 'user_task'
+             WHERE m.stage = 'mail_sent'
+               AND m.created_at >= ?2
+               AND root.status IN ('pending', 'mail_sent')
+               AND (m.workspace = ?1 OR m.content LIKE '%McpHomeWake_global%' OR m.workspace = '')
+             ORDER BY m.id DESC
+             LIMIT 1"
+        } else {
             "SELECT m.dispatch_id
              FROM bot_dispatch_messages m
              JOIN bot_dispatch_messages root
@@ -1404,8 +1425,9 @@ impl Database {
                AND m.created_at >= ?2
                AND root.status IN ('pending', 'mail_sent')
              ORDER BY m.id DESC
-             LIMIT 1",
-        )?;
+             LIMIT 1"
+        };
+        let mut stmt = conn.prepare(sql)?;
         let mut rows = stmt.query(params![ws, cutoff])?;
         if let Some(r) = rows.next()? {
             Ok(Some(r.get::<_, String>(0)?))

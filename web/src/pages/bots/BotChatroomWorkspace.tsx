@@ -542,6 +542,10 @@ export function BotChatroomWorkspace({
     [messages]
   );
 
+  useEffect(() => {
+    setReplyToTask(null);
+  }, [selectedWs, viewMode, selectedBotId]);
+
   // Poll live MCP tool calls & recent audit activity while tasks are in flight (breaks black-box waiting)
   useEffect(() => {
     if (!hasActiveDispatch) {
@@ -551,22 +555,27 @@ export function BotChatroomWorkspace({
     }
     let cancelled = false;
     const pollLive = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const [infRes, audRes] = await Promise.all([
           apiFetch<InflightResponse>('/api/admin/inflight').catch(() => null),
-          apiFetch<{ items?: AuditRecord[] } | AuditRecord[]>('/api/admin/audits?limit=3').catch(
+          apiFetch<{ items?: AuditRecord[] } | AuditRecord[]>('/api/admin/audits?limit=6').catch(
             () => null
           ),
         ]);
         if (cancelled) return;
-        const activeInf = infRes?.items?.[0] || null;
+        const wantWs = viewMode === 'project' && selectedWs !== '__global__' ? selectedWs : '';
+        const infItems = infRes?.items || [];
+        const activeInf =
+          (wantWs ? infItems.find((i) => i.workspace === wantWs) : null) || infItems[0] || null;
         setLiveInflight(activeInf);
         const auditList = Array.isArray(audRes)
           ? audRes
           : Array.isArray(audRes?.items)
             ? audRes.items
             : [];
-        const latestAud = auditList[0] || null;
+        const latestAud =
+          (wantWs ? auditList.find((a) => a.workspace === wantWs) : null) || auditList[0] || null;
         if (latestAud && Date.now() - Date.parse(latestAud.timestamp) < 120_000) {
           setRecentAudit(latestAud);
         } else {
@@ -578,6 +587,7 @@ export function BotChatroomWorkspace({
     };
     void pollLive();
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       setNowTick(Date.now());
       void pollLive();
     }, 5000);
@@ -585,7 +595,7 @@ export function BotChatroomWorkspace({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [hasActiveDispatch]);
+  }, [hasActiveDispatch, viewMode, selectedWs]);
 
   const formatWaitDuration = (createdAt: string): string => {
     const secs = Math.max(0, Math.floor((nowTick - (Date.parse(createdAt) || nowTick)) / 1000));

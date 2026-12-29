@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Collapse,
@@ -57,6 +57,7 @@ export function BotFactoryPage() {
 
   const [accounts, setAccounts] = useState<AIAccountOption[]>([]);
   const [selectedAccountKey, setSelectedAccountKey] = useState<string | null>(null);
+  const didAutoSelectAccountRef = useRef(false);
   const [selectedWs, setSelectedWs] = useState<string>('__global__');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'bots' | 'schedule' | 'diagnostics' | 'cards'>('bots');
@@ -164,12 +165,11 @@ export function BotFactoryPage() {
       }
 
       setAccounts(mergedAccounts);
-      setSelectedAccountKey((prev) => {
-        if (prev && mergedAccounts.some((a) => a.key === prev)) return prev;
-        if (mergedAccounts.length === 0) return null;
+      if (!didAutoSelectAccountRef.current && mergedAccounts.length > 0) {
+        didAutoSelectAccountRef.current = true;
         const primary = mergedAccounts.find((a) => a.kind !== 'legacy') || mergedAccounts[0];
-        return primary.key;
-      });
+        setSelectedAccountKey((prev) => prev || primary.key);
+      }
       setWorkspaces(Array.isArray(wsRes) ? wsRes : []);
       setTemplates(tplRes.templates || []);
       setBots(loadedBots);
