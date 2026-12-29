@@ -1068,16 +1068,18 @@ export function BotFactoryPage() {
       {/* Top navigation back to account list */}
       <div className={styles.topBar}>
         <div className={styles.backRow}>
-          <Button
-            size="small"
-            icon={<ArrowLeftOutlined />}
-            onClick={() => {
-              setSettingsOpen(false);
-              setSelectedAccountKey(null);
-            }}
-          >
-            切换 AI 账号
-          </Button>
+          {accounts.length > 1 && (
+            <Button
+              size="small"
+              icon={<ArrowLeftOutlined />}
+              onClick={() => {
+                setSettingsOpen(false);
+                setSelectedAccountKey(null);
+              }}
+            >
+              切换 AI 账号
+            </Button>
+          )}
           <div>
             <div className={styles.iosTitleLine}>
               <span className={styles.accountTitle}>{selectedAccount.name} · 聊天室</span>
@@ -1135,7 +1137,9 @@ export function BotFactoryPage() {
           <MetricInline label="心跳次数" value={accountHb?.total_heartbeats || 0} />
           <MetricInline label="编码记录" value={workers.length} />
         </MetricRow>
-        <span className="mb-text-xs mb-muted mb-mono">Esc 返回账号列表</span>
+        {accounts.length > 1 && (
+          <span className="mb-text-xs mb-muted mb-mono">Esc 返回账号列表</span>
+        )}
       </div>
 
       {accountHealth.status === 'mismatch' && (

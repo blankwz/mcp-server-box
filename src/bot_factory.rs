@@ -3411,5 +3411,11 @@ mod tests {
             .unwrap();
         assert_eq!(promoted.dispatch_id, did_q);
         assert_eq!(promoted.status, "pending");
+
+        // Cancel pending dispatch -> transitions to cancelled and cannot be cancelled twice
+        let cancelled = state.db.cancel_bot_dispatch(&did_q).unwrap();
+        assert!(cancelled.is_some());
+        assert_eq!(cancelled.unwrap().status, "cancelled");
+        assert!(state.db.cancel_bot_dispatch(&did_q).unwrap().is_none());
     }
 }

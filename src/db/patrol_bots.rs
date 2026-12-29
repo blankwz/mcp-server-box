@@ -1448,4 +1448,34 @@ impl Database {
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.flatten().collect())
     }
+
+    /// Cancel a pending/mail_sent/queued dispatch so Gemini will no longer claim it.
+    /// Returns the cancelled root record if cancellable, or None if not found / already terminal.
+    pub fn cancel_bot_dispatch(&self, dispatch_id: &str) -> Result<Option<BotDispatchMessageRecord>> {
+        let did = dispatch_id.trim().to_ascii_uppercase();
+        if did.is_empty() {
+            return Ok(None);
+        }
+        let Some(root) = self.get_bot_dispatch_root(&did)? else {
+            return Ok(None);
+        };
+        if !matches!(
+            root.status.as_str(),
+            "pending" | "mail_sent" | "queued"
+        ) {
+            return Ok(None);
+        }
+        let note = format!("用户已手动取消待执行任务 {}", did);
+        let rec = self.append_bot_dispatch_message(
+            &did,
+            &root.workspace,
+            &root.bot_id,
+            &root.bot_name,
+            "system",
+            "user",
+            &note,
+            "cancelled",
+        )?;
+        Ok(Some(rec))
+    }
 }

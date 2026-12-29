@@ -840,6 +840,49 @@ pub(super) async fn nudge_bot_room_api(
     }
 }
 
+pub(super) async fn cancel_bot_dispatch_api(
+    State(state): State<Arc<AppState>>,
+    Path(dispatch_id): Path<String>,
+) -> Response {
+    let did = dispatch_id.trim().to_ascii_uppercase();
+    match state
+        .db
+        .run(move |db| db.cancel_bot_dispatch(&did))
+        .await
+    {
+        Ok(Some(rec)) => {
+            if !rec.workspace.trim().is_empty() {
+                let ws_q = rec.workspace.clone();
+                if let Ok(Some(next_d)) = state
+                    .db
+                    .run(move |db| db.promote_next_queued_workspace_dispatch(&ws_q))
+                    .await
+                {
+                    let _ = crate::bot_factory::send_room_nudge_email(
+                        &state,
+                        &rec.workspace,
+                        &[next_d],
+                        None,
+                    )
+                    .await;
+                }
+            }
+            Json(json!({ "ok": true, "cancelled": true, "dispatch_id": rec.dispatch_id }))
+                .into_response()
+        }
+        Ok(None) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "该任务不存在或已进入执行/终态，无法取消" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct UpsertRemoteScheduleReq {
     peer_client: Option<String>,

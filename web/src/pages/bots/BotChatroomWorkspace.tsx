@@ -85,6 +85,7 @@ const STAGE_LABEL: Record<string, { label: string; tone: 'accent' | 'success' | 
   received: { label: '对方已接单', tone: 'warning' },
   working: { label: '执行中', tone: 'warning' },
   queued: { label: '排队防冲突', tone: 'neutral' },
+  cancelled: { label: '已取消', tone: 'neutral' },
   done: { label: '已完成', tone: 'success' },
   failed: { label: '执行失败', tone: 'danger' },
   system: { label: '系统记录', tone: 'neutral' },
@@ -105,7 +106,23 @@ export function BotChatroomWorkspace({
   onOpenSettings,
   onRefreshBots,
 }: Props) {
-  const [viewMode, setViewMode] = useState<'project' | 'bot'>('project');
+  const [viewMode, setViewMode] = useState<'project' | 'bot'>(() => {
+    try {
+      return window.localStorage.getItem('mcp_bot_chatroom_view_mode') === 'bot'
+        ? 'bot'
+        : 'project';
+    } catch {
+      return 'project';
+    }
+  });
+  const handleChangeViewMode = (next: 'project' | 'bot') => {
+    setViewMode(next);
+    try {
+      window.localStorage.setItem('mcp_bot_chatroom_view_mode', next);
+    } catch {
+      // ignore storage quota errors
+    }
+  };
   const [selectedBotId, setSelectedBotId] = useState<string>('');
   const [botModeTargetWs, setBotModeTargetWs] = useState<string>('');
   const [replyToTask, setReplyToTask] = useState<{ taskId: string; workspace: string } | null>(null);
@@ -115,7 +132,11 @@ export function BotChatroomWorkspace({
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [nudging, setNudging] = useState(false);
   const [targetBotId, setTargetBotId] = useState<string>('');
-  const [draft, setDraft] = useState('');
+  const [draftMap, setDraftMap] = useState<Record<string, string>>({});
+  const activeDraftKey = viewMode === 'bot' ? `bot:${selectedBotId}` : `ws:${selectedWs}`;
+  const draft = draftMap[activeDraftKey] || '';
+  const setDraft = (val: string) =>
+    setDraftMap((prev) => ({ ...prev, [activeDraftKey]: val }));
   const [sendWakeEmail, setSendWakeEmail] = useState(true);
   const [sending, setSending] = useState(false);
   const [copiedRoomPrompt, setCopiedRoomPrompt] = useState(false);
@@ -635,6 +656,27 @@ export function BotChatroomWorkspace({
     }
   };
 
+  const handleCancelDispatch = async (dispatchId: string) => {
+    try {
+      await apiFetch(`/api/admin/bots/dispatch/${encodeURIComponent(dispatchId)}/cancel`, {
+        method: 'POST',
+      });
+      message.success(`已取消待执行任务 ${dispatchId}`);
+      await loadMessages(true);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '取消失败');
+    }
+  };
+
+  const handleCopyBubbleText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success('已复制内容');
+    } catch {
+      message.error('复制失败');
+    }
+  };
+
   const handleClearMessages = async () => {
     try {
       const isBotMode = viewMode === 'bot' && Boolean(selectedBotId);
@@ -700,7 +742,7 @@ export function BotChatroomWorkspace({
             block
             size="small"
             value={viewMode}
-            onChange={(v) => setViewMode(v as 'project' | 'bot')}
+            onChange={(v) => handleChangeViewMode(v as 'project' | 'bot')}
             options={[
               { label: `按项目 (${channelOptions.length})`, value: 'project' },
               { label: `按 Bot (${sidebarBotEntries.length})`, value: 'bot' },
@@ -724,7 +766,9 @@ export function BotChatroomWorkspace({
                   onClick={() => onSelectWs(ch.key)}
                 >
                   <div className={styles.channelMain}>
-                    <span className={styles.channelName}>{ch.label}</span>
+                    <span className={styles.channelName} title={ch.label}>
+                      {ch.label}
+                    </span>
                     <span className={styles.channelMeta}>
                       {ch.lastAt ? (
                         <>
@@ -1186,6 +1230,35 @@ export function BotChatroomWorkspace({
                           排队防冲突中
                         </Tag>
                       )}
+                      {isUser &&
+                        (m.status === 'pending' ||
+                          m.status === 'mail_sent' ||
+                          m.status === 'queued') && (
+                          <Popconfirm
+                            title={`确认取消待执行任务 ${m.dispatch_id}？`}
+                            okText="取消任务"
+                            cancelText="保留"
+                            onConfirm={() => void handleCancelDispatch(m.dispatch_id)}
+                          >
+                            <Button
+                              size="small"
+                              type="link"
+                              danger
+                              style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                            >
+                              取消
+                            </Button>
+                          </Popconfirm>
+                        )}
+                      {!isUser && (
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<CopyOutlined />}
+                          title="复制回复内容"
+                          onClick={() => void handleCopyBubbleText(m.content)}
+                        />
+                      )}
                       <span>{isUser ? `你 → ${m.bot_name || '项目 Bot'}` : `${m.sender} · ${m.bot_name || m.bot_id}`}</span>
                       <RelativeTime value={m.created_at} />
                     </div>
@@ -1216,6 +1289,26 @@ export function BotChatroomWorkspace({
               <Button size="small" type="link" onClick={() => setReplyToTask(null)}>
                 取消续做
               </Button>
+            </div>
+          )}
+          {viewMode === 'bot' && channelOptions.length > 1 && (
+            <div className="mb-row-wrap" style={{ marginBottom: 6, gap: 6 }}>
+              <span className="mb-text-xs mb-muted">快捷选项目：</span>
+              {channelOptions
+                .filter((c) => c.key !== '__global__')
+                .slice(0, 5)
+                .map((c) => (
+                  <Tag
+                    key={c.key}
+                    color={botModeTargetWs === c.key ? 'blue' : undefined}
+                    style={{ cursor: 'pointer', marginInlineEnd: 0 }}
+                    onClick={() =>
+                      setBotModeTargetWs((prev) => (prev === c.key ? '' : c.key))
+                    }
+                  >
+                    {c.label}
+                  </Tag>
+                ))}
             </div>
           )}
           <div className={styles.composerTop}>
