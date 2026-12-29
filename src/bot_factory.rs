@@ -1097,6 +1097,48 @@ pub async fn sync_dispatch_stage_to_task(
         crate::tasks::update_workspace_task(&ws_root, &task_id, patch)
     })
     .await;
+
+    // Auto-promote next queued dispatch for this workspace when the running task finishes
+    let stage_lc = stage.trim().to_ascii_lowercase();
+    if stage_lc == "done" || stage_lc == "failed" {
+        let ws_q = ws_name.clone();
+        if let Ok(Some(next_d)) = state
+            .db
+            .run(move |db| db.promote_next_queued_workspace_dispatch(&ws_q))
+            .await
+        {
+            let ws_token = sanitize_ws_wake_token(&next_d.workspace);
+            let subject = format!(
+                "[McpHome-Bot-Wake][WS:{}][{}] McpHomeWake_global {} 排队任务自动接力 ({})",
+                next_d.workspace, next_d.dispatch_id, ws_token, next_d.bot_name
+            );
+            let body = format!(
+                "项目「{}」前序任务已完成，排队任务 {} 已自动转为待执行：\n\n工作区: {}\n目标 Bot: {} ({})\n任务内容:\n{}\n\n请调用 bot_heartbeat(peer_client=\"Gemini\", workspace=\"__global__\") 或指定 workspace=\"{}\" 接管执行。",
+                next_d.workspace,
+                next_d.dispatch_id,
+                next_d.workspace,
+                next_d.bot_name,
+                next_d.bot_id,
+                next_d.content,
+                next_d.workspace
+            );
+            let _ = crate::ops_toolbox::send_bot_wake_email(state, &subject, &body).await;
+            let did_n = next_d.dispatch_id.clone();
+            let ws_n = next_d.workspace.clone();
+            let bid_n = next_d.bot_id.clone();
+            let bname_n = next_d.bot_name.clone();
+            let note_n = format!("前序任务已结束，已自动将排队任务 {} 唤醒接力执行", did_n);
+            let _ = state
+                .db
+                .run(move |db| {
+                    db.append_bot_dispatch_message(
+                        &did_n, &ws_n, &bid_n, &bname_n, "mail_sent", "system", &note_n,
+                        "mail_sent",
+                    )
+                })
+                .await;
+        }
+    }
 }
 
 /// Dispatch a human task directly from the Project Bot Chatroom, persist the `user_task` bubble,
@@ -1160,6 +1202,23 @@ pub async fn dispatch_bot_task(
     let bid_db = bid_upper.clone();
     let bname_db = bot_name.clone();
     let content_db = trimmed_content.to_string();
+    // Per-workspace concurrency guard: queue new dispatch if another task is already running on the same project
+    let running_conflict: Option<BotDispatchMessageRecord> = if !norm_ws.is_empty() {
+        let ws_chk = norm_ws.clone();
+        state
+            .db
+            .run(move |db| db.find_running_workspace_dispatch(&ws_chk))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let initial_status = if running_conflict.is_some() {
+        "queued"
+    } else {
+        "pending"
+    };
     let (dispatch_id, mut task_msg) = state
         .db
         .run(move |db| {
@@ -1172,7 +1231,7 @@ pub async fn dispatch_bot_task(
                 "user_task",
                 "user",
                 &content_db,
-                "pending",
+                initial_status,
             )?;
             Ok((did, msg))
         })
@@ -1270,12 +1329,40 @@ pub async fn dispatch_bot_task(
     };
     let mut mail_sent = false;
     let mut mail_detail = "已写入项目任务队列，等待定时拉取".to_string();
+    let is_queued = running_conflict.is_some();
 
-    if send_wake_email {
+    if let Some(ref conflict) = running_conflict {
+        mail_detail = format!(
+            "项目「{}」当前有任务 {} 正在执行，本单已自动排队防文件冲突，前序完成后自动唤醒接力",
+            ws_tag, conflict.dispatch_id
+        );
+        let did_db = dispatch_id.clone();
+        let ws_db = norm_ws.clone();
+        let bid_db = bid_upper.clone();
+        let bname_db = bot_name.clone();
+        let note_db = mail_detail.clone();
+        if let Ok(m) = state
+            .db
+            .run(move |db| {
+                db.append_bot_dispatch_message(
+                    &did_db, &ws_db, &bid_db, &bname_db, "system", "system", &note_db, "queued",
+                )
+            })
+            .await
+        {
+            messages.push(m);
+        }
+    } else if send_wake_email {
         let ws_token = sanitize_ws_wake_token(&norm_ws);
+        // Workflow bots also include McpHomeWake_global so a single global Gemini trigger handles any project
+        let wake_tokens = if workflow_prompt_hint.is_some() && ws_token != "McpHomeWake_global" {
+            format!("McpHomeWake_global {}", ws_token)
+        } else {
+            ws_token
+        };
         let subject = format!(
             "[McpHome-Bot-Wake][WS:{}][{}] {} 新任务下发 ({})",
-            ws_tag, dispatch_id, ws_token, bot_name
+            ws_tag, dispatch_id, wake_tokens, bot_name
         );
         let hb_ws_arg = if norm_ws.is_empty() {
             "__global__"
@@ -1383,6 +1470,7 @@ pub async fn dispatch_bot_task(
         "ok": true,
         "dispatch_id": dispatch_id,
         "task_id": linked_task_id,
+        "queued": is_queued,
         "workspace": norm_ws,
         "mail_sent": mail_sent,
         "mail_detail": mail_detail,
@@ -1759,13 +1847,31 @@ pub fn build_bot_heartbeat_scoped(
         .list_async_questions(Some("answered"), non_global_ws, 20)?;
     let raw_workers = state.db.list_cli_workers(non_global_ws, None, 10)?;
     let active_workers = trim_active_workers(raw_workers, now);
+    // Global heartbeat (`workspace == "__global__"`) also claims cross-project workflow dispatches
+    // so a single global Gemini trigger can serve all workflow bots across every workspace.
+    let dispatch_ws_query = if opts.workspace.map(str::trim) == Some("__global__") {
+        None
+    } else {
+        opts.workspace
+    };
+    let workflow_bot_ids: std::collections::HashSet<String> = all_bots_snapshot
+        .iter()
+        .filter(|b| b.bot_kind == "workflow")
+        .map(|b| b.id.to_ascii_uppercase())
+        .collect();
     let pending_dispatches: Vec<BotDispatchMessageRecord> = state
         .db
-        .list_pending_bot_dispatches(opts.workspace, 20)
+        .list_pending_bot_dispatches(dispatch_ws_query, 20)
         .unwrap_or_default()
         .into_iter()
         .filter(|d| {
             let d_bid = d.bot_id.trim().to_ascii_uppercase();
+            if opts.workspace.map(str::trim) == Some("__global__")
+                && !d.workspace.trim().is_empty()
+                && !workflow_bot_ids.contains(&d_bid)
+            {
+                return false;
+            }
             if d_bid.is_empty() {
                 return true;
             }

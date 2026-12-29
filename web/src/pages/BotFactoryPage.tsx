@@ -164,6 +164,12 @@ export function BotFactoryPage() {
       }
 
       setAccounts(mergedAccounts);
+      setSelectedAccountKey((prev) => {
+        if (prev && mergedAccounts.some((a) => a.key === prev)) return prev;
+        if (mergedAccounts.length === 0) return null;
+        const primary = mergedAccounts.find((a) => a.kind !== 'legacy') || mergedAccounts[0];
+        return primary.key;
+      });
       setWorkspaces(Array.isArray(wsRes) ? wsRes : []);
       setTemplates(tplRes.templates || []);
       setBots(loadedBots);
@@ -1144,6 +1150,7 @@ export function BotFactoryPage() {
         selectedWs={selectedWs}
         onSelectWs={setSelectedWs}
         bots={currentAccountBots}
+        templates={templates}
         workers={workers}
         roomActivity={syncState?.room_latest_activity || {}}
         selectedAccount={selectedAccount}

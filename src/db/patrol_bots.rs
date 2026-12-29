@@ -1324,4 +1324,62 @@ impl Database {
         }
         Ok(out)
     }
+
+    pub fn find_running_workspace_dispatch(
+        &self,
+        workspace: &str,
+    ) -> Result<Option<BotDispatchMessageRecord>> {
+        let ws = workspace.trim();
+        if ws.is_empty() || ws == "__global__" {
+            return Ok(None);
+        }
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
+             FROM bot_dispatch_messages
+             WHERE workspace = ?1 AND stage = 'user_task' AND status IN ('received', 'working')
+             ORDER BY id ASC LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![ws])?;
+        if let Some(r) = rows.next()? {
+            Ok(Some(map_bot_dispatch_message_row(r)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn promote_next_queued_workspace_dispatch(
+        &self,
+        workspace: &str,
+    ) -> Result<Option<BotDispatchMessageRecord>> {
+        let ws = workspace.trim();
+        if ws.is_empty() || ws == "__global__" {
+            return Ok(None);
+        }
+        let conn = self.write_conn();
+        let next_opt = {
+            let mut stmt = conn.prepare(
+                "SELECT id, dispatch_id, workspace, bot_id, bot_name, stage, sender, content, status, created_at, task_id
+                 FROM bot_dispatch_messages
+                 WHERE workspace = ?1 AND stage = 'user_task' AND status = 'queued'
+                 ORDER BY id ASC LIMIT 1",
+            )?;
+            let mut rows = stmt.query(params![ws])?;
+            if let Some(r) = rows.next()? {
+                Some(map_bot_dispatch_message_row(r)?)
+            } else {
+                None
+            }
+        };
+        if let Some(mut rec) = next_opt {
+            conn.execute(
+                "UPDATE bot_dispatch_messages SET status = 'pending' WHERE dispatch_id = ?1 AND stage = 'user_task'",
+                params![rec.dispatch_id],
+            )?;
+            rec.status = "pending".to_string();
+            Ok(Some(rec))
+        } else {
+            Ok(None)
+        }
+    }
 }

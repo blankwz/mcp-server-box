@@ -14,11 +14,18 @@ import {
   SendOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { WorkspaceItem, apiFetch } from '../../api';
+import { SnapshotDiffResponse, SnapshotItem, WorkspaceItem, apiFetch } from '../../api';
 import { RelativeTime, StatusChip } from '../../components/ui';
+import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
 import { TaskEditorDrawer } from '../workspaces/TaskEditorDrawer';
 import type { TaskPriority, TaskStatus } from '../workspaces/taskTypes';
-import type { AIAccountOption, BotBlueprintItem, CliWorkerItem } from './botFactoryTypes';
+import {
+  SIMPLE_TEMPLATE_COPY,
+  type AIAccountOption,
+  type BotBlueprintItem,
+  type BotTemplateItem,
+  type CliWorkerItem,
+} from './botFactoryTypes';
 import styles from './BotChatroomWorkspace.module.css';
 
 export interface BotDispatchMessageItem {
@@ -44,6 +51,7 @@ interface Props {
   selectedWs: string;
   onSelectWs: (ws: string) => void;
   bots: BotBlueprintItem[];
+  templates?: BotTemplateItem[];
   workers: CliWorkerItem[];
   roomActivity?: Record<string, string>;
   selectedAccount: AIAccountOption | null;
@@ -78,6 +86,7 @@ export function BotChatroomWorkspace({
   selectedWs,
   onSelectWs,
   bots,
+  templates = [],
   workers,
   roomActivity = {},
   selectedAccount,
@@ -90,6 +99,7 @@ export function BotChatroomWorkspace({
   const [viewMode, setViewMode] = useState<'project' | 'bot'>('project');
   const [selectedBotId, setSelectedBotId] = useState<string>('');
   const [botModeTargetWs, setBotModeTargetWs] = useState<string>('');
+  const [replyToTask, setReplyToTask] = useState<{ taskId: string; workspace: string } | null>(null);
   const [localActivity, setLocalActivity] = useState<Record<string, string>>({});
   const [feedFilter, setFeedFilter] = useState<'all' | 'messages' | 'workers'>('all');
   const [messages, setMessages] = useState<BotDispatchMessageItem[]>([]);
@@ -101,7 +111,7 @@ export function BotChatroomWorkspace({
   const [sending, setSending] = useState(false);
   const [copiedRoomPrompt, setCopiedRoomPrompt] = useState(false);
 
-  // Embedded TaskEditorDrawer so Bot Factory can open full task details directly
+  // Embedded TaskEditorDrawer + SnapshotDiffDrawer so Bot Factory shows full task details & file diffs
   const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<{ workspace: string; id: string } | null>(null);
   const [taskTitle, setTaskTitle] = useState('');
@@ -111,6 +121,11 @@ export function BotChatroomWorkspace({
   const [taskBody, setTaskBody] = useState('');
   const [taskNote, setTaskNote] = useState('');
   const [savingTask, setSavingTask] = useState(false);
+  const [taskSnapshots, setTaskSnapshots] = useState<SnapshotItem[]>([]);
+  const [taskSnapshotsLoading, setTaskSnapshotsLoading] = useState(false);
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffData, setDiffData] = useState<SnapshotDiffResponse | null>(null);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const didAutoSelectRef = useRef(false);
@@ -120,16 +135,22 @@ export function BotChatroomWorkspace({
   const openTaskDrawer = async (workspace: string, taskId: string) => {
     if (!workspace || !taskId) return;
     try {
-      const detail = await apiFetch<{
-        id: string;
-        title: string;
-        status: string;
-        priority: string;
-        branch?: string;
-        body?: string;
-      }>(
-        `/api/admin/workspaces/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(taskId)}`
-      );
+      setTaskSnapshotsLoading(true);
+      const [detail, snapRes] = await Promise.all([
+        apiFetch<{
+          id: string;
+          title: string;
+          status: string;
+          priority: string;
+          branch?: string;
+          body?: string;
+        }>(
+          `/api/admin/workspaces/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(taskId)}`
+        ),
+        apiFetch<SnapshotItem[] | { items: SnapshotItem[] }>(
+          `/api/admin/snapshots?workspace=${encodeURIComponent(workspace)}&limit=30`
+        ).catch(() => []),
+      ]);
       setEditingTask({ workspace, id: detail.id });
       setTaskTitle(detail.title);
       setTaskStatus((detail.status as TaskStatus) || 'todo');
@@ -137,9 +158,31 @@ export function BotChatroomWorkspace({
       setTaskBranch(detail.branch || '');
       setTaskBody(detail.body || '');
       setTaskNote('');
+      const snaps = Array.isArray(snapRes)
+        ? snapRes
+        : Array.isArray(snapRes.items)
+          ? snapRes.items
+          : [];
+      setTaskSnapshots(snaps);
       setTaskDrawerOpen(true);
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : `读取任务 ${taskId} 失败`);
+    } finally {
+      setTaskSnapshotsLoading(false);
+    }
+  };
+
+  const handleOpenSnapshotDiff = async (snapId: number) => {
+    setDiffOpen(true);
+    setDiffLoading(true);
+    setDiffData(null);
+    try {
+      const res = await apiFetch<SnapshotDiffResponse>(`/api/admin/snapshots/${snapId}/diff`);
+      setDiffData(res);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '加载文件 Diff 失败');
+    } finally {
+      setDiffLoading(false);
     }
   };
 
@@ -200,29 +243,48 @@ export function BotChatroomWorkspace({
     ];
   }, [workspaces, mergedActivity]);
 
-  const sortedBotsForSidebar = useMemo(() => {
-    return [...bots].sort((a, b) => {
-      const aw = a.bot_kind === 'workflow' ? 0 : 1;
-      const bw = b.bot_kind === 'workflow' ? 0 : 1;
-      if (aw !== bw) return aw - bw;
-      const as = a.status === 'active' ? 0 : 1;
-      const bs = b.status === 'active' ? 0 : 1;
-      return as - bs;
-    });
-  }, [bots]);
+  type SidebarBotEntry =
+    | { kind: 'bot'; key: string; bot: BotBlueprintItem }
+    | { kind: 'preset'; key: string; tpl: BotTemplateItem; title: string };
+
+  const sidebarBotEntries = useMemo<SidebarBotEntry[]>(() => {
+    const existingRoles = new Set(bots.map((b) => b.role));
+    const sortedExisting: SidebarBotEntry[] = [...bots]
+      .sort((a, b) => {
+        const aw = a.bot_kind === 'workflow' ? 0 : 1;
+        const bw = b.bot_kind === 'workflow' ? 0 : 1;
+        if (aw !== bw) return aw - bw;
+        const as = a.status === 'active' ? 0 : 1;
+        const bs = b.status === 'active' ? 0 : 1;
+        return as - bs;
+      })
+      .map((bot) => ({ kind: 'bot', key: bot.id, bot }));
+    const presetEntries: SidebarBotEntry[] = templates
+      .filter((t) => t.bot_kind === 'workflow' && !existingRoles.has(t.role))
+      .map((tpl) => ({
+        kind: 'preset',
+        key: `tpl:${tpl.id}`,
+        tpl,
+        title: SIMPLE_TEMPLATE_COPY[tpl.id]?.title || tpl.name,
+      }));
+    return [...sortedExisting, ...presetEntries];
+  }, [bots, templates]);
 
   useEffect(() => {
-    if (viewMode === 'bot' && sortedBotsForSidebar.length > 0) {
-      if (!sortedBotsForSidebar.some((b) => b.id === selectedBotId)) {
-        setSelectedBotId(sortedBotsForSidebar[0].id);
+    if (viewMode === 'bot' && sidebarBotEntries.length > 0) {
+      if (!sidebarBotEntries.some((e) => e.key === selectedBotId)) {
+        setSelectedBotId(sidebarBotEntries[0].key);
       }
     }
-  }, [viewMode, sortedBotsForSidebar, selectedBotId]);
+  }, [viewMode, sidebarBotEntries, selectedBotId]);
 
-  const activeBotInBotMode = useMemo(
-    () => sortedBotsForSidebar.find((b) => b.id === selectedBotId) || null,
-    [sortedBotsForSidebar, selectedBotId]
+  const activeBotEntry = useMemo(
+    () => sidebarBotEntries.find((e) => e.key === selectedBotId) || null,
+    [sidebarBotEntries, selectedBotId]
   );
+
+  const activeBotInBotMode = activeBotEntry?.kind === 'bot' ? activeBotEntry.bot : null;
+  const activePresetInBotMode = activeBotEntry?.kind === 'preset' ? activeBotEntry.tpl : null;
 
   useEffect(() => {
     if (didAutoSelectRef.current || workspaces.length === 0) return;
@@ -271,6 +333,10 @@ export function BotChatroomWorkspace({
       const seq = ++requestSeqRef.current;
       if (!silent) setLoadingMsgs(true);
       try {
+        if (viewMode === 'bot' && selectedBotId.startsWith('tpl:')) {
+          setMessages([]);
+          return;
+        }
         const query =
           viewMode === 'bot' && selectedBotId
             ? `/api/admin/bots/messages?workspace=*&bot_id=${encodeURIComponent(selectedBotId)}&limit=100`
@@ -364,7 +430,7 @@ export function BotChatroomWorkspace({
 
   const handleDispatch = async () => {
     const rawText = draft.trim();
-    const isBotMode = viewMode === 'bot' && Boolean(activeBotInBotMode);
+    const isBotMode = viewMode === 'bot' && Boolean(activeBotEntry);
     if (!rawText && !(isBotMode && botModeTargetWs)) {
       message.warning(
         isBotMode
@@ -373,17 +439,44 @@ export function BotChatroomWorkspace({
       );
       return;
     }
-    const dispatchWs = isBotMode ? resolveWorkspaceFromInput(rawText) : selectedWs;
-    const dispatchBot = isBotMode && activeBotInBotMode ? activeBotInBotMode.id : targetBotId;
+    const dispatchWs =
+      replyToTask?.workspace || (isBotMode ? resolveWorkspaceFromInput(rawText) : selectedWs);
+    const activeName =
+      activeBotInBotMode?.name ||
+      (activePresetInBotMode
+        ? SIMPLE_TEMPLATE_COPY[activePresetInBotMode.id]?.title || activePresetInBotMode.name
+        : '预设流程');
     const finalContent =
-      rawText ||
-      `请对项目「${dispatchWs}」执行「${activeBotInBotMode?.name || '预设流程'}」全流程。`;
+      rawText || `请对项目「${dispatchWs}」执行「${activeName}」全流程。`;
 
     setSending(true);
     try {
+      let dispatchBot = isBotMode && activeBotInBotMode ? activeBotInBotMode.id : targetBotId;
+      // Zero-friction auto-activation when user dispatches directly to an uncreated workflow preset
+      if (isBotMode && activePresetInBotMode) {
+        const ownerVal =
+          selectedAccount && selectedAccount.key !== '__legacy__' ? selectedAccount.key : '';
+        const created = await apiFetch<{ bot: BotBlueprintItem }>('/api/admin/bots', {
+          method: 'POST',
+          body: JSON.stringify({
+            template_id: activePresetInBotMode.id,
+            name: activeName,
+            workspace: '',
+            owner_account: ownerVal,
+            bot_kind: 'workflow',
+            cooldown_mins: 0,
+          }),
+        });
+        if (created?.bot?.id) {
+          dispatchBot = created.bot.id;
+          setSelectedBotId(created.bot.id);
+        }
+      }
+
       const res = await apiFetch<{
         dispatch_id: string;
         task_id?: string;
+        queued?: boolean;
         mail_sent: boolean;
         mail_detail: string;
       }>('/api/admin/bots/dispatch', {
@@ -392,16 +485,22 @@ export function BotChatroomWorkspace({
           workspace: dispatchWs,
           bot_id: dispatchBot,
           content: finalContent,
+          task_id: replyToTask?.taskId || undefined,
           send_wake_email: sendWakeEmail,
         }),
       });
       setDraft('');
+      setReplyToTask(null);
       setLocalActivity((prev) => ({
         ...prev,
         [dispatchWs || '__global__']: new Date().toISOString(),
       }));
       const taskHint = res.task_id ? `（已关联任务 ${res.task_id}）` : '';
-      message.success(`已下发 ${res.dispatch_id}${taskHint}：${res.mail_detail}`);
+      if (res.queued) {
+        message.info(`已排队 ${res.dispatch_id}${taskHint}：${res.mail_detail}`);
+      } else {
+        message.success(`已下发 ${res.dispatch_id}${taskHint}：${res.mail_detail}`);
+      }
       await loadMessages(true);
       onRefreshBots();
     } catch (e: unknown) {
@@ -468,19 +567,25 @@ export function BotChatroomWorkspace({
 
   const buildRoomActivationPrompt = () => {
     const mention = mcpMention.trim() || '@McpHome';
-    const wakeToken = sanitizeWsWakeToken(selectedWs);
-    const wsArg = `, workspace="${selectedWs}"`;
+    const isGlobalFlow = viewMode === 'bot';
+    const effectiveWs = isGlobalFlow ? '__global__' : selectedWs;
+    const wakeToken = sanitizeWsWakeToken(effectiveWs);
+    const wsArg = `, workspace="${effectiveWs}"`;
     const peerName = selectedAccount ? selectedAccount.name : 'Gemini';
     const ownerArg =
       selectedAccount && selectedAccount.key !== '__legacy__'
         ? `, owner_account="${selectedAccount.key}"`
         : '';
-    const titlePrefix = selectedWs === '__global__' ? '全局主机' : selectedWs;
+    const titlePrefix = isGlobalFlow
+      ? '全局流程 Bot 通用接单'
+      : selectedWs === '__global__'
+        ? '全局主机'
+        : selectedWs;
     return [
-      `${mention} 请把当前这个新对话绑定为「${titlePrefix}」项目的专属值班室，一次性帮我建好以下 2 条互不串台的后台自动化：`,
-      `1) 【秒级任务接单（邮件触发器）】：过滤条件设置为 subject:"${wakeToken}"（精准隔离本项目，不与其他项目串台）。收到后立刻调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${wsArg}) 领取 pending_dispatches（自动向聊天室回写「已接单」），执行任务后调用 bot_record_run(..., dispatch_id="D-xxx", stage="done", memory_mode="append") 回写结果并汇报给我。`,
+      `${mention} 请把当前这个新对话绑定为「${titlePrefix}」值班室，一次性帮我建好以下 2 条自动化：`,
+      `1) 【秒级任务接单（邮件触发器）】：过滤条件设置为 subject:"${wakeToken}"${isGlobalFlow ? '（1 次配置即可通用接管所有项目的流程 Bot 派单）' : '（精准隔离本项目，不与其他项目串台）'}。收到后立刻调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${wsArg}) 领取 pending_dispatches（自动回写「已接单」并附带完整流程提示词），每完成关键步骤调用 bot_record_run(..., dispatch_id="D-xxx", stage="working") 汇报，完成后调用 stage="done" 回写结果（自动同步到任务卡）。`,
       `2) 【每 4 小时零打扰兜底（条件定时）】：每 4 小时左右检查一次，前置 condition 仅当 bot_heartbeat(peer_client="${peerName}"${ownerArg}${wsArg}).needs_attention == true 时才执行并通知我，健康期彻底静默 0 推送。`,
-      `3) 建好后调用 bot_schedule_sync 登记状态，并调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${wsArg}, verify_only=true) 完成握手校验，最后用 1 句话告诉我「${titlePrefix} 专属值班室已就绪」。`,
+      `3) 建好后调用 bot_schedule_sync 登记状态，并调用 bot_heartbeat(peer_client="${peerName}"${ownerArg}${wsArg}, verify_only=true) 完成握手校验，最后用 1 句话告诉我「${titlePrefix}已就绪」。`,
     ].join('\n');
   };
 
@@ -510,7 +615,7 @@ export function BotChatroomWorkspace({
             onChange={(v) => setViewMode(v as 'project' | 'bot')}
             options={[
               { label: `按项目 (${channelOptions.length})`, value: 'project' },
-              { label: `按 Bot (${sortedBotsForSidebar.length})`, value: 'bot' },
+              { label: `按 Bot (${sidebarBotEntries.length})`, value: 'bot' },
             ]}
           />
         </div>
@@ -550,20 +655,39 @@ export function BotChatroomWorkspace({
                 </button>
               );
             })
-          ) : sortedBotsForSidebar.length === 0 ? (
+          ) : sidebarBotEntries.length === 0 ? (
             <div className="mb-p-12 mb-text-xs mb-muted">
-              暂无已创建的 Bot，请点击上方「管理本室 Bot」开启预设流程 Bot 或新建自定义 Bot。
+              暂无可用的 Bot，请点击「新建自定义 Bot」创建。
             </div>
           ) : (
-            sortedBotsForSidebar.map((b) => {
-              const isSelected = selectedBotId === b.id;
+            sidebarBotEntries.map((entry) => {
+              const isSelected = selectedBotId === entry.key;
+              if (entry.kind === 'preset') {
+                return (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    className={`${styles.channelItem} ${isSelected ? styles.channelItemActive : ''}`}
+                    onClick={() => setSelectedBotId(entry.key)}
+                  >
+                    <div className={styles.channelMain}>
+                      <span className={styles.channelName}>{entry.title}</span>
+                      <span className={styles.channelMeta}>流程 Bot · 发项目名即自动激活</span>
+                    </div>
+                    <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                      免开即用
+                    </Tag>
+                  </button>
+                );
+              }
+              const b = entry.bot;
               const isWf = b.bot_kind === 'workflow';
               return (
                 <button
-                  key={b.id}
+                  key={entry.key}
                   type="button"
                   className={`${styles.channelItem} ${isSelected ? styles.channelItemActive : ''}`}
-                  onClick={() => setSelectedBotId(b.id)}
+                  onClick={() => setSelectedBotId(entry.key)}
                 >
                   <div className={styles.channelMain}>
                     <span className={styles.channelName}>{b.name}</span>
@@ -589,7 +713,9 @@ export function BotChatroomWorkspace({
               <span>
                 {viewMode === 'bot' && activeBotInBotMode
                   ? activeBotInBotMode.name
-                  : currentWsLabel}
+                  : viewMode === 'bot' && activePresetInBotMode
+                    ? SIMPLE_TEMPLATE_COPY[activePresetInBotMode.id]?.title || activePresetInBotMode.name
+                    : currentWsLabel}
               </span>
               {viewMode === 'bot' && activeBotInBotMode ? (
                 <>
@@ -598,6 +724,8 @@ export function BotChatroomWorkspace({
                     {activeBotInBotMode.bot_kind === 'workflow' ? '流程 Bot' : '值守 Bot'}
                   </Tag>
                 </>
+              ) : viewMode === 'bot' && activePresetInBotMode ? (
+                <Tag color="cyan">预设流程 · 首次发消息自动激活</Tag>
               ) : (
                 <Tag className="mb-mono">WS:{currentWsTag}</Tag>
               )}
@@ -650,7 +778,11 @@ export function BotChatroomWorkspace({
               icon={copiedRoomPrompt ? <CheckOutlined /> : <CopyOutlined />}
               onClick={() => void handleCopyRoomPrompt()}
             >
-              {copiedRoomPrompt ? '已复制激活口令' : '复制本项目值班室口令'}
+              {copiedRoomPrompt
+                ? '已复制激活口令'
+                : viewMode === 'bot'
+                  ? '复制全局接单口令'
+                  : '复制本项目值班室口令'}
             </Button>
             <Button
               size="small"
@@ -835,14 +967,26 @@ export function BotChatroomWorkspace({
                     <div className={styles.bubbleMeta}>
                       <Tag className="mb-mono">{m.dispatch_id}</Tag>
                       {m.task_id && m.workspace && (
-                        <Tag
-                          color="geekblue"
-                          icon={<FileTextOutlined />}
-                          style={{ cursor: 'pointer' }}
-                          onClick={() => void openTaskDrawer(m.workspace, m.task_id!)}
-                        >
-                          {m.task_id} 详情
-                        </Tag>
+                        <>
+                          <Tag
+                            color="geekblue"
+                            icon={<FileTextOutlined />}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => void openTaskDrawer(m.workspace, m.task_id!)}
+                          >
+                            {m.task_id} 详情
+                          </Tag>
+                          <Button
+                            size="small"
+                            type="link"
+                            style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                            onClick={() =>
+                              setReplyToTask({ taskId: m.task_id!, workspace: m.workspace })
+                            }
+                          >
+                            追问/续做
+                          </Button>
+                        </>
                       )}
                       {viewMode === 'bot' && m.workspace && <Tag>{m.workspace}</Tag>}
                       <StatusChip tone={meta.tone} dot>
@@ -860,6 +1004,26 @@ export function BotChatroomWorkspace({
         </div>
 
         <div className={styles.composer}>
+          {replyToTask && (
+            <div
+              className="mb-row"
+              style={{
+                justifyContent: 'space-between',
+                padding: '4px 10px',
+                marginBottom: 6,
+                borderRadius: 6,
+                background: 'var(--mb-accent-soft, rgba(22,119,255,0.08))',
+                fontSize: 12,
+              }}
+            >
+              <span>
+                正在续做任务 <strong>{replyToTask.taskId}</strong>（项目：{replyToTask.workspace}，复用此任务卡不新建碎卡）
+              </span>
+              <Button size="small" type="link" onClick={() => setReplyToTask(null)}>
+                取消续做
+              </Button>
+            </div>
+          )}
           <div className={styles.composerTop}>
             <div className={styles.composerControls}>
               {viewMode === 'bot' ? (
@@ -948,9 +1112,16 @@ export function BotChatroomWorkspace({
         onFormNoteChange={setTaskNote}
         saving={savingTask}
         onSave={() => void handleSaveTaskDrawer()}
-        snapshots={[]}
-        snapshotsLoading={false}
-        onOpenSnapshotDiff={() => {}}
+        snapshots={taskSnapshots}
+        snapshotsLoading={taskSnapshotsLoading}
+        onOpenSnapshotDiff={(snapId) => void handleOpenSnapshotDiff(snapId)}
+      />
+
+      <SnapshotDiffDrawer
+        open={diffOpen}
+        loading={diffLoading}
+        data={diffData}
+        onClose={() => setDiffOpen(false)}
       />
     </div>
   );
