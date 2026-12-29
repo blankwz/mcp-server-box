@@ -1328,8 +1328,21 @@ pub async fn dispatch_bot_task(
         norm_ws.as_str()
     };
     let mut mail_sent = false;
+    let mut coalesced = false;
     let mut mail_detail = "已写入项目任务队列，等待定时拉取".to_string();
     let is_queued = running_conflict.is_some();
+
+    let recent_wake_did: Option<String> = if !is_queued && send_wake_email {
+        let ws_chk = norm_ws.clone();
+        state
+            .db
+            .run(move |db| db.find_recent_inflight_wake_mail(&ws_chk, 25))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
 
     if let Some(ref conflict) = running_conflict {
         mail_detail = format!(
@@ -1346,6 +1359,28 @@ pub async fn dispatch_bot_task(
             .run(move |db| {
                 db.append_bot_dispatch_message(
                     &did_db, &ws_db, &bid_db, &bname_db, "system", "system", &note_db, "queued",
+                )
+            })
+            .await
+        {
+            messages.push(m);
+        }
+    } else if let Some(ref inflight_did) = recent_wake_did {
+        coalesced = true;
+        mail_detail = format!(
+            "25 秒内已有唤醒邮件在途（{}），本单已自动合并入队防触发器限流，Gemini 醒来后将一并领取",
+            inflight_did
+        );
+        let did_db = dispatch_id.clone();
+        let ws_db = norm_ws.clone();
+        let bid_db = bid_upper.clone();
+        let bname_db = bot_name.clone();
+        let note_db = mail_detail.clone();
+        if let Ok(m) = state
+            .db
+            .run(move |db| {
+                db.append_bot_dispatch_message(
+                    &did_db, &ws_db, &bid_db, &bname_db, "system", "system", &note_db, "pending",
                 )
             })
             .await
@@ -1471,6 +1506,7 @@ pub async fn dispatch_bot_task(
         "dispatch_id": dispatch_id,
         "task_id": linked_task_id,
         "queued": is_queued,
+        "coalesced": coalesced,
         "workspace": norm_ws,
         "mail_sent": mail_sent,
         "mail_detail": mail_detail,
@@ -3241,5 +3277,25 @@ mod tests {
             .due_bots
             .iter()
             .any(|b| b.id == wf_bot.id && b.bot_kind == "workflow"));
+
+        // Wake email debounce check: once mail_sent is recorded for did_wf, find_recent_inflight_wake_mail hits it
+        state
+            .db
+            .append_bot_dispatch_message(
+                &did_wf,
+                "fav",
+                &wf_bot.id,
+                &wf_bot.name,
+                "mail_sent",
+                "system",
+                "wake sent",
+                "mail_sent",
+            )
+            .unwrap();
+        let inflight = state
+            .db
+            .find_recent_inflight_wake_mail("fav", 25)
+            .unwrap();
+        assert_eq!(inflight.as_deref(), Some(did_wf.as_str()));
     }
 }

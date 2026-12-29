@@ -14,7 +14,15 @@ import {
   SendOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { SnapshotDiffResponse, SnapshotItem, WorkspaceItem, apiFetch } from '../../api';
+import {
+  AuditRecord,
+  InflightRequestItem,
+  InflightResponse,
+  SnapshotDiffResponse,
+  SnapshotItem,
+  WorkspaceItem,
+  apiFetch,
+} from '../../api';
 import { RelativeTime, StatusChip } from '../../components/ui';
 import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
 import { TaskEditorDrawer } from '../workspaces/TaskEditorDrawer';
@@ -126,6 +134,9 @@ export function BotChatroomWorkspace({
   const [diffOpen, setDiffOpen] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffData, setDiffData] = useState<SnapshotDiffResponse | null>(null);
+  const [liveInflight, setLiveInflight] = useState<InflightRequestItem | null>(null);
+  const [recentAudit, setRecentAudit] = useState<AuditRecord | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const didAutoSelectRef = useRef(false);
@@ -518,6 +529,72 @@ export function BotChatroomWorkspace({
     [messages]
   );
 
+  const hasActiveDispatch = useMemo(
+    () =>
+      messages.some(
+        (m) =>
+          m.stage === 'user_task' &&
+          (m.status === 'pending' ||
+            m.status === 'mail_sent' ||
+            m.status === 'received' ||
+            m.status === 'working')
+      ),
+    [messages]
+  );
+
+  // Poll live MCP tool calls & recent audit activity while tasks are in flight (breaks black-box waiting)
+  useEffect(() => {
+    if (!hasActiveDispatch) {
+      setLiveInflight(null);
+      setRecentAudit(null);
+      return;
+    }
+    let cancelled = false;
+    const pollLive = async () => {
+      try {
+        const [infRes, audRes] = await Promise.all([
+          apiFetch<InflightResponse>('/api/admin/inflight').catch(() => null),
+          apiFetch<{ items?: AuditRecord[] } | AuditRecord[]>('/api/admin/audits?limit=3').catch(
+            () => null
+          ),
+        ]);
+        if (cancelled) return;
+        const activeInf = infRes?.items?.[0] || null;
+        setLiveInflight(activeInf);
+        const auditList = Array.isArray(audRes)
+          ? audRes
+          : Array.isArray(audRes?.items)
+            ? audRes.items
+            : [];
+        const latestAud = auditList[0] || null;
+        if (latestAud && Date.now() - Date.parse(latestAud.timestamp) < 120_000) {
+          setRecentAudit(latestAud);
+        } else {
+          setRecentAudit(null);
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+    void pollLive();
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+      void pollLive();
+    }, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [hasActiveDispatch]);
+
+  const formatWaitDuration = (createdAt: string): string => {
+    const secs = Math.max(0, Math.floor((nowTick - (Date.parse(createdAt) || nowTick)) / 1000));
+    if (secs < 60) return `${secs}s`;
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return `${mins}m ${rem}s`;
+  };
+
   const handleNudge = async () => {
     setNudging(true);
     try {
@@ -886,6 +963,67 @@ export function BotChatroomWorkspace({
           </div>
         </div>
 
+        {(liveInflight || recentAudit) && (
+          <div
+            className="mb-row"
+            style={{
+              padding: '6px 14px',
+              borderBottom: '1px solid var(--mb-border-subtle, rgba(0,0,0,0.06))',
+              background: liveInflight
+                ? 'var(--mb-accent-soft, rgba(22,119,255,0.07))'
+                : 'var(--mb-bg-subtle, rgba(0,0,0,0.02))',
+              fontSize: 12,
+              gap: 8,
+            }}
+          >
+            {liveInflight ? (
+              <>
+                <StatusChip tone="accent" dot>
+                  Gemini 实时执行中
+                </StatusChip>
+                <span className="mb-mono">{liveInflight.tool_name}</span>
+                {liveInflight.args_summary && (
+                  <span
+                    className="mb-muted"
+                    style={{
+                      maxWidth: 420,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {liveInflight.args_summary}
+                  </span>
+                )}
+                <span className="mb-muted">
+                  ({Math.max(1, Math.round(liveInflight.elapsed_ms / 1000))}s)
+                </span>
+              </>
+            ) : recentAudit ? (
+              <>
+                <StatusChip tone="success" dot>
+                  最近 MCP 动作
+                </StatusChip>
+                <span className="mb-mono">{recentAudit.tool_name}</span>
+                {recentAudit.args_summary && (
+                  <span
+                    className="mb-muted"
+                    style={{
+                      maxWidth: 420,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {recentAudit.args_summary}
+                  </span>
+                )}
+                <RelativeTime value={recentAudit.timestamp} />
+              </>
+            ) : null}
+          </div>
+        )}
+
         <div className={styles.feed} ref={feedRef}>
           {feedEntries.length === 0 ? (
             <div className={styles.emptyFeed}>
@@ -992,6 +1130,16 @@ export function BotChatroomWorkspace({
                       <StatusChip tone={meta.tone} dot>
                         {meta.label}
                       </StatusChip>
+                      {isUser && (m.status === 'pending' || m.status === 'mail_sent') && (
+                        <Tag color="gold" style={{ marginInlineEnd: 0 }}>
+                          已等待 {formatWaitDuration(m.created_at)} · 满 5 分钟自动补发
+                        </Tag>
+                      )}
+                      {isUser && m.status === 'queued' && (
+                        <Tag color="default" style={{ marginInlineEnd: 0 }}>
+                          排队防冲突中
+                        </Tag>
+                      )}
                       <span>{isUser ? `你 → ${m.bot_name || '项目 Bot'}` : `${m.sender} · ${m.bot_name || m.bot_id}`}</span>
                       <RelativeTime value={m.created_at} />
                     </div>

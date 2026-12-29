@@ -1382,4 +1382,35 @@ impl Database {
             Ok(None)
         }
     }
+
+    /// Check if a wake email (`stage = 'mail_sent'`) was already sent for the same workspace
+    /// (or global channel) within `within_secs` seconds and its root task is still unacknowledged.
+    /// Used to coalesce rapid consecutive dispatches and avoid Gmail/Gemini trigger rate-limiting.
+    pub fn find_recent_inflight_wake_mail(
+        &self,
+        workspace: &str,
+        within_secs: i64,
+    ) -> Result<Option<String>> {
+        let cutoff = (Utc::now() - chrono::Duration::seconds(within_secs.max(1))).to_rfc3339();
+        let ws = workspace.trim();
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT m.dispatch_id
+             FROM bot_dispatch_messages m
+             JOIN bot_dispatch_messages root
+               ON root.dispatch_id = m.dispatch_id AND root.stage = 'user_task'
+             WHERE m.stage = 'mail_sent'
+               AND m.workspace = ?1
+               AND m.created_at >= ?2
+               AND root.status IN ('pending', 'mail_sent')
+             ORDER BY m.id DESC
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![ws, cutoff])?;
+        if let Some(r) = rows.next()? {
+            Ok(Some(r.get::<_, String>(0)?))
+        } else {
+            Ok(None)
+        }
+    }
 }
