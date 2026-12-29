@@ -1409,10 +1409,12 @@ impl Database {
              FROM bot_dispatch_messages m
              JOIN bot_dispatch_messages root
                ON root.dispatch_id = m.dispatch_id AND root.stage = 'user_task'
+             LEFT JOIN bot_blueprints b
+               ON UPPER(b.id) = UPPER(m.bot_id)
              WHERE m.stage = 'mail_sent'
                AND m.created_at >= ?2
                AND root.status IN ('pending', 'mail_sent')
-               AND (m.workspace = ?1 OR m.content LIKE '%McpHomeWake_global%' OR m.workspace = '')
+               AND (m.workspace = ?1 OR m.workspace = '' OR b.bot_kind = 'workflow')
              ORDER BY m.id DESC
              LIMIT 1"
         } else {
@@ -1434,5 +1436,16 @@ impl Database {
         } else {
             Ok(None)
         }
+    }
+
+    /// Return distinct non-empty workspaces that currently have `queued` dispatches.
+    pub fn list_queued_dispatch_workspaces(&self) -> Result<Vec<String>> {
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT workspace FROM bot_dispatch_messages
+             WHERE stage = 'user_task' AND status = 'queued' AND workspace != ''",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.flatten().collect())
     }
 }

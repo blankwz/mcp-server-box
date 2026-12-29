@@ -884,6 +884,33 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                 }
             }
 
+            // Self-heal orphaned `queued` dispatches whose predecessor timed out (> 30m) or disappeared
+            let queued_workspaces = state
+                .db
+                .run(|db| db.list_queued_dispatch_workspaces())
+                .await
+                .unwrap_or_default();
+            for q_ws in queued_workspaces {
+                let ws_chk = q_ws.clone();
+                let still_running = state
+                    .db
+                    .run(move |db| db.find_running_workspace_dispatch(&ws_chk))
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if !still_running {
+                    let ws_prom = q_ws.clone();
+                    if let Ok(Some(next_d)) = state
+                        .db
+                        .run(move |db| db.promote_next_queued_workspace_dispatch(&ws_prom))
+                        .await
+                    {
+                        let _ = send_room_nudge_email(&state, &q_ws, &[next_d], None).await;
+                    }
+                }
+            }
+
             // Auto-retry coalesced wake emails for chatroom dispatches stuck unacknowledged >= 5 mins
             // (recovers cleanly from upstream Gmail email-trigger debounce/rate-limiting)
             let pending_all = state
@@ -952,6 +979,37 @@ pub async fn send_room_nudge_email(
         norm_ws.as_str()
     };
     let ws_token = sanitize_ws_wake_token(&norm_ws);
+    // Include McpHomeWake_global when any pending dispatch targets a workflow bot so global Gemini triggers catch retries too
+    let has_workflow_item = {
+        let bids: Vec<String> = items
+            .iter()
+            .map(|d| d.bot_id.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if bids.is_empty() {
+            false
+        } else {
+            state
+                .db
+                .run(move |db| {
+                    for bid in bids {
+                        if let Ok(Some(b)) = db.get_bot_blueprint(&bid) {
+                            if b.bot_kind == "workflow" {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                    Ok(false)
+                })
+                .await
+                .unwrap_or(false)
+        }
+    };
+    let wake_tokens = if has_workflow_item && ws_token != "McpHomeWake_global" {
+        format!("McpHomeWake_global {}", ws_token)
+    } else {
+        ws_token
+    };
     let ids: Vec<&str> = items.iter().map(|d| d.dispatch_id.as_str()).collect();
     let tag = match auto_attempt {
         Some(n) => format!("Retry-{}", n),
@@ -961,7 +1019,7 @@ pub async fn send_room_nudge_email(
         "[McpHome-Bot-Wake][WS:{}][{}] {} 补发唤醒 ({} 条待接单: {})",
         ws_tag,
         tag,
-        ws_token,
+        wake_tokens,
         items.len(),
         ids.join(",")
     );
@@ -1262,7 +1320,7 @@ pub async fn dispatch_bot_task(
                     bot_name,
                     if bid_upper.is_empty() { "自动指派" } else { &bid_upper }
                 );
-                let _ = tokio::task::spawn_blocking(move || {
+                let updated_ok = tokio::task::spawn_blocking(move || {
                     crate::tasks::update_workspace_task(
                         &ws_root,
                         &tid_c,
@@ -1274,7 +1332,12 @@ pub async fn dispatch_bot_task(
                         },
                     )
                 })
-                .await;
+                .await
+                .map(|r| r.is_ok())
+                .unwrap_or(false);
+                if !updated_ok {
+                    linked_task_id.clear();
+                }
             } else {
                 let first_line = trimmed_content
                     .lines()
@@ -3300,6 +3363,13 @@ mod tests {
             .find_recent_inflight_wake_mail("fav", 25, true)
             .unwrap();
         assert_eq!(inflight.as_deref(), Some(did_wf.as_str()));
+
+        // Cross-workspace workflow debounce: another workspace ("flowpic") should also see the recent workflow mail_sent
+        let cross_ws_inflight = state
+            .db
+            .find_recent_inflight_wake_mail("flowpic", 25, true)
+            .unwrap();
+        assert_eq!(cross_ws_inflight.as_deref(), Some(did_wf.as_str()));
 
         // Concurrency guard + queued FIFO promotion check
         state

@@ -84,6 +84,7 @@ const STAGE_LABEL: Record<string, { label: string; tone: 'accent' | 'success' | 
   mail_sent: { label: '已发唤醒邮件', tone: 'accent' },
   received: { label: '对方已接单', tone: 'warning' },
   working: { label: '执行中', tone: 'warning' },
+  queued: { label: '排队防冲突', tone: 'neutral' },
   done: { label: '已完成', tone: 'success' },
   failed: { label: '执行失败', tone: 'danger' },
   system: { label: '系统记录', tone: 'neutral' },
@@ -924,6 +925,23 @@ export function BotChatroomWorkspace({
                   {activeBotInBotMode.prompt}
                 </span>
               </>
+            ) : viewMode === 'bot' && activePresetInBotMode ? (
+              <>
+                <span className={styles.botStripLabel}>预设流程说明：</span>
+                <span
+                  className="mb-text-xs mb-muted"
+                  style={{
+                    maxWidth: 520,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    display: 'inline-block',
+                  }}
+                  title={activePresetInBotMode.summary}
+                >
+                  {activePresetInBotMode.summary}
+                </span>
+              </>
             ) : (
               <>
                 <span className={styles.botStripLabel}>当前值班成员：</span>
@@ -1037,11 +1055,29 @@ export function BotChatroomWorkspace({
         <div className={styles.feed} ref={feedRef}>
           {feedEntries.length === 0 ? (
             <div className={styles.emptyFeed}>
-              这里是「{currentWsLabel}」专属任务聊天室。
-              <br />
-              首次使用：点右上角「复制本项目值班室口令」，在 Gemini 新开一个空白对话粘贴发送。
-              <br />
-              之后直接在下方输入任务回车，发邮件、Gemini 接单、完成回执与后台自动编码记录都会出现在这里。
+              {viewMode === 'bot' ? (
+                <>
+                  这里是「
+                  {activeBotInBotMode?.name ||
+                    (activePresetInBotMode
+                      ? SIMPLE_TEMPLATE_COPY[activePresetInBotMode.id]?.title ||
+                        activePresetInBotMode.name
+                      : '流程 Bot')}
+                  」专属任务聊天室。
+                  <br />
+                  首次使用：点右上角「复制全局接单口令」，在 Gemini 配置 1 次即可全项目通用。
+                  <br />
+                  之后直接在下方选项目或输入项目名回车（如 fav），它就会按内置流程自动执行并归档到对应项目的「任务」卡。
+                </>
+              ) : (
+                <>
+                  这里是「{currentWsLabel}」专属任务聊天室。
+                  <br />
+                  首次使用：点右上角「复制本项目值班室口令」，在 Gemini 新开一个空白对话粘贴发送。
+                  <br />
+                  之后直接在下方输入任务回车，发邮件、Gemini 接单、完成回执与后台自动编码记录都会出现在这里。
+                </>
+              )}
             </div>
           ) : (
             feedEntries.map((entry) => {
