@@ -770,9 +770,10 @@ pub(super) async fn clear_bot_messages_api(
     Query(q): Query<BotMessagesQuery>,
 ) -> Response {
     let ws = q.workspace;
+    let bid = q.bot_id;
     match state
         .db
-        .run(move |db| db.clear_bot_dispatch_messages(ws.as_deref()))
+        .run(move |db| db.clear_bot_dispatch_messages(ws.as_deref(), bid.as_deref()))
         .await
     {
         Ok(deleted) => Json(json!({ "ok": true, "deleted": deleted })).into_response(),

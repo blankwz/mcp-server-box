@@ -1265,8 +1265,19 @@ impl Database {
         }
     }
 
-    pub fn clear_bot_dispatch_messages(&self, workspace: Option<&str>) -> Result<usize> {
+    pub fn clear_bot_dispatch_messages(
+        &self,
+        workspace: Option<&str>,
+        bot_id: Option<&str>,
+    ) -> Result<usize> {
         let conn = self.write_conn();
+        if let Some(bid) = bot_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let n = conn.execute(
+                "DELETE FROM bot_dispatch_messages WHERE UPPER(bot_id) = ?1",
+                params![bid.to_ascii_uppercase()],
+            )?;
+            return Ok(n);
+        }
         let n = match workspace.map(str::trim) {
             Some("__global__") => conn.execute(
                 "DELETE FROM bot_dispatch_messages WHERE workspace = ''",

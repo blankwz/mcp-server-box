@@ -145,15 +145,25 @@ export function usePluginsController() {
     }
   };
 
-  const handleMovePlugin = async (pluginId: string, direction: 'up' | 'down') => {
-    const idx = plugins.findIndex((p) => p.id === pluginId);
-    if (idx < 0) return;
-    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-    if (swapIdx < 0 || swapIdx >= plugins.length) return;
+  const handleMovePlugin = async (
+    pluginId: string,
+    direction: 'up' | 'down',
+    visibleIds?: string[]
+  ) => {
+    const scopeIds =
+      visibleIds && visibleIds.length > 0 ? visibleIds : plugins.map((p) => p.id);
+    const visIdx = scopeIds.indexOf(pluginId);
+    if (visIdx < 0) return;
+    const neighborVisIdx = direction === 'up' ? visIdx - 1 : visIdx + 1;
+    if (neighborVisIdx < 0 || neighborVisIdx >= scopeIds.length) return;
+    const neighborId = scopeIds[neighborVisIdx];
     const nextOrder = plugins.map((p) => p.id);
-    const tmp = nextOrder[idx];
-    nextOrder[idx] = nextOrder[swapIdx];
-    nextOrder[swapIdx] = tmp;
+    const idxA = nextOrder.indexOf(pluginId);
+    const idxB = nextOrder.indexOf(neighborId);
+    if (idxA < 0 || idxB < 0) return;
+    const tmp = nextOrder[idxA];
+    nextOrder[idxA] = nextOrder[idxB];
+    nextOrder[idxB] = tmp;
     try {
       await apiFetch('/api/admin/plugins/reorder', {
         method: 'POST',

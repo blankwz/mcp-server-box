@@ -303,12 +303,13 @@ export function BotChatroomWorkspace({
   }, [loadMessages]);
 
   const roomWorkers = useMemo(() => {
+    if (viewMode === 'bot') return [];
     const wantWs = selectedWs === '__global__' ? '' : selectedWs;
     return workers.filter((w) => {
       if (!wantWs) return true;
       return (w.workspace || '').trim() === wantWs;
     });
-  }, [workers, selectedWs]);
+  }, [workers, selectedWs, viewMode]);
 
   const feedEntries = useMemo<FeedEntry[]>(() => {
     const items: FeedEntry[] = [];
@@ -338,12 +339,24 @@ export function BotChatroomWorkspace({
   const resolveWorkspaceFromInput = (text: string): string => {
     if (botModeTargetWs) return botModeTargetWs;
     const lower = text.trim().toLowerCase();
+    if (!lower) return '__global__';
+    // 1) Exact match on workspace name or alias first
     for (const w of workspaces) {
-      if (lower === w.name.toLowerCase() || lower.includes(w.name.toLowerCase())) {
-        return w.name;
+      if (lower === w.name.toLowerCase()) return w.name;
+      if (w.aliases?.some((a) => lower === a.toLowerCase())) return w.name;
+    }
+    // 2) Longest-first substring match so shorter aliases never shadow longer workspace names
+    const candidates: Array<{ token: string; wsName: string }> = [];
+    for (const w of workspaces) {
+      candidates.push({ token: w.name.toLowerCase(), wsName: w.name });
+      for (const a of w.aliases || []) {
+        if (a.trim()) candidates.push({ token: a.trim().toLowerCase(), wsName: w.name });
       }
-      if (w.aliases?.some((a) => lower === a.toLowerCase() || lower.includes(a.toLowerCase()))) {
-        return w.name;
+    }
+    candidates.sort((a, b) => b.token.length - a.token.length);
+    for (const c of candidates) {
+      if (c.token && lower.includes(c.token)) {
+        return c.wsName;
       }
     }
     return '__global__';
@@ -431,11 +444,16 @@ export function BotChatroomWorkspace({
 
   const handleClearMessages = async () => {
     try {
-      const res = await apiFetch<{ deleted: number }>(
-        `/api/admin/bots/messages?workspace=${encodeURIComponent(selectedWs)}`,
-        { method: 'DELETE' }
+      const isBotMode = viewMode === 'bot' && Boolean(selectedBotId);
+      const url = isBotMode
+        ? `/api/admin/bots/messages?bot_id=${encodeURIComponent(selectedBotId)}`
+        : `/api/admin/bots/messages?workspace=${encodeURIComponent(selectedWs)}`;
+      const res = await apiFetch<{ deleted: number }>(url, { method: 'DELETE' });
+      message.success(
+        isBotMode
+          ? `已清空「${activeBotInBotMode?.name || selectedBotId}」${res.deleted} 条记录`
+          : `已清空本值班室 ${res.deleted} 条记录`
       );
-      message.success(`已清空本值班室 ${res.deleted} 条记录`);
       await loadMessages(true);
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '清空失败');
@@ -630,7 +648,11 @@ export function BotChatroomWorkspace({
               刷新
             </Button>
             <Popconfirm
-              title={`确认清空「${currentWsLabel}」的全部聊天记录？`}
+              title={
+                viewMode === 'bot' && activeBotInBotMode
+                  ? `确认清空「${activeBotInBotMode.name}」的全部聊天记录？`
+                  : `确认清空「${currentWsLabel}」的全部聊天记录？`
+              }
               okText="清空"
               cancelText="取消"
               disabled={messages.length === 0}

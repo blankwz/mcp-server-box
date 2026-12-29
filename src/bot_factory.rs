@@ -1571,8 +1571,19 @@ pub fn build_bot_heartbeat_scoped(
         let _ = state.db.record_bot_heartbeat_meta(peer);
     }
 
-    // Fetch full pool (up to 200) BEFORE FIFO sorting so SQL `ORDER BY updated_at DESC` never starves older bots
-    let raw_bots = state.db.list_bot_blueprints(None, opts.workspace, 200)?;
+    // Fetch full pool (up to 200) BEFORE FIFO sorting so SQL `ORDER BY updated_at DESC` never starves older bots.
+    // Keep cross-project workflow bots (`bot_kind == "workflow"`) visible in every workspace so room heartbeats
+    // can claim workflow dispatches without breaking per-room isolation for patrol bots.
+    let raw_bots: Vec<BotBlueprintRecord> = state
+        .db
+        .list_bot_blueprints(None, None, 200)?
+        .into_iter()
+        .filter(|b| match opts.workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            None => true,
+            Some("__global__") => b.workspace.trim().is_empty() || b.bot_kind == "workflow",
+            Some(ws) => b.workspace.trim() == ws || b.bot_kind == "workflow",
+        })
+        .collect();
     let unbound_legacy_bot_count = if !effective_owner.is_empty() {
         raw_bots
             .iter()
@@ -1781,6 +1792,28 @@ pub fn build_bot_heartbeat_scoped(
                     &note,
                     "received",
                 );
+                if !d.workspace.trim().is_empty() && !d.task_id.trim().is_empty() {
+                    if let Ok(cfg) = state.config.try_read() {
+                        if let Some(ws_cfg) = cfg.workspaces.iter().find(|w| {
+                            w.name == d.workspace || w.aliases.iter().any(|a| a == &d.workspace)
+                        }) {
+                            let ws_root = std::path::PathBuf::from(&ws_cfg.path);
+                            let _ = crate::tasks::update_workspace_task(
+                                &ws_root,
+                                d.task_id.trim(),
+                                crate::tasks::TaskUpdatePatch {
+                                    status: Some("in_progress".to_string()),
+                                    progress_note: Some(format!(
+                                        "[Bot {} · received] {}",
+                                        d.dispatch_id, note
+                                    )),
+                                    actor: Some(ack_sender.to_string()),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -2956,5 +2989,89 @@ mod tests {
             )
             .unwrap();
         assert_eq!(moved_global.workspace, "");
+    }
+
+    #[test]
+    fn workflow_bot_skips_patrol_and_dispatch_task_id_and_activity_work() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("wf.db")).unwrap();
+        let wf_tpl = find_template("workflow-review-fix-commit").unwrap();
+        assert_eq!(wf_tpl.bot_kind, "workflow");
+
+        let mut wf_bot = db
+            .upsert_bot_blueprint(
+                None,
+                wf_tpl.name,
+                wf_tpl.role,
+                "",
+                wf_tpl.tool_profile,
+                wf_tpl.autonomy_level,
+                wf_tpl.default_prompt,
+                wf_tpl.notify_condition,
+                wf_tpl.cadence_hint,
+                Some(0),
+                None,
+                Some(3),
+                "active",
+            )
+            .unwrap();
+        wf_bot = db.set_bot_kind(&wf_bot.id, "workflow").unwrap().unwrap();
+        assert_eq!(wf_bot.bot_kind, "workflow");
+        assert!(!is_bot_due(&wf_bot, Utc::now()));
+
+        // Dispatch with linked task_id -> subsequent stage messages inherit task_id
+        let did = db.next_bot_dispatch_id().unwrap();
+        db.append_bot_dispatch_message(
+            &did,
+            "fav",
+            &wf_bot.id,
+            &wf_bot.name,
+            "user_task",
+            "user",
+            "fav",
+            "pending",
+        )
+        .unwrap();
+        db.set_bot_dispatch_task_id(&did, "TASK-042").unwrap();
+        let done_msg = db
+            .append_bot_dispatch_message(
+                &did,
+                "fav",
+                &wf_bot.id,
+                &wf_bot.name,
+                "done",
+                "Gemini",
+                "已审查并提交",
+                "done",
+            )
+            .unwrap();
+        assert_eq!(done_msg.task_id, "TASK-042");
+
+        // Room latest activity map contains "fav"
+        let act = db.latest_dispatch_activity_by_workspace().unwrap();
+        assert!(act.contains_key("fav"));
+
+        // Bot-scoped clear deletes only target bot's messages without touching other bots
+        let did2 = db.next_bot_dispatch_id().unwrap();
+        db.append_bot_dispatch_message(
+            &did2,
+            "fav",
+            "BOT-OTHER",
+            "Other Bot",
+            "user_task",
+            "user",
+            "other",
+            "pending",
+        )
+        .unwrap();
+        let cleared = db
+            .clear_bot_dispatch_messages(None, Some(&wf_bot.id))
+            .unwrap();
+        assert_eq!(cleared, 2);
+        let remaining = db
+            .list_bot_dispatch_messages(Some("fav"), None, 50)
+            .unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].bot_id, "BOT-OTHER");
     }
 }

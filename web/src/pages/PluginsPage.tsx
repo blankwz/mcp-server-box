@@ -330,8 +330,14 @@ export function PluginsPage() {
                                     size="small"
                                     type="text"
                                     icon={<ArrowUpOutlined />}
-                                    disabled={ctrl.plugins.findIndex((x) => x.id === p.id) <= 0}
-                                    onClick={() => void ctrl.handleMovePlugin(p.id, 'up')}
+                                    disabled={activeInstalled.findIndex((x) => x.id === p.id) <= 0}
+                                    onClick={() =>
+                                      void ctrl.handleMovePlugin(
+                                        p.id,
+                                        'up',
+                                        activeInstalled.map((x) => x.id)
+                                      )
+                                    }
                                   />
                                 </Tooltip>
                                 <Tooltip title="下移（同步侧边栏顺序）">
@@ -340,10 +346,16 @@ export function PluginsPage() {
                                     type="text"
                                     icon={<ArrowDownOutlined />}
                                     disabled={
-                                      ctrl.plugins.findIndex((x) => x.id === p.id) >=
-                                      ctrl.plugins.length - 1
+                                      activeInstalled.findIndex((x) => x.id === p.id) >=
+                                      activeInstalled.length - 1
                                     }
-                                    onClick={() => void ctrl.handleMovePlugin(p.id, 'down')}
+                                    onClick={() =>
+                                      void ctrl.handleMovePlugin(
+                                        p.id,
+                                        'down',
+                                        activeInstalled.map((x) => x.id)
+                                      )
+                                    }
                                   />
                                 </Tooltip>
                               </>
