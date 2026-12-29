@@ -1471,7 +1471,7 @@ impl Database {
             &root.workspace,
             &root.bot_id,
             &root.bot_name,
-            "system",
+            "cancelled",
             "user",
             &note,
             "cancelled",

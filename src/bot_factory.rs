@@ -1164,7 +1164,12 @@ pub async fn sync_dispatch_stage_to_task(
         let ws_q = ws_name.clone();
         if let Ok(Some(next_d)) = state
             .db
-            .run(move |db| db.promote_next_queued_workspace_dispatch(&ws_q))
+            .run(move |db| {
+                if db.find_running_workspace_dispatch(&ws_q)?.is_some() {
+                    return Ok(None);
+                }
+                db.promote_next_queued_workspace_dispatch(&ws_q)
+            })
             .await
         {
             let ws_token = sanitize_ws_wake_token(&next_d.workspace);
@@ -1182,18 +1187,34 @@ pub async fn sync_dispatch_stage_to_task(
                 next_d.content,
                 next_d.workspace
             );
-            let _ = crate::ops_toolbox::send_bot_wake_email(state, &subject, &body).await;
+            let wake_sent = crate::ops_toolbox::send_bot_wake_email(state, &subject, &body)
+                .await
+                .unwrap_or(false);
             let did_n = next_d.dispatch_id.clone();
             let ws_n = next_d.workspace.clone();
             let bid_n = next_d.bot_id.clone();
             let bname_n = next_d.bot_name.clone();
-            let note_n = format!("前序任务已结束，已自动将排队任务 {} 唤醒接力执行", did_n);
+            let (stage_n, status_n, note_n) = if wake_sent {
+                (
+                    "mail_sent",
+                    "mail_sent",
+                    format!("前序任务已结束，已自动将排队任务 {} 唤醒接力执行", did_n),
+                )
+            } else {
+                (
+                    "system",
+                    "pending",
+                    format!(
+                        "前序任务已结束，排队任务 {} 已转为待执行（未发送唤醒邮件，等待定时巡检领取）",
+                        did_n
+                    ),
+                )
+            };
             let _ = state
                 .db
                 .run(move |db| {
                     db.append_bot_dispatch_message(
-                        &did_n, &ws_n, &bid_n, &bname_n, "mail_sent", "system", &note_n,
-                        "mail_sent",
+                        &did_n, &ws_n, &bid_n, &bname_n, stage_n, "system", &note_n, status_n,
                     )
                 })
                 .await;

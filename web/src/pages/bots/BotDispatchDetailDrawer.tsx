@@ -88,8 +88,12 @@ export function BotDispatchDetailDrawer({
     let cancelled = false;
     const isNewTarget = prevDispatchIdRef.current !== dispatchId;
     prevDispatchIdRef.current = dispatchId;
-    const loadTrace = async () => {
-      if (isNewTarget) {
+    const isTerminal =
+      dispatchLatestStatus === 'done' ||
+      dispatchLatestStatus === 'failed' ||
+      dispatchLatestStatus === 'cancelled';
+    const loadTrace = async (showSkeleton: boolean) => {
+      if (showSkeleton) {
         setAudits([]);
         setSnapshots([]);
         setLoadingTrace(true);
@@ -107,17 +111,17 @@ export function BotDispatchDetailDrawer({
             : Promise.resolve([]),
         ]);
         if (cancelled) return;
-        const startMs = (Date.parse(dispatchCreatedAt) || 0) - 5_000;
-        const isTerminal =
-          dispatchLatestStatus === 'done' ||
-          dispatchLatestStatus === 'failed' ||
-          dispatchLatestStatus === 'cancelled';
+        const parsedStart = Date.parse(dispatchCreatedAt);
+        const hasValidStart = Number.isFinite(parsedStart) && parsedStart > 0;
+        const startMs = parsedStart - 5_000;
+        const parsedEnd = Date.parse(dispatchUpdatedAt);
         const endMs = isTerminal
-          ? (Date.parse(dispatchUpdatedAt) || Date.now()) + 60_000
+          ? (Number.isFinite(parsedEnd) && parsedEnd > 0 ? parsedEnd : Date.now()) + 60_000
           : Number.POSITIVE_INFINITY;
         const inWindow = (iso: string) => {
-          const t = Date.parse(iso) || 0;
-          return t >= startMs && t <= endMs;
+          if (!hasValidStart) return false;
+          const t = Date.parse(iso);
+          return Number.isFinite(t) && t >= startMs && t <= endMs;
         };
         const rawAudits = Array.isArray(audRes)
           ? audRes
@@ -135,9 +139,11 @@ export function BotDispatchDetailDrawer({
         if (!cancelled) setLoadingTrace(false);
       }
     };
-    void loadTrace();
+    void loadTrace(isNewTarget);
+    const timer = !isTerminal ? window.setInterval(() => void loadTrace(false), 5_000) : undefined;
     return () => {
       cancelled = true;
+      if (timer !== undefined) window.clearInterval(timer);
     };
   }, [open, dispatchId, dispatchWs, dispatchCreatedAt, dispatchUpdatedAt, dispatchLatestStatus]);
 
@@ -190,7 +196,7 @@ export function BotDispatchDetailDrawer({
             >
               重新发送
             </Button>
-            {dispatch.taskId && dispatch.workspace && (
+            {dispatch.taskId && dispatch.workspace && dispatch.workspace !== '__global__' && (
               <Button
                 size="small"
                 icon={<FileTextOutlined />}
@@ -220,7 +226,7 @@ export function BotDispatchDetailDrawer({
       footer={
         dispatch ? (
           <>
-            {dispatch.taskId && dispatch.workspace && (
+            {dispatch.taskId && dispatch.workspace && dispatch.workspace !== '__global__' && (
               <Button
                 onClick={() => {
                   onFollowUp(dispatch);

@@ -847,15 +847,30 @@ pub(super) async fn cancel_bot_dispatch_api(
     let did = dispatch_id.trim().to_ascii_uppercase();
     match state
         .db
-        .run(move |db| db.cancel_bot_dispatch(&did))
+        .run(move |db| {
+            let prev_status = db
+                .get_bot_dispatch_root(&did)?
+                .map(|r| r.status)
+                .unwrap_or_default();
+            let cancelled = db.cancel_bot_dispatch(&did)?;
+            Ok((prev_status, cancelled))
+        })
         .await
     {
-        Ok(Some(rec)) => {
-            if !rec.workspace.trim().is_empty() {
+        Ok((prev_status, Some(rec))) => {
+            // Only promote the next queued task if the cancelled task held an active slot
+            // (pending/mail_sent) and no other dispatch is currently running in this workspace.
+            let was_active_slot = matches!(prev_status.as_str(), "pending" | "mail_sent");
+            if was_active_slot && !rec.workspace.trim().is_empty() {
                 let ws_q = rec.workspace.clone();
                 if let Ok(Some(next_d)) = state
                     .db
-                    .run(move |db| db.promote_next_queued_workspace_dispatch(&ws_q))
+                    .run(move |db| {
+                        if db.find_running_workspace_dispatch(&ws_q)?.is_some() {
+                            return Ok(None);
+                        }
+                        db.promote_next_queued_workspace_dispatch(&ws_q)
+                    })
                     .await
                 {
                     let _ = crate::bot_factory::send_room_nudge_email(
@@ -870,7 +885,7 @@ pub(super) async fn cancel_bot_dispatch_api(
             Json(json!({ "ok": true, "cancelled": true, "dispatch_id": rec.dispatch_id }))
                 .into_response()
         }
-        Ok(None) => (
+        Ok((_, None)) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": "该任务不存在或已进入执行/终态，无法取消" })),
         )
