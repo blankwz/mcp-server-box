@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Popconfirm, Tag, message } from 'antd';
 import {
   CopyOutlined,
@@ -71,13 +71,31 @@ export function BotDispatchDetailDrawer({
   const [audits, setAudits] = useState<AuditRecord[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
 
+  const dispatchId = dispatch?.dispatchId || '';
+  const dispatchWs = dispatch?.workspace || '';
+  const dispatchCreatedAt = dispatch?.createdAt || '';
+  const dispatchUpdatedAt = dispatch?.updatedAt || '';
+  const dispatchLatestStatus = dispatch?.latestStatus || '';
+  const prevDispatchIdRef = useRef('');
+
   useEffect(() => {
-    if (!open || !dispatch) return;
+    if (!open || !dispatchId) {
+      prevDispatchIdRef.current = '';
+      setAudits([]);
+      setSnapshots([]);
+      return;
+    }
     let cancelled = false;
+    const isNewTarget = prevDispatchIdRef.current !== dispatchId;
+    prevDispatchIdRef.current = dispatchId;
     const loadTrace = async () => {
-      setLoadingTrace(true);
+      if (isNewTarget) {
+        setAudits([]);
+        setSnapshots([]);
+        setLoadingTrace(true);
+      }
       try {
-        const ws = dispatch.workspace && dispatch.workspace !== '__global__' ? dispatch.workspace : '';
+        const ws = dispatchWs && dispatchWs !== '__global__' ? dispatchWs : '';
         const [audRes, snapRes] = await Promise.all([
           apiFetch<{ items?: AuditRecord[] } | AuditRecord[]>(
             `/api/admin/audits?limit=30${ws ? `&workspace=${encodeURIComponent(ws)}` : ''}`
@@ -89,27 +107,30 @@ export function BotDispatchDetailDrawer({
             : Promise.resolve([]),
         ]);
         if (cancelled) return;
-        const startMs = (Date.parse(dispatch.createdAt) || 0) - 5_000;
+        const startMs = (Date.parse(dispatchCreatedAt) || 0) - 5_000;
+        const isTerminal =
+          dispatchLatestStatus === 'done' ||
+          dispatchLatestStatus === 'failed' ||
+          dispatchLatestStatus === 'cancelled';
+        const endMs = isTerminal
+          ? (Date.parse(dispatchUpdatedAt) || Date.now()) + 60_000
+          : Number.POSITIVE_INFINITY;
+        const inWindow = (iso: string) => {
+          const t = Date.parse(iso) || 0;
+          return t >= startMs && t <= endMs;
+        };
         const rawAudits = Array.isArray(audRes)
           ? audRes
           : Array.isArray(audRes?.items)
             ? audRes.items
             : [];
-        setAudits(
-          rawAudits
-            .filter((a) => (Date.parse(a.timestamp) || 0) >= startMs)
-            .slice(0, 15)
-        );
+        setAudits(rawAudits.filter((a) => inWindow(a.timestamp)).slice(0, 15));
         const rawSnaps = Array.isArray(snapRes)
           ? snapRes
           : Array.isArray(snapRes?.items)
             ? snapRes.items
             : [];
-        setSnapshots(
-          rawSnaps
-            .filter((s) => (Date.parse(s.timestamp) || 0) >= startMs)
-            .slice(0, 12)
-        );
+        setSnapshots(rawSnaps.filter((s) => inWindow(s.timestamp)).slice(0, 12));
       } finally {
         if (!cancelled) setLoadingTrace(false);
       }
@@ -118,7 +139,7 @@ export function BotDispatchDetailDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open, dispatch]);
+  }, [open, dispatchId, dispatchWs, dispatchCreatedAt, dispatchUpdatedAt, dispatchLatestStatus]);
 
   const canCancel = Boolean(
     dispatch &&
@@ -218,7 +239,7 @@ export function BotDispatchDetailDrawer({
     >
       {dispatch && (
         <div className="mb-stack-16">
-          <Section title="流程与回执时间线">
+          <Section title="流程与回执">
             <div className="mb-stack-8">
               {dispatch.events.map((ev) => {
                 const evMeta = getDispatchStatusMeta(ev.stage);
@@ -266,13 +287,25 @@ export function BotDispatchDetailDrawer({
                   </div>
                 );
               })}
+              {dispatch.latestStatus === 'cancelled' &&
+                !dispatch.events.some((e) => e.stage === 'cancelled') && (
+                  <div
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      border: '1px solid var(--mb-border)',
+                      background: 'var(--mb-bg-subtle)',
+                    }}
+                  >
+                    <StatusChip tone="neutral" dot>
+                      已取消
+                    </StatusChip>
+                  </div>
+                )}
             </div>
           </Section>
 
-          <Section
-            title={`文件改动快照 (${snapshots.length})`}
-            description="本次任务触发后该工作区产生的真实文件修改，点击直接查看 Diff。"
-          >
+          <Section title={`文件改动 (${snapshots.length})`}>
             {loadingTrace ? (
               <ListSkeleton rows={2} />
             ) : snapshots.length === 0 ? (
@@ -319,10 +352,7 @@ export function BotDispatchDetailDrawer({
             )}
           </Section>
 
-          <Section
-            title={`MCP 工具执行轨迹 (${audits.length})`}
-            description="任务下发后 Gemini 实际调用本机工具的实时记录。"
-          >
+          <Section title={`工具调用 (${audits.length})`}>
             {loadingTrace ? (
               <ListSkeleton rows={2} />
             ) : audits.length === 0 ? (

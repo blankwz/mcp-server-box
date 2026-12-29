@@ -85,18 +85,6 @@ function sanitizeWsWakeToken(workspace: string): string {
   return clean ? `McpHomeWake_${clean}` : 'McpHomeWake_global';
 }
 
-const STAGE_LABEL: Record<string, { label: string; tone: 'accent' | 'success' | 'warning' | 'danger' | 'neutral' }> = {
-  user_task: { label: '已下发任务', tone: 'accent' },
-  mail_sent: { label: '已发唤醒邮件', tone: 'accent' },
-  received: { label: '对方已接单', tone: 'warning' },
-  working: { label: '执行中', tone: 'warning' },
-  queued: { label: '排队防冲突', tone: 'neutral' },
-  cancelled: { label: '已取消', tone: 'neutral' },
-  done: { label: '已完成', tone: 'success' },
-  failed: { label: '执行失败', tone: 'danger' },
-  system: { label: '系统记录', tone: 'neutral' },
-};
-
 export function BotChatroomWorkspace({
   workspaces,
   selectedWs,
@@ -499,7 +487,7 @@ export function BotChatroomWorkspace({
         events,
       });
     }
-    result.sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0));
+    result.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
     return result;
   }, [messages]);
 
@@ -510,10 +498,10 @@ export function BotChatroomWorkspace({
 
   useEffect(() => {
     if (feedRef.current && shouldScrollBottomRef.current) {
-      feedRef.current.scrollTop = feedRef.current.scrollHeight;
+      feedRef.current.scrollTop = viewMode === 'bot' ? 0 : feedRef.current.scrollHeight;
       shouldScrollBottomRef.current = false;
     }
-  }, [feedEntries]);
+  }, [feedEntries, viewMode]);
 
   const resolveWorkspaceFromInput = (text: string): string => {
     if (botModeTargetWs) return botModeTargetWs;
@@ -646,6 +634,7 @@ export function BotChatroomWorkspace({
 
   useEffect(() => {
     setReplyToTask(null);
+    setDetailDispatchId(null);
   }, [selectedWs, viewMode, selectedBotId]);
 
   // Poll live MCP tool calls & recent audit activity while tasks are in flight (breaks black-box waiting)
@@ -784,6 +773,9 @@ export function BotChatroomWorkspace({
           message.info(`已重新排队 ${res.dispatch_id}：${res.mail_detail}`);
         } else {
           message.success(`已重新下发 ${res.dispatch_id}：${res.mail_detail}`);
+        }
+        if (detailDispatchId === d.dispatchId && res.dispatch_id) {
+          setDetailDispatchId(res.dispatch_id);
         }
       }
       await loadMessages(true);
@@ -987,27 +979,26 @@ export function BotChatroomWorkspace({
                     : currentWsLabel}
               </span>
               {viewMode === 'bot' && activeBotInBotMode ? (
-                <>
-                  <Tag className="mb-mono">{activeBotInBotMode.id}</Tag>
-                  <Tag color={activeBotInBotMode.bot_kind === 'workflow' ? 'blue' : undefined}>
-                    {activeBotInBotMode.bot_kind === 'workflow' ? '流程 Bot' : '值守 Bot'}
-                  </Tag>
-                </>
+                <Tag color={activeBotInBotMode.bot_kind === 'workflow' ? 'blue' : undefined}>
+                  {activeBotInBotMode.bot_kind === 'workflow' ? '流程' : '值守'}
+                </Tag>
               ) : viewMode === 'bot' && activePresetInBotMode ? (
-                <Tag color="cyan">预设流程 · 首次发消息自动激活</Tag>
+                <Tag color="cyan">预设流程</Tag>
               ) : (
                 <Tag className="mb-mono">WS:{currentWsTag}</Tag>
               )}
             </div>
-            <div className={styles.chatSub}>
-              {viewMode === 'bot' && activeBotInBotMode
-                ? activeBotInBotMode.bot_kind === 'workflow'
-                  ? '直接选择或发送项目名即可按内置流程自动执行，详情自动写入对应项目的「任务」卡。'
-                  : '查看此 Bot 的全部派单与执行记录，详情自动同步至「任务」。'
-                : '直接在此下发任务；自动在项目「任务」建卡留档，点击任务 ID 可直接打开完整详情。'}
-            </div>
           </div>
           <div className={styles.chatActions}>
+            {unackedCount > 0 && (
+              <Button
+                size="small"
+                loading={nudging}
+                onClick={() => void handleNudge()}
+              >
+                补发唤醒 ({unackedCount})
+              </Button>
+            )}
             {viewMode === 'bot' && activeBotInBotMode ? (
               <Button
                 size="small"
@@ -1022,25 +1013,9 @@ export function BotChatroomWorkspace({
                 icon={<SettingOutlined />}
                 onClick={() => onOpenSettings('bots')}
               >
-                管理本室 Bot
+                管理 Bot
               </Button>
             )}
-            {unackedCount > 0 && (
-              <Button
-                size="small"
-                loading={nudging}
-                onClick={() => void handleNudge()}
-              >
-                补发唤醒 ({unackedCount})
-              </Button>
-            )}
-            <Button
-              size="small"
-              icon={<PlusOutlined />}
-              onClick={() => onOpenNewBot(selectedWs === '__global__' ? '' : selectedWs)}
-            >
-              新建自定义 Bot
-            </Button>
             <Button
               size="small"
               type="primary"
@@ -1048,41 +1023,48 @@ export function BotChatroomWorkspace({
               onClick={() => void handleCopyRoomPrompt()}
             >
               {copiedRoomPrompt
-                ? '已复制激活口令'
+                ? '已复制'
                 : viewMode === 'bot'
-                  ? '复制全局接单口令'
-                  : '复制本项目值班室口令'}
+                  ? '复制接单口令'
+                  : '复制值班室口令'}
             </Button>
-            <Button
-              size="small"
-              icon={<ReloadOutlined />}
-              loading={loadingMsgs}
-              onClick={() => {
-                void loadMessages();
-                onRefreshBots();
-              }}
-            >
-              刷新
-            </Button>
+            <Tooltip title="新建自定义 Bot">
+              <Button
+                size="small"
+                icon={<PlusOutlined />}
+                onClick={() => onOpenNewBot(selectedWs === '__global__' ? '' : selectedWs)}
+              />
+            </Tooltip>
+            <Tooltip title="刷新">
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={loadingMsgs}
+                onClick={() => {
+                  void loadMessages();
+                  onRefreshBots();
+                }}
+              />
+            </Tooltip>
             <Popconfirm
               title={
                 viewMode === 'bot' && activeBotInBotMode
-                  ? `确认清空「${activeBotInBotMode.name}」的全部聊天记录？`
-                  : `确认清空「${currentWsLabel}」的全部聊天记录？`
+                  ? `确认清空「${activeBotInBotMode.name}」的全部记录？`
+                  : `确认清空「${currentWsLabel}」的全部记录？`
               }
               okText="清空"
               cancelText="取消"
               disabled={messages.length === 0}
               onConfirm={() => void handleClearMessages()}
             >
-              <Button
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                disabled={messages.length === 0}
-              >
-                清空记录
-              </Button>
+              <Tooltip title="清空记录">
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  disabled={messages.length === 0}
+                />
+              </Tooltip>
             </Popconfirm>
           </div>
         </header>
@@ -1160,9 +1142,7 @@ export function BotChatroomWorkspace({
           </div>
           <div className={styles.botStripRight}>
             {viewMode === 'bot' ? (
-              <span className="mb-text-xs mb-muted">
-                共 {groupedDispatches.length} 次派单 · 悬停状态看流程，点击行看详情
-              </span>
+              <span className="mb-text-xs mb-muted">共 {groupedDispatches.length} 次派单</span>
             ) : (
               <Segmented
                 size="small"
@@ -1280,6 +1260,15 @@ export function BotChatroomWorkspace({
                           </div>
                         );
                       })}
+                      {d.latestStatus === 'cancelled' &&
+                        !d.events.some((e) => e.stage === 'cancelled') && (
+                          <div className={styles.tooltipStep}>
+                            <span className={styles.tooltipStepTime}>
+                              {formatShortClock(d.updatedAt)}
+                            </span>
+                            <span className={styles.tooltipStepLabel}>已取消</span>
+                          </div>
+                        )}
                     </div>
                   );
                   return (
@@ -1422,7 +1411,7 @@ export function BotChatroomWorkspace({
                 );
               }
               const m = entry.data;
-              const meta = STAGE_LABEL[m.stage] || STAGE_LABEL.system;
+              const meta = getDispatchStatusMeta(m.stage);
               if (m.stage === 'mail_sent' || m.stage === 'system') {
                 return (
                   <div key={entry.key} className={styles.rowSystem}>
@@ -1539,38 +1528,35 @@ export function BotChatroomWorkspace({
               </Button>
             </div>
           )}
-          {viewMode === 'bot' && channelOptions.length > 1 && (
-            <div className="mb-row-wrap" style={{ marginBottom: 6, gap: 6 }}>
-              <span className="mb-text-xs mb-muted">快捷选项目：</span>
-              {channelOptions
-                .filter((c) => c.key !== '__global__')
-                .slice(0, 5)
-                .map((c) => (
-                  <Tag
-                    key={c.key}
-                    color={botModeTargetWs === c.key ? 'blue' : undefined}
-                    style={{ cursor: 'pointer', marginInlineEnd: 0 }}
-                    onClick={() =>
-                      setBotModeTargetWs((prev) => (prev === c.key ? '' : c.key))
-                    }
-                  >
-                    {c.label}
-                  </Tag>
-                ))}
-            </div>
-          )}
           <div className={styles.composerTop}>
             <div className={styles.composerControls}>
               {viewMode === 'bot' ? (
-                <Select
-                  size="small"
-                  className={styles.botSelect}
-                  allowClear
-                  value={botModeTargetWs || undefined}
-                  onChange={(v) => setBotModeTargetWs(v || '')}
-                  placeholder="目标项目（也可直接打项目名）"
-                  options={workspaces.map((w) => ({ label: `项目: ${w.name}`, value: w.name }))}
-                />
+                <>
+                  {channelOptions
+                    .filter((c) => c.key !== '__global__')
+                    .slice(0, 4)
+                    .map((c) => (
+                      <Tag
+                        key={c.key}
+                        color={botModeTargetWs === c.key ? 'blue' : undefined}
+                        style={{ cursor: 'pointer', marginInlineEnd: 0 }}
+                        onClick={() =>
+                          setBotModeTargetWs((prev) => (prev === c.key ? '' : c.key))
+                        }
+                      >
+                        {c.label}
+                      </Tag>
+                    ))}
+                  <Select
+                    size="small"
+                    style={{ minWidth: 150 }}
+                    allowClear
+                    value={botModeTargetWs || undefined}
+                    onChange={(v) => setBotModeTargetWs(v || '')}
+                    placeholder="其他项目..."
+                    options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
+                  />
+                </>
               ) : (
                 <Select
                   size="small"
@@ -1586,15 +1572,14 @@ export function BotChatroomWorkspace({
                   ]}
                 />
               )}
-              <Switch
-                size="small"
-                checked={sendWakeEmail}
-                onChange={setSendWakeEmail}
-                checkedChildren="发秒级唤醒邮件"
-                unCheckedChildren="仅入队等定时"
-              />
             </div>
-            <span className={styles.chatSub}>Ctrl + Enter 快速下发</span>
+            <Switch
+              size="small"
+              checked={sendWakeEmail}
+              onChange={setSendWakeEmail}
+              checkedChildren="唤醒邮件"
+              unCheckedChildren="仅入队"
+            />
           </div>
           <div className={styles.composerInputRow}>
             <Input.TextArea
@@ -1602,8 +1587,8 @@ export function BotChatroomWorkspace({
               onChange={(e) => setDraft(e.target.value)}
               placeholder={
                 viewMode === 'bot' && activeBotInBotMode
-                  ? `发项目名给「${activeBotInBotMode.name}」（如：fav），或补充简短要求，留空直接按上方选中的项目开跑...`
-                  : `给「${currentWsLabel}」下发任务，例如：检查最近报错并给出修复方案...`
+                  ? `发项目名或补充要求（留空直接跑选中项目，Ctrl+Enter 发送）`
+                  : `给「${currentWsLabel}」下发任务（Ctrl+Enter 发送）...`
               }
               autoSize={{ minRows: 2, maxRows: 4 }}
               onKeyDown={(e) => {
@@ -1619,7 +1604,7 @@ export function BotChatroomWorkspace({
               loading={sending}
               onClick={() => void handleDispatch()}
             >
-              {viewMode === 'bot' ? '派给此 Bot' : '下发任务'}
+              {viewMode === 'bot' ? '派单' : '下发'}
             </Button>
           </div>
         </div>
