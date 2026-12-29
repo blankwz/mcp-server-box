@@ -75,6 +75,8 @@ pub struct PluginsFile {
     pub mirrors_cn: bool,
     #[serde(default)]
     pub npm_registry: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub order_migrated_v48: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -335,6 +337,27 @@ impl PluginManager {
                 });
                 changed = true;
             }
+        }
+        // One-time v0.48 migration: place builtin:bot-factory right below builtin:ai-chat
+        // for existing plugins.json files without overriding subsequent manual reordering.
+        if !pf.order_migrated_v48 {
+            if let (Some(ai_idx), Some(bot_idx)) = (
+                pf.plugins.iter().position(|p| p.spec == BUILTIN_AI_CHAT),
+                pf.plugins.iter().position(|p| p.spec == BUILTIN_BOT_FACTORY),
+            ) {
+                if bot_idx != ai_idx + 1 {
+                    let bot_entry = pf.plugins.remove(bot_idx);
+                    let target_idx = pf
+                        .plugins
+                        .iter()
+                        .position(|p| p.spec == BUILTIN_AI_CHAT)
+                        .map(|i| i + 1)
+                        .unwrap_or(0);
+                    pf.plugins.insert(target_idx, bot_entry);
+                }
+            }
+            pf.order_migrated_v48 = true;
+            changed = true;
         }
         if changed || !file_path.exists() {
             let _ = Self::write_file_sync(&file_path, &pf);

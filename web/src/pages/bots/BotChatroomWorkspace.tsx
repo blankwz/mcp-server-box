@@ -422,11 +422,17 @@ export function BotChatroomWorkspace({
   const handleNudge = async () => {
     setNudging(true);
     try {
+      const nudgeWs =
+        viewMode === 'bot'
+          ? messages.find(
+              (m) => m.stage === 'user_task' && (m.status === 'pending' || m.status === 'mail_sent')
+            )?.workspace || '__global__'
+          : selectedWs;
       const res = await apiFetch<{ sent: boolean; count: number; detail: string }>(
         '/api/admin/bots/nudge',
         {
           method: 'POST',
-          body: JSON.stringify({ workspace: selectedWs }),
+          body: JSON.stringify({ workspace: nudgeWs }),
         }
       );
       if (res.sent) {
@@ -605,13 +611,23 @@ export function BotChatroomWorkspace({
             </div>
           </div>
           <div className={styles.chatActions}>
-            <Button
-              size="small"
-              icon={<SettingOutlined />}
-              onClick={() => onOpenSettings('bots')}
-            >
-              管理本室 Bot
-            </Button>
+            {viewMode === 'bot' && activeBotInBotMode ? (
+              <Button
+                size="small"
+                icon={<EditOutlined />}
+                onClick={() => onEditBot(activeBotInBotMode)}
+              >
+                改提示词
+              </Button>
+            ) : (
+              <Button
+                size="small"
+                icon={<SettingOutlined />}
+                onClick={() => onOpenSettings('bots')}
+              >
+                管理本室 Bot
+              </Button>
+            )}
             {unackedCount > 0 && (
               <Button
                 size="small"
@@ -672,35 +688,56 @@ export function BotChatroomWorkspace({
 
         <div className={styles.botStrip}>
           <div className={styles.botStripLeft}>
-            <span className={styles.botStripLabel}>当前值班成员：</span>
-            {roomBots.length === 0 ? (
-              <Button
-                size="small"
-                type="link"
-                onClick={() => onOpenSettings('bots')}
-              >
-                去开启预设或新建 Bot
-              </Button>
-            ) : (
-              roomBots.map((b) => (
-                <Tag
-                  key={b.id}
-                  color={targetBotId === b.id ? 'blue' : undefined}
-                  onClick={() => setTargetBotId(b.id)}
+            {viewMode === 'bot' && activeBotInBotMode ? (
+              <>
+                <span className={styles.botStripLabel}>绑定流程提示词：</span>
+                <span
+                  className="mb-text-xs mb-muted"
+                  style={{
+                    maxWidth: 520,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    display: 'inline-block',
+                  }}
+                  title={activeBotInBotMode.prompt}
                 >
-                  <span>
-                    {b.name} ({b.id}) · {b.status === 'active' ? '在线' : b.status}
-                  </span>
-                  {' '}
-                  <EditOutlined
-                    title="编辑此 Bot"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onEditBot(b);
-                    }}
-                  />
-                </Tag>
-              ))
+                  {activeBotInBotMode.prompt}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className={styles.botStripLabel}>当前值班成员：</span>
+                {roomBots.length === 0 ? (
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={() => onOpenSettings('bots')}
+                  >
+                    去开启预设或新建 Bot
+                  </Button>
+                ) : (
+                  roomBots.map((b) => (
+                    <Tag
+                      key={b.id}
+                      color={targetBotId === b.id ? 'blue' : undefined}
+                      onClick={() => setTargetBotId(b.id)}
+                    >
+                      <span>
+                        {b.name} ({b.id}) · {b.status === 'active' ? '在线' : b.status}
+                      </span>
+                      {' '}
+                      <EditOutlined
+                        title="编辑此 Bot"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditBot(b);
+                        }}
+                      />
+                    </Tag>
+                  ))
+                )}
+              </>
             )}
           </div>
           <div className={styles.botStripRight}>

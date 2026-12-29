@@ -1626,7 +1626,8 @@ pub fn build_bot_heartbeat_scoped(
         .collect();
     matched_bot_ids.sort();
 
-    let (due_bots, staged_publish_bots, cooling_down_count, tripped_bots) =
+    let all_bots_snapshot = all_bots.clone();
+    let (mut due_bots, staged_publish_bots, cooling_down_count, tripped_bots) =
         partition_heartbeat_bots(all_bots, now, opts.limit.clamp(1, 100));
 
     let verify_status = if opts.verify_only {
@@ -1814,6 +1815,22 @@ pub fn build_bot_heartbeat_scoped(
                         }
                     }
                 }
+            }
+        }
+    }
+    // Attach workflow bots referenced by pending_dispatches into due_bots so the AI always
+    // receives their full workflow prompt even when woken by a fallback schedule or coalesced nudge.
+    for d in &pending_dispatches {
+        let d_bid = d.bot_id.trim().to_ascii_uppercase();
+        if d_bid.is_empty() {
+            continue;
+        }
+        if !due_bots.iter().any(|b| b.id.eq_ignore_ascii_case(&d_bid)) {
+            if let Some(wf_bot) = all_bots_snapshot
+                .iter()
+                .find(|b| b.id.eq_ignore_ascii_case(&d_bid) && b.bot_kind == "workflow")
+            {
+                due_bots.push(wf_bot.clone());
             }
         }
     }
@@ -3073,5 +3090,50 @@ mod tests {
             .unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].bot_id, "BOT-OTHER");
+
+        // Heartbeat with pending dispatch to a cross-project workflow bot MUST attach that
+        // workflow bot into due_bots so the AI receives its full workflow prompt, while
+        // remaining silent when no dispatch is pending.
+        let cfg_path = dir.path().join("config.json");
+        let cfg = crate::config::AppConfig::new_default("pw", "tok", dir.path());
+        let state = AppState::new(cfg_path, cfg, Arc::new(db));
+        let did_wf = state.db.next_bot_dispatch_id().unwrap();
+        state
+            .db
+            .append_bot_dispatch_message(
+                &did_wf,
+                "fav",
+                &wf_bot.id,
+                &wf_bot.name,
+                "user_task",
+                "user",
+                "fav",
+                "pending",
+            )
+            .unwrap();
+        let hb_with_dispatch = build_bot_heartbeat_scoped(
+            &state,
+            BotHeartbeatOptions {
+                workspace: Some("fav"),
+                limit: 20,
+                peer_client: Some("Gemini"),
+                owner_account: None,
+                caller_account: None,
+                bot_ids: Vec::new(),
+                include_global: true,
+                verify_only: false,
+                dry_run: true,
+            },
+        )
+        .unwrap();
+        assert!(hb_with_dispatch.needs_attention);
+        assert!(hb_with_dispatch
+            .pending_dispatches
+            .iter()
+            .any(|d| d.dispatch_id == did_wf && d.bot_id == wf_bot.id));
+        assert!(hb_with_dispatch
+            .due_bots
+            .iter()
+            .any(|b| b.id == wf_bot.id && b.bot_kind == "workflow"));
     }
 }
