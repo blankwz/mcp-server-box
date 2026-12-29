@@ -1327,6 +1327,154 @@ pub(super) async fn upsert_bot_api(
     }
 }
 
+pub(super) async fn get_bot_webhook_info_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let bid = id.trim().to_ascii_uppercase();
+    let bot = match state.db.run(move |db| db.get_bot_blueprint(&bid)).await {
+        Ok(Some(b)) => b,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("Bot '{}' 不存在", id) })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let (bind_addr, pw_hash) = {
+        let cfg = state.config.read().await;
+        (cfg.server.bind.clone(), cfg.admin.password_hash.clone())
+    };
+    let port = bind_addr
+        .rsplit(':')
+        .next()
+        .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or("8787");
+    let token = crate::bot_factory::compute_bot_webhook_token(&pw_hash, &bot.id);
+    let path = format!("/api/hooks/bots/{}/{}", bot.id, token);
+    let local_url = format!("http://127.0.0.1:{}{}", port, path);
+    let sample_ws = if bot.workspace.trim().is_empty() {
+        "default"
+    } else {
+        bot.workspace.trim()
+    };
+    let curl_example = format!(
+        "curl -X POST \"{}\" -H \"Content-Type: application/json\" -d '{{\"workspace\":\"{}\",\"content\":\"请执行巡检并汇报结果\"}}'",
+        local_url, sample_ws
+    );
+    Json(json!({
+        "bot_id": bot.id,
+        "bot_name": bot.name,
+        "path": path,
+        "local_url": local_url,
+        "curl_example": curl_example,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct TriggerBotWebhookReq {
+    workspace: Option<String>,
+    content: Option<String>,
+    send_wake_email: Option<bool>,
+}
+
+pub(super) async fn trigger_bot_webhook_api(
+    State(state): State<Arc<AppState>>,
+    Path((bot_id, token)): Path<(String, String)>,
+    body: Option<Json<TriggerBotWebhookReq>>,
+) -> Response {
+    let bid = bot_id.trim().to_ascii_uppercase();
+    let pw_hash = {
+        let cfg = state.config.read().await;
+        cfg.admin.password_hash.clone()
+    };
+    if pw_hash.trim().is_empty()
+        || !crate::bot_factory::verify_bot_webhook_token(&pw_hash, &bid, &token)
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Invalid bot webhook token" })),
+        )
+            .into_response();
+    }
+    let bid_q = bid.clone();
+    let bot = match state.db.run(move |db| db.get_bot_blueprint(&bid_q)).await {
+        Ok(Some(b)) => b,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": format!("Bot '{}' not found", bid) })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if bot.status != "active" {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "error": format!("Bot '{}' is currently '{}' (must be active)", bot.id, bot.status)
+            })),
+        )
+            .into_response();
+    }
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let workspace = req
+        .workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| bot.workspace.clone());
+    let content = req
+        .content
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            if workspace.trim().is_empty() {
+                format!("Webhook 触发执行「{}」", bot.name)
+            } else {
+                format!("Webhook 触发：请对项目「{}」执行「{}」全流程。", workspace, bot.name)
+            }
+        });
+    let send_wake = req.send_wake_email.unwrap_or(true);
+    match crate::bot_factory::dispatch_bot_task(
+        &state,
+        &workspace,
+        &bot.id,
+        &content,
+        send_wake,
+        None,
+    )
+    .await
+    {
+        Ok(val) => Json(json!({ "ok": true, "dispatch": val })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub(super) async fn delete_bot_api(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,

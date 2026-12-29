@@ -7,6 +7,7 @@ import {
   EditOutlined,
   FileTextOutlined,
   RedoOutlined,
+  RollbackOutlined,
   StopOutlined,
 } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
@@ -102,6 +103,7 @@ export function BotDispatchDetailDrawer({
   const [loadingTrace, setLoadingTrace] = useState(false);
   const [audits, setAudits] = useState<AuditRecord[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
+  const [rollingBackId, setRollingBackId] = useState<number | 'all' | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const dispatchId = dispatch?.dispatchId || '';
@@ -227,6 +229,51 @@ export function BotDispatchDetailDrawer({
       message.success('已复制');
     } catch {
       message.error('复制失败');
+    }
+  };
+
+  const unrolledSnapshots = useMemo(
+    () => snapshots.filter((s) => !s.rolled_back),
+    [snapshots]
+  );
+
+  const handleRollbackSingle = async (snap: SnapshotItem) => {
+    setRollingBackId(snap.id);
+    try {
+      await apiFetch(`/api/admin/snapshots/${snap.id}/rollback`, { method: 'POST' });
+      message.success(`已回滚文件：${snap.rel_path}`);
+      setSnapshots((prev) =>
+        prev.map((s) => (s.id === snap.id ? { ...s, rolled_back: true } : s))
+      );
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '回滚失败');
+    } finally {
+      setRollingBackId(null);
+    }
+  };
+
+  const handleRollbackAll = async () => {
+    const ids = unrolledSnapshots.map((s) => s.id);
+    if (ids.length === 0) return;
+    setRollingBackId('all');
+    try {
+      const res = await apiFetch<{ succeeded?: number; failed?: number }>(
+        '/api/admin/snapshots/batch-rollback',
+        {
+          method: 'POST',
+          body: JSON.stringify({ ids }),
+        }
+      );
+      message.success(
+        `已回滚本单 ${res.succeeded ?? ids.length} 处文件变更${res.failed ? `（${res.failed} 处失败）` : ''}`
+      );
+      setSnapshots((prev) =>
+        prev.map((s) => (ids.includes(s.id) ? { ...s, rolled_back: true } : s))
+      );
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '批量回滚失败');
+    } finally {
+      setRollingBackId(null);
     }
   };
 
@@ -446,6 +493,30 @@ export function BotDispatchDetailDrawer({
 
           {snapshots.length > 0 && (
             <Section title={`文件变更快照 (${snapshots.length})`}>
+              {unrolledSnapshots.length > 0 && (
+                <div className="mb-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                  <span className="mb-text-xs mb-muted">
+                    发现 {unrolledSnapshots.length} 处未回滚的文件修改，可随时一键撤销恢复
+                  </span>
+                  <Popconfirm
+                    title={`确认回滚本单全部 ${unrolledSnapshots.length} 处文件修改？`}
+                    description="将按逆序恢复本任务修改的所有文件至修改前状态。"
+                    okText="全部回滚"
+                    okButtonProps={{ danger: true }}
+                    cancelText="取消"
+                    onConfirm={() => void handleRollbackAll()}
+                  >
+                    <Button
+                      size="small"
+                      danger
+                      icon={<RollbackOutlined />}
+                      loading={rollingBackId === 'all'}
+                    >
+                      回滚全部 ({unrolledSnapshots.length})
+                    </Button>
+                  </Popconfirm>
+                </div>
+              )}
               <div className="mb-stack-8">
                 {snapshots.slice(0, 15).map((snap) => (
                   <div
@@ -460,8 +531,8 @@ export function BotDispatchDetailDrawer({
                     }}
                   >
                     <div className="mb-row" style={{ gap: 6, minWidth: 0 }}>
-                      <StatusChip tone="accent" dot>
-                        {snap.operation || 'edit'}
+                      <StatusChip tone={snap.rolled_back ? 'neutral' : 'accent'} dot>
+                        {snap.rolled_back ? '已回滚' : snap.operation || 'edit'}
                       </StatusChip>
                       <span
                         className="mb-mono mb-text-xs"
@@ -485,6 +556,26 @@ export function BotDispatchDetailDrawer({
                         >
                           看 Diff
                         </Button>
+                      )}
+                      {!snap.rolled_back && (
+                        <Popconfirm
+                          title={`回滚文件 ${snap.rel_path}？`}
+                          okText="回滚"
+                          okButtonProps={{ danger: true }}
+                          cancelText="取消"
+                          onConfirm={() => void handleRollbackSingle(snap)}
+                        >
+                          <Button
+                            size="small"
+                            type="link"
+                            danger
+                            icon={<RollbackOutlined />}
+                            loading={rollingBackId === snap.id}
+                            style={{ padding: 0 }}
+                          >
+                            回滚
+                          </Button>
+                        </Popconfirm>
                       )}
                     </div>
                   </div>

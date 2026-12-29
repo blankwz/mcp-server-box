@@ -631,6 +631,7 @@ export function BotFactoryPage() {
           cooldown_mins: isWf ? 0 : editingBot.cooldown_mins,
           notify_condition: editingBot.notify_condition,
           prompt: editingBot.prompt,
+          memory_notes: editingBot.memory_notes ?? '',
           owner_account: editingBot.owner_account ?? '',
         }),
       });

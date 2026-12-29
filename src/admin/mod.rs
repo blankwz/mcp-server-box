@@ -44,6 +44,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/auth-status", get(admin_auth_status))
         .route("/api/admin/setup", post(admin_initial_setup))
         .route("/api/admin/login", post(admin_login))
+        .route("/api/hooks/bots/{bot_id}/{token}", post(trigger_bot_webhook_api))
         .route("/api/admin/ws", get(admin_ws_handler))
         .route(
             "/_magpie/plugin/{token}/_magpie/bridge.js",
@@ -159,6 +160,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/admin/bots/dispatch/{dispatch_id}/cancel",
             post(cancel_bot_dispatch_api),
+        )
+        .route(
+            "/api/admin/bots/{id}/webhook",
+            get(get_bot_webhook_info_api),
         )
         .route("/api/admin/bots/nudge", post(nudge_bot_room_api))
         .route(

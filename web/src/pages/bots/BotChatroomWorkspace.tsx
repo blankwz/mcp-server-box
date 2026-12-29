@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Popconfirm, Segmented, Select, Switch, Tag, Tooltip, message } from 'antd';
+import { Button, Drawer, Input, Popconfirm, Segmented, Select, Switch, Tag, Tooltip, message } from 'antd';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import {
+  BookOutlined,
   CheckOutlined,
   ClockCircleOutlined,
   CodeOutlined,
@@ -9,7 +10,6 @@ import {
   DeleteOutlined,
   EditOutlined,
   ExportOutlined,
-  FileTextOutlined,
   PlusOutlined,
   RedoOutlined,
   ReloadOutlined,
@@ -59,6 +59,17 @@ export interface BotDispatchMessageItem {
   content: string;
   status: string;
   task_id?: string;
+  created_at: string;
+}
+
+interface PendingQuestionItem {
+  id: string;
+  workspace: string;
+  task_id: string;
+  source_agent: string;
+  question: string;
+  options: string[];
+  status: string;
   created_at: string;
 }
 
@@ -197,6 +208,12 @@ export function BotChatroomWorkspace({
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [detailDispatchId, setDetailDispatchId] = useState<string | null>(null);
   const [resendingId, setResendingId] = useState<string | null>(null);
+  const [pendingQuestions, setPendingQuestions] = useState<PendingQuestionItem[]>([]);
+  const [questionReplies, setQuestionReplies] = useState<Record<string, string>>({});
+  const [answeringQId, setAnsweringQId] = useState<string | null>(null);
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
+  const [memoryDraft, setMemoryDraft] = useState('');
+  const [savingMemory, setSavingMemory] = useState(false);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const didAutoSelectRef = useRef(false);
@@ -480,13 +497,105 @@ export function BotChatroomWorkspace({
     [selectedWs, viewMode, selectedBotId]
   );
 
+  const loadPendingQuestions = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ items?: PendingQuestionItem[] }>(
+        '/api/admin/questions?status=pending&limit=20'
+      );
+      setPendingQuestions(Array.isArray(res.items) ? res.items : []);
+    } catch {
+      // ignore transient polling errors
+    }
+  }, []);
+
   useEffect(() => {
     setMessages([]);
     shouldScrollBottomRef.current = true;
     void loadMessages();
-    const timer = window.setInterval(() => void loadMessages(true), 10_000);
+    void loadPendingQuestions();
+    const timer = window.setInterval(() => {
+      void loadMessages(true);
+      void loadPendingQuestions();
+    }, 10_000);
     return () => window.clearInterval(timer);
-  }, [loadMessages]);
+  }, [loadMessages, loadPendingQuestions]);
+
+  const visiblePendingQuestions = useMemo(() => {
+    if (viewMode === 'bot' || selectedWs === '__global__') {
+      return pendingQuestions;
+    }
+    return pendingQuestions.filter(
+      (q) => !q.workspace || q.workspace === selectedWs
+    );
+  }, [pendingQuestions, viewMode, selectedWs]);
+
+  const handleAnswerQuestion = async (qId: string, answerText: string) => {
+    const trimmed = answerText.trim();
+    if (!trimmed) {
+      message.warning('请输入回复内容或直接点击选项');
+      return;
+    }
+    setAnsweringQId(qId);
+    try {
+      await apiFetch(`/api/admin/questions/${encodeURIComponent(qId)}/answer`, {
+        method: 'POST',
+        body: JSON.stringify({ answer: trimmed }),
+      });
+      message.success(`已回复 ${qId}，Bot 下次巡检/接单将立即采用你的决定`);
+      setQuestionReplies((prev) => {
+        const next = { ...prev };
+        delete next[qId];
+        return next;
+      });
+      await loadPendingQuestions();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '回复失败');
+    } finally {
+      setAnsweringQId(null);
+    }
+  };
+
+  const handleCancelQuestion = async (qId: string) => {
+    setAnsweringQId(qId);
+    try {
+      await apiFetch(`/api/admin/questions/${encodeURIComponent(qId)}/cancel`, {
+        method: 'POST',
+      });
+      message.success(`已忽略提问 ${qId}`);
+      await loadPendingQuestions();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '操作失败');
+    } finally {
+      setAnsweringQId(null);
+    }
+  };
+
+  const openMemoryDrawer = () => {
+    if (!activeBotInBotMode) return;
+    setMemoryDraft(activeBotInBotMode.memory_notes || '');
+    setMemoryDrawerOpen(true);
+  };
+
+  const handleSaveMemory = async () => {
+    if (!activeBotInBotMode) return;
+    setSavingMemory(true);
+    try {
+      await apiFetch('/api/admin/bots', {
+        method: 'POST',
+        body: JSON.stringify({
+          bot_id: activeBotInBotMode.id,
+          memory_notes: memoryDraft,
+        }),
+      });
+      message.success(`已更新「${activeBotInBotMode.name}」的持久记忆`);
+      setMemoryDrawerOpen(false);
+      onRefreshBots();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '保存记忆失败');
+    } finally {
+      setSavingMemory(false);
+    }
+  };
 
   const roomWorkers = useMemo(() => {
     if (viewMode === 'bot') return [];
@@ -1262,13 +1371,25 @@ export function BotChatroomWorkspace({
               </Button>
             )}
             {viewMode === 'bot' && activeBotInBotMode ? (
-              <Button
-                size="small"
-                icon={<EditOutlined />}
-                onClick={() => onEditBot(activeBotInBotMode)}
-              >
-                改提示词
-              </Button>
+              <>
+                <Button
+                  size="small"
+                  icon={<BookOutlined />}
+                  onClick={openMemoryDrawer}
+                >
+                  记忆
+                  {activeBotInBotMode.memory_notes?.trim()
+                    ? ` (${activeBotInBotMode.memory_notes.trim().split('\n').filter(Boolean).length})`
+                    : ''}
+                </Button>
+                <Button
+                  size="small"
+                  icon={<EditOutlined />}
+                  onClick={() => onEditBot(activeBotInBotMode)}
+                >
+                  设置
+                </Button>
+              </>
             ) : (
               <Button
                 size="small"
@@ -1389,6 +1510,87 @@ export function BotChatroomWorkspace({
                 <RelativeTime value={recentAudit.timestamp} />
               </>
             ) : null}
+          </div>
+        )}
+
+        {visiblePendingQuestions.length > 0 && (
+          <div className={styles.needsYouBar}>
+            <div className={styles.needsYouTitleRow}>
+              <StatusChip tone="warning" dot>
+                待你拍板 ({visiblePendingQuestions.length})
+              </StatusChip>
+              <span className="mb-text-xs mb-muted">
+                Bot 遇到需要你确认的决策，点选即可秒回
+              </span>
+            </div>
+            {visiblePendingQuestions.map((q) => (
+              <div key={q.id} className={styles.needsYouCard}>
+                <div className={styles.needsYouHeader}>
+                  <div className="mb-row" style={{ gap: 6 }}>
+                    <span className={styles.monoId}>{q.id}</span>
+                    {q.workspace && <Tag style={{ marginInlineEnd: 0 }}>{q.workspace}</Tag>}
+                    {q.task_id && (
+                      <Tag className="mb-mono" style={{ marginInlineEnd: 0 }}>
+                        {q.task_id}
+                      </Tag>
+                    )}
+                    <span className="mb-text-xs mb-muted">
+                      {q.source_agent || 'Bot'} · <RelativeTime value={q.created_at} />
+                    </span>
+                  </div>
+                  <Popconfirm
+                    title={`忽略提问 ${q.id}？`}
+                    okText="忽略"
+                    cancelText="取消"
+                    onConfirm={() => void handleCancelQuestion(q.id)}
+                  >
+                    <Button size="small" type="text" danger loading={answeringQId === q.id}>
+                      忽略
+                    </Button>
+                  </Popconfirm>
+                </div>
+                <div className={styles.needsYouQuestion}>{q.question}</div>
+                {q.options && q.options.length > 0 && (
+                  <div className={styles.needsYouOptions}>
+                    {q.options.map((opt) => (
+                      <Button
+                        key={opt}
+                        size="small"
+                        type="primary"
+                        ghost
+                        loading={answeringQId === q.id}
+                        onClick={() => void handleAnswerQuestion(q.id, opt)}
+                      >
+                        {opt}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+                <div className={styles.needsYouCustomRow}>
+                  <Input
+                    size="small"
+                    value={questionReplies[q.id] || ''}
+                    onChange={(e) =>
+                      setQuestionReplies((prev) => ({ ...prev, [q.id]: e.target.value }))
+                    }
+                    placeholder="或输入自定义回复后回车..."
+                    onPressEnter={() =>
+                      void handleAnswerQuestion(q.id, questionReplies[q.id] || '')
+                    }
+                  />
+                  <Button
+                    size="small"
+                    type="primary"
+                    loading={answeringQId === q.id}
+                    onClick={() =>
+                      void handleAnswerQuestion(q.id, questionReplies[q.id] || '')
+                    }
+                  >
+                    回复
+                  </Button>
+                </div>
+              </div>
+            ))}
           </div>
         )}
 
@@ -1914,6 +2116,49 @@ export function BotChatroomWorkspace({
         data={diffData}
         onClose={() => setDiffOpen(false)}
       />
+
+      <Drawer
+        title={activeBotInBotMode ? `Bot 持久记忆 · ${activeBotInBotMode.name}` : 'Bot 持久记忆'}
+        open={memoryDrawerOpen}
+        onClose={() => setMemoryDrawerOpen(false)}
+        width={520}
+        extra={
+          <div className="mb-row" style={{ gap: 8 }}>
+            {memoryDraft.trim() && (
+              <Popconfirm
+                title="确认清空该 Bot 的全部记忆？"
+                okText="清空"
+                cancelText="保留"
+                onConfirm={() => setMemoryDraft('')}
+              >
+                <Button size="small" danger>
+                  清空
+                </Button>
+              </Popconfirm>
+            )}
+            <Button
+              size="small"
+              type="primary"
+              loading={savingMemory}
+              onClick={() => void handleSaveMemory()}
+            >
+              保存记忆
+            </Button>
+          </div>
+        }
+      >
+        <div className="mb-stack-12">
+          <div className="mb-text-xs mb-muted">
+            每次心跳与派单时，McpHome 都会把这里的记忆内容自动注入给 Bot。你可以直接写入长期项目规范、偏好或禁忌，也可以删掉过时的历史记录。
+          </div>
+          <Input.TextArea
+            rows={14}
+            value={memoryDraft}
+            onChange={(e) => setMemoryDraft(e.target.value)}
+            placeholder="例如：&#10;- 每次修改代码后必须运行 cargo test --locked 和 npm run build&#10;- 所有 UI 标签与按钮禁止使用 emoji&#10;- 仅做本地 git commit，除非明确要求否则不要 push"
+          />
+        </div>
+      </Drawer>
     </div>
   );
 }

@@ -301,6 +301,32 @@ pub fn compute_recommended_cadence(min_cooldown_mins: Option<i64>) -> (&'static 
     }
 }
 
+/// Derive a deterministic, persistent per-Bot webhook token from the server's admin password hash.
+/// Automatically rotates if the admin password changes and requires zero schema migration.
+pub fn compute_bot_webhook_token(admin_password_hash: &str, bot_id: &str) -> String {
+    let bid = bot_id.trim().to_ascii_uppercase();
+    let digest = crate::config::sha256_hex(&format!(
+        "mcp-bot-webhook-v1:{}:{}",
+        admin_password_hash.trim(),
+        bid
+    ));
+    digest.chars().take(32).collect()
+}
+
+pub fn verify_bot_webhook_token(admin_password_hash: &str, bot_id: &str, provided: &str) -> bool {
+    let expected = compute_bot_webhook_token(admin_password_hash, bot_id);
+    let a = expected.as_bytes();
+    let b = provided.trim().as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BotSyncStatePayload {
     pub server_time_utc: String,
@@ -3467,5 +3493,16 @@ mod tests {
             .is_none());
         let (by_ws_after, _) = state.db.active_dispatch_counts().unwrap();
         assert_eq!(by_ws_after.get("fav").map(|c| c.running).unwrap_or(0), 0);
+
+        // Per-Bot webhook token is deterministic, isolated across bots, and verifies cleanly
+        let tok_a = compute_bot_webhook_token("hash_v1", "B-001");
+        let tok_a2 = compute_bot_webhook_token("hash_v1", "b-001");
+        let tok_b = compute_bot_webhook_token("hash_v1", "B-002");
+        assert_eq!(tok_a.len(), 32);
+        assert_eq!(tok_a, tok_a2);
+        assert_ne!(tok_a, tok_b);
+        assert!(verify_bot_webhook_token("hash_v1", "B-001", &tok_a));
+        assert!(!verify_bot_webhook_token("hash_v1", "B-001", &tok_b));
+        assert!(!verify_bot_webhook_token("hash_v2", "B-001", &tok_a));
     }
 }

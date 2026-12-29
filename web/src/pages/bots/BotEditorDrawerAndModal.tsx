@@ -1,6 +1,7 @@
-import { Button, Drawer, Input, Modal, Popconfirm, Segmented, Select } from 'antd';
-import { DeleteOutlined } from '@ant-design/icons';
-import type { WorkspaceItem } from '../../api';
+import { useState } from 'react';
+import { Button, Drawer, Input, Modal, Popconfirm, Segmented, Select, message } from 'antd';
+import { ApiOutlined, CopyOutlined, DeleteOutlined } from '@ant-design/icons';
+import { type WorkspaceItem, apiFetch } from '../../api';
 import styles from '../BotFactoryPage.module.css';
 
 export interface BotEditableFields {
@@ -12,6 +13,7 @@ export interface BotEditableFields {
   cooldown_mins: number;
   notify_condition: string;
   prompt: string;
+  memory_notes?: string;
 }
 
 export interface BotAccountOption {
@@ -76,6 +78,28 @@ export function BotEditorDrawerAndModal<TBot extends BotEditableFields>({
   onCreateCustomBot,
 }: BotEditorDrawerAndModalProps<TBot>) {
   const isEditingWorkflow = editingBot?.bot_kind === 'workflow';
+  const [loadingWebhook, setLoadingWebhook] = useState(false);
+
+  const handleCopyWebhook = async (kind: 'url' | 'curl') => {
+    if (!editingBot?.id) return;
+    setLoadingWebhook(true);
+    try {
+      const info = await apiFetch<{ local_url: string; curl_example: string }>(
+        `/api/admin/bots/${encodeURIComponent(editingBot.id)}/webhook`
+      );
+      const text = kind === 'curl' ? info.curl_example : info.local_url;
+      await navigator.clipboard.writeText(text);
+      message.success(
+        kind === 'curl'
+          ? '已复制本地 Webhook 触发命令（curl）'
+          : '已复制本地 Webhook URL（请勿提交到代码库）'
+      );
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '获取 Webhook 失败');
+    } finally {
+      setLoadingWebhook(false);
+    }
+  };
 
   return (
     <>
@@ -195,6 +219,57 @@ export function BotEditorDrawerAndModal<TBot extends BotEditableFields>({
                   }
                 }}
               />
+            </div>
+            <div>
+              <div className="mb-row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                <div className={styles.fieldLabel} style={{ marginBottom: 0 }}>
+                  持久记忆（Bot 每次接单都会读取，可直接写入长期规范）
+                </div>
+                {(editingBot.memory_notes || '').trim() && (
+                  <Popconfirm
+                    title="确认清空该 Bot 的全部记忆？"
+                    okText="清空"
+                    cancelText="保留"
+                    onConfirm={() => onChangeEditingBot({ ...editingBot, memory_notes: '' })}
+                  >
+                    <Button size="small" type="link" danger style={{ padding: 0, height: 'auto' }}>
+                      清空记忆
+                    </Button>
+                  </Popconfirm>
+                )}
+              </div>
+              <Input.TextArea
+                className="mb-w-full"
+                rows={4}
+                value={editingBot.memory_notes || ''}
+                placeholder="例如：每次修改后必须运行 cargo test --locked；UI 禁止使用 emoji；仅本地提交不自动 push..."
+                onChange={(e) =>
+                  onChangeEditingBot({ ...editingBot, memory_notes: e.target.value })
+                }
+              />
+            </div>
+            <div>
+              <div className={styles.fieldLabel}>
+                本地 Webhook 触发（可接入 Git Hook / CI / 脚本免密唤醒）
+              </div>
+              <div className="mb-row" style={{ gap: 8 }}>
+                <Button
+                  size="small"
+                  icon={<ApiOutlined />}
+                  loading={loadingWebhook}
+                  onClick={() => void handleCopyWebhook('curl')}
+                >
+                  复制 curl 触发命令
+                </Button>
+                <Button
+                  size="small"
+                  icon={<CopyOutlined />}
+                  loading={loadingWebhook}
+                  onClick={() => void handleCopyWebhook('url')}
+                >
+                  仅复制 URL
+                </Button>
+              </div>
             </div>
           </div>
         )}
