@@ -947,11 +947,9 @@ export function BotChatroomWorkspace({
                   >
                     <div className={styles.channelMain}>
                       <span className={styles.channelName}>{entry.title}</span>
-                      <span className={styles.channelMeta}>流程 Bot · 发项目名即自动激活</span>
+                      <span className={styles.channelMeta}>发项目名即自动激活</span>
                     </div>
-                    <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
-                      免开即用
-                    </Tag>
+                    <span className={`${styles.softBadge} ${styles.softBadgeCyan}`}>预设</span>
                   </button>
                 );
               }
@@ -967,12 +965,12 @@ export function BotChatroomWorkspace({
                   <div className={styles.channelMain}>
                     <span className={styles.channelName}>{b.name}</span>
                     <span className={styles.channelMeta}>
-                      {isWf ? '流程 Bot · 发项目名即跑' : b.workspace ? `值守 · ${b.workspace}` : '值守 · 全局'}
+                      {isWf ? '按需流程' : b.workspace ? `值守 · ${b.workspace}` : '全局值守'}
                     </span>
                   </div>
-                  <Tag color={isWf ? 'blue' : undefined} style={{ marginInlineEnd: 0 }}>
+                  <span className={`${styles.softBadge} ${isWf ? styles.softBadgeAccent : ''}`}>
                     {isWf ? '流程' : '值守'}
-                  </Tag>
+                  </span>
                 </button>
               );
             })
@@ -993,17 +991,49 @@ export function BotChatroomWorkspace({
                     : currentWsLabel}
               </span>
               {viewMode === 'bot' && activeBotInBotMode ? (
-                <Tag color={activeBotInBotMode.bot_kind === 'workflow' ? 'blue' : undefined}>
+                <span
+                  className={`${styles.softBadge} ${
+                    activeBotInBotMode.bot_kind === 'workflow' ? styles.softBadgeAccent : ''
+                  }`}
+                >
                   {activeBotInBotMode.bot_kind === 'workflow' ? '流程' : '值守'}
-                </Tag>
+                </span>
               ) : viewMode === 'bot' && activePresetInBotMode ? (
-                <Tag color="cyan">预设流程</Tag>
+                <span className={`${styles.softBadge} ${styles.softBadgeCyan}`}>预设</span>
               ) : (
-                <Tag className="mb-mono">WS:{currentWsTag}</Tag>
+                <span className={styles.monoId}>WS:{currentWsTag}</span>
               )}
+              <span className={styles.monoId}>· {groupedDispatches.length} 次派单</span>
             </div>
+            {viewMode === 'bot' && activeBotInBotMode?.prompt && (
+              <div className={styles.headerSubline} title={activeBotInBotMode.prompt}>
+                {activeBotInBotMode.prompt}
+              </div>
+            )}
+            {viewMode === 'bot' && activePresetInBotMode?.summary && (
+              <div className={styles.headerSubline} title={activePresetInBotMode.summary}>
+                {activePresetInBotMode.summary}
+              </div>
+            )}
+            {viewMode === 'project' && roomPatrolBots.length > 0 && (
+              <div className={styles.headerSubline}>
+                专属值守：{roomPatrolBots.map((b) => `${b.name}(${b.status === 'active' ? '值班' : '暂停'})`).join('、')}
+              </div>
+            )}
           </div>
           <div className={styles.chatActions}>
+            {viewMode === 'project' && roomWorkers.length > 0 && (
+              <Segmented
+                size="small"
+                value={feedFilter}
+                onChange={(v) => setFeedFilter(v as 'all' | 'messages' | 'workers')}
+                options={[
+                  { label: `全部 (${groupedDispatches.length + roomWorkers.length})`, value: 'all' },
+                  { label: `派单 (${groupedDispatches.length})`, value: 'messages' },
+                  { label: `编码 (${roomWorkers.length})`, value: 'workers' },
+                ]}
+              />
+            )}
             {unackedCount > 0 && (
               <Button
                 size="small"
@@ -1082,92 +1112,6 @@ export function BotChatroomWorkspace({
             </Popconfirm>
           </div>
         </header>
-
-        <div className={styles.botStrip}>
-          <div className={styles.botStripLeft}>
-            {viewMode === 'bot' && activeBotInBotMode ? (
-              <>
-                <span className={styles.botStripLabel}>绑定流程提示词：</span>
-                <span
-                  className="mb-text-xs mb-muted"
-                  style={{
-                    maxWidth: 520,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    display: 'inline-block',
-                  }}
-                  title={activeBotInBotMode.prompt}
-                >
-                  {activeBotInBotMode.prompt}
-                </span>
-              </>
-            ) : viewMode === 'bot' && activePresetInBotMode ? (
-              <>
-                <span className={styles.botStripLabel}>预设流程说明：</span>
-                <span
-                  className="mb-text-xs mb-muted"
-                  style={{
-                    maxWidth: 520,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    display: 'inline-block',
-                  }}
-                  title={activePresetInBotMode.summary}
-                >
-                  {activePresetInBotMode.summary}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className={styles.botStripLabel}>专属值守：</span>
-                {roomPatrolBots.length === 0 ? (
-                  <span className="mb-text-xs mb-muted">
-                    无专属值守（可直接使用全局流程 Bot 按需派单）
-                  </span>
-                ) : (
-                  roomPatrolBots.map((b) => (
-                    <Tag
-                      key={b.id}
-                      color={targetBotId === b.id ? 'blue' : undefined}
-                      onClick={() => setTargetBotId(b.id)}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <span>
-                        {b.name} · {b.status === 'active' ? '值班' : '已暂停'}
-                      </span>
-                      {' '}
-                      <EditOutlined
-                        title="编辑此 Bot"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onEditBot(b);
-                        }}
-                      />
-                    </Tag>
-                  ))
-                )}
-              </>
-            )}
-          </div>
-          <div className={styles.botStripRight}>
-            {viewMode === 'bot' || roomWorkers.length === 0 ? (
-              <span className="mb-text-xs mb-muted">共 {groupedDispatches.length} 次派单</span>
-            ) : (
-              <Segmented
-                size="small"
-                value={feedFilter}
-                onChange={(v) => setFeedFilter(v as 'all' | 'messages' | 'workers')}
-                options={[
-                  { label: `全部 (${groupedDispatches.length + roomWorkers.length})`, value: 'all' },
-                  { label: `派单 (${groupedDispatches.length})`, value: 'messages' },
-                  { label: `编码 (${roomWorkers.length})`, value: 'workers' },
-                ]}
-              />
-            )}
-          </div>
-        </div>
 
         {(liveInflight || recentAudit) && (
           <div
@@ -1312,9 +1256,7 @@ export function BotChatroomWorkspace({
                           <span className={styles.dispatchProject} title={primaryLabel}>
                             {primaryLabel}
                           </span>
-                          <Tag className="mb-mono" style={{ marginInlineEnd: 0 }}>
-                            {d.dispatchId}
-                          </Tag>
+                          <span className={styles.monoId}>{d.dispatchId}</span>
                           <Tooltip title={tooltipContent} placement="topLeft">
                             <span
                               style={{ display: 'inline-flex', alignItems: 'center' }}
@@ -1327,7 +1269,9 @@ export function BotChatroomWorkspace({
                               </StatusChip>
                             </span>
                           </Tooltip>
-                          <RelativeTime value={d.updatedAt} />
+                          <span className={styles.monoId}>
+                            <RelativeTime value={d.updatedAt} />
+                          </span>
                         </div>
                         <div className={styles.dispatchSummary} title={d.latestSummary}>
                           {d.latestSummary || d.promptContent}
@@ -1456,84 +1400,93 @@ export function BotChatroomWorkspace({
               </Button>
             </div>
           )}
-          <div className={styles.composerTop}>
-            <div className={styles.composerControls}>
-              {viewMode === 'bot' ? (
-                <>
-                  {channelOptions
-                    .filter((c) => c.key !== '__global__')
-                    .slice(0, 4)
-                    .map((c) => (
-                      <Tag
-                        key={c.key}
-                        color={botModeTargetWs === c.key ? 'blue' : undefined}
-                        style={{ cursor: 'pointer', marginInlineEnd: 0 }}
-                        onClick={() =>
-                          setBotModeTargetWs((prev) => (prev === c.key ? '' : c.key))
-                        }
-                      >
-                        {c.label}
-                      </Tag>
-                    ))}
+          <div className={styles.composerBox}>
+            <div className={styles.composerTop}>
+              <div className={styles.composerControls}>
+                {viewMode === 'bot' ? (
+                  <>
+                    {channelOptions
+                      .filter((c) => c.key !== '__global__')
+                      .slice(0, 4)
+                      .map((c) => (
+                        <button
+                          key={c.key}
+                          type="button"
+                          className={`${styles.projectPill} ${
+                            botModeTargetWs === c.key ? styles.projectPillActive : ''
+                          }`}
+                          onClick={() =>
+                            setBotModeTargetWs((prev) => (prev === c.key ? '' : c.key))
+                          }
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    <Select
+                      size="small"
+                      variant="borderless"
+                      style={{ minWidth: 130 }}
+                      allowClear
+                      value={botModeTargetWs || undefined}
+                      onChange={(v) => setBotModeTargetWs(v || '')}
+                      placeholder="更多项目..."
+                      options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
+                    />
+                  </>
+                ) : (
                   <Select
                     size="small"
-                    style={{ minWidth: 150 }}
-                    allowClear
-                    value={botModeTargetWs || undefined}
-                    onChange={(v) => setBotModeTargetWs(v || '')}
-                    placeholder="其他项目..."
-                    options={workspaces.map((w) => ({ label: w.name, value: w.name }))}
+                    variant="borderless"
+                    className={styles.botSelect}
+                    value={targetBotId || '__auto__'}
+                    onChange={(v) => setTargetBotId(v === '__auto__' ? '' : v)}
+                    options={[
+                      { label: '自动指派 Bot', value: '__auto__' },
+                      ...roomBots.map((b) => ({
+                        label: `${b.bot_kind === 'workflow' ? '[流程] ' : ''}${b.name}`,
+                        value: b.id,
+                      })),
+                    ]}
                   />
-                </>
-              ) : (
-                <Select
-                  size="small"
-                  className={styles.botSelect}
-                  value={targetBotId || '__auto__'}
-                  onChange={(v) => setTargetBotId(v === '__auto__' ? '' : v)}
-                  options={[
-                    { label: '自动指派本项目 Bot', value: '__auto__' },
-                    ...roomBots.map((b) => ({
-                      label: `${b.bot_kind === 'workflow' ? '[流程] ' : ''}@${b.name} (${b.id})`,
-                      value: b.id,
-                    })),
-                  ]}
-                />
-              )}
+                )}
+              </div>
+              <Switch
+                size="small"
+                checked={sendWakeEmail}
+                onChange={setSendWakeEmail}
+                checkedChildren="唤醒邮件"
+                unCheckedChildren="仅入队"
+              />
             </div>
-            <Switch
-              size="small"
-              checked={sendWakeEmail}
-              onChange={setSendWakeEmail}
-              checkedChildren="唤醒邮件"
-              unCheckedChildren="仅入队"
-            />
-          </div>
-          <div className={styles.composerInputRow}>
-            <Input.TextArea
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder={
-                viewMode === 'bot' && activeBotInBotMode
-                  ? `发项目名或补充要求（留空直接跑选中项目，Ctrl+Enter 发送）`
-                  : `给「${currentWsLabel}」下发任务（Ctrl+Enter 发送）...`
-              }
-              autoSize={{ minRows: 2, maxRows: 4 }}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleDispatch();
+            <div className={styles.composerInputRow}>
+              <Input.TextArea
+                variant="borderless"
+                style={{ padding: '2px 0' }}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder={
+                  viewMode === 'bot' && activeBotInBotMode
+                    ? `输入项目名或任务要求（留空直接跑已选项目，Ctrl+Enter 派单）`
+                    : `给「${currentWsLabel}」下发任务（Ctrl+Enter 下发）...`
                 }
-              }}
-            />
-            <Button
-              type="primary"
-              icon={<SendOutlined />}
-              loading={sending}
-              onClick={() => void handleDispatch()}
-            >
-              {viewMode === 'bot' ? '派单' : '下发'}
-            </Button>
+                autoSize={{ minRows: 2, maxRows: 4 }}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleDispatch();
+                  }
+                }}
+              />
+              <Button
+                type="primary"
+                size="middle"
+                icon={<SendOutlined />}
+                loading={sending}
+                onClick={() => void handleDispatch()}
+              >
+                {viewMode === 'bot' ? '派单' : '下发'}
+              </Button>
+            </div>
           </div>
         </div>
       </section>

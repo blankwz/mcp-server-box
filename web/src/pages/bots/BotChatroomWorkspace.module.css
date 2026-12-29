@@ -111,20 +111,21 @@
 }
 
 .chatHeader {
-  padding: 12px 16px;
+  padding: 14px 20px;
   border-bottom: 1px solid var(--mb-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .chatHeaderLeft {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
+  flex: 1;
 }
 
 .chatTitle {
@@ -136,6 +137,45 @@
   gap: 8px;
 }
 
+.headerSubline {
+  font-size: 12px;
+  color: var(--mb-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 560px;
+}
+
+.softBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  background: rgba(127, 127, 127, 0.1);
+  color: var(--mb-text-secondary);
+  flex-shrink: 0;
+}
+
+.softBadgeAccent {
+  background: rgba(22, 119, 255, 0.1);
+  color: var(--mb-accent, #1677ff);
+}
+
+.softBadgeCyan {
+  background: rgba(19, 194, 194, 0.12);
+  color: #08979c;
+}
+
+.monoId {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--mb-text-secondary);
+  flex-shrink: 0;
+}
+
 .chatSub {
   font-size: 12px;
   color: var(--mb-text-secondary);
@@ -144,8 +184,9 @@
 .chatActions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .botStrip {
@@ -287,27 +328,70 @@
 }
 
 .composer {
-  padding: 12px 16px;
+  padding: 12px 18px 14px;
   border-top: 1px solid var(--mb-border);
   background: var(--mb-bg-surface);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+
+.composerBox {
+  border: 1px solid var(--mb-border);
+  border-radius: 12px;
+  background: var(--mb-bg-subtle);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.composerBox:focus-within {
+  border-color: var(--mb-accent, #1677ff);
+  background: var(--mb-bg-surface);
+  box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.08);
 }
 
 .composerTop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .composerControls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   flex-wrap: wrap;
+}
+
+.projectPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 20px;
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-surface);
+  color: var(--mb-text-secondary);
+  cursor: pointer;
+  transition: all 130ms ease;
+}
+
+.projectPill:hover {
+  color: var(--mb-text);
+  border-color: var(--mb-accent, #1677ff);
+}
+
+.projectPillActive {
+  background: rgba(22, 119, 255, 0.12);
+  border-color: var(--mb-accent, #1677ff);
+  color: var(--mb-accent, #1677ff);
+  font-weight: 500;
 }
 
 .composerInputRow {
@@ -317,33 +401,34 @@
 }
 
 .botSelect {
-  min-width: 190px;
+  min-width: 170px;
 }
 
-/* Compact aggregated dispatch list for "按 Bot" view */
+/* Clean hairline-separated dispatch list */
 .dispatchList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 
 .dispatchRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: 14px;
+  padding: 12px 12px;
   border-radius: 10px;
-  border: 1px solid var(--mb-border);
-  background: var(--mb-bg-surface);
+  border-bottom: 1px solid var(--mb-border-subtle, rgba(127, 127, 127, 0.12));
+  background: transparent;
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  transition: background-color 140ms ease;
+}
+
+.dispatchRow:last-child {
+  border-bottom: none;
 }
 
 .dispatchRow:hover {
-  border-color: var(--mb-accent, #1677ff);
-  background: var(--mb-bg-hover, rgba(22, 119, 255, 0.03));
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  background: var(--mb-bg-subtle);
 }
 
 .dispatchMain {
@@ -362,17 +447,17 @@
 }
 
 .dispatchProject {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--mb-text);
-  max-width: 220px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .dispatchSummary {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--mb-text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -382,8 +467,14 @@
 .dispatchActions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
+  opacity: 0.65;
+  transition: opacity 140ms ease;
+}
+
+.dispatchRow:hover .dispatchActions {
+  opacity: 1;
 }
 
 .tooltipTimeline {
