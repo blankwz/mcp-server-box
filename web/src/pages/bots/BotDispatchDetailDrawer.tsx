@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Popconfirm, Tag, message } from 'antd';
+import { Button, Popconfirm, message } from 'antd';
 import {
   CopyOutlined,
-  DiffOutlined,
   FileTextOutlined,
   RedoOutlined,
   StopOutlined,
 } from '@ant-design/icons';
-import { AuditRecord, SnapshotItem, apiFetch } from '../../api';
+import { AuditRecord, apiFetch } from '../../api';
 import { DetailDrawer, ListSkeleton, RelativeTime, Section, StatusChip } from '../../components/ui';
 import type { BotDispatchMessageItem } from './BotChatroomWorkspace';
 
@@ -54,7 +53,6 @@ interface Props {
   onCancel: (dispatchId: string) => void;
   onFollowUp: (d: GroupedBotDispatch) => void;
   onOpenTaskCard: (workspace: string, taskId: string) => void;
-  onOpenSnapshotDiff: (snapId: number) => void;
 }
 
 export function BotDispatchDetailDrawer({
@@ -65,11 +63,9 @@ export function BotDispatchDetailDrawer({
   onCancel,
   onFollowUp,
   onOpenTaskCard,
-  onOpenSnapshotDiff,
 }: Props) {
   const [loadingTrace, setLoadingTrace] = useState(false);
   const [audits, setAudits] = useState<AuditRecord[]>([]);
-  const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
 
   const dispatchId = dispatch?.dispatchId || '';
   const dispatchWs = dispatch?.workspace || '';
@@ -82,7 +78,6 @@ export function BotDispatchDetailDrawer({
     if (!open || !dispatchId) {
       prevDispatchIdRef.current = '';
       setAudits([]);
-      setSnapshots([]);
       return;
     }
     let cancelled = false;
@@ -95,21 +90,13 @@ export function BotDispatchDetailDrawer({
     const loadTrace = async (showSkeleton: boolean) => {
       if (showSkeleton) {
         setAudits([]);
-        setSnapshots([]);
         setLoadingTrace(true);
       }
       try {
         const ws = dispatchWs && dispatchWs !== '__global__' ? dispatchWs : '';
-        const [audRes, snapRes] = await Promise.all([
-          apiFetch<{ items?: AuditRecord[] } | AuditRecord[]>(
-            `/api/admin/audits?limit=30${ws ? `&workspace=${encodeURIComponent(ws)}` : ''}`
-          ).catch(() => []),
-          ws
-            ? apiFetch<SnapshotItem[] | { items?: SnapshotItem[] }>(
-                `/api/admin/snapshots?workspace=${encodeURIComponent(ws)}&limit=20`
-              ).catch(() => [])
-            : Promise.resolve([]),
-        ]);
+        const audRes = await apiFetch<{ items?: AuditRecord[] } | AuditRecord[]>(
+          `/api/admin/audits?limit=30${ws ? `&workspace=${encodeURIComponent(ws)}` : ''}`
+        ).catch(() => []);
         if (cancelled) return;
         const parsedStart = Date.parse(dispatchCreatedAt);
         const hasValidStart = Number.isFinite(parsedStart) && parsedStart > 0;
@@ -129,12 +116,6 @@ export function BotDispatchDetailDrawer({
             ? audRes.items
             : [];
         setAudits(rawAudits.filter((a) => inWindow(a.timestamp)).slice(0, 15));
-        const rawSnaps = Array.isArray(snapRes)
-          ? snapRes
-          : Array.isArray(snapRes?.items)
-            ? snapRes.items
-            : [];
-        setSnapshots(rawSnaps.filter((s) => inWindow(s.timestamp)).slice(0, 12));
       } finally {
         if (!cancelled) setLoadingTrace(false);
       }
@@ -309,53 +290,6 @@ export function BotDispatchDetailDrawer({
                   </div>
                 )}
             </div>
-          </Section>
-
-          <Section title={`文件改动 (${snapshots.length})`}>
-            {loadingTrace ? (
-              <ListSkeleton rows={2} />
-            ) : snapshots.length === 0 ? (
-              <div className="mb-text-xs mb-muted">暂无文件修改记录（任务可能尚未改动代码或仍在排队中）。</div>
-            ) : (
-              <div className="mb-stack-8">
-                {snapshots.map((snap) => (
-                  <div
-                    key={snap.id}
-                    className="mb-row"
-                    style={{
-                      justifyContent: 'space-between',
-                      padding: '6px 10px',
-                      borderRadius: 8,
-                      border: '1px solid var(--mb-border)',
-                    }}
-                  >
-                    <div className="mb-row" style={{ gap: 8, minWidth: 0 }}>
-                      <Tag>{snap.operation}</Tag>
-                      <span
-                        className="mb-mono mb-text-xs"
-                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                        title={snap.rel_path}
-                      >
-                        {snap.rel_path}
-                      </span>
-                    </div>
-                    <div className="mb-row" style={{ gap: 8, flexShrink: 0 }}>
-                      <span className="mb-text-xs mb-muted">
-                        <RelativeTime value={snap.timestamp} />
-                      </span>
-                      <Button
-                        size="small"
-                        type="link"
-                        icon={<DiffOutlined />}
-                        onClick={() => onOpenSnapshotDiff(snap.id)}
-                      >
-                        看 Diff
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
           </Section>
 
           <Section title={`工具调用 (${audits.length})`}>

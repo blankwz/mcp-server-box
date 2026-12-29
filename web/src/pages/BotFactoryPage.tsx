@@ -1090,13 +1090,12 @@ export function BotFactoryPage() {
             <div className={styles.accountSub}>
               {accountLastHeartbeat ? (
                 <>
-                  最近心跳：<RelativeTime value={accountLastHeartbeat} />
-                  {accountHb && accountHb.total_heartbeats > 0
-                    ? `（累计 ${accountHb.total_heartbeats} 次）`
-                    : ''}
+                  最近心跳 <RelativeTime value={accountLastHeartbeat} />
+                  {' · '}活跃 Bot {activeAccountBots.length}/{currentAccountBots.length}
+                  {' · '}远端定时 {accountHealth.activeRemoteCount}
                 </>
               ) : (
-                '点击右上角「聊天室设置」启用预设 Bot、添加自定义 Bot 或配置定时任务'
+                `活跃 Bot ${activeAccountBots.length}/${currentAccountBots.length} · 远端定时 ${accountHealth.activeRemoteCount}`
               )}
             </div>
           </div>
@@ -1108,10 +1107,7 @@ export function BotFactoryPage() {
             loading={verifying}
             onClick={() => void handleVerifyNow()}
           >
-            立即检测
-          </Button>
-          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
-            刷新
+            检测连接
           </Button>
           <Button
             type="primary"
@@ -1125,21 +1121,6 @@ export function BotFactoryPage() {
             聊天室设置 ({activeAccountBots.length})
           </Button>
         </div>
-      </div>
-
-      <div className={wbStyles.telemetryStrip}>
-        <MetricRow>
-          <MetricInline
-            label="本账号 Bot"
-            value={`${activeAccountBots.length}/${currentAccountBots.length}`}
-          />
-          <MetricInline label="远端定时" value={accountHealth.activeRemoteCount} />
-          <MetricInline label="心跳次数" value={accountHb?.total_heartbeats || 0} />
-          <MetricInline label="编码记录" value={workers.length} />
-        </MetricRow>
-        {accounts.length > 1 && (
-          <span className="mb-text-xs mb-muted mb-mono">Esc 返回账号列表</span>
-        )}
       </div>
 
       {accountHealth.status === 'mismatch' && (
