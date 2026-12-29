@@ -1573,6 +1573,7 @@ impl Database {
 
     /// Cancel a pending/mail_sent/queued dispatch so Gemini will no longer claim it.
     /// Returns the cancelled root record if cancellable, or None if not found / already terminal.
+    #[allow(dead_code)]
     pub fn cancel_bot_dispatch(&self, dispatch_id: &str) -> Result<Option<BotDispatchMessageRecord>> {
         self.cancel_bot_dispatch_with_options(dispatch_id, false)
     }

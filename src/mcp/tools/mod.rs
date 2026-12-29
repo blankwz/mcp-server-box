@@ -171,7 +171,7 @@ pub async fn dispatch_tool(
         "bot_list" => bot::tool_bot_list(state, client, args).await?,
         "bot_heartbeat" => bot::tool_bot_heartbeat(state, client, args).await?,
         "bot_record_run" => bot::tool_bot_record_run(state, client, args).await?,
-        "bot_delegate" => bot::tool_bot_delegate(state, args).await?,
+        "bot_delegate" => bot::tool_bot_delegate(state, client, args).await?,
         "bot_schedule_sync" => bot::tool_bot_schedule_sync(state, client, args).await?,
         "fs_batch_search" => fs::tool_fs_batch_search(state, args).await?,
         "fs_quick_outline" => fs::tool_fs_quick_outline(state, args).await?,

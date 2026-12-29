@@ -907,6 +907,8 @@ export function BotChatroomWorkspace({
   useEffect(() => {
     setReplyToTask(null);
     setDetailDispatchId(null);
+    setStatusFilter('all');
+    setFeedQuery('');
   }, [selectedWs, viewMode, selectedBotId]);
 
   // Poll live MCP tool calls & recent audit activity while tasks are in flight (breaks black-box waiting)
@@ -1428,6 +1430,7 @@ export function BotChatroomWorkspace({
                 loading={loadingMsgs}
                 onClick={() => {
                   void loadMessages();
+                  void loadPendingQuestions();
                   onRefreshBots();
                 }}
               />
@@ -1460,10 +1463,10 @@ export function BotChatroomWorkspace({
             className="mb-row"
             style={{
               padding: '6px 14px',
-              borderBottom: '1px solid var(--mb-border-subtle, rgba(0,0,0,0.06))',
+              borderBottom: '1px solid var(--mb-border)',
               background: liveInflight
-                ? 'var(--mb-accent-soft, rgba(22,119,255,0.07))'
-                : 'var(--mb-bg-subtle, rgba(0,0,0,0.02))',
+                ? 'var(--mb-accent-subtle)'
+                : 'var(--mb-bg-subtle)',
               fontSize: 12,
               gap: 8,
             }}
@@ -1925,7 +1928,7 @@ export function BotChatroomWorkspace({
                 padding: '4px 10px',
                 marginBottom: 6,
                 borderRadius: 6,
-                background: 'var(--mb-accent-soft, rgba(22,119,255,0.08))',
+                background: 'var(--mb-accent-subtle)',
                 fontSize: 12,
               }}
             >
@@ -2095,9 +2098,13 @@ export function BotChatroomWorkspace({
         }}
         onOpenTaskCard={(ws, taskId) => void openTaskDrawer(ws, taskId)}
         onOpenSnapshotDiff={(snapId) => void handleOpenSnapshotDiff(snapId)}
-        onSelectDispatchId={(targetId) => {
+        onSelectDispatchId={(targetId, targetWs) => {
           if (groupedDispatches.some((g) => g.dispatchId === targetId)) {
             setDetailDispatchId(targetId);
+          } else if (targetWs && targetWs !== selectedWs) {
+            handleChangeViewMode('project');
+            onSelectWs(targetWs);
+            message.info(`已切换至项目「${targetWs}」，点击 ${targetId} 即可查看详情`);
           } else {
             message.info(`目标任务 ${targetId} 位于其他项目/Bot 视图，可切换后查看`);
           }
@@ -2180,6 +2187,12 @@ export function BotChatroomWorkspace({
             rows={14}
             value={memoryDraft}
             onChange={(e) => setMemoryDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !savingMemory) {
+                e.preventDefault();
+                void handleSaveMemory();
+              }
+            }}
             placeholder="例如：&#10;- 每次修改代码后必须运行 cargo test --locked 和 npm run build&#10;- 所有 UI 标签与按钮禁止使用 emoji&#10;- 仅做本地 git commit，除非明确要求否则不要 push"
           />
         </div>

@@ -957,6 +957,14 @@ pub(super) async fn cancel_bot_dispatch_api(
                     .await;
                 }
             }
+            // Notify parent dispatch if this cancelled task was a delegated child
+            crate::bot_factory::notify_parent_on_child_settle(
+                &state,
+                &rec.dispatch_id,
+                "cancelled",
+                &rec.content,
+            )
+            .await;
             // Promote the next queued task if the cancelled task held an active slot
             // (pending/mail_sent/received/working) and no other dispatch is currently running.
             let was_active_slot = matches!(
@@ -1498,13 +1506,36 @@ pub(super) async fn trigger_bot_webhook_api(
             .into_response();
     }
     let req = body.map(|b| b.0).unwrap_or_default();
-    let workspace = req
+    let raw_ws = req
         .workspace
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
         .unwrap_or_else(|| bot.workspace.clone());
+    // Validate & canonicalize target workspace when a concrete workspace is specified
+    let workspace = if raw_ws.is_empty() || raw_ws == "__global__" {
+        raw_ws
+    } else {
+        let cfg = state.config.read().await;
+        match cfg
+            .workspaces
+            .iter()
+            .find(|w| w.name == raw_ws || w.aliases.iter().any(|a| a == &raw_ws))
+        {
+            Some(w) => w.name.clone(),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "ok": false,
+                        "error": format!("Workspace '{}' is not configured on this server", raw_ws)
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    };
     let content = req
         .content
         .as_deref()

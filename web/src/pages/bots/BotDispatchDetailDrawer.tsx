@@ -92,7 +92,7 @@ interface Props {
   onFollowUp: (d: GroupedBotDispatch) => void;
   onOpenTaskCard: (workspace: string, taskId: string) => void;
   onOpenSnapshotDiff?: (snapshotId: number) => void;
-  onSelectDispatchId?: (dispatchId: string) => void;
+  onSelectDispatchId?: (dispatchId: string, workspace?: string) => void;
   onRefreshMessages?: () => void;
 }
 
@@ -157,6 +157,9 @@ export function BotDispatchDetailDrawer({
         setSnapshots([]);
         setChildren([]);
         setParentId('');
+        setDelegateOpen(false);
+        setDelegateContent('');
+        setDelegateBotId('');
         setLoadingTrace(true);
       }
       try {
@@ -581,7 +584,7 @@ export function BotDispatchDetailDrawer({
                           cursor: onSelectDispatchId ? 'pointer' : 'default',
                           gap: 8,
                         }}
-                        onClick={() => onSelectDispatchId?.(ch.dispatch_id)}
+                        onClick={() => onSelectDispatchId?.(ch.dispatch_id, ch.workspace)}
                       >
                         <div className="mb-row" style={{ gap: 6, minWidth: 0 }}>
                           <span className="mb-mono mb-text-xs">{ch.dispatch_id}</span>

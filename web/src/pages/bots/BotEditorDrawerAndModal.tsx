@@ -246,6 +246,12 @@ export function BotEditorDrawerAndModal<TBot extends BotEditableFields>({
                 onChange={(e) =>
                   onChangeEditingBot({ ...editingBot, memory_notes: e.target.value })
                 }
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !savingEdit) {
+                    e.preventDefault();
+                    onSaveEdit();
+                  }
+                }}
               />
             </div>
             <div>

@@ -1418,7 +1418,13 @@ pub async fn notify_parent_on_child_settle(
         .filter(|s| matches!(s.status.as_str(), "done" | "failed" | "cancelled"))
         .count();
     let failed_cnt = siblings.iter().filter(|s| s.status == "failed").count();
-    let status_zh = if child_stage == "failed" { "失败" } else { "已完成" };
+    let cancelled_cnt = siblings.iter().filter(|s| s.status == "cancelled").count();
+    let succeeded_cnt = total.saturating_sub(failed_cnt + cancelled_cnt);
+    let status_zh = match child_stage {
+        "failed" => "失败",
+        "cancelled" => "已取消",
+        _ => "已完成",
+    };
     let mut note = format!(
         "子任务 {}（{}）{}（进度 {}/{}）：{}",
         cid,
@@ -1429,12 +1435,17 @@ pub async fn notify_parent_on_child_settle(
         truncate_utf8(child_summary.trim(), 220)
     );
     if total > 0 && settled == total {
-        note.push_str(&format!(
-            "\n\n[全部委派子任务已结束] 共 {} 项，成功 {} 项，失败 {} 项。",
-            total,
-            total.saturating_sub(failed_cnt),
-            failed_cnt
-        ));
+        if cancelled_cnt > 0 {
+            note.push_str(&format!(
+                "\n\n[全部委派子任务已结束] 共 {} 项，成功 {} 项，失败 {} 项，取消 {} 项。",
+                total, succeeded_cnt, failed_cnt, cancelled_cnt
+            ));
+        } else {
+            note.push_str(&format!(
+                "\n\n[全部委派子任务已结束] 共 {} 项，成功 {} 项，失败 {} 项。",
+                total, succeeded_cnt, failed_cnt
+            ));
+        }
     }
     let p_ws = parent_root.workspace.clone();
     let p_bid = parent_root.bot_id.clone();

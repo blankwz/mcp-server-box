@@ -1299,6 +1299,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 
 pub(super) async fn tool_bot_delegate(
     state: &Arc<AppState>,
+    client: &AuthenticatedClient,
     args: &JsonObject,
 ) -> Result<String> {
     let parent_dispatch_id = args
@@ -1316,15 +1317,48 @@ pub(super) async fn tool_bot_delegate(
     let workspace = args
         .get("workspace")
         .and_then(|v| v.as_str())
+        .map(str::trim)
         .unwrap_or("");
     let bot_id = args
         .get("bot_id")
         .and_then(|v| v.as_str())
+        .map(str::trim)
         .unwrap_or("");
     let send_wake_email = args
         .get("send_wake_email")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+
+    // Enforce workspace authorization & account isolation before delegating
+    let caller_account = {
+        let cfg = state.config.read().await;
+        if !workspace.is_empty() && workspace != "__global__" {
+            let resolved_ws = cfg
+                .workspaces
+                .iter()
+                .find(|w| w.name == workspace || w.aliases.iter().any(|a| a == workspace))
+                .map(|w| w.name.as_str())
+                .ok_or_else(|| anyhow::anyhow!("UNKNOWN_WORKSPACE: workspace '{}' is not configured", workspace))?;
+            check_workspace_access(&client.allowed_workspaces, resolved_ws)?;
+        }
+        crate::security::resolve_caller_account_key(&cfg, client)
+    };
+    if let Some(ref caller) = caller_account {
+        if !bot_id.is_empty() {
+            let bid_chk = bot_id.to_ascii_uppercase();
+            if let Some(target_bot) = state.db.run(move |db| db.get_bot_blueprint(&bid_chk)).await? {
+                if !target_bot.owner_account.trim().is_empty()
+                    && target_bot.owner_account.trim() != caller.as_str()
+                {
+                    bail!(
+                        "ACCOUNT_MISMATCH: bot '{}' belongs to another AI account; cross-account delegation is blocked",
+                        target_bot.id
+                    );
+                }
+            }
+        }
+    }
+
     let val = crate::bot_factory::delegate_bot_subtask(
         state,
         parent_dispatch_id,
