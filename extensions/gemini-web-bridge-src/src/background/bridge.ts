@@ -40,14 +40,24 @@ function buildSocketUrl(base: string, token: string): string | null {
   }
 }
 
+function isGeminiUsageUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname === 'gemini.google.com' && /\/usage(?:\/|$)/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
 async function scanGeminiTabs(): Promise<BridgeTabInfo[]> {
   const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
   const next = new Map<number, BridgeTabInfo>();
   for (const tab of tabs) {
     if (!tab.id) continue;
-    // Skip temporary quota-sync background tabs and /usage pages
+    // Skip temporary quota-sync background tabs and /usage pages (including /u/N/usage)
     if (isQuotaSyncTab(tab.id)) continue;
-    if (tab.url && tab.url.toLowerCase().includes('gemini.google.com/usage')) continue;
+    if (isGeminiUsageUrl(tab.url)) continue;
 
     let model = 'gemini-web';
     let busy = false;
@@ -320,13 +330,18 @@ export function initBridge(): void {
           wsUrl: (String(msg.wsUrl || DEFAULT_WS_URL)).trim(),
           token: (String(msg.token || '')).trim(),
         });
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
         if (ws) {
+          const oldWs = ws;
+          ws = null;
           try {
-            ws.close();
+            oldWs.close();
           } catch {
             // ignore
           }
-          ws = null;
         }
         await connect();
         sendResponse({ ok: true });
@@ -349,7 +364,8 @@ export function initBridge(): void {
       changeInfo.status === 'complete' &&
       tab.url &&
       tab.url.startsWith('https://gemini.google.com/') &&
-      !isQuotaSyncTab(tabId)
+      !isQuotaSyncTab(tabId) &&
+      !isGeminiUsageUrl(tab.url)
     ) {
       void pushTabsUpdate();
     }

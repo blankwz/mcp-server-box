@@ -923,7 +923,8 @@ pub fn build_extension_zip_bytes() -> Result<Vec<u8>> {
             .compression_method(zip::CompressionMethod::Deflated);
         for rel_path in file_names {
             if let Some(asset) = ExtensionAssets::get(&rel_path) {
-                let zip_entry = format!("gemini-web-bridge/{rel_path}");
+                let normalized = rel_path.replace('\\', "/");
+                let zip_entry = format!("gemini-web-bridge/{normalized}");
                 writer.start_file(zip_entry, opts)?;
                 writer.write_all(asset.data.as_ref())?;
             }
@@ -1009,19 +1010,44 @@ mod tests {
 
     #[test]
     fn test_build_extension_zip_contains_all_assets() {
+        use std::io::Read;
+
         let bytes = build_extension_zip_bytes().expect("zip build should succeed");
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
             .expect("should produce valid zip archive");
         let mut names = Vec::new();
         for i in 0..archive.len() {
-            let f = archive.by_index(i).expect("zip entry");
-            names.push(f.name().to_string());
+            let mut f = archive.by_index(i).expect("zip entry");
+            let name = f.name().to_string();
+            assert!(
+                !name.contains('\\'),
+                "zip entry must use forward slashes: {name}"
+            );
+            if name.ends_with(".json") || name.ends_with(".js") || name.ends_with(".html") {
+                let mut text = String::new();
+                f.read_to_string(&mut text).expect("utf-8 extension asset");
+                let lower = text.to_ascii_lowercase();
+                for forbidden in [
+                    "kirktools",
+                    "chromewebstore",
+                    "nativemessaging",
+                    "pcikojpobkohmeahagbdimhofmcddbbg",
+                    "google-ai-hub",
+                ] {
+                    assert!(
+                        !lower.contains(forbidden),
+                        "forbidden token '{forbidden}' found in {name}"
+                    );
+                }
+            }
+            names.push(name);
         }
         for required in [
             "gemini-web-bridge/manifest.json",
             "gemini-web-bridge/background.js",
             "gemini-web-bridge/content.js",
             "gemini-web-bridge/antigravity-background.js",
+            "gemini-web-bridge/chunks/utils.js",
             "gemini-web-bridge/popup.html",
             "gemini-web-bridge/popup.js",
             "gemini-web-bridge/popup.css",

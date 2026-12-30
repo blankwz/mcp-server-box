@@ -812,4 +812,10 @@ export function initQuotaSync(): void {
 
   chrome.runtime.onStartup.addListener(initializeBackgroundSchedules);
   chrome.runtime.onInstalled.addListener(initializeBackgroundSchedules);
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    recentSyncTabIds.delete(tabId);
+    if (activeSyncTabId === tabId) {
+      activeSyncTabId = undefined;
+    }
+  });
 }

@@ -171,7 +171,7 @@ export function Header({
             onClick={() => onChangeView('dashboard')}
             className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[10px] py-1.5 text-[11.5px] font-semibold transition ${
               view === 'dashboard'
-                ? 'bg-white text-[#1d1d1f] shadow-xs dark:bg-[#2c2c2e] dark:text-[#f5f5f7]'
+                ? 'bg-white text-[#1d1d1f] shadow-sm dark:bg-[#2c2c2e] dark:text-[#f5f5f7]'
                 : 'text-[#6e6e73] hover:text-[#1d1d1f] dark:text-[#98989d] dark:hover:text-[#f5f5f7]'
             }`}
           >
@@ -183,7 +183,7 @@ export function Header({
             onClick={() => onChangeView('bridge')}
             className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[10px] py-1.5 text-[11.5px] font-semibold transition ${
               view === 'bridge'
-                ? 'bg-white text-[#1d1d1f] shadow-xs dark:bg-[#2c2c2e] dark:text-[#f5f5f7]'
+                ? 'bg-white text-[#1d1d1f] shadow-sm dark:bg-[#2c2c2e] dark:text-[#f5f5f7]'
                 : 'text-[#6e6e73] hover:text-[#1d1d1f] dark:text-[#98989d] dark:hover:text-[#f5f5f7]'
             }`}
           >
@@ -244,7 +244,7 @@ export function Header({
                   ? 'cursor-wait bg-[#0071e3]/80 text-white dark:bg-[#2997ff]/80'
                   : inCooldown
                     ? 'cursor-not-allowed bg-black/[0.05] text-[#8e8e93] dark:bg-white/[0.08] dark:text-[#636366]'
-                    : 'cursor-pointer bg-[#0071e3] text-white shadow-xs hover:bg-[#0077ed] dark:bg-[#2997ff] dark:hover:bg-[#40a9ff]'
+                    : 'cursor-pointer bg-[#0071e3] text-white shadow-sm hover:bg-[#0077ed] dark:bg-[#2997ff] dark:hover:bg-[#40a9ff]'
               }`}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isRunning ? 'animate-spin' : ''}`} />

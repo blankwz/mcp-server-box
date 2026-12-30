@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bug,
   Check,
@@ -41,9 +41,18 @@ export function SettingsView({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [doneAction, setDoneAction] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+      if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
+    };
+  }, []);
 
   const flashDone = (key: string) => {
     setDoneAction(key);
@@ -109,7 +118,11 @@ export function SettingsView({
   const handleClearCache = async () => {
     if (!confirmClear) {
       setConfirmClear(true);
-      window.setTimeout(() => setConfirmClear(false), 5000);
+      if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = window.setTimeout(() => {
+        confirmTimerRef.current = null;
+        setConfirmClear(false);
+      }, 5000);
       return;
     }
     const fresh = await clearAllCache();
@@ -305,7 +318,7 @@ export function SettingsView({
                 onClick={() => void onUpdateSettings({ language: mode })}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                   state.settings.language === mode
-                    ? 'bg-white text-indigo-600 shadow-xs dark:bg-slate-700 dark:text-indigo-300'
+                    ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-700 dark:text-indigo-300'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
@@ -333,7 +346,7 @@ export function SettingsView({
                 onClick={() => void onUpdateSettings({ theme: mode })}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                   state.settings.theme === mode
-                    ? 'bg-white text-indigo-600 shadow-xs dark:bg-slate-700 dark:text-indigo-300'
+                    ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-700 dark:text-indigo-300'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
@@ -360,7 +373,7 @@ export function SettingsView({
                 onClick={() => void onUpdateSettings({ progressBarMode: mode })}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                   state.settings.progressBarMode === mode
-                    ? 'bg-white text-indigo-600 shadow-xs dark:bg-slate-700 dark:text-indigo-300'
+                    ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-700 dark:text-indigo-300'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >

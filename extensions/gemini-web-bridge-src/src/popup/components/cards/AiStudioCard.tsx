@@ -90,7 +90,7 @@ export function AiStudioCard(props: PlatformCardProps) {
               <button
                 type="button"
                 onClick={handleOpenClaimPage}
-                className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-xs transition hover:bg-indigo-700"
+                className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-sm transition hover:bg-indigo-700"
               >
                 {catalog.claimLabel || (isEn ? 'Claim on Google Builders Hub' : '直达 Google Builders Hub 领取')}
                 <ExternalLink className="h-3 w-3" />

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ExternalLink,
@@ -27,9 +27,10 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
   const [token, setToken] = useState(status?.token || '');
   const [showToken, setShowToken] = useState(false);
   const [saving, setSaving] = useState(false);
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
-    if (status) {
+    if (status && !dirtyRef.current) {
       setWsUrl(status.wsUrl || DEFAULT_WS_URL);
       setToken(status.token || '');
     }
@@ -39,6 +40,7 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
     e.preventDefault();
     setSaving(true);
     try {
+      dirtyRef.current = false;
       await onSaveAndConnect(wsUrl.trim() || DEFAULT_WS_URL, token.trim());
     } finally {
       setSaving(false);
@@ -49,20 +51,20 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
     if (status?.state === 'connected') {
       return {
         label: isEn ? 'Connected' : '已连接',
-        cls: 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300',
+        cls: 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300',
         icon: <CheckCircle2 className="h-3.5 w-3.5" />,
       };
     }
     if (status?.state === 'connecting') {
       return {
         label: isEn ? 'Connecting' : '连接中',
-        cls: 'bg-amber-500/12 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300',
+        cls: 'bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300',
         icon: <Loader2 className="h-3.5 w-3.5 animate-spin" />,
       };
     }
     return {
       label: isEn ? 'Disconnected' : '未连接',
-      cls: 'bg-rose-500/12 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300',
+      cls: 'bg-rose-500/15 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300',
       icon: <WifiOff className="h-3.5 w-3.5" />,
     };
   })();
@@ -74,7 +76,7 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
       {/* 连接配置卡片 */}
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="space-y-3 rounded-2xl border border-black/[0.06] bg-white p-3.5 shadow-2xs dark:border-white/[0.08] dark:bg-[#1c1c1e]"
+        className="space-y-3 rounded-2xl border border-black/[0.06] bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] dark:border-white/[0.09] dark:bg-[#161618] dark:shadow-none"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
@@ -98,7 +100,10 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
           <input
             type="text"
             value={wsUrl}
-            onChange={(e) => setWsUrl(e.target.value)}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setWsUrl(e.target.value);
+            }}
             placeholder={DEFAULT_WS_URL}
             className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-2.5 py-2 font-mono text-[11.5px] text-[#1d1d1f] outline-none focus:border-[#0071e3] dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-[#f5f5f7] dark:focus:border-[#2997ff]"
           />
@@ -112,7 +117,10 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
             <input
               type={showToken ? 'text' : 'password'}
               value={token}
-              onChange={(e) => setToken(e.target.value)}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setToken(e.target.value);
+              }}
               placeholder={isEn ? 'Paste pairing token' : '粘贴配对 Token'}
               className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] py-2 pl-2.5 pr-9 font-mono text-[11.5px] text-[#1d1d1f] outline-none focus:border-[#0071e3] dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-[#f5f5f7] dark:focus:border-[#2997ff]"
             />
@@ -145,7 +153,7 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
             type="button"
             onClick={onRefresh}
             title={isEn ? 'Refresh status' : '刷新状态'}
-            className="flex h-8.5 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-black/[0.08] bg-[#f5f5f7] text-[#515154] transition hover:bg-black/[0.06] dark:border-white/[0.1] dark:bg-[#2c2c2e] dark:text-[#d1d1d6] dark:hover:bg-white/[0.12]"
+            className="flex h-[34px] w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-black/[0.08] bg-[#f5f5f7] text-[#515154] transition hover:bg-black/[0.06] dark:border-white/[0.1] dark:bg-[#2c2c2e] dark:text-[#d1d1d6] dark:hover:bg-white/[0.12]"
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
@@ -159,7 +167,7 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
       </form>
 
       {/* 已发现的 Gemini 标签页 */}
-      <section className="space-y-2 rounded-2xl border border-black/[0.06] bg-white p-3.5 shadow-2xs dark:border-white/[0.08] dark:bg-[#1c1c1e]">
+      <section className="space-y-2 rounded-2xl border border-black/[0.06] bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] dark:border-white/[0.09] dark:bg-[#161618] dark:shadow-none">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
             {isEn
@@ -197,8 +205,8 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
                 <span
                   className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
                     t.busy
-                      ? 'bg-amber-500/12 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
-                      : 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                      ? 'bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                      : 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                   }`}
                 >
                   {t.busy ? (isEn ? 'Busy' : '忙碌') : isEn ? 'Idle' : '空闲'}
