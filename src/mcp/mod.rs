@@ -107,6 +107,11 @@ impl McpBoxHandler {
             .plugins
             .is_enabled(crate::plugins::BUILTIN_CHANNELS)
             .await;
+        let batch_pipeline_on = self
+            .state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_BATCH_PIPELINE)
+            .await;
 
         let token_profile = cfg.tool_profile_for_token(&client.token_name);
         let mut filtered: Vec<rmcp::model::Tool> = tools::all_tool_definitions()
@@ -128,6 +133,9 @@ impl McpBoxHandler {
                     return false;
                 }
                 if !gemini_web_on && name.starts_with("gemini_web_") {
+                    return false;
+                }
+                if !batch_pipeline_on && name == "batch_pipeline" {
                     return false;
                 }
                 if !cfg.is_tool_allowed_by_profile(&token_profile, name) {

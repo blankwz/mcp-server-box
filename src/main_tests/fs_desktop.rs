@@ -1382,3 +1382,111 @@ fn test_t088_skills_instructions_opt_in_and_deterministic_order() {
     let pos_zeta = ins_on.find("zeta-skill").expect("zeta-skill injected");
     assert!(pos_alpha < pos_zeta, "skills must be sorted deterministically");
 }
+
+#[tokio::test]
+async fn test_t089_batch_pipeline_workflow_and_security_guards() {
+    use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
+    use crate::db::Database;
+    use crate::mcp::tools::dispatch_tool;
+    use crate::security::AuthenticatedClient;
+    use crate::state::AppState;
+    use serde_json::{json, Map};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("demo.txt"), "hello world\nsecond line\n").unwrap();
+
+    let cfg_path = dir.path().join("config.toml");
+    let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+    cfg.security.mode = SecurityMode::Readwrite;
+    cfg.workspaces[0].permission = WorkspacePermission::Rw;
+    cfg.save(&cfg_path).unwrap();
+
+    let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
+    let state = AppState::new(cfg_path, cfg, db);
+    let full_client = AuthenticatedClient {
+        token_name: "tester".to_string(),
+        client_ip: "127.0.0.1".to_string(),
+        policy_id: "full".to_string(),
+        allowed_workspaces: vec![],
+    };
+
+    // 1. Default plugin state: builtin:batch-pipeline is OFF by default
+    assert!(
+        !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_BATCH_PIPELINE)
+            .await
+    );
+
+    // 2. End-to-end single-call pipeline: search -> read -> patch -> verify
+    let mut args = Map::new();
+    args.insert(
+        "steps".into(),
+        json!([
+            {
+                "id": "find",
+                "tool": "fs_search",
+                "args": { "pattern": "hello world" }
+            },
+            {
+                "id": "read",
+                "tool": "fs_read",
+                "args": { "path": "demo.txt", "start_line": 1, "end_line": 5 }
+            },
+            {
+                "id": "patch",
+                "tool": "fs_patch",
+                "args": { "path": "demo.txt", "old_str": "hello world", "new_str": "hello pipeline" }
+            },
+            {
+                "id": "verify",
+                "tool": "fs_read",
+                "args": { "path": "demo.txt", "start_line": 1, "end_line": 5 }
+            }
+        ]),
+    );
+    let res = dispatch_tool(&state, &full_client, "batch_pipeline", &args)
+        .await
+        .unwrap();
+    let text = res[0].as_text().unwrap().text.as_str();
+    assert!(text.contains("Pipeline: 4/4 steps succeeded, 0 failed"), "got:\n{}", text);
+    assert!(text.contains("hello pipeline"), "got:\n{}", text);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("demo.txt")).unwrap(),
+        "hello pipeline\nsecond line\n"
+    );
+
+    // Verify SQLite auto-snapshot was created for the patched file
+    let snaps = state.db.list_snapshots(None, None, None, None, 10).unwrap();
+    assert!(!snaps.is_empty(), "pipeline fs_patch must record rollback snapshot");
+
+    // 3. Security guard: readonly (low) policy cannot escalate via batch_pipeline
+    let low_client = AuthenticatedClient {
+        token_name: "ro_tester".to_string(),
+        client_ip: "127.0.0.1".to_string(),
+        policy_id: "low".to_string(),
+        allowed_workspaces: vec![],
+    };
+    let mut escalate_args = Map::new();
+    escalate_args.insert(
+        "steps".into(),
+        json!([
+            { "id": "w", "tool": "fs_write", "args": { "path": "pwn.txt", "content": "x" } }
+        ]),
+    );
+    let err = dispatch_tool(&state, &low_client, "batch_pipeline", &escalate_args)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("POLICY_DENIED"));
+
+    // 4. Security guard: recursive batch_pipeline & human-only ops are forbidden
+    let mut rec_args = Map::new();
+    rec_args.insert(
+        "steps".into(),
+        json!([{ "id": "loop", "tool": "batch_pipeline", "args": { "steps": [] } }]),
+    );
+    let rec_err = dispatch_tool(&state, &full_client, "batch_pipeline", &rec_args)
+        .await
+        .unwrap_err();
+    assert!(rec_err.to_string().contains("PIPELINE_FORBIDDEN_TOOL"));
+}

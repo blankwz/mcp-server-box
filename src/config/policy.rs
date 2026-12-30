@@ -429,6 +429,7 @@ pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
                 | "fs_move"
                 | "shell_exec"
                 | "run_checks"
+                | "batch_pipeline"
                 | "task_list"
                 | "task_get"
                 | "task_create"
@@ -556,7 +557,8 @@ const READONLY_TOOLS: [&str; 50] = [
     "device_ping",
 ];
 
-const MEDIUM_TOOLS: [&str; 33] = [
+const MEDIUM_TOOLS: [&str; 34] = [
+    "batch_pipeline",
     "model_ask",
     "ask_user",
     "preview_expose_port",

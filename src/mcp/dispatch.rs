@@ -1236,6 +1236,38 @@ impl McpBoxHandler {
             return Ok(CallToolResult::error(vec![Content::text(msg)]));
         }
 
+        // Gate 0c: Builtin plugin gate (batch-pipeline)
+        if tool_name == "batch_pipeline"
+            && !self
+                .state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_BATCH_PIPELINE)
+                .await
+        {
+            let msg = "PLUGIN_DISABLED [reason=plugin_disabled, plugin=builtin:batch-pipeline]: tool 'batch_pipeline' requires enabling builtin plugin 'builtin:batch-pipeline' in Admin UI -> Plugins.".to_string();
+            let dur = started.elapsed().as_millis() as i64;
+            if let Ok(rec) = self
+                .state
+                .db
+                .insert_audit_with_context_async(
+                    &client.token_name,
+                    &client.client_ip,
+                    &audit_workspace,
+                    &route_info.request_host,
+                    &route_info.forward_via,
+                    &tool_name,
+                    &args_summary,
+                    dur,
+                    "blocked",
+                    Some(&msg),
+                )
+                .await
+            {
+                self.state.emit_audit(rec);
+            }
+            return Ok(CallToolResult::error(vec![Content::text(msg)]));
+        }
+
         // Gate 0c: Builtin plugin gate (gemini-web)
         if tool_name.starts_with("gemini_web_")
             && !self

@@ -22,6 +22,7 @@ pub const BUILTIN_CHANNELS: &str = "builtin:channels";
 pub const BUILTIN_BOT_FACTORY: &str = "builtin:bot-factory";
 pub const BUILTIN_GEMINI_API: &str = "builtin:gemini-api";
 pub const BUILTIN_GEMINI_WEB: &str = "builtin:gemini-web";
+pub const BUILTIN_BATCH_PIPELINE: &str = "builtin:batch-pipeline";
 
 pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_AI_CHAT,
@@ -36,6 +37,7 @@ pub const ALL_BUILTINS: &[&str] = &[
     BUILTIN_CHANNELS,
     BUILTIN_GEMINI_API,
     BUILTIN_GEMINI_WEB,
+    BUILTIN_BATCH_PIPELINE,
 ];
 
 /// Built-in plugins temporarily hidden outside `dev` mode until testing completes.
@@ -331,7 +333,7 @@ impl PluginManager {
             if !pf.plugins.iter().any(|p| p.spec == builtin_spec) {
                 pf.plugins.push(PluginEntry {
                     spec: builtin_spec.to_string(),
-                    off: false,
+                    off: builtin_spec == BUILTIN_BATCH_PIPELINE,
                     options: None,
                     autoupdate: None,
                 });

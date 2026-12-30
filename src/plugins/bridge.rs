@@ -773,6 +773,12 @@ mod tests {
                     "expected dev-only {} hidden outside dev mode",
                     spec
                 );
+            } else if spec == BUILTIN_BATCH_PIPELINE {
+                assert!(
+                    !mgr.is_enabled(spec).await,
+                    "expected opt-in {} disabled by default",
+                    spec
+                );
             } else {
                 assert!(mgr.is_enabled(spec).await, "expected {} enabled", spec);
             }

@@ -1210,6 +1210,34 @@ fn build_all_tool_definitions() -> Vec<Tool> {
             }),
             ann_exec(true),
         ),
+        make_tool(
+            "batch_pipeline",
+            "Run a declarative multi-step tool pipeline (1-20 steps: search -> read -> edit -> check) in a single MCP round-trip with {{steps.<id>.output}} templating, shared timeout budget, and strict per-step policy/whitelist/snapshot enforcement (requires builtin:batch-pipeline plugin).",
+            json!({
+                "type": "object",
+                "required": ["steps"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Default workspace name or alias inherited by steps that omit workspace (default: 'default')" },
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered list of 1-20 tool invocations",
+                        "items": {
+                            "type": "object",
+                            "required": ["tool"],
+                            "properties": {
+                                "id": { "type": "string", "description": "Optional step ID referenced via {{steps.<id>.output}}" },
+                                "tool": { "type": "string", "description": "Target permitted MCP tool name (recursive/meta/human-only tools are forbidden)" },
+                                "args": { "type": "object", "description": "Arguments object passed to the target tool" },
+                                "continue_on_error": { "type": "boolean", "description": "Continue remaining steps if this step fails (default: false)" }
+                            }
+                        }
+                    },
+                    "stop_on_error": { "type": "boolean", "description": "Stop pipeline on first failed step unless step.continue_on_error=true (default: true)" },
+                    "timeout_secs": { "type": "integer", "description": "Shared pipeline timeout budget in seconds (1-120, default: 45)" }
+                }
+            }),
+            ann_write(false),
+        ),
         // --- Managed Background Process Pool (High-risk, disabled by default) ---
         make_tool(
             "proc_start",
