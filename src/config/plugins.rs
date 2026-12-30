@@ -17,7 +17,7 @@ fn default_gemini_web_continue_session() -> bool {
 }
 
 fn default_gemini_web_backend_mode() -> String {
-    "sidecar".to_string()
+    "extension".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

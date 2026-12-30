@@ -737,3 +737,72 @@ pub(super) async fn gemini_web_ext_tab_new_chat_api(
             .into_response(),
     }
 }
+
+pub(super) async fn gemini_web_ext_tab_list_models_api(
+    State(state): State<Arc<AppState>>,
+    Path(tab_id): Path<i64>,
+) -> Response {
+    match state
+        .gemini_web_ext
+        .tab_action_data(tab_id, "list_models", None)
+        .await
+    {
+        Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct SwitchExtModelReq {
+    model: String,
+}
+
+pub(super) async fn gemini_web_ext_tab_switch_model_api(
+    State(state): State<Arc<AppState>>,
+    Path(tab_id): Path<i64>,
+    Json(req): Json<SwitchExtModelReq>,
+) -> Response {
+    let target = req.model.trim();
+    if target.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "model 不能为空" })),
+        )
+            .into_response();
+    }
+    match state
+        .gemini_web_ext
+        .tab_action_data(tab_id, "switch_model", Some(target))
+        .await
+    {
+        Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn gemini_web_ext_download_zip_api() -> Response {
+    match crate::gemini_web_ext::build_extension_zip_bytes() {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "application/zip")
+            .header(
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"mcpbox-gemini-web-bridge-extension.zip\"",
+            )
+            .body(axum::body::Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("打包 Chrome 扩展失败: {e}") })),
+        )
+            .into_response(),
+    }
+}

@@ -168,22 +168,36 @@ function friendlyTabError(err) {
 }
 
 async function handleTabAction(msg) {
-  const { request_id, tab_id, action } = msg;
+  const { request_id, tab_id, action, model } = msg;
   const tabs = await scanGeminiTabs();
   const target = tabs.find((t) => tab_id && t.tab_id === tab_id) || tabs[0];
   if (!target) {
     sendJson({ type: 'action_result', request_id, ok: false, error: '未找到目标 Gemini 标签页' });
     return;
   }
+  const msgType =
+    action === 'stop'
+      ? 'stop_chat'
+      : action === 'list_models'
+        ? 'list_models'
+        : action === 'switch_model'
+          ? 'switch_model'
+          : 'new_chat';
   try {
     const res = await chrome.tabs.sendMessage(target.tab_id, {
-      type: action === 'stop' ? 'stop_chat' : 'new_chat',
+      type: msgType,
+      model: model || '',
     });
     sendJson({
       type: 'action_result',
       request_id,
       ok: Boolean(res && res.ok),
       error: (res && res.error) || '',
+      data: {
+        model: (res && res.model) || '',
+        current: (res && res.current) || '',
+        models: Array.isArray(res && res.models) ? res.models : [],
+      },
     });
   } catch (e) {
     sendJson({

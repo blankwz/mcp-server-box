@@ -61,7 +61,7 @@ struct PendingChat {
 
 struct PendingAction {
     conn_id: String,
-    tx: oneshot::Sender<Result<()>>,
+    tx: oneshot::Sender<Result<Value>>,
 }
 
 struct ExtHubInner {
@@ -431,7 +431,17 @@ impl GeminiWebExtHub {
 
     /// Send a remote control action (`"stop"` or `"new_chat"`) to a connected Chrome Gemini tab.
     pub async fn tab_action(&self, tab_id: i64, action: &str) -> Result<()> {
-        if !matches!(action, "stop" | "new_chat") {
+        self.tab_action_data(tab_id, action, None).await.map(|_| ())
+    }
+
+    /// Send a remote control action (`"stop"`, `"new_chat"`, `"list_models"`, `"switch_model"`) and return structured data.
+    pub async fn tab_action_data(
+        &self,
+        tab_id: i64,
+        action: &str,
+        model: Option<&str>,
+    ) -> Result<Value> {
+        if !matches!(action, "stop" | "new_chat" | "list_models" | "switch_model") {
             bail!("不支持的标签页操作: {action}");
         }
         let req_id = format!("act_{}", uuid::Uuid::new_v4().simple());
@@ -459,6 +469,7 @@ impl GeminiWebExtHub {
             "request_id": req_id,
             "tab_id": tab_id,
             "action": action,
+            "model": model.unwrap_or(""),
         });
         if conn_tx.send(payload.to_string()).is_err() {
             let mut guard = self.inner.lock().await;
@@ -485,14 +496,14 @@ impl GeminiWebExtHub {
         }
     }
 
-    async fn resolve_action(&self, req_id: &str, ok: bool, err_msg: String) {
+    async fn resolve_action(&self, req_id: &str, ok: bool, err_msg: String, data: Value) {
         let pending = {
             let mut guard = self.inner.lock().await;
             guard.pending_actions.remove(req_id)
         };
         if let Some(pa) = pending {
             if ok {
-                let _ = pa.tx.send(Ok(()));
+                let _ = pa.tx.send(Ok(data));
             } else {
                 let _ = pa.tx.send(Err(anyhow!(if err_msg.is_empty() {
                     "标签页操作失败".to_string()
@@ -839,10 +850,11 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
+                            let data = val.get("data").cloned().unwrap_or_else(|| json!({}));
                             if !req_id.is_empty() {
                                 state
                                     .gemini_web_ext
-                                    .resolve_action(req_id, ok, err_msg)
+                                    .resolve_action(req_id, ok, err_msg, data)
                                     .await;
                             }
                         }
@@ -889,6 +901,47 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
 
     writer.abort();
     state.gemini_web_ext.unregister(&conn_id).await;
+}
+
+/// Build an in-memory ZIP archive of the built-in Chrome extension (`extensions/gemini-web-bridge/`).
+/// Embedded at compile time so standalone `mcp-server-box` binaries can export it anywhere.
+pub fn build_extension_zip_bytes() -> Result<Vec<u8>> {
+    use std::io::Write;
+    const FILES: &[(&str, &str)] = &[
+        (
+            "gemini-web-bridge/manifest.json",
+            include_str!("../extensions/gemini-web-bridge/manifest.json"),
+        ),
+        (
+            "gemini-web-bridge/background.js",
+            include_str!("../extensions/gemini-web-bridge/background.js"),
+        ),
+        (
+            "gemini-web-bridge/content.js",
+            include_str!("../extensions/gemini-web-bridge/content.js"),
+        ),
+        (
+            "gemini-web-bridge/popup.html",
+            include_str!("../extensions/gemini-web-bridge/popup.html"),
+        ),
+        (
+            "gemini-web-bridge/popup.js",
+            include_str!("../extensions/gemini-web-bridge/popup.js"),
+        ),
+    ];
+
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in FILES {
+            writer.start_file(*name, opts)?;
+            writer.write_all(body.as_bytes())?;
+        }
+        writer.finish()?;
+    }
+    Ok(cursor.into_inner())
 }
 
 #[cfg(test)]

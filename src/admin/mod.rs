@@ -185,6 +185,18 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             post(gemini_web_ext_tab_new_chat_api),
         )
         .route(
+            "/api/admin/gemini-web/extension/tabs/{tab_id}/models",
+            get(gemini_web_ext_tab_list_models_api),
+        )
+        .route(
+            "/api/admin/gemini-web/extension/tabs/{tab_id}/model",
+            post(gemini_web_ext_tab_switch_model_api),
+        )
+        .route(
+            "/api/admin/gemini-web/extension/download",
+            get(gemini_web_ext_download_zip_api),
+        )
+        .route(
             "/api/admin/patrol/cards",
             get(list_patrol_cards_api).post(upsert_patrol_card_api),
         )

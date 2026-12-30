@@ -3,6 +3,7 @@ import { Button, Input, Popconfirm, Segmented, Select, Switch, Tooltip, message 
 import {
   ApiOutlined,
   AppstoreOutlined,
+  BookOutlined,
   ChromeOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -14,6 +15,7 @@ import {
   SendOutlined,
   SettingOutlined,
   StopOutlined,
+  SyncOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { ADMIN_UNAUTHORIZED_EVENT, apiFetch, getAdminToken, setAdminToken } from '../api';
@@ -21,7 +23,9 @@ import { copyTextToClipboard } from '../utils/clipboard';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import { PageHeader, StatusChip, StatusDot } from '../components/ui';
 import { ChatMarkdown } from './chat/ChatMarkdown';
+import { GeminiWebGuideModal } from './geminiWeb/GeminiWebGuideModal';
 import {
+  formatAccountUsage,
   GeminiWebConnectionModal,
   GeminiWebModelsModal,
   GeminiWebSettingsModal,
@@ -53,46 +57,66 @@ interface ChatMessageItem {
   time: string;
 }
 
-const STORAGE_KEY = 'mcpbox.gemini_web.chat_sessions.v1';
-const MAX_MSGS_PER_CHANNEL = 60;
+interface ChatThread {
+  id: string;
+  mode: 'extension' | 'sidecar';
+  title: string;
+  updatedAt: string;
+  messages: ChatMessageItem[];
+}
+
+const THREADS_STORAGE_KEY = 'mcpbox.gemini_web.threads.v2';
+const MAX_THREADS = 30;
+const MAX_MSGS_PER_THREAD = 60;
 
 const QUICK_PROMPTS = [
   '用一句话验证当前模型连通性与身份',
-  '列出 3 个提升 Rust 异步性能的关键技巧',
+  '列出 3 个提升 Rust 异步性能的关键技巧（带示例代码）',
   '返回一段合法 JSON：{"status":"ok","engine":"gemini-web"}',
 ];
+
+const FALLBACK_WEB_MODELS = ['Fast', 'Thinking', 'Pro'];
 
 function formatClock(date = new Date()): string {
   return date.toLocaleTimeString('zh-CN', { hour12: false });
 }
 
-function loadStoredChannelSessions(): Record<string, ChatMessageItem[]> {
+function makeThread(mode: 'extension' | 'sidecar', title = '新会话'): ChatThread {
+  return {
+    id: `th_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    mode,
+    title,
+    updatedAt: formatClock(),
+    messages: [],
+  };
+}
+
+function loadStoredThreads(): ChatThread[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, ChatMessageItem[]>;
-    if (!parsed || typeof parsed !== 'object') return {};
-    const cleaned: Record<string, ChatMessageItem[]> = {};
-    for (const [k, list] of Object.entries(parsed)) {
-      if (Array.isArray(list)) {
-        cleaned[k] = list.slice(-MAX_MSGS_PER_CHANNEL).map((m) => ({ ...m, streaming: false }));
-      }
-    }
-    return cleaned;
+    const raw = localStorage.getItem(THREADS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as ChatThread[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((t) => t && typeof t.id === 'string' && Array.isArray(t.messages))
+      .slice(0, MAX_THREADS)
+      .map((t) => ({
+        ...t,
+        mode: t.mode === 'sidecar' ? 'sidecar' : 'extension',
+        messages: t.messages.slice(-MAX_MSGS_PER_THREAD).map((m) => ({ ...m, streaming: false })),
+      }));
   } catch {
-    return {};
+    return [];
   }
 }
 
-function saveStoredChannelSessions(map: Record<string, ChatMessageItem[]>): void {
+function saveStoredThreads(threads: ChatThread[]): void {
   try {
-    const trimmed: Record<string, ChatMessageItem[]> = {};
-    for (const [k, list] of Object.entries(map)) {
-      if (list.length > 0) {
-        trimmed[k] = list.slice(-MAX_MSGS_PER_CHANNEL).map((m) => ({ ...m, streaming: false }));
-      }
-    }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+    const trimmed = threads.slice(0, MAX_THREADS).map((t) => ({
+      ...t,
+      messages: t.messages.slice(-MAX_MSGS_PER_THREAD).map((m) => ({ ...m, streaming: false })),
+    }));
+    localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
     // Ignore storage quota errors
   }
@@ -108,6 +132,8 @@ export function GeminiWebPage() {
   const [connModalOpen, setConnModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [modelsModalOpen, setModelsModalOpen] = useState(false);
+  const [guideModalOpen, setGuideModalOpen] = useState(false);
+  const [guideDefaultTab, setGuideDefaultTab] = useState<'compare' | 'extension' | 'sidecar' | 'upstream'>('compare');
 
   // Busy states
   const [loading, setLoading] = useState(false);
@@ -116,6 +142,8 @@ export function GeminiWebPage() {
   const [actionBusy, setActionBusy] = useState(false);
   const [accountBusy, setAccountBusy] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
+  const [extModelBusy, setExtModelBusy] = useState(false);
+  const [extWebModels, setExtWebModels] = useState<string[]>([]);
 
   // Config form state (inside Settings Modal)
   const [portInput, setPortInput] = useState<number>(18007);
@@ -134,16 +162,22 @@ export function GeminiWebPage() {
   const [modelSearch, setModelSearch] = useState('');
   const [modelFilter, setModelFilter] = useState<'all' | 'thinking' | 'multimodal'>('all');
 
-  // Chatroom state (per-channel persisted)
+  // Target routing & multi-thread state
   const [selectedExtTabId, setSelectedExtTabId] = useState<number | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [chatModel, setChatModel] = useState<string>('');
   const [chatThinking, setChatThinking] = useState<string>('');
   const [chatNewTabSession, setChatNewTabSession] = useState<boolean>(false);
   const [draft, setDraft] = useState<string>('');
-  const [sessionsByChannel, setSessionsByChannel] = useState<Record<string, ChatMessageItem[]>>(
-    () => loadStoredChannelSessions()
-  );
+  const [threads, setThreads] = useState<ChatThread[]>(() => {
+    const stored = loadStoredThreads();
+    return stored.length > 0 ? stored : [makeThread('extension', '默认会话')];
+  });
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => {
+    const stored = loadStoredThreads();
+    return stored[0]?.id || '';
+  });
+
   const feedRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -200,7 +234,7 @@ export function GeminiWebPage() {
         }
 
         if (data.reachable || data.running) {
-          const isExt = data.backend_mode === 'extension';
+          const isExt = data.backend_mode !== 'sidecar';
           const [cat, accRes, gemRes] = await Promise.all([
             data.reachable
               ? apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models').catch(() => null)
@@ -237,8 +271,9 @@ export function GeminiWebPage() {
 
   useVisibilityPolling(() => load(true), 15_000, !isDirty);
 
-  const backendMode: 'sidecar' | 'extension' =
-    status?.backend_mode === 'extension' ? 'extension' : 'sidecar';
+  // Default to Chrome extension mode
+  const backendMode: 'extension' | 'sidecar' =
+    status?.backend_mode === 'sidecar' ? 'sidecar' : 'extension';
   const isExtMode = backendMode === 'extension';
   const extTabs = useMemo(() => status?.extension_tabs || [], [status?.extension_tabs]);
   const bridgeAlive = Boolean(status?.reachable || status?.running);
@@ -253,30 +288,52 @@ export function GeminiWebPage() {
     }
   }, [isExtMode, selectedExtTabId, extTabs, status]);
 
-  // Persist channel sessions
+  // Persist threads
   useEffect(() => {
-    saveStoredChannelSessions(sessionsByChannel);
-  }, [sessionsByChannel]);
+    saveStoredThreads(threads);
+  }, [threads]);
 
-  const activeChannelKey = isExtMode
-    ? selectedExtTabId != null
-      ? `ext:tab:${selectedExtTabId}`
-      : 'ext:auto'
-    : selectedAccountId
-      ? `sidecar:acc:${selectedAccountId}`
-      : 'sidecar:auto';
-
-  const messages = useMemo(
-    () => sessionsByChannel[activeChannelKey] || [],
-    [sessionsByChannel, activeChannelKey]
+  const modeThreads = useMemo(
+    () => threads.filter((t) => t.mode === backendMode),
+    [threads, backendMode]
   );
 
-  const updateChannelMessages = useCallback(
-    (channelKey: string, updater: (prev: ChatMessageItem[]) => ChatMessageItem[]) => {
-      setSessionsByChannel((prev) => ({
-        ...prev,
-        [channelKey]: updater(prev[channelKey] || []).slice(-MAX_MSGS_PER_CHANNEL),
-      }));
+  // Ensure activeThreadId always points to a thread of the current mode
+  useEffect(() => {
+    if (modeThreads.length === 0) {
+      const fresh = makeThread(backendMode, '新会话');
+      setThreads((prev) => [fresh, ...prev]);
+      setActiveThreadId(fresh.id);
+    } else if (!modeThreads.some((t) => t.id === activeThreadId)) {
+      setActiveThreadId(modeThreads[0].id);
+    }
+  }, [modeThreads, activeThreadId, backendMode]);
+
+  const activeThread = useMemo(
+    () => modeThreads.find((t) => t.id === activeThreadId) || modeThreads[0] || null,
+    [modeThreads, activeThreadId]
+  );
+
+  const messages = useMemo(() => activeThread?.messages || [], [activeThread]);
+
+  const updateThreadMessages = useCallback(
+    (threadId: string, updater: (prev: ChatMessageItem[]) => ChatMessageItem[], nextTitle?: string) => {
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id !== threadId) return t;
+          const updatedMsgs = updater(t.messages).slice(-MAX_MSGS_PER_THREAD);
+          const autoTitle =
+            nextTitle && (t.title === '新会话' || t.title === '默认会话')
+              ? nextTitle.slice(0, 20)
+              : t.title;
+          return {
+            ...t,
+            title: autoTitle,
+            updatedAt: formatClock(),
+            messages: updatedMsgs,
+          };
+        })
+      );
     },
     []
   );
@@ -288,13 +345,17 @@ export function GeminiWebPage() {
   }, [messages, chatBusy]);
 
   const activeExtTab = useMemo(
-    () => (selectedExtTabId != null ? extTabs.find((t) => t.tab_id === selectedExtTabId) || null : null),
+    () =>
+      selectedExtTabId != null
+        ? extTabs.find((t) => t.tab_id === selectedExtTabId) || null
+        : extTabs[0] || null,
     [extTabs, selectedExtTabId]
   );
 
   const appendSystemNote = useCallback(
-    (text: string, channelKey = activeChannelKey) => {
-      updateChannelMessages(channelKey, (prev) => [
+    (text: string, threadId = activeThread?.id) => {
+      if (!threadId) return;
+      updateThreadMessages(threadId, (prev) => [
         ...prev,
         {
           id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -304,10 +365,92 @@ export function GeminiWebPage() {
         },
       ]);
     },
-    [activeChannelKey, updateChannelMessages]
+    [activeThread?.id, updateThreadMessages]
   );
 
-  const handleSwitchBackendMode = async (nextMode: 'sidecar' | 'extension') => {
+  const handleCreateNewThread = async () => {
+    const fresh = makeThread(backendMode, '新会话');
+    setThreads((prev) => [fresh, ...prev].slice(0, MAX_THREADS));
+    setActiveThreadId(fresh.id);
+    if (isExtMode && activeExtTab) {
+      try {
+        await apiFetch(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/new-chat`, {
+          method: 'POST',
+        });
+        updateThreadMessages(fresh.id, () => [
+          {
+            id: `sys_${Date.now()}`,
+            role: 'system',
+            content: `已在 Chrome 标签页 #${activeExtTab.tab_id} 开启全新对话`,
+            time: formatClock(),
+          },
+        ]);
+      } catch (e: unknown) {
+        message.warning(e instanceof Error ? e.message : '同步网页端新对话失败');
+      }
+    }
+  };
+
+  const handleDeleteThread = (threadId: string) => {
+    setThreads((prev) => prev.filter((t) => t.id !== threadId));
+  };
+
+  const handleRefreshExtModels = async () => {
+    const target = activeExtTab;
+    if (!target) {
+      message.warning('请先连接至少 1 个 Chrome Gemini 标签页');
+      return;
+    }
+    setExtModelBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        data?: { models?: string[]; current?: string };
+      }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/models`);
+      const list = res.data?.models || [];
+      if (list.length > 0) {
+        setExtWebModels(list);
+        message.success(`已读取网页端 ${list.length} 个可选模型`);
+      } else {
+        message.info('未能读取到网页端模型菜单，已保留常用模型预设');
+      }
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '读取网页模型列表失败');
+    } finally {
+      setExtModelBusy(false);
+    }
+  };
+
+  const handleSwitchExtWebModel = async (targetModelName: string) => {
+    const target = activeExtTab;
+    if (!target) {
+      message.warning('请先连接至少 1 个 Chrome Gemini 标签页');
+      return;
+    }
+    setExtModelBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        data?: { model?: string; models?: string[] };
+      }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/model`, {
+        method: 'POST',
+        body: JSON.stringify({ model: targetModelName }),
+      });
+      if (res.data?.models && res.data.models.length > 0) {
+        setExtWebModels(res.data.models);
+      }
+      const nextLabel = res.data?.model || targetModelName;
+      message.success(`已远程切换标签页 #${target.tab_id} 模型为：${nextLabel}`);
+      appendSystemNote(`已远程切换网页模型 → ${nextLabel}`);
+      await load(true);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '远程切换网页模型失败');
+    } finally {
+      setExtModelBusy(false);
+    }
+  };
+
+  const handleSwitchBackendMode = async (nextMode: 'extension' | 'sidecar') => {
     setActionBusy(true);
     try {
       await apiFetch('/api/admin/gemini-web/config', {
@@ -414,16 +557,16 @@ export function GeminiWebPage() {
       }>('/api/admin/gemini-web/doctor');
       if (res.ok) {
         message.success(
-          `目录核验通过：在线 ${res.live_models ?? 0} 个可用模型${
+          `核验通过：在线 ${res.live_models ?? 0} 个可用模型${
             res.drift_detected ? '（已刷新缓存）' : ''
           }`
         );
       } else {
-        message.error(`目录核验失败：${res.error || '未知错误'}`);
+        message.error(`核验失败：${res.error || '未知错误'}`);
       }
       await load();
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : 'Doctor 核验失败');
+      message.error(e instanceof Error ? e.message : '核验失败');
     } finally {
       setActionBusy(false);
     }
@@ -544,9 +687,9 @@ export function GeminiWebPage() {
         { method: 'POST' }
       );
       if (res.usage) {
-        message.success(`已刷新账号 ${id} 官网额度`);
+        message.success(`账号 ${id} 额度：${formatAccountUsage(res.usage)}`);
       } else {
-        message.info(res.note || `账号 ${id} 暂无可展示的额度数据`);
+        message.info(res.note || `账号 ${id} 官网未下发限流窗口（免费版账号通常不返回具体配额）`);
       }
       await load();
     } catch (e: unknown) {
@@ -652,7 +795,14 @@ export function GeminiWebPage() {
       return;
     }
 
-    const channelKey = activeChannelKey;
+    let threadId = activeThread?.id;
+    if (!threadId) {
+      const fresh = makeThread(backendMode, promptToSend.slice(0, 20));
+      setThreads((prev) => [fresh, ...prev]);
+      setActiveThreadId(fresh.id);
+      threadId = fresh.id;
+    }
+
     const effectiveModel = isExtMode
       ? selectedExtTabId != null
         ? `gemini-ext-tab-${selectedExtTabId}`
@@ -661,24 +811,28 @@ export function GeminiWebPage() {
 
     const targetLabel = isExtMode
       ? activeExtTab
-        ? `#${activeExtTab.tab_id} ${activeExtTab.title || 'Gemini'}`
+        ? `#${activeExtTab.tab_id} ${activeExtTab.model || 'Gemini'}`
         : 'Chrome 自动调度'
       : selectedAccountId
         ? `账号 ${selectedAccountId}`
         : '边车自动轮换';
 
     const userMsgId = `u_${Date.now()}`;
-    updateChannelMessages(channelKey, (prev) => [
-      ...prev,
-      {
-        id: userMsgId,
-        role: 'user',
-        content: promptToSend,
-        targetLabel,
-        model: effectiveModel,
-        time: formatClock(),
-      },
-    ]);
+    updateThreadMessages(
+      threadId,
+      (prev) => [
+        ...prev,
+        {
+          id: userMsgId,
+          role: 'user',
+          content: promptToSend,
+          targetLabel,
+          model: effectiveModel,
+          time: formatClock(),
+        },
+      ],
+      promptToSend
+    );
     if (!overridePrompt) setDraft('');
     setChatBusy(true);
 
@@ -686,10 +840,9 @@ export function GeminiWebPage() {
     const controller = new AbortController();
     abortRef.current = controller;
 
-    // Extension mode: true SSE streaming!
     if (isExtMode) {
       const assistantId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      updateChannelMessages(channelKey, (prev) => [
+      updateThreadMessages(threadId, (prev) => [
         ...prev,
         {
           id: assistantId,
@@ -733,7 +886,7 @@ export function GeminiWebPage() {
             if (typeof errJson.error === 'string') errMsg = errJson.error;
             else if (errJson.error?.message) errMsg = errJson.error.message;
           } catch {
-            // fallback to status code
+            // fallback
           }
           throw new Error(errMsg);
         }
@@ -772,7 +925,7 @@ export function GeminiWebPage() {
               if (payload.model) finalModel = payload.model;
               if (typeof payload.replace_content === 'string' && payload.replace_content.length > 0) {
                 const fullText = payload.replace_content;
-                updateChannelMessages(channelKey, (prev) =>
+                updateThreadMessages(threadId, (prev) =>
                   prev.map((m) =>
                     m.id === assistantId ? { ...m, content: fullText, model: finalModel } : m
                   )
@@ -780,20 +933,20 @@ export function GeminiWebPage() {
               }
               const delta = payload.choices?.[0]?.delta?.content;
               if (delta) {
-                updateChannelMessages(channelKey, (prev) =>
+                updateThreadMessages(threadId, (prev) =>
                   prev.map((m) =>
                     m.id === assistantId ? { ...m, content: m.content + delta, model: finalModel } : m
                   )
                 );
               }
             } catch {
-              // ignore non-JSON SSE keepalive lines
+              // ignore keepalive
             }
           }
         }
 
         const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-        updateChannelMessages(channelKey, (prev) =>
+        updateThreadMessages(threadId, (prev) =>
           prev.map((m) =>
             m.id === assistantId
               ? {
@@ -807,21 +960,21 @@ export function GeminiWebPage() {
           )
         );
         if (streamErr) {
-          appendSystemNote(`调用异常：${streamErr}`, channelKey);
+          appendSystemNote(`调用异常：${streamErr}`, threadId);
           message.error(streamErr);
         }
         void load(true);
       } catch (e: unknown) {
         const isAbort = e instanceof DOMException && e.name === 'AbortError';
         const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-        updateChannelMessages(channelKey, (prev) =>
+        updateThreadMessages(threadId, (prev) =>
           prev
             .map((m) => (m.id === assistantId ? { ...m, streaming: false, latencyMs } : m))
             .filter((m) => !(m.id === assistantId && !m.content.trim()))
         );
         if (!isAbort) {
           const errText = e instanceof Error ? e.message : '流式调用失败';
-          appendSystemNote(`调用失败：${errText}`, channelKey);
+          appendSystemNote(`调用失败：${errText}`, threadId);
           message.error(errText);
         }
       } finally {
@@ -849,7 +1002,7 @@ export function GeminiWebPage() {
         }),
       });
       const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-      updateChannelMessages(channelKey, (prev) => [
+      updateThreadMessages(threadId, (prev) => [
         ...prev,
         {
           id: `a_${Date.now()}`,
@@ -867,7 +1020,7 @@ export function GeminiWebPage() {
       const isAbort = e instanceof DOMException && e.name === 'AbortError';
       if (!isAbort) {
         const errText = e instanceof Error ? e.message : '调用失败';
-        appendSystemNote(`调用失败：${errText}`, channelKey);
+        appendSystemNote(`调用失败：${errText}`, threadId);
         message.error(errText);
       }
     } finally {
@@ -896,19 +1049,12 @@ export function GeminiWebPage() {
     });
   }, [catalog?.models, modelSearch, modelFilter]);
 
-  const currentHeaderTitle = isExtMode
-    ? activeExtTab
-      ? `#${activeExtTab.tab_id} ${activeExtTab.title || 'Gemini'}`
-      : 'Chrome 插件自动调度'
-    : selectedAccountId
-      ? `指定账号 · ${selectedAccountId}`
-      : 'Go 边车自动轮换';
-
+  const currentHeaderTitle = activeThread?.title || '新会话';
   const currentHeaderSubline = isExtMode
     ? activeExtTab
-      ? `网页模型：${activeExtTab.model || 'gemini-web'} · ${activeExtTab.url}`
-      : `当前已连 ${extTabs.length} 个 Gemini 标签页 · 实时 SSE 流式直控 · ${bridgePath}`
-    : `可用模型 ${status?.available_models ?? 0}/${status?.total_models ?? 0} · 端点 ${bridgePath}`;
+      ? `Chrome 标签页 #${activeExtTab.tab_id} · 网页模型：${activeExtTab.model || 'gemini-web'}`
+      : `等待连接 Chrome Gemini 标签页 · 端点 ${bridgePath}`
+    : `${selectedAccountId ? `账号 ${selectedAccountId}` : '自动轮换全部账号'} · 可用模型 ${status?.available_models ?? 0}/${status?.total_models ?? 0}`;
 
   const modelSelectOptions = useMemo(() => {
     const base = [{ value: '', label: `默认模型 (${defaultModelInput || 'gemini-auto'})` }];
@@ -919,11 +1065,23 @@ export function GeminiWebPage() {
     return [...base, ...items];
   }, [catalog?.models, defaultModelInput]);
 
+  const extWebModelOptions = useMemo(() => {
+    const set = new Set<string>();
+    if (activeExtTab?.model && activeExtTab.model !== 'gemini-web') {
+      set.add(activeExtTab.model);
+    }
+    for (const m of extWebModels) set.add(m);
+    if (extWebModels.length === 0) {
+      for (const f of FALLBACK_WEB_MODELS) set.add(f);
+    }
+    return Array.from(set).map((m) => ({ value: m, label: m }));
+  }, [activeExtTab?.model, extWebModels]);
+
   return (
     <div className="mb-stack-12">
       <PageHeader
         title="Gemini Web 逆向桥接"
-        description="Bot 聊天室式直控工作台：左侧分通道切换标签页 / 账号，右侧实时流式 Markdown 对话，配对与设置收纳在右上角弹窗。"
+        description="默认使用 Chrome 插件直控（零风控、自动保留 Markdown），右侧可切换 Go 边车模式；左侧管理多会话与目标通道。"
         actions={
           <>
             <Segmented
@@ -931,11 +1089,21 @@ export function GeminiWebPage() {
               disabled={actionBusy}
               value={backendMode}
               options={[
-                { label: 'Go 边车', value: 'sidecar' },
                 { label: 'Chrome 插件', value: 'extension' },
+                { label: 'Go 边车', value: 'sidecar' },
               ]}
-              onChange={(val) => void handleSwitchBackendMode(val as 'sidecar' | 'extension')}
+              onChange={(val) => void handleSwitchBackendMode(val as 'extension' | 'sidecar')}
             />
+            <Button
+              size="small"
+              icon={<BookOutlined />}
+              onClick={() => {
+                setGuideDefaultTab(isExtMode ? 'compare' : 'sidecar');
+                setGuideModalOpen(true);
+              }}
+            >
+              使用指南
+            </Button>
             <Button
               size="small"
               type={status?.reachable ? 'default' : 'primary'}
@@ -973,7 +1141,7 @@ export function GeminiWebPage() {
       />
 
       <div className={botStyles.shell}>
-        {/* Left Sidebar: Live Tabs (Extension mode) or Accounts & Gems (Sidecar mode) */}
+        {/* Left Sidebar: Sessions + Live Tabs / Accounts */}
         <aside className={botStyles.sidebar}>
           <div className={botStyles.sidebarHeader}>
             <div className="mb-row-between">
@@ -999,35 +1167,18 @@ export function GeminiWebPage() {
                 {isExtMode ? '配对' : '管理'}
               </Button>
             </div>
-            {isExtMode && extTabs.length > 0 && (
-              <Button
-                size="small"
-                type="primary"
-                icon={<PlusOutlined />}
-                loading={actionBusy}
-                onClick={() => {
-                  const target = activeExtTab || extTabs[0];
-                  if (target) {
-                    void handleExtTabAction(target.tab_id, 'new-chat').then(() => {
-                      updateChannelMessages(activeChannelKey, () => [
-                        {
-                          id: `sys_${Date.now()}`,
-                          role: 'system',
-                          content: `已在标签页 #${target.tab_id} 开启全新对话`,
-                          time: formatClock(),
-                        },
-                      ]);
-                    });
-                  }
-                }}
-              >
-                新开对话
-              </Button>
-            )}
+            <Button
+              size="small"
+              type="primary"
+              icon={<PlusOutlined />}
+              loading={actionBusy}
+              onClick={() => void handleCreateNewThread()}
+            >
+              新建会话
+            </Button>
             {!isExtMode && !status?.reachable && status?.installed && (
               <Button
                 size="small"
-                type="primary"
                 icon={<PlayCircleOutlined />}
                 loading={actionBusy}
                 onClick={() => void handleStart()}
@@ -1038,6 +1189,52 @@ export function GeminiWebPage() {
           </div>
 
           <div className={botStyles.channelList}>
+            <div className={botStyles.channelMeta}>会话列表 ({modeThreads.length})</div>
+            {modeThreads.map((th) => {
+              const active = th.id === activeThread?.id;
+              return (
+                <div
+                  key={th.id}
+                  className={`${botStyles.channelItem} ${active ? botStyles.channelItemActive : ''}`}
+                  onClick={() => setActiveThreadId(th.id)}
+                >
+                  <div className={botStyles.channelMain}>
+                    <span className={botStyles.channelName} title={th.title}>
+                      {th.title}
+                    </span>
+                    <span className={botStyles.channelMeta}>
+                      {th.messages.length} 条 · {th.updatedAt}
+                    </span>
+                  </div>
+                  {modeThreads.length > 1 && (
+                    <Popconfirm
+                      title={`删除会话「${th.title}」？`}
+                      okText="删除"
+                      cancelText="取消"
+                      onConfirm={(e) => {
+                        e?.stopPropagation();
+                        handleDeleteThread(th.id);
+                      }}
+                    >
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        icon={<DeleteOutlined />}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </Popconfirm>
+                  )}
+                </div>
+              );
+            })}
+
+            <div className={botStyles.sidebarHeader}>
+              <span className={botStyles.channelMeta}>
+                {isExtMode ? `目标 Chrome 标签页 (${extTabs.length})` : `目标账号与 Gem (${accounts.length})`}
+              </span>
+            </div>
+
             {isExtMode ? (
               <>
                 <button
@@ -1048,15 +1245,12 @@ export function GeminiWebPage() {
                   onClick={() => setSelectedExtTabId(null)}
                 >
                   <div className={botStyles.channelMain}>
-                    <span className={botStyles.channelName}>自动调度（全部标签页）</span>
-                    <span className={botStyles.channelMeta}>优先挑选空闲 Gemini 标签页</span>
+                    <span className={botStyles.channelName}>自动调度（空闲优先）</span>
+                    <span className={botStyles.channelMeta}>默认选择第一个空闲标签页</span>
                   </div>
-                  <span className={botStyles.softBadge}>{extTabs.length}</span>
                 </button>
-
                 {extTabs.map((tab) => {
                   const active = selectedExtTabId === tab.tab_id;
-                  const tabMsgs = sessionsByChannel[`ext:tab:${tab.tab_id}`]?.length || 0;
                   return (
                     <button
                       key={tab.tab_id}
@@ -1070,10 +1264,7 @@ export function GeminiWebPage() {
                         <span className={botStyles.channelName} title={tab.title || 'Gemini'}>
                           #{tab.tab_id} {tab.title || 'Gemini'}
                         </span>
-                        <span className={botStyles.channelMeta}>
-                          {tab.model || 'gemini-web'}
-                          {tabMsgs > 0 ? ` · ${tabMsgs} 条` : ''}
-                        </span>
+                        <span className={botStyles.channelMeta}>{tab.model || 'gemini-web'}</span>
                       </div>
                       <div className={botStyles.sidebarBadgeGroup}>
                         {tab.busy ? (
@@ -1104,13 +1295,10 @@ export function GeminiWebPage() {
                     <span className={botStyles.channelName}>自动轮换（全部账号）</span>
                     <span className={botStyles.channelMeta}>均衡调度所有就绪账号</span>
                   </div>
-                  <span className={botStyles.softBadge}>{accounts.length}</span>
                 </button>
-
                 {accounts.map((acc) => {
                   const active = selectedAccountId === acc.account_id;
                   const ready = acc.state === 'ready' || acc.state === 'available';
-                  const accMsgs = sessionsByChannel[`sidecar:acc:${acc.account_id}`]?.length || 0;
                   return (
                     <button
                       key={acc.account_id}
@@ -1124,10 +1312,7 @@ export function GeminiWebPage() {
                         <span className={botStyles.channelName} title={acc.email || acc.account_id}>
                           {acc.email || acc.account_id}
                         </span>
-                        <span className={botStyles.channelMeta}>
-                          {acc.tier || acc.account_id}
-                          {accMsgs > 0 ? ` · ${accMsgs} 条` : ''}
-                        </span>
+                        <span className={botStyles.channelMeta}>{acc.tier || acc.account_id}</span>
                       </div>
                       <span
                         className={`${botStyles.softBadge} ${
@@ -1139,34 +1324,26 @@ export function GeminiWebPage() {
                     </button>
                   );
                 })}
-
-                {gems.length > 0 && (
-                  <>
-                    <div className={botStyles.sidebarHeader}>
-                      <span className={botStyles.channelMeta}>Gem / Deep Research 快捷切换</span>
+                {gems.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={`${botStyles.channelItem} ${
+                      chatModel === g.id ? botStyles.channelItemActive : ''
+                    }`}
+                    onClick={() => {
+                      setChatModel(g.id);
+                      setSelectedAccountId(g.account_id);
+                    }}
+                  >
+                    <div className={botStyles.channelMain}>
+                      <span className={botStyles.channelName}>{g.display_name}</span>
+                      <span className={botStyles.channelMeta}>
+                        {g.kind === 'deep_research' ? 'Deep Research' : 'Gem'}
+                      </span>
                     </div>
-                    {gems.map((g) => (
-                      <button
-                        key={g.id}
-                        type="button"
-                        className={`${botStyles.channelItem} ${
-                          chatModel === g.id ? botStyles.channelItemActive : ''
-                        }`}
-                        onClick={() => {
-                          setChatModel(g.id);
-                          setSelectedAccountId(g.account_id);
-                        }}
-                      >
-                        <div className={botStyles.channelMain}>
-                          <span className={botStyles.channelName}>{g.display_name}</span>
-                          <span className={botStyles.channelMeta}>
-                            {g.kind === 'deep_research' ? 'Deep Research' : 'Gem'}
-                          </span>
-                        </div>
-                      </button>
-                    ))}
-                  </>
-                )}
+                  </button>
+                ))}
               </>
             )}
           </div>
@@ -1199,7 +1376,7 @@ export function GeminiWebPage() {
                     loading={actionBusy}
                     onClick={() => void handleExtTabAction(activeExtTab.tab_id, 'new-chat')}
                   >
-                    新开对话
+                    重置网页对话
                   </Button>
                   <Button
                     size="small"
@@ -1209,7 +1386,7 @@ export function GeminiWebPage() {
                     disabled={!activeExtTab.busy}
                     onClick={() => void handleExtTabAction(activeExtTab.tab_id, 'stop')}
                   >
-                    中止生成
+                    中止
                   </Button>
                 </>
               )}
@@ -1222,13 +1399,13 @@ export function GeminiWebPage() {
                 核验
               </Button>
               <Popconfirm
-                title={`确认清空「${currentHeaderTitle}」的本地对话记录？`}
+                title={`确认清空会话「${currentHeaderTitle}」的消息记录？`}
                 okText="清空"
                 cancelText="取消"
                 disabled={messages.length === 0}
-                onConfirm={() => updateChannelMessages(activeChannelKey, () => [])}
+                onConfirm={() => activeThread && updateThreadMessages(activeThread.id, () => [])}
               >
-                <Tooltip title="清空当前通道记录">
+                <Tooltip title="清空当前会话">
                   <Button
                     size="small"
                     danger
@@ -1246,15 +1423,15 @@ export function GeminiWebPage() {
               <div className={botStyles.emptyFeed}>
                 {status?.reachable ? (
                   <>
-                    已就绪：当前通道为 <strong>{currentHeaderTitle}</strong>（会话按通道自动本地保存）。
+                    已就绪：按 <kbd>Enter</kbd> 直接发送，<kbd>Shift+Enter</kbd> 换行。
                     <br />
-                    在下方输入框输入内容按 <kbd>Ctrl+Enter</kbd> 发送，或点击下方快捷词直接开聊。
+                    左侧可随时「新建会话」或切换历史会话与目标标签页/账号。
                   </>
                 ) : (
                   <div className="mb-stack-12">
                     <div>
                       {isExtMode
-                        ? '尚未检测到已连接的 Chrome Gemini 标签页。加载内置扩展填入配对 Token 并打开 gemini.google.com 即可开始对话。'
+                        ? '尚未检测到已连接的 Chrome Gemini 标签页。导出内置扩展填入配对 Token 并打开 gemini.google.com 即可开始对话。'
                         : 'Go 边车尚未在线或未导入账号。启动本地引擎并导入 Google Cookie 即可使用。'}
                     </div>
                     {status?.last_error && <div className="mb-muted">{status.last_error}</div>}
@@ -1277,6 +1454,16 @@ export function GeminiWebPage() {
                         onClick={() => setConnModalOpen(true)}
                       >
                         {isExtMode ? '打开插件配对向导' : '打开账号与引擎管理'}
+                      </Button>
+                      <Button
+                        size="small"
+                        icon={<BookOutlined />}
+                        onClick={() => {
+                          setGuideDefaultTab(isExtMode ? 'extension' : 'sidecar');
+                          setGuideModalOpen(true);
+                        }}
+                      >
+                        查看使用指南
                       </Button>
                     </div>
                   </div>
@@ -1377,15 +1564,34 @@ export function GeminiWebPage() {
             )}
           </div>
 
-          {/* Bottom Composer (mirrors BotDispatchComposer) */}
+          {/* Bottom Composer */}
           <div className={botStyles.composer}>
             <div className={botStyles.composerBox}>
               <div className={botStyles.composerTop}>
                 <div className={botStyles.composerControls}>
                   {isExtMode ? (
-                    <span className={botStyles.monoId}>
-                      目标：{activeExtTab ? `gemini-ext-tab-${activeExtTab.tab_id}` : 'gemini-web-ext（自动）'}
-                    </span>
+                    <>
+                      <Select
+                        size="small"
+                        variant="borderless"
+                        loading={extModelBusy}
+                        disabled={!activeExtTab || chatBusy}
+                        value={activeExtTab?.model || undefined}
+                        placeholder="远程切换网页模型"
+                        options={extWebModelOptions}
+                        onChange={(val) => void handleSwitchExtWebModel(val)}
+                      />
+                      <Tooltip title="从 Chrome 网页端实时读取可选模型菜单">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<SyncOutlined />}
+                          loading={extModelBusy}
+                          disabled={!activeExtTab || chatBusy}
+                          onClick={() => void handleRefreshExtModels()}
+                        />
+                      </Tooltip>
+                    </>
                   ) : (
                     <>
                       <Select
@@ -1441,12 +1647,18 @@ export function GeminiWebPage() {
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={
                     status?.reachable
-                      ? `向「${currentHeaderTitle}」发消息（Ctrl+Enter 发送）…`
+                      ? '输入消息，按 Enter 发送（Shift+Enter 换行）…'
                       : '请先在右上角完成配对或启动边车…'
                   }
                   autoSize={{ minRows: 2, maxRows: 5 }}
                   onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && status?.reachable && !chatBusy) {
+                    if (
+                      e.key === 'Enter' &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing &&
+                      status?.reachable &&
+                      !chatBusy
+                    ) {
                       e.preventDefault();
                       void handleSendChat();
                     }
@@ -1479,7 +1691,15 @@ export function GeminiWebPage() {
         </section>
       </div>
 
-      {/* Modals for Connection/Accounts, Settings, and Models */}
+      {/* Modals */}
+      <GeminiWebGuideModal
+        open={guideModalOpen}
+        onClose={() => setGuideModalOpen(false)}
+        defaultTab={guideDefaultTab}
+        status={status}
+        bridgePath={bridgePath}
+      />
+
       <GeminiWebConnectionModal
         open={connModalOpen}
         onClose={() => setConnModalOpen(false)}

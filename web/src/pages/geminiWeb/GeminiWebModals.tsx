@@ -1,9 +1,11 @@
-import { Button, Input, InputNumber, Modal, Popconfirm, Select, Switch, Table, message } from 'antd';
+import { Button, Input, InputNumber, Modal, Popconfirm, Select, Switch, Table, Tooltip, message } from 'antd';
 import {
   CheckOutlined,
   DeleteOutlined,
+  DownloadOutlined,
   ImportOutlined,
   PlayCircleOutlined,
+  QuestionCircleOutlined,
   SaveOutlined,
   StopOutlined,
   SyncOutlined,
@@ -11,7 +13,48 @@ import {
 } from '@ant-design/icons';
 import { CodeBlock, CopyText, FilterBar, StatusChip } from '../../components/ui';
 import { copyTextToClipboard } from '../../utils/clipboard';
+import { downloadExtensionZip } from './GeminiWebGuideModal';
 import styles from '../plugins/pluginWorkbench.module.css';
+
+function FieldLabelWithTip({ label, tip }: { label: string; tip: string }) {
+  return (
+    <span className={styles.fieldLabel}>
+      {label}{' '}
+      <Tooltip title={tip}>
+        <QuestionCircleOutlined className="mb-muted" />
+      </Tooltip>
+    </span>
+  );
+}
+
+export function formatAccountUsage(u?: Record<string, unknown> | null): string {
+  if (!u || typeof u !== 'object') return '-';
+  const parts: string[] = [];
+  const current = u.current as { used_ratio?: number; remaining?: number | null } | undefined;
+  if (current && typeof current === 'object') {
+    if (typeof current.remaining === 'number') {
+      parts.push(`5h余 ${current.remaining}`);
+    } else if (typeof current.used_ratio === 'number') {
+      const remPct = Math.max(0, Math.round((1 - current.used_ratio) * 100));
+      parts.push(`5h余 ${remPct}%`);
+    }
+  }
+  const weekly = u.weekly as { used_ratio?: number; remaining?: number | null } | undefined;
+  if (weekly && typeof weekly === 'object') {
+    if (typeof weekly.remaining === 'number') {
+      parts.push(`周余 ${weekly.remaining}`);
+    } else if (typeof weekly.used_ratio === 'number') {
+      const remPct = Math.max(0, Math.round((1 - weekly.used_ratio) * 100));
+      parts.push(`周余 ${remPct}%`);
+    }
+  }
+  if (typeof u.remaining_credits === 'number') {
+    parts.push(`AI点 ${u.remaining_credits}`);
+  }
+  if (parts.length > 0) return parts.join(' · ');
+  if (typeof u.tier === 'string' && u.tier) return `${u.tier}（无限流窗口）`;
+  return '已核验';
+}
 
 export interface ExtTabInfo {
   tab_id: number;
@@ -194,11 +237,27 @@ export function GeminiWebConnectionModal({
           </div>
 
           <div className={styles.formField}>
-            <span className={styles.fieldLabel}>3. Chrome 扩展加载步骤</span>
+            <div className="mb-row-between">
+              <span className={styles.fieldLabel}>3. Chrome 扩展加载步骤</span>
+              <Button
+                size="small"
+                type="primary"
+                icon={<DownloadOutlined />}
+                onClick={() => {
+                  void downloadExtensionZip()
+                    .then(() => message.success('已导出 Chrome 插件压缩包'))
+                    .catch((e: unknown) =>
+                      message.error(e instanceof Error ? e.message : '导出失败')
+                    );
+                }}
+              >
+                导出插件 (.zip)
+              </Button>
+            </div>
             <CodeBlock
               code={
-                '1. Chrome 打开 chrome://extensions/ 并开启右上角「开发者模式」\n' +
-                '2. 点击「加载已解压的扩展程序」，选择仓库内 extensions/gemini-web-bridge 目录\n' +
+                '1. 点击右侧「导出插件 (.zip)」并解压（或在仓库使用 extensions/gemini-web-bridge）\n' +
+                '2. Chrome 打开 chrome://extensions/ 并开启右上角「开发者模式」→「加载已解压的扩展程序」\n' +
                 '3. 点开扩展弹窗粘贴上方 WebSocket 地址与配对 Token，再打开或刷新 https://gemini.google.com 即可'
               }
             />
@@ -380,15 +439,7 @@ export function GeminiWebConnectionModal({
                 title: '额度',
                 dataIndex: 'usage',
                 key: 'usage',
-                render: (u?: Record<string, unknown> | null) => {
-                  if (!u) return '-';
-                  const pct = typeof u.remaining_percent === 'number' ? `${u.remaining_percent}%` : null;
-                  const rem = u.remaining != null ? String(u.remaining) : null;
-                  const lim = u.limit != null ? String(u.limit) : null;
-                  if (rem && lim) return `${rem}/${lim}`;
-                  if (pct) return `剩余 ${pct}`;
-                  return '已获取';
-                },
+                render: (u?: Record<string, unknown> | null) => formatAccountUsage(u),
               },
               {
                 title: '状态',
@@ -639,7 +690,10 @@ export function GeminiWebSettingsModal({
         <div className="mb-stack-16">
           <div className={styles.formGrid3}>
             <div className={styles.formField}>
-              <span className={styles.fieldLabel}>边车监听端口 (127.0.0.1)</span>
+              <FieldLabelWithTip
+                label="边车监听端口 (127.0.0.1)"
+                tip="仅当默认的 18007 端口被本机其他程序占用时才需要修改，修改后需重启边车生效。"
+              />
               <InputNumber
                 className={styles.fullWidth}
                 min={1024}
@@ -649,7 +703,10 @@ export function GeminiWebSettingsModal({
               />
             </div>
             <div className={styles.formField}>
-              <span className={styles.fieldLabel}>默认模型 ID</span>
+              <FieldLabelWithTip
+                label="默认模型 ID"
+                tip="外部 API 或 MCP 调用未显式传 model 参数时的兜底模型；留空则自动使用 gemini-auto。"
+              />
               <Input
                 value={defaultModelInput}
                 onChange={(e) => onChangeDefaultModel(e.target.value)}
@@ -657,7 +714,10 @@ export function GeminiWebSettingsModal({
               />
             </div>
             <div className={styles.formField}>
-              <span className={styles.fieldLabel}>默认思考强度</span>
+              <FieldLabelWithTip
+                label="默认思考强度"
+                tip="控制支持推理的 Gemini 模型默认思考深度（off~max）；日常使用保持「默认」即可，复杂编程题可调高。"
+              />
               <Select
                 className={styles.fullWidth}
                 value={defaultThinkingInput}
@@ -669,7 +729,10 @@ export function GeminiWebSettingsModal({
 
           <div className={styles.formGrid2}>
             <div className={styles.formField}>
-              <span className={styles.fieldLabel}>外部环回地址（留空使用内置边车）</span>
+              <FieldLabelWithTip
+                label="外部环回地址（留空用内置边车）"
+                tip="仅当你自己手动在外部启动了独立边车实例时填写（如 http://127.0.0.1:8007/v1）；填写后将不再由本程序托管启停。"
+              />
               <Input
                 value={externalUrlInput}
                 onChange={(e) => onChangeExternalUrl(e.target.value)}
@@ -677,7 +740,10 @@ export function GeminiWebSettingsModal({
               />
             </div>
             <div className={styles.formField}>
-              <span className={styles.fieldLabel}>自定义二进制路径（留空自动探测）</span>
+              <FieldLabelWithTip
+                label="自定义二进制路径（留空自动探测）"
+                tip="如果你把 gemini-web-bridge.exe 放在了非默认目录，填它的完整路径即可直接调用，无需重新编译。"
+              />
               <Input
                 value={binPathInput}
                 onChange={(e) => onChangeBinPath(e.target.value)}
@@ -688,7 +754,10 @@ export function GeminiWebSettingsModal({
 
           <div className={styles.formGrid3}>
             <div className={styles.formField}>
-              <span className={styles.fieldLabel}>上下文窗口上限（留空不限流）</span>
+              <FieldLabelWithTip
+                label="上下文窗口上限（留空不限）"
+                tip="用于过滤超过指定 Token 窗口的模型或限制外部客户端上报的最大上下文；一般留空即可。"
+              />
               <InputNumber
                 className={styles.fullWidth}
                 min={8192}
@@ -699,7 +768,10 @@ export function GeminiWebSettingsModal({
               />
             </div>
             <div className={styles.formField}>
-              <span className={styles.fieldLabel}>CDP 保活地址</span>
+              <FieldLabelWithTip
+                label="CDP 保活地址"
+                tip="仅在使用「从 CDP 导入」或「CDP 保活」刷新 Cookie 时用到，需先用 --remote-debugging-port=9222 启动 Chrome。"
+              />
               <Input
                 value={cdpAddressInput}
                 onChange={(e) => onChangeCdpAddress(e.target.value)}
@@ -707,7 +779,10 @@ export function GeminiWebSettingsModal({
               />
             </div>
             <div className={styles.formField}>
-              <span className={styles.fieldLabel}>请求超时 (15-600 秒)</span>
+              <FieldLabelWithTip
+                label="请求超时 (15-600 秒)"
+                tip="单次对话最长等待时间；运行 Deep Research 或长代码生成时可调大到 300~600 秒。"
+              />
               <InputNumber
                 className={styles.fullWidth}
                 min={15}
@@ -721,14 +796,20 @@ export function GeminiWebSettingsModal({
           <div className={styles.toggleGrid}>
             <div className={styles.toggleCard}>
               <div className={styles.toggleCardText}>
-                <span className={styles.toggleCardTitle}>增量会话续传 (GEMINI_CONTINUE_SESSION)</span>
+                <FieldLabelWithTip
+                  label="增量会话续传 (GEMINI_CONTINUE_SESSION)"
+                  tip="开启后，边车在多轮对话时直接续接网页端历史上下文，无需每次重传全部聊天记录，速度更快。"
+                />
                 <span className={styles.toggleCardDesc}>多轮对话复用网页端上下文，降低重复发送开销</span>
               </div>
               <Switch size="small" checked={continueSessionInput} onChange={onChangeContinueSession} />
             </div>
             <div className={styles.toggleCard}>
               <div className={styles.toggleCardText}>
-                <span className={styles.toggleCardTitle}>随 mcp-server-box 自动启动边车</span>
+                <FieldLabelWithTip
+                  label="随 mcp-server-box 自动启动边车"
+                  tip="如果你长期使用 Go 边车模式作为后台 API 服务，开启后每次开机启动 mcp-server-box 会自动拉起边车。"
+                />
                 <span className={styles.toggleCardDesc}>主服务启动后自动拉起本地 gemini-web-bridge</span>
               </div>
               <Switch size="small" checked={autoStartInput} onChange={onChangeAutoStart} />

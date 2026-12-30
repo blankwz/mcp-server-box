@@ -78,8 +78,127 @@ function getResponseNodes() {
   return [];
 }
 
+function domToMarkdown(node) {
+  if (!node) return '';
+  if (node.nodeType === Node.TEXT_NODE) {
+    return node.nodeValue || '';
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+
+  const el = node;
+  const tag = el.tagName.toLowerCase();
+
+  // Skip hidden UI chrome / copy buttons inside code blocks
+  if (
+    tag === 'button' ||
+    tag === 'svg' ||
+    tag === 'style' ||
+    tag === 'script' ||
+    el.getAttribute('aria-hidden') === 'true' ||
+    el.classList.contains('code-block-decoration') ||
+    el.classList.contains('buttons')
+  ) {
+    return '';
+  }
+
+  // Gemini <code-block> custom element or <pre>
+  if (tag === 'code-block' || tag === 'pre') {
+    const codeEl = el.querySelector('code') || el;
+    let lang = '';
+    const langHeader =
+      el.querySelector('.code-block-decoration span, .language-label, [data-test-id="code-language"]');
+    if (langHeader && langHeader.textContent) {
+      lang = langHeader.textContent.trim().toLowerCase().replace(/[^a-z0-9_+-]/g, '');
+    }
+    if (!lang && codeEl.className) {
+      const m = String(codeEl.className).match(/language-([a-zA-Z0-9_+-]+)/);
+      if (m) lang = m[1].toLowerCase();
+    }
+    const rawCode = (codeEl.textContent || '').replace(/\r\n/g, '\n').replace(/\n+$/, '');
+    return `\n\n\`\`\`${lang}\n${rawCode}\n\`\`\`\n\n`;
+  }
+
+  const childrenMd = () => Array.from(el.childNodes).map(domToMarkdown).join('');
+
+  if (tag === 'br') return '\n';
+  if (tag === 'hr') return '\n\n---\n\n';
+  if (tag === 'code') {
+    const txt = (el.textContent || '').replace(/`/g, '\\`');
+    return `\`${txt}\``;
+  }
+  if (tag === 'strong' || tag === 'b') {
+    const inner = childrenMd().trim();
+    return inner ? `**${inner}**` : '';
+  }
+  if (tag === 'em' || tag === 'i') {
+    const inner = childrenMd().trim();
+    return inner ? `*${inner}*` : '';
+  }
+  if (tag === 'a') {
+    const href = el.getAttribute('href') || '';
+    const inner = childrenMd().trim() || href;
+    return href && /^https?:\/\//i.test(href) ? `[${inner}](${href})` : inner;
+  }
+  if (/^h[1-6]$/.test(tag)) {
+    const level = Number(tag[1]);
+    const inner = childrenMd().trim();
+    return inner ? `\n\n${'#'.repeat(level)} ${inner}\n\n` : '';
+  }
+  if (tag === 'blockquote') {
+    const inner = childrenMd().trim();
+    if (!inner) return '';
+    return (
+      '\n\n' +
+      inner
+        .split('\n')
+        .map((line) => `> ${line}`)
+        .join('\n') +
+      '\n\n'
+    );
+  }
+  if (tag === 'ul' || tag === 'ol') {
+    const items = Array.from(el.children)
+      .filter((c) => c.tagName.toLowerCase() === 'li')
+      .map((li, idx) => {
+        const prefix = tag === 'ol' ? `${idx + 1}. ` : '- ';
+        const body = domToMarkdown(li).trim().replace(/\n+/g, '\n  ');
+        return `${prefix}${body}`;
+      });
+    return items.length ? `\n\n${items.join('\n')}\n\n` : '';
+  }
+  if (tag === 'li') {
+    return childrenMd();
+  }
+  if (tag === 'table') {
+    const rows = Array.from(el.querySelectorAll('tr')).map((tr) =>
+      Array.from(tr.children).map((cell) =>
+        domToMarkdown(cell).trim().replace(/\n+/g, ' ').replace(/\|/g, '\\|')
+      )
+    );
+    if (rows.length === 0) return '';
+    const header = `| ${rows[0].join(' | ')} |`;
+    const sep = `| ${rows[0].map(() => '---').join(' | ')} |`;
+    const body = rows.slice(1).map((r) => `| ${r.join(' | ')} |`).join('\n');
+    return `\n\n${header}\n${sep}${body ? `\n${body}` : ''}\n\n`;
+  }
+  if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article') {
+    const inner = childrenMd();
+    if (!inner.trim()) return '';
+    return tag === 'p' ? `\n\n${inner.trim()}\n\n` : `${inner}\n`;
+  }
+  return childrenMd();
+}
+
 function extractNodeText(node) {
   if (!node) return '';
+  try {
+    const md = domToMarkdown(node)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (md) return md;
+  } catch {
+    // Fallback to plain text if DOM structure is unexpected
+  }
   return (node.innerText || node.textContent || '').trim();
 }
 
@@ -230,6 +349,107 @@ function clickStopButton() {
   return false;
 }
 
+function findModelSwitcherButton() {
+  const selectors = [
+    '[data-test-id="bard-mode-menu-button"]',
+    'button.gds-mode-switch-button',
+    'bard-mode-switcher button',
+    'button.logo-pill-btn',
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector(sel);
+    if (el) return el;
+  }
+  return null;
+}
+
+function collectModelMenuItems() {
+  const menuSelectors = [
+    '.cdk-overlay-container [role="menuitem"]',
+    '.cdk-overlay-container [role="option"]',
+    '.cdk-overlay-container button.bard-mode-list-button',
+    '.cdk-overlay-container .mat-mdc-menu-item',
+    '[role="menu"] [role="menuitem"]',
+  ];
+  const seen = new Set();
+  const items = [];
+  for (const sel of menuSelectors) {
+    const nodes = Array.from(document.querySelectorAll(sel));
+    for (const el of nodes) {
+      const titleEl =
+        el.querySelector('.title-and-description .gds-label-l, .mode-title, [data-test-id="mode-title"], span') ||
+        el;
+      const raw = (titleEl.textContent || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const firstLine = raw.split(/\n/)[0].trim().slice(0, 48);
+      if (!firstLine || firstLine.length < 2) continue;
+      const key = firstLine.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ label: firstLine, fullText: raw, el });
+    }
+    if (items.length > 0) break;
+  }
+  return items;
+}
+
+async function listWebModels() {
+  const switcher = findModelSwitcherButton();
+  if (!switcher) {
+    return { ok: false, error: '未找到 Gemini 网页端模型切换按钮', models: [], current: detectModelLabel() };
+  }
+  switcher.click();
+  let items = [];
+  for (let i = 0; i < 6; i++) {
+    await sleep(120);
+    items = collectModelMenuItems();
+    if (items.length > 0) break;
+  }
+  // Close menu cleanly via Escape
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+  await sleep(100);
+  return {
+    ok: true,
+    models: items.map((i) => i.label),
+    current: detectModelLabel(),
+  };
+}
+
+async function switchWebModel(targetName) {
+  const want = String(targetName || '').trim().toLowerCase();
+  if (!want) {
+    return { ok: false, error: '目标模型名称不能为空' };
+  }
+  const switcher = findModelSwitcherButton();
+  if (!switcher) {
+    return { ok: false, error: '未找到 Gemini 网页端模型切换按钮' };
+  }
+  switcher.click();
+  let items = [];
+  for (let i = 0; i < 6; i++) {
+    await sleep(120);
+    items = collectModelMenuItems();
+    if (items.length > 0) break;
+  }
+  const match =
+    items.find((i) => i.label.toLowerCase() === want) ||
+    items.find((i) => i.label.toLowerCase().includes(want) || i.fullText.toLowerCase().includes(want));
+  if (!match) {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    return {
+      ok: false,
+      error: `未在网页模型菜单中找到「${targetName}」`,
+      models: items.map((i) => i.label),
+    };
+  }
+  match.el.click();
+  await sleep(400);
+  return {
+    ok: true,
+    model: detectModelLabel(),
+    models: items.map((i) => i.label),
+  };
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'probe') {
     sendResponse({
@@ -255,6 +475,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === 'new_chat') {
     void clickNewChatIfRequested(true).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === 'list_models') {
+    void listWebModels().then(sendResponse);
+    return true;
+  }
+  if (msg.type === 'switch_model') {
+    void switchWebModel(msg.model || '').then(sendResponse);
     return true;
   }
   return false;
