@@ -50,12 +50,13 @@ function detectModelLabel() {
     '[data-test-id="bard-mode-menu-button"]',
     'button.gds-mode-switch-button',
     'bard-mode-switcher button',
-    'header button[aria-haspopup="menu"]',
+    'button.logo-pill-btn',
   ];
+  const blocked = /^(menu|main menu|google apps|account|settings|菜单|主菜单|账号|设置)$/i;
   for (const sel of selectors) {
     const el = document.querySelector(sel);
     const txt = (el && el.textContent ? el.textContent : '').replace(/\s+/g, ' ').trim();
-    if (txt && txt.length <= 48) {
+    if (txt && txt.length <= 48 && !blocked.test(txt)) {
       return txt;
     }
   }
@@ -121,7 +122,11 @@ async function clickNewChatIfRequested(newChat) {
     const btn = document.querySelector(sel);
     if (btn) {
       btn.click();
-      await sleep(800);
+      // Wait for Angular router to clear old conversation nodes (up to 1.5s)
+      for (let i = 0; i < 10; i++) {
+        await sleep(150);
+        if (getResponseNodes().length === 0) break;
+      }
       return;
     }
   }
@@ -144,9 +149,12 @@ async function runChat(prompt, requestId, newChat, timeoutSecs) {
     const beforeLastText = beforeCount > 0 ? extractNodeText(beforeNodes[beforeCount - 1]) : '';
 
     await setPromptText(input, prompt);
-    await sleep(250);
-
-    const sendBtn = findSendButton();
+    let sendBtn = null;
+    for (let i = 0; i < 5; i++) {
+      await sleep(120);
+      sendBtn = findSendButton();
+      if (sendBtn) break;
+    }
     if (sendBtn) {
       sendBtn.click();
     } else {

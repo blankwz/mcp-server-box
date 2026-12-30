@@ -328,7 +328,7 @@ impl GeminiWebExtHub {
         let hub = Arc::clone(self);
 
         tokio::spawn(async move {
-            let mut sent_any_delta = false;
+            let mut accumulated = String::new();
             let mut delta_closed = false;
             let mut done_fut = Box::pin(tokio::time::timeout(wait_dur, done_rx));
             loop {
@@ -336,7 +336,7 @@ impl GeminiWebExtHub {
                     maybe_delta = delta_rx.recv(), if !delta_closed => {
                         match maybe_delta {
                             Some(delta) => {
-                                sent_any_delta = true;
+                                accumulated.push_str(&delta);
                                 let chunk = json!({
                                     "id": id,
                                     "object": "chat.completion.chunk",
@@ -360,20 +360,27 @@ impl GeminiWebExtHub {
                     finished = &mut done_fut => {
                         match finished {
                             Ok(Ok(Ok(res))) => {
-                                if !sent_any_delta && !res.content.is_empty() {
-                                    let chunk = json!({
-                                        "id": id,
-                                        "object": "chat.completion.chunk",
-                                        "model": res.model,
-                                        "choices": [{
-                                            "index": 0,
-                                            "delta": { "role": "assistant", "content": res.content },
-                                            "finish_reason": Value::Null
-                                        }]
-                                    });
-                                    let _ = out_tx.send(Ok(format!("data: {chunk}\n\n")));
+                                let mut replace_content: Option<&str> = None;
+                                if !res.content.is_empty() && res.content != accumulated {
+                                    if let Some(tail) = res.content.strip_prefix(&accumulated) {
+                                        if !tail.is_empty() {
+                                            let chunk = json!({
+                                                "id": id,
+                                                "object": "chat.completion.chunk",
+                                                "model": res.model,
+                                                "choices": [{
+                                                    "index": 0,
+                                                    "delta": { "content": tail },
+                                                    "finish_reason": Value::Null
+                                                }]
+                                            });
+                                            let _ = out_tx.send(Ok(format!("data: {chunk}\n\n")));
+                                        }
+                                    } else {
+                                        replace_content = Some(res.content.as_str());
+                                    }
                                 }
-                                let end_chunk = json!({
+                                let mut end_chunk = json!({
                                     "id": id,
                                     "object": "chat.completion.chunk",
                                     "model": res.model,
@@ -383,6 +390,11 @@ impl GeminiWebExtHub {
                                         "finish_reason": "stop"
                                     }]
                                 });
+                                if let Some(full) = replace_content {
+                                    if let Some(obj) = end_chunk.as_object_mut() {
+                                        obj.insert("replace_content".to_string(), json!(full));
+                                    }
+                                }
                                 let _ = out_tx.send(Ok(format!("data: {end_chunk}\n\ndata: [DONE]\n\n")));
                             }
                             Ok(Ok(Err(e))) => {
@@ -767,6 +779,7 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
     let conn_id = format!("conn_{}", uuid::Uuid::new_v4().simple());
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let tx_pong = tx.clone();
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
 
     state
@@ -795,6 +808,9 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
                 if let Ok(val) = serde_json::from_str::<Value>(&txt) {
                     let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
                     match kind {
+                        "ping" => {
+                            let _ = tx_pong.send(json!({ "type": "pong" }).to_string());
+                        }
                         "hello" | "tabs_update" => {
                             let tabs: Vec<ExtTabInfo> = val
                                 .get("tabs")

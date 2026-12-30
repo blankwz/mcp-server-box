@@ -102,8 +102,10 @@ async function connect() {
 
   wsState = 'connecting';
   lastError = '';
+  let socket;
   try {
-    ws = new WebSocket(fullUrl);
+    socket = new WebSocket(fullUrl);
+    ws = socket;
   } catch (e) {
     wsState = 'disconnected';
     lastError = e instanceof Error ? e.message : String(e);
@@ -111,14 +113,17 @@ async function connect() {
     return;
   }
 
-  ws.onopen = async () => {
+  socket.onopen = async () => {
+    if (ws !== socket) return;
     wsState = 'connected';
     lastError = '';
     const tabs = await scanGeminiTabs();
+    if (ws !== socket) return;
     sendJson({ type: 'hello', version: '1.0.0', tabs });
   };
 
-  ws.onmessage = async (event) => {
+  socket.onmessage = async (event) => {
+    if (ws !== socket) return;
     let msg;
     try {
       msg = JSON.parse(String(event.data || '{}'));
@@ -138,11 +143,13 @@ async function connect() {
     }
   };
 
-  ws.onerror = () => {
+  socket.onerror = () => {
+    if (ws !== socket) return;
     lastError = 'WebSocket 连接失败，请检查 mcp-server-box 是否运行及 Token 是否正确';
   };
 
-  ws.onclose = (ev) => {
+  socket.onclose = (ev) => {
+    if (ws !== socket) return;
     ws = null;
     wsState = 'disconnected';
     if (ev.code === 1008 || ev.code === 4001) {
@@ -306,10 +313,18 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       void connect();
     } else {
-      sendJson({ type: 'pong' });
+      sendJson({ type: 'ping' });
       void pushTabsUpdate();
     }
   }
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void connect();
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  void connect();
 });
 
 void connect();

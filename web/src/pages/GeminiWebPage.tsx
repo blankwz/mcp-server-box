@@ -16,7 +16,7 @@ import {
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { apiFetch, getAdminToken } from '../api';
+import { ADMIN_UNAUTHORIZED_EVENT, apiFetch, getAdminToken, setAdminToken } from '../api';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import { PageHeader, StatusChip, StatusDot } from '../components/ui';
@@ -155,6 +155,7 @@ export function GeminiWebPage() {
     setDefaultThinkingInput(data.default_thinking_level || '');
     setContextLimitInput(data.context_limit ?? null);
     setContinueSessionInput(data.continue_session);
+    setChatNewTabSession(!data.continue_session);
     setAutoStartInput(data.auto_start);
     setCdpAddressInput(data.cdp_address || '127.0.0.1:9222');
     setTimeoutInput(data.timeout_secs || 180);
@@ -718,6 +719,13 @@ export function GeminiWebPage() {
           }),
         });
 
+        if (resp.status === 401) {
+          setAdminToken(null);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event(ADMIN_UNAUTHORIZED_EVENT));
+          }
+          throw new Error('管理登录已失效，请重新登录');
+        }
         if (!resp.ok || !resp.body) {
           let errMsg = `HTTP ${resp.status}`;
           try {
@@ -750,6 +758,7 @@ export function GeminiWebPage() {
             try {
               const payload = JSON.parse(dataStr) as {
                 model?: string;
+                replace_content?: string;
                 error?: { message?: string } | string;
                 choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>;
               };
@@ -761,6 +770,14 @@ export function GeminiWebPage() {
                 continue;
               }
               if (payload.model) finalModel = payload.model;
+              if (typeof payload.replace_content === 'string' && payload.replace_content.length > 0) {
+                const fullText = payload.replace_content;
+                updateChannelMessages(channelKey, (prev) =>
+                  prev.map((m) =>
+                    m.id === assistantId ? { ...m, content: fullText, model: finalModel } : m
+                  )
+                );
+              }
               const delta = payload.choices?.[0]?.delta?.content;
               if (delta) {
                 updateChannelMessages(channelKey, (prev) =>
