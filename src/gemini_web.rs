@@ -474,6 +474,7 @@ impl GeminiWebManager {
         reasoning_effort: Option<&str>,
         max_tokens: Option<u64>,
         temperature: Option<f64>,
+        account_id: Option<&str>,
     ) -> Result<GeminiWebChatResult> {
         let prompt_trimmed = prompt.trim();
         if prompt_trimmed.is_empty() {
@@ -569,11 +570,15 @@ impl GeminiWebManager {
 
         let v1_base = Self::effective_v1_base(cfg)?;
         let timeout = Duration::from_secs(cfg.timeout_secs.clamp(15, 600));
-        let resp = self
+        let mut req_builder = self
             .http
             .post(format!("{}/chat/completions", v1_base))
             .timeout(timeout)
-            .json(&payload)
+            .json(&payload);
+        if let Some(acc) = account_id.map(str::trim).filter(|s| !s.is_empty()) {
+            req_builder = req_builder.header("X-Gemini-Web2API-Account", acc);
+        }
+        let resp = req_builder
             .send()
             .await
             .with_context(|| format!("请求 gemini-web-bridge 失败 ({})", v1_base))?;
@@ -1420,6 +1425,18 @@ async fn bridge_chat_completions_handler(
             .get("stream")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if is_stream {
+            return state
+                .gemini_web_ext
+                .stream_openai_sse_response(
+                    &prompt,
+                    sys_opt,
+                    req_model,
+                    !cfg.continue_session,
+                    cfg.timeout_secs,
+                )
+                .await;
+        }
         return match state
             .gemini_web_ext
             .chat(
@@ -1433,24 +1450,6 @@ async fn bridge_chat_completions_handler(
         {
             Ok(res) => {
                 let id = format!("chatcmpl-ext-{}", uuid::Uuid::new_v4().simple());
-                if is_stream {
-                    let chunk = json!({
-                        "id": id,
-                        "object": "chat.completion.chunk",
-                        "model": res.model,
-                        "choices": [{
-                            "index": 0,
-                            "delta": { "role": "assistant", "content": res.content },
-                            "finish_reason": "stop"
-                        }]
-                    });
-                    let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
-                    return Response::builder()
-                        .status(StatusCode::OK)
-                        .header("content-type", "text/event-stream; charset=utf-8")
-                        .body(Body::from(body))
-                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-                }
                 (
                     StatusCode::OK,
                     Json(json!({

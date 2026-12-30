@@ -92,8 +92,19 @@ interface BridgeAccountItem {
   email?: string;
   tier?: string;
   state: string;
+  enabled?: boolean;
   models?: string[];
   error?: string;
+  usage?: Record<string, unknown> | null;
+}
+
+interface BridgeGemItem {
+  id: string;
+  display_name: string;
+  gem_id?: string;
+  kind: 'gem' | 'deep_research';
+  predefined?: boolean;
+  account_id: string;
 }
 
 interface BridgeAccountsResponse {
@@ -123,6 +134,9 @@ export function GeminiWebPage() {
   const [status, setStatus] = useState<GeminiWebStatus | null>(null);
   const [catalog, setCatalog] = useState<GeminiWebCatalog | null>(null);
   const [accounts, setAccounts] = useState<BridgeAccountItem[]>([]);
+  const [gems, setGems] = useState<BridgeGemItem[]>([]);
+  const [testAccountId, setTestAccountId] = useState('');
+  const [testNewChat, setTestNewChat] = useState(false);
   const [cookieInput, setCookieInput] = useState('');
   const [accountBusy, setAccountBusy] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -203,17 +217,25 @@ export function GeminiWebPage() {
       }
 
       if (data.reachable || data.running) {
-        const [cat, accRes] = await Promise.all([
+        const isExt = data.backend_mode === 'extension';
+        const [cat, accRes, gemRes] = await Promise.all([
           data.reachable
             ? apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models').catch(() => null)
             : Promise.resolve(null),
-          apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null),
+          !isExt
+            ? apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null)
+            : Promise.resolve(null),
+          !isExt
+            ? apiFetch<{ items?: BridgeGemItem[] }>('/api/admin/gemini-web/gems').catch(() => null)
+            : Promise.resolve(null),
         ]);
         setCatalog(cat);
         setAccounts(accRes?.accounts || []);
+        setGems(gemRes?.items || []);
       } else {
         setCatalog(null);
         setAccounts([]);
+        setGems([]);
       }
     } catch (e: unknown) {
       if (!silent) {
@@ -320,6 +342,57 @@ export function GeminiWebPage() {
       message.error(e instanceof Error ? e.message : '重新核验账号失败');
     } finally {
       setAccountBusy(false);
+    }
+  };
+
+  const handleFetchAccountUsage = async (id: string) => {
+    setAccountBusy(true);
+    try {
+      const res = await apiFetch<{ ok?: boolean; usage?: Record<string, unknown> | null; note?: string }>(
+        `/api/admin/gemini-web/accounts/${encodeURIComponent(id)}/usage`,
+        { method: 'POST' }
+      );
+      if (res.usage) {
+        message.success(`已刷新账号 ${id} 官网额度`);
+      } else {
+        message.info(res.note || `账号 ${id} 暂无可展示的额度数据`);
+      }
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '查询账号额度失败');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleToggleAccount = async (id: string, enabled: boolean) => {
+    setAccountBusy(true);
+    try {
+      await apiFetch(`/api/admin/gemini-web/accounts/${encodeURIComponent(id)}/toggle`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      });
+      message.success(enabled ? `已启用账号 ${id}` : `已停用账号 ${id}`);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '切换账号启停状态失败');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleExtTabAction = async (tabId: number, action: 'stop' | 'new-chat') => {
+    setActionBusy(true);
+    try {
+      await apiFetch(`/api/admin/gemini-web/extension/tabs/${tabId}/${action}`, {
+        method: 'POST',
+      });
+      message.success(action === 'stop' ? `已中止标签页 #${tabId} 生成` : `已让标签页 #${tabId} 新开对话`);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '执行标签页控制失败');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -506,6 +579,8 @@ export function GeminiWebPage() {
           prompt: promptToSend,
           model: testModel.trim() || undefined,
           reasoning_effort: testThinking.trim() || undefined,
+          account_id: !isExtMode && testAccountId.trim() ? testAccountId.trim() : undefined,
+          new_chat: isExtMode ? testNewChat : undefined,
         }),
       });
       setTestLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
@@ -758,6 +833,41 @@ export function GeminiWebPage() {
                     <StatusChip tone={busy ? 'warning' : 'success'}>{busy ? '生成中' : '空闲'}</StatusChip>
                   ),
                 },
+                {
+                  title: '反控操作',
+                  key: 'actions',
+                  render: (_, row) => (
+                    <>
+                      <Button
+                        size="small"
+                        type="link"
+                        disabled={actionBusy}
+                        onClick={() => void handleExtTabAction(row.tab_id, 'new-chat')}
+                      >
+                        新开对话
+                      </Button>
+                      <Button
+                        size="small"
+                        type="link"
+                        danger
+                        disabled={actionBusy || !row.busy}
+                        onClick={() => void handleExtTabAction(row.tab_id, 'stop')}
+                      >
+                        中止生成
+                      </Button>
+                      <Button
+                        size="small"
+                        type="link"
+                        onClick={() => {
+                          setTestModel(`gemini-ext-tab-${row.tab_id}`);
+                          playgroundRef.current?.scrollIntoView({ behavior: 'smooth' });
+                        }}
+                      >
+                        定向测试
+                      </Button>
+                    </>
+                  ),
+                },
               ]}
             />
           </div>
@@ -838,6 +948,19 @@ export function GeminiWebPage() {
                 ),
               },
               {
+                title: '启用',
+                key: 'enabled',
+                width: 72,
+                render: (_, row) => (
+                  <Switch
+                    size="small"
+                    checked={row.state !== 'disabled' && row.enabled !== false}
+                    disabled={accountBusy}
+                    onChange={(checked) => void handleToggleAccount(row.account_id, checked)}
+                  />
+                ),
+              },
+              {
                 title: '操作',
                 key: 'actions',
                 render: (_, row) => (
@@ -846,9 +969,27 @@ export function GeminiWebPage() {
                       size="small"
                       type="link"
                       disabled={accountBusy}
+                      onClick={() => void handleFetchAccountUsage(row.account_id)}
+                    >
+                      查额度
+                    </Button>
+                    <Button
+                      size="small"
+                      type="link"
+                      disabled={accountBusy}
                       onClick={() => void handleVerifyAccount(row.account_id)}
                     >
                       核验
+                    </Button>
+                    <Button
+                      size="small"
+                      type="link"
+                      onClick={() => {
+                        setTestAccountId(row.account_id);
+                        playgroundRef.current?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                    >
+                      定向测
                     </Button>
                     <Popconfirm
                       title={`确认移除账号 ${row.account_id}？`}
@@ -866,6 +1007,28 @@ export function GeminiWebPage() {
               },
             ]}
           />
+
+          {gems.length > 0 && (
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>Gem 与 Deep Research 快捷反控（点击直接选中测试）</span>
+              <div className={styles.chipWrap}>
+                {gems.map((g) => (
+                  <Button
+                    key={g.id}
+                    size="small"
+                    type={testModel === g.id ? 'primary' : 'default'}
+                    onClick={() => {
+                      setTestModel(g.id);
+                      setTestAccountId(g.account_id);
+                      playgroundRef.current?.scrollIntoView({ behavior: 'smooth' });
+                    }}
+                  >
+                    {g.kind === 'deep_research' ? 'Deep Research' : 'Gem'} · {g.display_name}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </Section>
       )}
@@ -1134,13 +1297,28 @@ export function GeminiWebPage() {
                 <Input
                   value={testModel}
                   onChange={(e) => setTestModel(e.target.value)}
-                  placeholder="模型 ID（留空使用默认）"
+                  placeholder={isExtMode ? 'gemini-web-ext 或 gemini-ext-tab-<id>' : '模型 ID（留空使用默认）'}
                 />
-                <Select
-                  value={testThinking}
-                  options={THINKING_OPTIONS}
-                  onChange={setTestThinking}
-                />
+                {!isExtMode && (
+                  <>
+                    <Select
+                      value={testThinking}
+                      options={THINKING_OPTIONS}
+                      onChange={setTestThinking}
+                    />
+                    <Input
+                      value={testAccountId}
+                      onChange={(e) => setTestAccountId(e.target.value)}
+                      placeholder="指定账号 ID（留空自动轮换）"
+                    />
+                  </>
+                )}
+                {isExtMode && (
+                  <div className="mb-row">
+                    <span className={styles.fieldHint}>每次新开对话</span>
+                    <Switch size="small" checked={testNewChat} onChange={setTestNewChat} />
+                  </div>
+                )}
               </div>
               <Button
                 type="primary"

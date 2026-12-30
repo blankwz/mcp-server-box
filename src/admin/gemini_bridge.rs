@@ -428,6 +428,10 @@ pub(super) struct GeminiWebChatReq {
     max_tokens: Option<u64>,
     #[serde(default)]
     temperature: Option<f64>,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    new_chat: Option<bool>,
 }
 
 pub(super) async fn gemini_web_chat_api(
@@ -436,13 +440,14 @@ pub(super) async fn gemini_web_chat_api(
 ) -> Response {
     let cfg = state.config.read().await.gemini_web.clone();
     if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        let new_chat = req.new_chat.unwrap_or(!cfg.continue_session);
         return match state
             .gemini_web_ext
             .chat(
                 &req.prompt,
                 req.system_prompt.as_deref(),
                 req.model.as_deref(),
-                !cfg.continue_session,
+                new_chat,
                 cfg.timeout_secs,
             )
             .await
@@ -465,6 +470,7 @@ pub(super) async fn gemini_web_chat_api(
             req.reasoning_effort.as_deref(),
             req.max_tokens,
             req.temperature,
+            req.account_id.as_deref(),
         )
         .await
     {
@@ -611,4 +617,79 @@ pub(super) async fn gemini_web_accounts_verify_api(
         None,
     )
     .await
+}
+
+pub(super) async fn gemini_web_accounts_usage_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    if !is_valid_bridge_account_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "无效的账号 ID" })),
+        )
+            .into_response();
+    }
+    forward_bridge_accounts(
+        &state,
+        reqwest::Method::POST,
+        &format!("accounts/{}/usage", id.trim()),
+        None,
+    )
+    .await
+}
+
+pub(super) async fn gemini_web_accounts_toggle_api(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    if !is_valid_bridge_account_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "无效的账号 ID" })),
+        )
+            .into_response();
+    }
+    forward_bridge_accounts(
+        &state,
+        reqwest::Method::POST,
+        &format!("accounts/{}/toggle", id.trim()),
+        Some(body),
+    )
+    .await
+}
+
+pub(super) async fn gemini_web_gems_list_api(State(state): State<Arc<AppState>>) -> Response {
+    forward_bridge_accounts(&state, reqwest::Method::GET, "gems", None).await
+}
+
+pub(super) async fn gemini_web_ext_tab_stop_api(
+    State(state): State<Arc<AppState>>,
+    Path(tab_id): Path<i64>,
+) -> Response {
+    match state.gemini_web_ext.tab_action(tab_id, "stop").await {
+        Ok(()) => Json(json!({ "ok": true, "tab_id": tab_id, "action": "stop" })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn gemini_web_ext_tab_new_chat_api(
+    State(state): State<Arc<AppState>>,
+    Path(tab_id): Path<i64>,
+) -> Response {
+    match state.gemini_web_ext.tab_action(tab_id, "new_chat").await {
+        Ok(()) => {
+            Json(json!({ "ok": true, "tab_id": tab_id, "action": "new_chat" })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }

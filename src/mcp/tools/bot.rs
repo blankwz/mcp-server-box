@@ -183,6 +183,7 @@ pub(super) async fn tool_gemini_web_chat(
                 reasoning_effort,
                 max_tokens,
                 temperature,
+                None,
             )
             .await?
     };

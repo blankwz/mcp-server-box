@@ -160,8 +160,25 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             post(gemini_web_accounts_verify_api),
         )
         .route(
+            "/api/admin/gemini-web/accounts/{id}/usage",
+            post(gemini_web_accounts_usage_api),
+        )
+        .route(
+            "/api/admin/gemini-web/accounts/{id}/toggle",
+            post(gemini_web_accounts_toggle_api),
+        )
+        .route("/api/admin/gemini-web/gems", get(gemini_web_gems_list_api))
+        .route(
             "/api/admin/gemini-web/extension/rotate-token",
             post(gemini_web_extension_rotate_token_api),
+        )
+        .route(
+            "/api/admin/gemini-web/extension/tabs/{tab_id}/stop",
+            post(gemini_web_ext_tab_stop_api),
+        )
+        .route(
+            "/api/admin/gemini-web/extension/tabs/{tab_id}/new-chat",
+            post(gemini_web_ext_tab_new_chat_api),
         )
         .route(
             "/api/admin/patrol/cards",

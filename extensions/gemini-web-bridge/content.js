@@ -197,6 +197,23 @@ async function runChat(prompt, requestId, newChat) {
   }
 }
 
+function clickStopButton() {
+  const stopSelectors = [
+    'button[aria-label*="Stop generating" i]',
+    'button[aria-label*="Stop response" i]',
+    'button[aria-label*="停止"]',
+    'button.stop-button',
+  ];
+  for (const sel of stopSelectors) {
+    const btn = document.querySelector(sel);
+    if (btn) {
+      btn.click();
+      return true;
+    }
+  }
+  return false;
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'probe') {
     sendResponse({
@@ -208,6 +225,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === 'run_chat') {
     void runChat(msg.prompt || '', msg.request_id || '', Boolean(msg.new_chat)).then(sendResponse);
+    return true;
+  }
+  if (msg.type === 'stop_chat') {
+    const clicked = clickStopButton();
+    sendResponse({ ok: clicked, error: clicked ? '' : '当前没有正在生成的回答' });
+    return false;
+  }
+  if (msg.type === 'new_chat') {
+    void clickNewChatIfRequested(true).then(() => sendResponse({ ok: true }));
     return true;
   }
   return false;

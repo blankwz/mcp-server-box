@@ -3,6 +3,7 @@
 package bridgeapi
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -27,6 +28,7 @@ type accountView struct {
 	balancer.AccountStatus
 	Email string              `json:"email,omitempty"`
 	Abuse *gemini.AbuseStatus `json:"abuse,omitempty"`
+	Usage *gemini.UsageInfo   `json:"usage,omitempty"`
 }
 
 func loopbackAndCSRFGuard() gin.HandlerFunc {
@@ -81,6 +83,7 @@ func Mount(router *gin.Engine, deps Deps) {
 			if client := deps.Pool.Client(acc.AccountID); client != nil {
 				views[i].Email = client.Email()
 				views[i].Abuse = client.AbuseStatus()
+				views[i].Usage = client.CachedUsage()
 			}
 		}
 		c.JSON(http.StatusOK, gin.H{
@@ -240,5 +243,111 @@ func Mount(router *gin.Engine, deps Deps) {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id})
+	})
+
+	g.POST("/accounts/:id/usage", func(c *gin.Context) {
+		id := c.Param("id")
+		client := deps.Pool.Client(id)
+		if client == nil {
+			c.JSON(http.StatusConflict, gin.H{"error": "账号未就绪或不存在"})
+			return
+		}
+		usage, err := client.FetchUsage(c.Request.Context())
+		if err != nil {
+			if errors.Is(err, gemini.ErrUsageUnavailable) {
+				c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "usage": nil, "note": err.Error()})
+				return
+			}
+			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "usage": usage})
+	})
+
+	g.POST("/accounts/:id/toggle", func(c *gin.Context) {
+		id := c.Param("id")
+		var req struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求体: " + err.Error()})
+			return
+		}
+		if err := deps.Accounts.SetEnabled(id, req.Enabled); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "enabled": req.Enabled})
+	})
+
+	g.GET("/gems", func(c *gin.Context) {
+		type gemItem struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"display_name"`
+			GemID       string `json:"gem_id,omitempty"`
+			Kind        string `json:"kind"` // "gem" | "deep_research"
+			Predefined  bool   `json:"predefined,omitempty"`
+			AccountID   string `json:"account_id"`
+		}
+		seen := map[string]bool{}
+		items := []gemItem{}
+		for _, acc := range deps.Pool.Status().Accounts {
+			client := deps.Pool.Client(acc.AccountID)
+			if client == nil {
+				continue
+			}
+			for _, m := range client.Models() {
+				kind := ""
+				if m.Gem != "" {
+					kind = "gem"
+				} else if m.Feature == gemini.FeatureDeepResearch {
+					kind = "deep_research"
+				} else {
+					continue
+				}
+				if seen[m.ID] {
+					continue
+				}
+				seen[m.ID] = true
+				items = append(items, gemItem{
+					ID:          m.ID,
+					DisplayName: m.DisplayName,
+					GemID:       m.Gem,
+					Kind:        kind,
+					Predefined:  m.PredefinedGem,
+					AccountID:   acc.AccountID,
+				})
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{"items": items})
+	})
+
+	g.DELETE("/conversations/:cid", func(c *gin.Context) {
+		cid := strings.TrimSpace(c.Param("cid"))
+		accountID := strings.TrimSpace(c.Query("account_id"))
+		if cid == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "cid 不能为空"})
+			return
+		}
+		var client *gemini.Client
+		if accountID != "" {
+			client = deps.Pool.Client(accountID)
+		} else {
+			for _, acc := range deps.Pool.Status().Accounts {
+				if cl := deps.Pool.Client(acc.AccountID); cl != nil {
+					client = cl
+					break
+				}
+			}
+		}
+		if client == nil {
+			c.JSON(http.StatusConflict, gin.H{"error": "没有就绪的账号可执行删除会话"})
+			return
+		}
+		if err := client.DeleteConversation(c.Request.Context(), cid, 0, "", 0); err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "cid": cid})
 	})
 }

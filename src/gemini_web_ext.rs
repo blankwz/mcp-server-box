@@ -54,11 +54,13 @@ struct ExtConnection {
 
 struct PendingChat {
     tx: oneshot::Sender<Result<GeminiWebChatResult>>,
+    delta_tx: Option<mpsc::UnboundedSender<String>>,
 }
 
 struct ExtHubInner {
     connections: HashMap<String, ExtConnection>,
     pending: HashMap<String, PendingChat>,
+    pending_actions: HashMap<String, oneshot::Sender<Result<()>>>,
 }
 
 pub struct GeminiWebExtHub {
@@ -71,6 +73,7 @@ impl GeminiWebExtHub {
             inner: Mutex::new(ExtHubInner {
                 connections: HashMap::new(),
                 pending: HashMap::new(),
+                pending_actions: HashMap::new(),
             }),
         }
     }
@@ -147,7 +150,9 @@ impl GeminiWebExtHub {
             let Some((conn_tx, tab_id)) = chosen else {
                 bail!("当前没有已连接的 Chrome Gemini 标签页，请先在 Chrome 中加载扩展并打开 https://gemini.google.com");
             };
-            guard.pending.insert(req_id.clone(), PendingChat { tx });
+            guard
+                .pending
+                .insert(req_id.clone(), PendingChat { tx, delta_tx: None });
             (conn_tx, tab_id)
         };
 
@@ -177,6 +182,264 @@ impl GeminiWebExtHub {
                     "等待 Chrome 扩展返回 Gemini 回复超时（{}s）",
                     wait_dur.as_secs()
                 ))
+            }
+        }
+    }
+
+    /// Dispatch a chat request with a live delta channel for true SSE streaming.
+    pub async fn chat_stream(
+        &self,
+        prompt: &str,
+        system_prompt: Option<&str>,
+        requested_model: Option<&str>,
+        new_chat: bool,
+    ) -> Result<(
+        String,
+        mpsc::UnboundedReceiver<String>,
+        oneshot::Receiver<Result<GeminiWebChatResult>>,
+    )> {
+        let prompt_trimmed = prompt.trim();
+        if prompt_trimmed.is_empty() {
+            bail!("prompt 不能为空");
+        }
+        let preferred_tab_id = requested_model
+            .and_then(|m| m.trim().strip_prefix("gemini-ext-tab-"))
+            .and_then(|s| s.parse::<i64>().ok());
+
+        let req_id = format!("ext_{}", uuid::Uuid::new_v4().simple());
+        let (tx, rx) = oneshot::channel();
+        let (delta_tx, delta_rx) = mpsc::unbounded_channel();
+
+        let (conn_tx, target_tab_id) = {
+            let mut guard = self.inner.lock().await;
+            let mut chosen: Option<(mpsc::UnboundedSender<String>, i64)> = None;
+            if let Some(pref_id) = preferred_tab_id {
+                for conn in guard.connections.values() {
+                    if let Some(tab) = conn.tabs.iter().find(|t| t.tab_id == pref_id) {
+                        chosen = Some((conn.tx.clone(), tab.tab_id));
+                        break;
+                    }
+                }
+            }
+            if chosen.is_none() {
+                for conn in guard.connections.values() {
+                    if let Some(tab) = conn.tabs.iter().find(|t| !t.busy) {
+                        chosen = Some((conn.tx.clone(), tab.tab_id));
+                        break;
+                    }
+                }
+            }
+            if chosen.is_none() {
+                for conn in guard.connections.values() {
+                    if let Some(tab) = conn.tabs.first() {
+                        chosen = Some((conn.tx.clone(), tab.tab_id));
+                        break;
+                    }
+                }
+            }
+            let Some((conn_tx, tab_id)) = chosen else {
+                bail!("当前没有已连接的 Chrome Gemini 标签页，请先在 Chrome 中加载扩展并打开 https://gemini.google.com");
+            };
+            guard.pending.insert(
+                req_id.clone(),
+                PendingChat {
+                    tx,
+                    delta_tx: Some(delta_tx),
+                },
+            );
+            (conn_tx, tab_id)
+        };
+
+        let payload = json!({
+            "type": "chat_request",
+            "request_id": req_id,
+            "tab_id": target_tab_id,
+            "prompt": prompt_trimmed,
+            "system_prompt": system_prompt.unwrap_or(""),
+            "new_chat": new_chat,
+        });
+        if conn_tx.send(payload.to_string()).is_err() {
+            let mut guard = self.inner.lock().await;
+            guard.pending.remove(&req_id);
+            bail!("Chrome 扩展 WebSocket 连接已断开");
+        }
+        Ok((req_id, delta_rx, rx))
+    }
+
+    /// Build a true OpenAI SSE `Response` backed by live `chat_delta` chunks from the Chrome extension.
+    pub async fn stream_openai_sse_response(
+        &self,
+        prompt: &str,
+        system_prompt: Option<&str>,
+        requested_model: Option<&str>,
+        new_chat: bool,
+        timeout_secs: u64,
+    ) -> Response {
+        let (_req_id, mut delta_rx, done_rx) = match self
+            .chat_stream(prompt, system_prompt, requested_model, new_chat)
+            .await
+        {
+            Ok(tuple) => tuple,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": { "message": e.to_string() } })),
+                )
+                    .into_response();
+            }
+        };
+        let (out_tx, out_rx) = mpsc::unbounded_channel::<Result<String, std::io::Error>>();
+        let model_label = requested_model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("gemini-web-ext")
+            .to_string();
+        let id = format!("chatcmpl-ext-{}", uuid::Uuid::new_v4().simple());
+        let wait_dur = Duration::from_secs(timeout_secs.clamp(15, 600));
+
+        tokio::spawn(async move {
+            let mut sent_any_delta = false;
+            let mut done_fut = Box::pin(tokio::time::timeout(wait_dur, done_rx));
+            loop {
+                tokio::select! {
+                    maybe_delta = delta_rx.recv() => {
+                        if let Some(delta) = maybe_delta {
+                            sent_any_delta = true;
+                            let chunk = json!({
+                                "id": id,
+                                "object": "chat.completion.chunk",
+                                "model": model_label,
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": { "content": delta },
+                                    "finish_reason": Value::Null
+                                }]
+                            });
+                            let _ = out_tx.send(Ok(format!("data: {chunk}\n\n")));
+                        }
+                    }
+                    finished = &mut done_fut => {
+                        match finished {
+                            Ok(Ok(Ok(res))) => {
+                                if !sent_any_delta && !res.content.is_empty() {
+                                    let chunk = json!({
+                                        "id": id,
+                                        "object": "chat.completion.chunk",
+                                        "model": res.model,
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": { "role": "assistant", "content": res.content },
+                                            "finish_reason": Value::Null
+                                        }]
+                                    });
+                                    let _ = out_tx.send(Ok(format!("data: {chunk}\n\n")));
+                                }
+                                let end_chunk = json!({
+                                    "id": id,
+                                    "object": "chat.completion.chunk",
+                                    "model": res.model,
+                                    "choices": [{
+                                        "index": 0,
+                                        "delta": {},
+                                        "finish_reason": "stop"
+                                    }]
+                                });
+                                let _ = out_tx.send(Ok(format!("data: {end_chunk}\n\ndata: [DONE]\n\n")));
+                            }
+                            Ok(Ok(Err(e))) => {
+                                let err_chunk = json!({ "error": { "message": e.to_string() } });
+                                let _ = out_tx.send(Ok(format!("data: {err_chunk}\n\ndata: [DONE]\n\n")));
+                            }
+                            _ => {
+                                let err_chunk = json!({ "error": { "message": "Chrome 扩展流式响应超时或断开" } });
+                                let _ = out_tx.send(Ok(format!("data: {err_chunk}\n\ndata: [DONE]\n\n")));
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+
+        let stream = futures_util::stream::unfold(out_rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream; charset=utf-8")
+            .header("cache-control", "no-cache")
+            .body(axum::body::Body::from_stream(stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    }
+
+    /// Send a remote control action (`"stop"` or `"new_chat"`) to a connected Chrome Gemini tab.
+    pub async fn tab_action(&self, tab_id: i64, action: &str) -> Result<()> {
+        if !matches!(action, "stop" | "new_chat") {
+            bail!("不支持的标签页操作: {action}");
+        }
+        let req_id = format!("act_{}", uuid::Uuid::new_v4().simple());
+        let (tx, rx) = oneshot::channel();
+        let conn_tx = {
+            let mut guard = self.inner.lock().await;
+            let mut found = None;
+            for conn in guard.connections.values() {
+                if conn.tabs.iter().any(|t| t.tab_id == tab_id) {
+                    found = Some(conn.tx.clone());
+                    break;
+                }
+            }
+            let Some(conn_tx) = found else {
+                bail!("未找到已连接的标签页 #{tab_id}");
+            };
+            guard.pending_actions.insert(req_id.clone(), tx);
+            conn_tx
+        };
+
+        let payload = json!({
+            "type": "tab_action",
+            "request_id": req_id,
+            "tab_id": tab_id,
+            "action": action,
+        });
+        if conn_tx.send(payload.to_string()).is_err() {
+            let mut guard = self.inner.lock().await;
+            guard.pending_actions.remove(&req_id);
+            bail!("Chrome 扩展 WebSocket 连接已断开");
+        }
+        match tokio::time::timeout(Duration::from_secs(15), rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(anyhow!("Chrome 扩展连接已断开")),
+            Err(_) => {
+                let mut guard = self.inner.lock().await;
+                guard.pending_actions.remove(&req_id);
+                Err(anyhow!("等待 Chrome 扩展执行操作超时（15s）"))
+            }
+        }
+    }
+
+    async fn push_delta(&self, req_id: &str, text: String) {
+        let guard = self.inner.lock().await;
+        if let Some(p) = guard.pending.get(req_id) {
+            if let Some(ref dtx) = p.delta_tx {
+                let _ = dtx.send(text);
+            }
+        }
+    }
+
+    async fn resolve_action(&self, req_id: &str, ok: bool, err_msg: String) {
+        let pending = {
+            let mut guard = self.inner.lock().await;
+            guard.pending_actions.remove(req_id)
+        };
+        if let Some(tx) = pending {
+            if ok {
+                let _ = tx.send(Ok(()));
+            } else {
+                let _ = tx.send(Err(anyhow!(if err_msg.is_empty() {
+                    "标签页操作失败".to_string()
+                } else {
+                    err_msg
+                })));
             }
         }
     }
@@ -393,6 +656,34 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
                                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                                 .unwrap_or_default();
                             state.gemini_web_ext.update_tabs(&conn_id, tabs).await;
+                        }
+                        "chat_delta" => {
+                            let req_id =
+                                val.get("request_id").and_then(Value::as_str).unwrap_or("");
+                            let text = val
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if !req_id.is_empty() && !text.is_empty() {
+                                state.gemini_web_ext.push_delta(req_id, text).await;
+                            }
+                        }
+                        "action_result" => {
+                            let req_id =
+                                val.get("request_id").and_then(Value::as_str).unwrap_or("");
+                            let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                            let err_msg = val
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if !req_id.is_empty() {
+                                state
+                                    .gemini_web_ext
+                                    .resolve_action(req_id, ok, err_msg)
+                                    .await;
+                            }
                         }
                         "chat_done" => {
                             let req_id =

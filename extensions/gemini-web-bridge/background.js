@@ -131,6 +131,10 @@ async function connect() {
     }
     if (msg.type === 'chat_request') {
       void handleChatRequest(msg);
+      return;
+    }
+    if (msg.type === 'tab_action') {
+      void handleTabAction(msg);
     }
   };
 
@@ -146,6 +150,36 @@ async function connect() {
     }
     scheduleReconnect();
   };
+}
+
+async function handleTabAction(msg) {
+  const { request_id, tab_id, action } = msg;
+  const tabs = await scanGeminiTabs();
+  const target = tabs.find((t) => tab_id && t.tab_id === tab_id) || tabs[0];
+  if (!target) {
+    sendJson({ type: 'action_result', request_id, ok: false, error: '未找到目标 Gemini 标签页' });
+    return;
+  }
+  try {
+    const res = await chrome.tabs.sendMessage(target.tab_id, {
+      type: action === 'stop' ? 'stop_chat' : 'new_chat',
+    });
+    sendJson({
+      type: 'action_result',
+      request_id,
+      ok: Boolean(res && res.ok),
+      error: (res && res.error) || '',
+    });
+  } catch (e) {
+    sendJson({
+      type: 'action_result',
+      request_id,
+      ok: false,
+      error: e instanceof Error ? e.message : String(e),
+    });
+  } finally {
+    await pushTabsUpdate();
+  }
 }
 
 async function handleChatRequest(msg) {
