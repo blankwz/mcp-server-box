@@ -278,18 +278,30 @@ fn build_all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "fs_read_batch",
-            "Read multiple files (up to 10) in a single request to reduce remote round-trip latency.",
+            "Read multiple files (paths, up to 10) and/or targeted line slices (slices, up to 30) in a single call with concurrent disk-read deduplication.",
             json!({
                 "type": "object",
-                "required": ["paths"],
                 "properties": {
                     "workspace": { "type": "string", "description": "Workspace name or alias (default: 'default')" },
                     "paths": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "List of relative file paths to read (max 10)"
+                        "description": "Optional list of relative file paths to read from line 1 (max 10)"
                     },
-                    "max_lines_per_file": { "type": "integer", "description": "Max lines to read per file (default: 200)" }
+                    "slices": {
+                        "type": "array",
+                        "description": "Optional list of targeted line ranges to read (max 30; ideal after fs_quick_outline)",
+                        "items": {
+                            "type": "object",
+                            "required": ["path"],
+                            "properties": {
+                                "path": { "type": "string", "description": "Relative file path" },
+                                "start_line": { "type": "integer", "description": "1-based start line (default: 1)" },
+                                "end_line": { "type": "integer", "description": "1-based end line inclusive (default: start_line + 199, max span 2000)" }
+                            }
+                        }
+                    },
+                    "max_lines_per_file": { "type": "integer", "description": "Max lines to read per file for `paths` entries (default: 200)" }
                 }
             }),
             ann_readonly(false),
@@ -849,7 +861,7 @@ fn build_all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "fs_batch_search",
-            "Run up to 20 literal/regex/glob queries concurrently in a single call to minimize remote round-trips (auto-spools outputs > 10 KiB to log file).",
+            "Run up to 20 literal/regex/glob/fuzzy queries concurrently with shared directory-walk and text caching (auto-spools outputs > 32 KiB to log file).",
             json!({
                 "type": "object",
                 "required": ["queries"],
@@ -862,8 +874,8 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                             "type": "object",
                             "required": ["kind", "pattern"],
                             "properties": {
-                                "kind": { "type": "string", "enum": ["literal", "regex", "glob"], "description": "Query type: literal, regex, or glob" },
-                                "pattern": { "type": "string", "description": "Search pattern or filename glob" },
+                                "kind": { "type": "string", "enum": ["literal", "regex", "glob", "fuzzy"], "description": "Query type: literal, regex, glob, or fuzzy (ranked fuzzy path match)" },
+                                "pattern": { "type": "string", "description": "Search pattern, filename glob, or fuzzy path tokens" },
                                 "path": { "type": "string", "description": "Optional relative subdirectory (default: '.')" }
                             }
                         }
@@ -1160,6 +1172,38 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                     },
                     "timeout_secs": { "type": "integer", "description": "Optional Smart Hold seconds (1-120, default: 45; if still running after hold, auto-promotes to background process)" },
                     "request_oneshot_approval": { "type": "boolean", "description": "If true and the command is not in shell_whitelist (while still passing built-in dangerous command checks), pause and request a one-time remote approval via IM (/approve <id>) or Web UI without modifying the static whitelist (default: false)" }
+                }
+            }),
+            ann_exec(true),
+        ),
+        make_tool(
+            "run_checks",
+            "Run up to 10 independent whitelisted checks (typecheck, lint, tests, build) concurrently under a shared Smart Hold budget (default 45s). Passing checks return 1-line summaries; failing checks include tail logs.",
+            json!({
+                "type": "object",
+                "required": ["checks"],
+                "properties": {
+                    "workspace": { "type": "string", "description": "Default workspace name or alias for checks (default: 'default')" },
+                    "checks": {
+                        "type": "array",
+                        "description": "List of 1-10 independent checks to execute concurrently",
+                        "items": {
+                            "type": "object",
+                            "required": ["command"],
+                            "properties": {
+                                "name": { "type": "string", "description": "Short check label (e.g. 'cargo_check', 'unit_tests')" },
+                                "command": { "type": "string", "description": "Whitelisted executable or command line" },
+                                "args": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "Optional explicit argv array"
+                                },
+                                "workspace": { "type": "string", "description": "Optional per-check workspace override" }
+                            }
+                        }
+                    },
+                    "timeout_secs": { "type": "integer", "description": "Shared Smart Hold budget in seconds (1-120, default: 45)" },
+                    "fail_tail_lines": { "type": "integer", "description": "Tail log lines kept per failed check (10-400, default: 80)" }
                 }
             }),
             ann_exec(true),

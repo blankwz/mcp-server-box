@@ -428,6 +428,7 @@ pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
                 | "fs_delete"
                 | "fs_move"
                 | "shell_exec"
+                | "run_checks"
                 | "task_list"
                 | "task_get"
                 | "task_create"
@@ -591,8 +592,9 @@ const MEDIUM_TOOLS: [&str; 33] = [
     "gemini_web_keepalive",
 ];
 
-const EXEC_TOOLS: [&str; 14] = [
+const EXEC_TOOLS: [&str; 15] = [
     "shell_exec",
+    "run_checks",
     "proc_start",
     "proc_logs",
     "proc_stop",

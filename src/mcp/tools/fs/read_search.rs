@@ -95,11 +95,71 @@ pub(super) fn glob_to_regex(glob: &str) -> Result<Regex> {
     Regex::new(&re).map_err(|e| anyhow!("invalid glob '{}': {}", glob, e))
 }
 
+/// Score a fuzzy path match (higher is better; `None` means no match).
+/// Supports multi-token substring matching as well as ordered subsequence matching.
+pub(super) fn fuzzy_path_score(pattern: &str, rel_path: &str, file_name: &str) -> Option<i64> {
+    let pat_lower = pattern.trim().to_ascii_lowercase();
+    if pat_lower.is_empty() {
+        return None;
+    }
+    let rel_lower = rel_path.to_ascii_lowercase();
+    let name_lower = file_name.to_ascii_lowercase();
+
+    // 1. Exact filename or full-path substring
+    if name_lower == pat_lower {
+        return Some(10_000 - rel_lower.len() as i64);
+    }
+    if name_lower.contains(&pat_lower) {
+        return Some(6_000 - rel_lower.len() as i64);
+    }
+    if rel_lower.contains(&pat_lower) {
+        return Some(4_000 - rel_lower.len() as i64);
+    }
+
+    // 2. Multi-token all-contained match (e.g. "mcp tools exec")
+    let tokens: Vec<&str> = pat_lower.split_whitespace().collect();
+    if tokens.len() > 1 && tokens.iter().all(|t| rel_lower.contains(t)) {
+        let name_hits = tokens.iter().filter(|t| name_lower.contains(*t)).count() as i64;
+        return Some(3_000 + name_hits * 300 - rel_lower.len() as i64);
+    }
+
+    // 3. Ordered character subsequence match across rel_path
+    let mut pat_chars = pat_lower.chars().filter(|c| !c.is_whitespace()).peekable();
+    let mut consecutive = 0i64;
+    let mut score = 1_000i64;
+    let mut prev_matched = false;
+    for ch in rel_lower.chars() {
+        if let Some(&target) = pat_chars.peek() {
+            if ch == target {
+                pat_chars.next();
+                if prev_matched {
+                    consecutive += 1;
+                    score += consecutive * 15;
+                } else {
+                    consecutive = 1;
+                }
+                prev_matched = true;
+                continue;
+            }
+        }
+        prev_matched = false;
+    }
+    if pat_chars.peek().is_none() {
+        Some(score - rel_lower.len() as i64)
+    } else {
+        None
+    }
+}
+
 pub(in crate::mcp::tools) async fn tool_fs_batch_search(
     state: &Arc<AppState>,
     args: &JsonObject,
 ) -> Result<String> {
-    const SMART_OUTPUT_BYTES: usize = 10 * 1024;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    const SMART_OUTPUT_BYTES: usize = 32 * 1024;
     let ws = workspace_arg(args).to_string();
     let queries_val = args
         .get("queries")
@@ -116,8 +176,17 @@ pub(in crate::mcp::tools) async fn tool_fs_batch_search(
         idx: usize,
         kind: String,
         pattern: String,
-        root: std::path::PathBuf,
-        abs_path: std::path::PathBuf,
+        root: PathBuf,
+        abs_path: PathBuf,
+    }
+
+    #[derive(Clone)]
+    struct WalkedEntry {
+        abs_path: PathBuf,
+        rel_path: String,
+        file_name: String,
+        is_dir: bool,
+        size_bytes: u64,
     }
 
     let mut specs = Vec::with_capacity(queries_val.len());
@@ -149,8 +218,78 @@ pub(in crate::mcp::tools) async fn tool_fs_batch_search(
         }
     }
 
+    // Deduplicate directory walks across all queries targeting the same (root, abs_path)
+    let mut unique_dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for spec in &specs {
+        let key = (spec.root.clone(), spec.abs_path.clone());
+        if !unique_dirs.contains(&key) {
+            unique_dirs.push(key);
+        }
+    }
+
+    let walk_cache: Arc<HashMap<(PathBuf, PathBuf), Arc<Vec<WalkedEntry>>>> =
+        tokio::task::spawn_blocking(move || {
+            let mut map = HashMap::with_capacity(unique_dirs.len());
+            for (root, abs_path) in unique_dirs {
+                let mut builder = WalkBuilder::new(&abs_path);
+                builder
+                    .hidden(false)
+                    .git_ignore(true)
+                    .add_custom_ignore_filename(".mcpignore");
+                let mut entries = Vec::new();
+                for entry in builder.build().flatten() {
+                    let p = entry.path();
+                    if p == abs_path {
+                        continue;
+                    }
+                    let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                    let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+                    if !is_dir && !is_file {
+                        continue;
+                    }
+                    if is_mcpignored(&root, p, is_dir) {
+                        continue;
+                    }
+                    let rel_path = p
+                        .strip_prefix(&root)
+                        .unwrap_or(p)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let file_name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let size_bytes = if is_file {
+                        entry.metadata().map(|m| m.len()).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    entries.push(WalkedEntry {
+                        abs_path: p.to_path_buf(),
+                        rel_path,
+                        file_name,
+                        is_dir,
+                        size_bytes,
+                    });
+                }
+                map.insert((root, abs_path), Arc::new(entries));
+            }
+            Arc::new(map)
+        })
+        .await?;
+
+    // Shared lazy text-file cache so multiple literal/regex queries read each file at most once
+    let text_cache: Arc<Mutex<HashMap<PathBuf, Option<Arc<String>>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
     let mut handles = Vec::with_capacity(specs.len());
     for spec in specs {
+        let entries = walk_cache
+            .get(&(spec.root.clone(), spec.abs_path.clone()))
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Vec::new()));
+        let text_cache = Arc::clone(&text_cache);
         handles.push(tokio::task::spawn_blocking(move || -> (usize, String) {
             let header = format!(
                 "### Query #{} [{}] `{}`\n",
@@ -158,11 +297,6 @@ pub(in crate::mcp::tools) async fn tool_fs_batch_search(
                 spec.kind,
                 spec.pattern
             );
-            let mut builder = WalkBuilder::new(&spec.abs_path);
-            builder
-                .hidden(false)
-                .git_ignore(true)
-                .add_custom_ignore_filename(".mcpignore");
 
             let mut hits = Vec::new();
             match spec.kind.as_str() {
@@ -171,28 +305,36 @@ pub(in crate::mcp::tools) async fn tool_fs_batch_search(
                         Ok(r) => r,
                         Err(e) => return (spec.idx, format!("{}ERROR: {}\n", header, e)),
                     };
-                    for entry in builder.build().flatten() {
-                        let p = entry.path();
-                        if p == spec.abs_path {
-                            continue;
-                        }
-                        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                        if is_mcpignored(&spec.root, p, is_dir) {
-                            continue;
-                        }
-                        let rel = p
-                            .strip_prefix(&spec.root)
-                            .unwrap_or(p)
-                            .to_string_lossy()
-                            .replace('\\', "/");
-                        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                        if re.is_match(&rel) || re.is_match(fname) {
-                            hits.push(if is_dir { format!("{}/", rel) } else { rel });
+                    for entry in entries.iter() {
+                        if re.is_match(&entry.rel_path) || re.is_match(&entry.file_name) {
+                            hits.push(if entry.is_dir {
+                                format!("{}/", entry.rel_path)
+                            } else {
+                                entry.rel_path.clone()
+                            });
                             if hits.len() >= 60 {
                                 break;
                             }
                         }
                     }
+                }
+                "fuzzy" => {
+                    let mut scored: Vec<(i64, String)> = Vec::new();
+                    for entry in entries.iter() {
+                        if let Some(score) =
+                            fuzzy_path_score(&spec.pattern, &entry.rel_path, &entry.file_name)
+                        {
+                            let display = if entry.is_dir {
+                                format!("{}/", entry.rel_path)
+                            } else {
+                                entry.rel_path.clone()
+                            };
+                            scored.push((score, display));
+                        }
+                    }
+                    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                    scored.truncate(60);
+                    hits.extend(scored.into_iter().map(|(_, p)| p));
                 }
                 "regex" | "literal" => {
                     let re_opt = if spec.kind == "regex" {
@@ -203,36 +345,37 @@ pub(in crate::mcp::tools) async fn tool_fs_batch_search(
                     } else {
                         None
                     };
-                    for entry in builder.build().flatten() {
-                        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    for entry in entries.iter() {
+                        if entry.is_dir || entry.size_bytes > 2 * 1024 * 1024 {
                             continue;
                         }
-                        let p = entry.path();
-                        if is_mcpignored(&spec.root, p, false) {
-                            continue;
-                        }
-                        if entry
-                            .metadata()
-                            .map(|m| m.len() > 2 * 1024 * 1024)
-                            .unwrap_or(false)
-                        {
-                            continue;
-                        }
-                        let Ok(content) = std::fs::read_to_string(p) else {
-                            continue;
+                        let content_opt = {
+                            let guard = text_cache.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.get(&entry.abs_path).cloned()
                         };
-                        let rel = p
-                            .strip_prefix(&spec.root)
-                            .unwrap_or(p)
-                            .to_string_lossy()
-                            .replace('\\', "/");
+                        let content = match content_opt {
+                            Some(Some(c)) => c,
+                            Some(None) => continue,
+                            None => {
+                                let loaded = std::fs::read_to_string(&entry.abs_path)
+                                    .ok()
+                                    .map(Arc::new);
+                                let mut guard =
+                                    text_cache.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.insert(entry.abs_path.clone(), loaded.clone());
+                                match loaded {
+                                    Some(c) => c,
+                                    None => continue,
+                                }
+                            }
+                        };
                         for (i, line) in content.lines().enumerate() {
                             let matched = match &re_opt {
                                 Some(r) => r.is_match(line),
                                 None => line.contains(&spec.pattern),
                             };
                             if matched {
-                                hits.push(format!("{}:{}: {}", rel, i + 1, line.trim()));
+                                hits.push(format!("{}:{}: {}", entry.rel_path, i + 1, line.trim()));
                                 if hits.len() >= 40 {
                                     break;
                                 }
@@ -247,7 +390,7 @@ pub(in crate::mcp::tools) async fn tool_fs_batch_search(
                     return (
                         spec.idx,
                         format!(
-                            "{}ERROR: unsupported kind '{}' (use literal|regex|glob)\n",
+                            "{}ERROR: unsupported kind '{}' (use literal|regex|glob|fuzzy)\n",
                             header, other
                         ),
                     );

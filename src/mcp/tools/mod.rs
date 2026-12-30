@@ -109,6 +109,7 @@ pub async fn dispatch_tool(
             | "fs_apply_edits"
             | "sys_log_tail"
             | "shell_exec"
+            | "run_checks"
             | "proc_start"
             | "term_open"
     ) {
@@ -211,6 +212,7 @@ pub async fn dispatch_tool(
         "local_http_probe" => exec::tool_local_http_probe(args).await?,
         "net_probe" => exec::tool_net_probe(args).await?,
         "shell_exec" => exec::tool_shell_exec(state, client, args).await?,
+        "run_checks" => exec::tool_run_checks(state, client, args).await?,
         "proc_start" => exec::tool_proc_start(state, &client.policy_id, args).await?,
         "proc_logs" => exec::tool_proc_logs(state, client, args).await?,
         "proc_stop" => exec::tool_proc_stop(state, client, args).await?,

@@ -1032,3 +1032,222 @@ async fn test_desktop_uia_safety_gates_and_dry_run_input() {
     assert_eq!(resolved[0].x, Some(140));
     assert_eq!(resolved[0].y, Some(215));
 }
+
+#[tokio::test]
+async fn test_t087_fs_read_batch_slices_and_dedup() {
+    use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
+    use crate::db::Database;
+    use crate::mcp::tools::dispatch_tool;
+    use crate::security::AuthenticatedClient;
+    use crate::state::AppState;
+    use serde_json::{json, Map};
+
+    let dir = tempfile::tempdir().unwrap();
+    let a_lines: Vec<String> = (1..=30).map(|i| format!("a_line_{}", i)).collect();
+    let b_lines: Vec<String> = (1..=20).map(|i| format!("b_line_{}", i)).collect();
+    std::fs::write(dir.path().join("a.txt"), a_lines.join("\n")).unwrap();
+    std::fs::write(dir.path().join("b.txt"), b_lines.join("\n")).unwrap();
+
+    let cfg_path = dir.path().join("config.toml");
+    let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+    cfg.security.mode = SecurityMode::Readwrite;
+    cfg.workspaces[0].permission = WorkspacePermission::Rw;
+    cfg.save(&cfg_path).unwrap();
+
+    let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
+    let state = AppState::new(cfg_path, cfg, db);
+    let client = AuthenticatedClient {
+        token_name: "tester".to_string(),
+        client_ip: "127.0.0.1".to_string(),
+        policy_id: "full".to_string(),
+        allowed_workspaces: vec![],
+    };
+
+    // Slices-only call targeting two ranges of the same file + another file
+    let mut args = Map::new();
+    args.insert(
+        "slices".into(),
+        json!([
+            { "path": "a.txt", "start_line": 3, "end_line": 5 },
+            { "path": "a.txt", "start_line": 25, "end_line": 27 },
+            { "path": "b.txt", "start_line": 10, "end_line": 12 }
+        ]),
+    );
+    let res = dispatch_tool(&state, &client, "fs_read_batch", &args)
+        .await
+        .unwrap();
+    let text = res[0].as_text().unwrap().text.as_str();
+    assert!(text.contains("=== a.txt (lines 3-5 of 30) ==="));
+    assert!(text.contains("    3 | a_line_3"));
+    assert!(text.contains("    5 | a_line_5"));
+    assert!(!text.contains("a_line_6"));
+    assert!(text.contains("=== a.txt (lines 25-27 of 30) ==="));
+    assert!(text.contains("   25 | a_line_25"));
+    assert!(text.contains("=== b.txt (lines 10-12 of 20) ==="));
+    assert!(text.contains("   10 | b_line_10"));
+
+    // Files read via slices must also satisfy WRITE_GUARD
+    let mut w_args = Map::new();
+    w_args.insert("path".into(), json!("b.txt"));
+    w_args.insert("content".into(), json!("updated"));
+    assert!(dispatch_tool(&state, &client, "fs_write", &w_args)
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn test_t087_fs_batch_search_fuzzy_and_32k_inline() {
+    use crate::config::AppConfig;
+    use crate::db::Database;
+    use crate::mcp::tools::dispatch_tool;
+    use crate::security::AuthenticatedClient;
+    use crate::state::AppState;
+    use serde_json::{json, Map};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src/mcp/tools")).unwrap();
+    std::fs::write(
+        dir.path().join("src/mcp/tools/exec_runner.rs"),
+        "pub fn run_checks() { /* needle_alpha */ }\n",
+    )
+    .unwrap();
+    // Create a file producing >10 KiB but <32 KiB of matched lines to verify raised 32 KiB inline cap
+    let mut big_lines = Vec::new();
+    let pad = "中".repeat(120); // 360 UTF-8 bytes per line
+    for i in 0..40 {
+        big_lines.push(format!("HIT_32K_{:02}: {}", i, pad));
+    }
+    std::fs::write(dir.path().join("src/big_utf8.txt"), big_lines.join("\n")).unwrap();
+
+    let cfg_path = dir.path().join("config.toml");
+    let cfg = AppConfig::new_default("pw", "tok", dir.path());
+    cfg.save(&cfg_path).unwrap();
+
+    let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
+    let state = AppState::new(cfg_path, cfg, db);
+    let client = AuthenticatedClient {
+        token_name: "tester".to_string(),
+        client_ip: "127.0.0.1".to_string(),
+        policy_id: "full".to_string(),
+        allowed_workspaces: vec![],
+    };
+
+    let mut args = Map::new();
+    args.insert(
+        "queries".into(),
+        json!([
+            { "kind": "fuzzy", "pattern": "mcp exec" },
+            { "kind": "literal", "pattern": "needle_alpha" },
+            { "kind": "literal", "pattern": "HIT_32K_" }
+        ]),
+    );
+    let res = dispatch_tool(&state, &client, "fs_batch_search", &args)
+        .await
+        .unwrap();
+    let text = res[0].as_text().unwrap().text.as_str();
+    assert!(text.contains("src/mcp/tools/exec_runner.rs"));
+    assert!(text.contains("HIT_32K_00"));
+    assert!(text.contains("HIT_32K_39"));
+    assert!(
+        text.len() > 10 * 1024,
+        "expected >10 KiB inline output without spooling, got {} bytes",
+        text.len()
+    );
+    assert!(
+        !text.contains("truncated"),
+        "output under 32 KiB should remain fully inline"
+    );
+}
+
+#[tokio::test]
+async fn test_t087_run_checks_concurrent_and_whitelist_guard() {
+    use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
+    use crate::db::Database;
+    use crate::mcp::tools::{all_tool_definitions, dispatch_tool};
+    use crate::mcp::schema::validate_gemini_schema;
+    use crate::security::AuthenticatedClient;
+    use crate::state::AppState;
+    use serde_json::{json, Map};
+
+    // Verify updated/new tool schemas pass Gemini validation
+    for tool in all_tool_definitions() {
+        if matches!(
+            tool.name.as_ref(),
+            "fs_read_batch" | "fs_batch_search" | "run_checks"
+        ) {
+            validate_gemini_schema(tool.name.as_ref(), tool.input_schema.as_ref())
+                .expect("tool schema must be Gemini-compatible");
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+    cfg.security.mode = SecurityMode::Readwrite;
+    cfg.workspaces[0].permission = WorkspacePermission::Rw;
+
+    let prog = "cargo";
+    let pass_args = vec!["--version"];
+    let fail_args = vec!["__nonexistent_subcmd_t087__"];
+
+    if let Some(full_pol) = cfg.policies.iter_mut().find(|p| p.id == "full") {
+        if !full_pol.shell_whitelist.iter().any(|w| w == prog) {
+            full_pol.shell_whitelist.push(prog.to_string());
+        }
+    }
+    cfg.save(&cfg_path).unwrap();
+
+    let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
+    let state = AppState::new(cfg_path, cfg, db);
+    let client = AuthenticatedClient {
+        token_name: "tester".to_string(),
+        client_ip: "127.0.0.1".to_string(),
+        policy_id: "full".to_string(),
+        allowed_workspaces: vec![],
+    };
+
+    // 1. Whitelist guard rejects non-whitelisted command before spawning any check
+    let mut blocked_args = Map::new();
+    blocked_args.insert(
+        "checks".into(),
+        json!([
+            { "name": "ok_one", "command": prog, "args": pass_args },
+            { "name": "bad_one", "command": "non_whitelisted_binary_xyz --check" }
+        ]),
+    );
+    assert!(dispatch_tool(&state, &client, "run_checks", &blocked_args)
+        .await
+        .is_err());
+
+    // 2. Concurrent execution: passing check stays compact, failing check surfaces tail logs
+    let mut args = Map::new();
+    args.insert(
+        "checks".into(),
+        json!([
+            { "name": "passing_check", "command": prog, "args": pass_args },
+            { "name": "failing_check", "command": prog, "args": fail_args }
+        ]),
+    );
+    args.insert("timeout_secs".into(), json!(30));
+    let res = dispatch_tool(&state, &client, "run_checks", &args)
+        .await
+        .unwrap();
+    let text = res[0].as_text().unwrap().text.as_str();
+    assert!(
+        text.contains("Checks: 1/2 passed, 1 failed, 0 running"),
+        "got:\n{}",
+        text
+    );
+    assert!(text.contains("- [PASS] passing_check"), "got:\n{}", text);
+    assert!(
+        !text.contains("cargo 1."),
+        "passing check stdout should be suppressed into compact summary, got:\n{}",
+        text
+    );
+    assert!(text.contains("- [FAIL] failing_check (exit="), "got:\n{}", text);
+    assert!(
+        text.contains("no such command") || text.contains("__nonexistent_subcmd_t087__"),
+        "failing check should include error tail log, got:\n{}",
+        text
+    );
+}

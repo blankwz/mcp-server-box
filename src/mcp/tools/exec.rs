@@ -683,6 +683,321 @@ pub(super) async fn tool_shell_exec(
     }
 }
 
+pub(super) async fn tool_run_checks(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
+    const MAX_CHECKS: usize = 10;
+    const PER_FAIL_LOG_BYTES: usize = 6 * 1024;
+
+    let default_ws = workspace_arg(args);
+    let checks_val = args
+        .get("checks")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("missing required array parameter 'checks'"))?;
+    if checks_val.is_empty() {
+        bail!("'checks' must contain at least 1 check");
+    }
+    if checks_val.len() > MAX_CHECKS {
+        bail!(
+            "BATCH_LIMIT_EXCEEDED: 'checks' supports at most {} checks per call (got {})",
+            MAX_CHECKS,
+            checks_val.len()
+        );
+    }
+
+    let fail_tail_lines = arg_u64(args, "fail_tail_lines")
+        .unwrap_or(80)
+        .clamp(10, 400) as usize;
+
+    struct CheckSpec {
+        idx: usize,
+        name: String,
+        command: String,
+        explicit_args: Option<Vec<String>>,
+        resolved: crate::security::ResolvedPath,
+    }
+
+    let (specs, budget_secs, sandbox_cfg) = {
+        let cfg = state.config.read().await;
+        let policy = cfg
+            .get_policy(&client.policy_id)
+            .ok_or_else(|| anyhow!("POLICY_NOT_FOUND: '{}'", client.policy_id))?;
+
+        let mut parsed = Vec::with_capacity(checks_val.len());
+        for (idx, item) in checks_val.iter().enumerate() {
+            let Some(obj) = item.as_object() else {
+                bail!("checks[{}] must be an object", idx);
+            };
+            let command = obj
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("checks[{}] missing required 'command'", idx))?
+                .to_string();
+            let explicit_args: Option<Vec<String>> = obj
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                });
+            let name = obj
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("check_{}", idx + 1));
+            let item_ws = obj
+                .get("workspace")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_ws);
+
+            let base_ws = item_ws.split_once('@').map(|(b, _)| b).unwrap_or(item_ws);
+            let canonical_ws = cfg
+                .find_workspace(base_ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| base_ws.to_string());
+            check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+
+            let check_line = match &explicit_args {
+                Some(a) if !a.is_empty() => format!("{} {}", command, a.join(" ")),
+                _ => command.clone(),
+            };
+            check_dangerous_command(&check_line, &cfg.security.blocked_command_patterns)?;
+            validate_command_with_context(
+                &check_line,
+                &policy.shell_whitelist,
+                &cfg.security.blocked_command_patterns,
+                Some(&policy.id),
+                Some(&policy.name),
+                "Shell 命令白名单 (shell_whitelist)",
+            )?;
+
+            let resolved = resolve_workspace_path(&cfg, item_ws, ".", false)?;
+            crate::security::check_script_file_safety(
+                &resolved.abs_path,
+                &command,
+                explicit_args.as_deref(),
+            )?;
+
+            parsed.push(CheckSpec {
+                idx,
+                name,
+                command,
+                explicit_args,
+                resolved,
+            });
+        }
+
+        let budget =
+            resolve_shell_hold_secs(arg_u64(args, "timeout_secs"), cfg.security.smart_hold_secs);
+        (parsed, budget, cfg.security.sandbox.clone())
+    };
+
+    let overall_start = std::time::Instant::now();
+    let deadline = overall_start + Duration::from_secs(budget_secs);
+    let proxy_addr = state.sandbox_proxy.listen_addr();
+    let profile_dir = state.sandbox_profiles_dir();
+    let use_sandbox = sandbox_cfg.apply_to_shell
+        && (sandbox_cfg.mode != crate::sandbox::SandboxMode::Off || proxy_addr.is_some());
+
+    struct CheckOutcome {
+        idx: usize,
+        name: String,
+        status: String,
+        exit_code: Option<i32>,
+        proc_id: String,
+        elapsed_ms: u64,
+        tail_log: String,
+    }
+
+    let mut handles = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let state_cl = Arc::clone(state);
+        let sandbox_cfg_cl = sandbox_cfg.clone();
+        let profile_dir_cl = profile_dir.clone();
+        handles.push(tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let sandbox_ctx = if use_sandbox {
+                Some(crate::sandbox::SandboxExecContext {
+                    cfg: &sandbox_cfg_cl,
+                    mode_override: None,
+                    profile_dir: &profile_dir_cl,
+                    workspace_root: Some(&spec.resolved.abs_path),
+                    writable: true,
+                    extra_allowed_domains: &[],
+                    proxy_addr,
+                })
+            } else {
+                None
+            };
+
+            let start_res = if let Some(argv) = &spec.explicit_args {
+                state_cl
+                    .proc_pool
+                    .start_process_direct_sandboxed(
+                        spec.resolved.workspace_name.clone(),
+                        &spec.resolved.abs_path,
+                        spec.command.trim(),
+                        argv,
+                        sandbox_ctx.as_ref(),
+                    )
+                    .await
+            } else {
+                match crate::proc_pool::split_command_argv(&spec.command) {
+                    Ok((program, parsed_args)) => {
+                        state_cl
+                            .proc_pool
+                            .start_process_direct_sandboxed(
+                                spec.resolved.workspace_name.clone(),
+                                &spec.resolved.abs_path,
+                                &program,
+                                &parsed_args,
+                                sandbox_ctx.as_ref(),
+                            )
+                            .await
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+
+            let info = match start_res {
+                Ok(i) => i,
+                Err(e) => {
+                    return CheckOutcome {
+                        idx: spec.idx,
+                        name: spec.name,
+                        status: "error".to_string(),
+                        exit_code: Some(-1),
+                        proc_id: String::new(),
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        tail_log: e.to_string(),
+                    };
+                }
+            };
+
+            let remaining_secs = deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_secs()
+                .max(1);
+            let wait_res = state_cl
+                .proc_pool
+                .wait_for_logs(&info.id, 1000, remaining_secs)
+                .await;
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+
+            match wait_res {
+                Ok((latest, raw_logs)) => {
+                    let clean = strip_ansi_codes(&raw_logs);
+                    let all_lines: Vec<&str> = clean.lines().collect();
+                    let start = all_lines.len().saturating_sub(fail_tail_lines);
+                    let mut tail = all_lines[start..].join("\n");
+                    if tail.len() > PER_FAIL_LOG_BYTES {
+                        let mut cut = tail.len() - PER_FAIL_LOG_BYTES;
+                        while cut < tail.len() && !tail.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        tail = format!("... [earlier output truncated]\n{}", &tail[cut..]);
+                    }
+                    CheckOutcome {
+                        idx: spec.idx,
+                        name: spec.name,
+                        status: latest.status,
+                        exit_code: latest.exit_code,
+                        proc_id: latest.id,
+                        elapsed_ms,
+                        tail_log: tail,
+                    }
+                }
+                Err(e) => CheckOutcome {
+                    idx: spec.idx,
+                    name: spec.name,
+                    status: "error".to_string(),
+                    exit_code: Some(-1),
+                    proc_id: info.id,
+                    elapsed_ms,
+                    tail_log: e.to_string(),
+                },
+            }
+        }));
+    }
+
+    let mut outcomes = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(item) = h.await {
+            outcomes.push(item);
+        }
+    }
+    outcomes.sort_by_key(|o| o.idx);
+
+    let total = outcomes.len();
+    let passed = outcomes
+        .iter()
+        .filter(|o| o.status != "running" && o.exit_code == Some(0))
+        .count();
+    let timed_out = outcomes.iter().filter(|o| o.status == "running").count();
+    let failed = total.saturating_sub(passed + timed_out);
+
+    let mut out = format!(
+        "Checks: {}/{} passed, {} failed, {} running (elapsed {}ms, budget {}s)\n",
+        passed,
+        total,
+        failed,
+        timed_out,
+        overall_start.elapsed().as_millis(),
+        budget_secs
+    );
+
+    for o in &outcomes {
+        if o.status != "running" && o.exit_code == Some(0) {
+            out.push_str(&format!("- [PASS] {} ({}ms)\n", o.name, o.elapsed_ms));
+        } else if o.status == "running" {
+            out.push_str(&format!(
+                "- [RUNNING] {} (proc_id={}, elapsed {}ms; call proc_logs or proc_stop)\n",
+                o.name, o.proc_id, o.elapsed_ms
+            ));
+            if !o.tail_log.trim().is_empty() {
+                out.push_str("  ---\n");
+                for line in o.tail_log.lines() {
+                    out.push_str("  ");
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        } else {
+            out.push_str(&format!(
+                "- [FAIL] {} (exit={}, {}ms, proc_id={})\n",
+                o.name,
+                o.exit_code.unwrap_or(-1),
+                o.elapsed_ms,
+                o.proc_id
+            ));
+            if !o.tail_log.trim().is_empty() {
+                out.push_str("  ---\n");
+                for line in o.tail_log.lines() {
+                    out.push_str("  ");
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+
+    Ok(format_bounded_output(
+        &out,
+        32 * 1024,
+        &state.logs_dir(),
+        "run_checks",
+    ))
+}
+
 pub(super) async fn tool_proc_start(
     state: &Arc<AppState>,
     policy_id: &str,

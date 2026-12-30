@@ -199,65 +199,175 @@ pub(super) async fn tool_fs_read_batch(
     args: &JsonObject,
     max_bytes: usize,
 ) -> Result<String> {
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+
     let ws = workspace_arg(args);
-    let paths_val = args
-        .get("paths")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| anyhow!("missing required array parameter 'paths'"))?;
-    if paths_val.is_empty() {
-        bail!("'paths' must contain at least 1 file path");
+    let paths_arr = args.get("paths").and_then(|v| v.as_array());
+    let slices_arr = args.get("slices").and_then(|v| v.as_array());
+
+    if paths_arr.is_none() && slices_arr.is_none() {
+        bail!("missing required parameter: provide 'paths' and/or 'slices'");
     }
-    if paths_val.len() > 10 {
-        bail!(
-            "BATCH_LIMIT_EXCEEDED: 'paths' supports at most 10 files per call (got {})",
-            paths_val.len()
-        );
-    }
+
     let max_lines = arg_u64(args, "max_lines_per_file")
         .unwrap_or(200)
         .clamp(1, 2000) as usize;
 
+    struct ReadReq {
+        raw_rel: String,
+        start_line: usize,
+        end_line: usize,
+        is_slice: bool,
+        resolved: Result<crate::security::ResolvedPath>,
+    }
+
+    let mut reqs: Vec<ReadReq> = Vec::new();
+    {
+        let cfg = state.config.read().await;
+        if let Some(paths_val) = paths_arr {
+            if paths_val.len() > 10 {
+                bail!(
+                    "BATCH_LIMIT_EXCEEDED: 'paths' supports at most 10 files per call (got {})",
+                    paths_val.len()
+                );
+            }
+            for item in paths_val {
+                let Some(rel) = item.as_str() else {
+                    continue;
+                };
+                reqs.push(ReadReq {
+                    raw_rel: rel.to_string(),
+                    start_line: 1,
+                    end_line: max_lines,
+                    is_slice: false,
+                    resolved: resolve_workspace_path(&cfg, ws, rel, false),
+                });
+            }
+        }
+        if let Some(slices_val) = slices_arr {
+            if slices_val.len() > 30 {
+                bail!(
+                    "BATCH_LIMIT_EXCEEDED: 'slices' supports at most 30 slices per call (got {})",
+                    slices_val.len()
+                );
+            }
+            for (idx, item) in slices_val.iter().enumerate() {
+                let Some(obj) = item.as_object() else {
+                    bail!("slices[{}] must be an object", idx);
+                };
+                let rel = obj
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow!("slices[{}] missing required 'path'", idx))?;
+                let start_line = obj
+                    .get("start_line")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1)
+                    .max(1) as usize;
+                let default_end = start_line.saturating_add(199);
+                let end_line = obj
+                    .get("end_line")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(default_end)
+                    .max(start_line)
+                    .min(start_line.saturating_add(1999));
+                reqs.push(ReadReq {
+                    raw_rel: rel.to_string(),
+                    start_line,
+                    end_line,
+                    is_slice: true,
+                    resolved: resolve_workspace_path(&cfg, ws, rel, false),
+                });
+            }
+        }
+    }
+
+    if reqs.is_empty() {
+        bail!("'paths' or 'slices' must contain at least 1 valid entry");
+    }
+
+    // Deduplicate physical disk reads across all requested paths/slices and execute concurrently
+    let mut unique_paths: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for r in &reqs {
+        if let Ok(ref res) = r.resolved {
+            if seen.insert(res.abs_path.clone()) {
+                unique_paths.push(res.abs_path.clone());
+            }
+        }
+    }
+
+    let mut read_handles = Vec::with_capacity(unique_paths.len());
+    for abs in unique_paths {
+        read_handles.push(tokio::spawn(async move {
+            let res = tokio::fs::read_to_string(&abs)
+                .await
+                .map(Arc::new)
+                .map_err(|e| e.to_string());
+            (abs, res)
+        }));
+    }
+
+    let mut file_cache: HashMap<PathBuf, std::result::Result<Arc<String>, String>> =
+        HashMap::with_capacity(read_handles.len());
+    for handle in read_handles {
+        if let Ok((abs, res)) = handle.await {
+            if res.is_ok() {
+                state.mark_file_read(token_name, &abs).await;
+            }
+            file_cache.insert(abs, res);
+        }
+    }
+
     let mut out = String::new();
-    for item in paths_val {
-        let Some(rel) = item.as_str() else {
-            continue;
-        };
-        let resolved = {
-            let cfg = state.config.read().await;
-            resolve_workspace_path(&cfg, ws, rel, false)
-        };
-        match resolved {
-            Ok(res) => match tokio::fs::read_to_string(&res.abs_path).await {
-                Ok(content) => {
-                    state.mark_file_read(token_name, &res.abs_path).await;
+    for req in reqs {
+        match req.resolved {
+            Ok(res) => match file_cache.get(&res.abs_path) {
+                Some(Ok(content)) => {
                     let lines: Vec<&str> = content.lines().collect();
                     let total = lines.len();
-                    let take_n = total.min(max_lines);
+                    let start_idx = req.start_line.saturating_sub(1).min(total);
+                    let end_idx = req.end_line.min(total);
+                    let display_start = if total == 0 || start_idx >= end_idx {
+                        0
+                    } else {
+                        start_idx + 1
+                    };
                     out.push_str(&format!(
-                        "=== {} (lines 1-{} of {}) ===\n",
-                        res.rel_path, take_n, total
+                        "=== {} (lines {}-{} of {}) ===\n",
+                        res.rel_path, display_start, end_idx, total
                     ));
-                    for (i, line) in lines[..take_n].iter().enumerate() {
-                        out.push_str(&format!("{:>5} | {}\n", i + 1, line));
+                    for (i, line) in lines[start_idx..end_idx].iter().enumerate() {
+                        out.push_str(&format!("{:>5} | {}\n", start_idx + i + 1, line));
                     }
-                    if total > take_n {
-                        out.push_str(&format!("... ({} more lines omitted)\n", total - take_n));
+                    if !req.is_slice && total > end_idx {
+                        out.push_str(&format!("... ({} more lines omitted)\n", total - end_idx));
                     }
                     out.push('\n');
                 }
-                Err(e) => {
-                    out.push_str(&format!("=== {} [ERROR: {}] ===\n\n", rel, e));
+                Some(Err(e)) => {
+                    out.push_str(&format!("=== {} [ERROR: {}] ===\n\n", req.raw_rel, e));
+                }
+                None => {
+                    out.push_str(&format!(
+                        "=== {} [ERROR: read task cancelled] ===\n\n",
+                        req.raw_rel
+                    ));
                 }
             },
             Err(e) => {
-                out.push_str(&format!("=== {} [ERROR: {}] ===\n\n", rel, e));
+                out.push_str(&format!("=== {} [ERROR: {}] ===\n\n", req.raw_rel, e));
             }
         }
         if out.len() >= max_bytes {
             break;
         }
     }
-    Ok(out)
+    Ok(truncate_output(out, max_bytes))
 }
 
 pub(super) async fn tool_fs_read_image(

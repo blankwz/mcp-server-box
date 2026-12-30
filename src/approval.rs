@@ -15,6 +15,7 @@ fn default_timeout_secs() -> u64 {
 fn default_approval_tools() -> Vec<String> {
     [
         "shell_exec",
+        "run_checks",
         "fs_delete",
         "desktop_input",
         "desktop_close_window",

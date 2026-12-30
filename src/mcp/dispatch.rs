@@ -215,6 +215,7 @@ impl McpBoxHandler {
                     | "fs_apply_edits"
                     | "sys_log_tail"
                     | "shell_exec"
+                    | "run_checks"
                     | "proc_start"
                     | "term_open"
             );

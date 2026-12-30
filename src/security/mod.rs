@@ -144,6 +144,7 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "fs_apply_edits"
             | "fs_rollback_batch"
             | "shell_exec"
+            | "run_checks"
             | "proc_start"
             | "proc_stop"
             | "term_open"
