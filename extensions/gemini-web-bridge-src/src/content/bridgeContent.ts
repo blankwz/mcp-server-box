@@ -1,0 +1,507 @@
+// mcp-server-box Gemini Web Bridge — Content Script (isolated world on gemini.google.com)
+
+let isBusy = false;
+
+function findInputEl(): HTMLElement | null {
+  const selectors = [
+    'rich-textarea .ql-editor[contenteditable="true"]',
+    'div.ql-editor[contenteditable="true"]',
+    'rich-textarea [contenteditable="true"]',
+    '[role="textbox"][contenteditable="true"]',
+    'textarea[aria-label*="prompt" i]',
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el) return el;
+  }
+  return null;
+}
+
+function findSendButton(): HTMLButtonElement | null {
+  const selectors = [
+    'button.send-button',
+    'button[aria-label*="Send message" i]',
+    'button[aria-label*="Send" i]',
+    'button[aria-label*="发送"]',
+    'button[data-test-id="send-button"]',
+  ];
+  for (const sel of selectors) {
+    const btn = document.querySelector<HTMLButtonElement>(sel);
+    if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+      return btn;
+    }
+  }
+  return null;
+}
+
+function isGenerating(): boolean {
+  const stopSelectors = [
+    'button[aria-label*="Stop generating" i]',
+    'button[aria-label*="Stop response" i]',
+    'button[aria-label*="停止"]',
+    'button.stop-button',
+    '.response-streaming',
+  ];
+  return stopSelectors.some((sel) => Boolean(document.querySelector(sel)));
+}
+
+function detectModelLabel(): string {
+  const selectors = [
+    '[data-test-id="bard-mode-menu-button"]',
+    'button.gds-mode-switch-button',
+    'bard-mode-switcher button',
+    'button.logo-pill-btn',
+  ];
+  const blocked = /^(menu|main menu|google apps|account|settings|菜单|主菜单|账号|设置)$/i;
+  for (const sel of selectors) {
+    const el = document.querySelector(sel);
+    const txt = (el && el.textContent ? el.textContent : '').replace(/\s+/g, ' ').trim();
+    if (txt && txt.length <= 48 && !blocked.test(txt)) {
+      return txt;
+    }
+  }
+  return 'gemini-web';
+}
+
+function getResponseNodes(): Element[] {
+  const candidates = [
+    'model-response .model-response-text',
+    'model-response message-content',
+    'model-response .markdown',
+    'message-content .markdown',
+    'model-response',
+  ];
+  for (const sel of candidates) {
+    const list = Array.from(document.querySelectorAll(sel));
+    if (list.length > 0) return list;
+  }
+  return [];
+}
+
+function domToMarkdown(node: Node | null): string {
+  if (!node) return '';
+  if (node.nodeType === Node.TEXT_NODE) {
+    return node.nodeValue || '';
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+
+  const el = node as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+
+  if (
+    tag === 'button' ||
+    tag === 'svg' ||
+    tag === 'style' ||
+    tag === 'script' ||
+    el.getAttribute('aria-hidden') === 'true' ||
+    el.classList.contains('code-block-decoration') ||
+    el.classList.contains('buttons')
+  ) {
+    return '';
+  }
+
+  if (tag === 'code-block' || tag === 'pre') {
+    const codeEl = el.querySelector('code') || el;
+    let lang = '';
+    const langHeader = el.querySelector(
+      '.code-block-decoration span, .language-label, [data-test-id="code-language"]'
+    );
+    if (langHeader && langHeader.textContent) {
+      lang = langHeader.textContent.trim().toLowerCase().replace(/[^a-z0-9_+-]/g, '');
+    }
+    if (!lang && codeEl.className) {
+      const m = String(codeEl.className).match(/language-([a-zA-Z0-9_+-]+)/);
+      if (m) lang = m[1].toLowerCase();
+    }
+    const rawCode = (codeEl.textContent || '').replace(/\r\n/g, '\n').replace(/\n+$/, '');
+    return `\n\n\`\`\`${lang}\n${rawCode}\n\`\`\`\n\n`;
+  }
+
+  const childrenMd = () => Array.from(el.childNodes).map(domToMarkdown).join('');
+
+  if (tag === 'br') return '\n';
+  if (tag === 'hr') return '\n\n---\n\n';
+  if (tag === 'code') {
+    const txt = (el.textContent || '').replace(/`/g, '\\`');
+    return `\`${txt}\``;
+  }
+  if (tag === 'strong' || tag === 'b') {
+    const inner = childrenMd().trim();
+    return inner ? `**${inner}**` : '';
+  }
+  if (tag === 'em' || tag === 'i') {
+    const inner = childrenMd().trim();
+    return inner ? `*${inner}*` : '';
+  }
+  if (tag === 'a') {
+    const href = el.getAttribute('href') || '';
+    const inner = childrenMd().trim() || href;
+    return href && /^https?:\/\//i.test(href) ? `[${inner}](${href})` : inner;
+  }
+  if (/^h[1-6]$/.test(tag)) {
+    const level = Number(tag[1]);
+    const inner = childrenMd().trim();
+    return inner ? `\n\n${'#'.repeat(level)} ${inner}\n\n` : '';
+  }
+  if (tag === 'blockquote') {
+    const inner = childrenMd().trim();
+    if (!inner) return '';
+    return (
+      '\n\n' +
+      inner
+        .split('\n')
+        .map((line) => `> ${line}`)
+        .join('\n') +
+      '\n\n'
+    );
+  }
+  if (tag === 'ul' || tag === 'ol') {
+    const items = Array.from(el.children)
+      .filter((c) => c.tagName.toLowerCase() === 'li')
+      .map((li, idx) => {
+        const prefix = tag === 'ol' ? `${idx + 1}. ` : '- ';
+        const body = domToMarkdown(li).trim().replace(/\n+/g, '\n  ');
+        return `${prefix}${body}`;
+      });
+    return items.length ? `\n\n${items.join('\n')}\n\n` : '';
+  }
+  if (tag === 'li') {
+    return childrenMd();
+  }
+  if (tag === 'table') {
+    const rows = Array.from(el.querySelectorAll('tr')).map((tr) =>
+      Array.from(tr.children).map((cell) =>
+        domToMarkdown(cell).trim().replace(/\n+/g, ' ').replace(/\|/g, '\\|')
+      )
+    );
+    if (rows.length === 0) return '';
+    const header = `| ${rows[0].join(' | ')} |`;
+    const sep = `| ${rows[0].map(() => '---').join(' | ')} |`;
+    const body = rows.slice(1).map((r) => `| ${r.join(' | ')} |`).join('\n');
+    return `\n\n${header}\n${sep}${body ? `\n${body}` : ''}\n\n`;
+  }
+  if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article') {
+    const inner = childrenMd();
+    if (!inner.trim()) return '';
+    return tag === 'p' ? `\n\n${inner.trim()}\n\n` : `${inner}\n`;
+  }
+  return childrenMd();
+}
+
+function extractNodeText(node: Element | null): string {
+  if (!node) return '';
+  try {
+    const md = domToMarkdown(node)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (md) return md;
+  } catch {
+    // Fallback to plain text if DOM structure is unexpected
+  }
+  return ((node as HTMLElement).innerText || node.textContent || '').trim();
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function setPromptText(el: HTMLElement, text: string): Promise<void> {
+  el.focus();
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+    (el as HTMLTextAreaElement | HTMLInputElement).value = text;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
+  }
+  el.innerHTML = '';
+  const lines = String(text).split(/\r?\n/);
+  for (const line of lines) {
+    const p = document.createElement('p');
+    if (line.length === 0) {
+      p.appendChild(document.createElement('br'));
+    } else {
+      p.textContent = line;
+    }
+    el.appendChild(p);
+  }
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+}
+
+async function clickNewChatIfRequested(newChat: boolean): Promise<void> {
+  if (!newChat) return;
+  const selectors = [
+    'a[aria-label*="New chat" i]',
+    'button[aria-label*="New chat" i]',
+    'a[aria-label*="新对话"]',
+    'button[aria-label*="新对话"]',
+    '[data-test-id="new-chat-button"]',
+  ];
+  for (const sel of selectors) {
+    const btn = document.querySelector<HTMLElement>(sel);
+    if (btn) {
+      btn.click();
+      for (let i = 0; i < 10; i++) {
+        await sleep(150);
+        if (getResponseNodes().length === 0) break;
+      }
+      return;
+    }
+  }
+}
+
+async function runChat(
+  prompt: string,
+  requestId: string,
+  newChat: boolean,
+  timeoutSecs?: number
+): Promise<{ ok: boolean; content?: string; model?: string; error?: string }> {
+  if (isBusy) {
+    return { ok: false, error: '当前标签页正在执行另一条对话，请稍候或打开新标签页' };
+  }
+  isBusy = true;
+  try {
+    await clickNewChatIfRequested(newChat);
+    const input = findInputEl();
+    if (!input) {
+      return { ok: false, error: '未找到 Gemini 输入框，请确认页面已完全加载且已登录' };
+    }
+
+    const beforeNodes = getResponseNodes();
+    const beforeCount = beforeNodes.length;
+    const beforeLastText = beforeCount > 0 ? extractNodeText(beforeNodes[beforeCount - 1]) : '';
+
+    await setPromptText(input, prompt);
+    let sendBtn: HTMLButtonElement | null = null;
+    for (let i = 0; i < 5; i++) {
+      await sleep(120);
+      sendBtn = findSendButton();
+      if (sendBtn) break;
+    }
+    if (sendBtn) {
+      sendBtn.click();
+    } else {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true })
+      );
+    }
+
+    const waitMs = Math.min(600, Math.max(15, Number(timeoutSecs) || 180)) * 1000;
+    const deadline = Date.now() + waitMs;
+    let lastText = '';
+    let stableSince = 0;
+    let sawProgress = false;
+
+    while (Date.now() < deadline) {
+      await sleep(400);
+      const nodes = getResponseNodes();
+      const generating = isGenerating();
+      if (generating) sawProgress = true;
+
+      let currentText = '';
+      if (nodes.length > beforeCount) {
+        currentText = extractNodeText(nodes[nodes.length - 1]);
+      } else if (nodes.length > 0) {
+        const candidate = extractNodeText(nodes[nodes.length - 1]);
+        if (candidate && candidate !== beforeLastText) {
+          currentText = candidate;
+        }
+      }
+
+      if (currentText && currentText !== lastText) {
+        const delta = currentText.startsWith(lastText) ? currentText.slice(lastText.length) : '';
+        if (delta) {
+          void chrome.runtime
+            .sendMessage({ type: 'content_delta', request_id: requestId, text: delta })
+            .catch(() => {});
+        }
+        lastText = currentText;
+        stableSince = Date.now();
+        sawProgress = true;
+      }
+
+      if (sawProgress && !generating && lastText.length > 0) {
+        if (stableSince > 0 && Date.now() - stableSince >= 1200) {
+          return { ok: true, content: lastText, model: detectModelLabel() };
+        }
+      }
+    }
+
+    if (lastText) {
+      return { ok: true, content: lastText, model: detectModelLabel() };
+    }
+    return { ok: false, error: `等待 Gemini 网页响应超时（${Math.round(waitMs / 1000)}s）` };
+  } finally {
+    isBusy = false;
+  }
+}
+
+function clickStopButton(): boolean {
+  const stopSelectors = [
+    'button[aria-label*="Stop generating" i]',
+    'button[aria-label*="Stop response" i]',
+    'button[aria-label*="停止"]',
+    'button.stop-button',
+  ];
+  for (const sel of stopSelectors) {
+    const btn = document.querySelector<HTMLElement>(sel);
+    if (btn) {
+      btn.click();
+      return true;
+    }
+  }
+  return false;
+}
+
+function findModelSwitcherButton(): HTMLElement | null {
+  const selectors = [
+    '[data-test-id="bard-mode-menu-button"]',
+    'button.gds-mode-switch-button',
+    'bard-mode-switcher button',
+    'button.logo-pill-btn',
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el) return el;
+  }
+  return null;
+}
+
+function collectModelMenuItems(): Array<{ label: string; fullText: string; el: HTMLElement }> {
+  const menuSelectors = [
+    '.cdk-overlay-container [role="menuitem"]',
+    '.cdk-overlay-container [role="option"]',
+    '.cdk-overlay-container button.bard-mode-list-button',
+    '.cdk-overlay-container .mat-mdc-menu-item',
+    '[role="menu"] [role="menuitem"]',
+  ];
+  const seen = new Set<string>();
+  const items: Array<{ label: string; fullText: string; el: HTMLElement }> = [];
+  for (const sel of menuSelectors) {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>(sel));
+    for (const el of nodes) {
+      const titleEl =
+        el.querySelector(
+          '.title-and-description .gds-label-l, .mode-title, [data-test-id="mode-title"], span'
+        ) || el;
+      const raw = (titleEl.textContent || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const firstLine = raw.split(/\n/)[0].trim().slice(0, 48);
+      if (!firstLine || firstLine.length < 2) continue;
+      const key = firstLine.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ label: firstLine, fullText: raw, el });
+    }
+    if (items.length > 0) break;
+  }
+  return items;
+}
+
+async function listWebModels() {
+  const switcher = findModelSwitcherButton();
+  if (!switcher) {
+    return {
+      ok: false,
+      error: '未找到 Gemini 网页端模型切换按钮',
+      models: [] as string[],
+      current: detectModelLabel(),
+    };
+  }
+  switcher.click();
+  let items: Array<{ label: string; fullText: string; el: HTMLElement }> = [];
+  for (let i = 0; i < 6; i++) {
+    await sleep(120);
+    items = collectModelMenuItems();
+    if (items.length > 0) break;
+  }
+  document.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
+  );
+  await sleep(100);
+  return {
+    ok: true,
+    models: items.map((i) => i.label),
+    current: detectModelLabel(),
+  };
+}
+
+async function switchWebModel(targetName: string) {
+  const want = String(targetName || '').trim().toLowerCase();
+  if (!want) {
+    return { ok: false, error: '目标模型名称不能为空' };
+  }
+  const switcher = findModelSwitcherButton();
+  if (!switcher) {
+    return { ok: false, error: '未找到 Gemini 网页端模型切换按钮' };
+  }
+  switcher.click();
+  let items: Array<{ label: string; fullText: string; el: HTMLElement }> = [];
+  for (let i = 0; i < 6; i++) {
+    await sleep(120);
+    items = collectModelMenuItems();
+    if (items.length > 0) break;
+  }
+  const match =
+    items.find((i) => i.label.toLowerCase() === want) ||
+    items.find(
+      (i) => i.label.toLowerCase().includes(want) || i.fullText.toLowerCase().includes(want)
+    );
+  if (!match) {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
+    );
+    return {
+      ok: false,
+      error: `未在网页模型菜单中找到「${targetName}」`,
+      models: items.map((i) => i.label),
+    };
+  }
+  match.el.click();
+  await sleep(400);
+  return {
+    ok: true,
+    model: detectModelLabel(),
+    models: items.map((i) => i.label),
+  };
+}
+
+export function initGeminiBridgeContent(): void {
+  if (window.location.hostname !== 'gemini.google.com') return;
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (!msg || typeof msg !== 'object') return false;
+    if (msg.type === 'probe') {
+      sendResponse({
+        model: detectModelLabel(),
+        busy: isBusy || isGenerating(),
+        ready: Boolean(findInputEl()),
+      });
+      return false;
+    }
+    if (msg.type === 'run_chat') {
+      void runChat(
+        msg.prompt || '',
+        msg.request_id || '',
+        Boolean(msg.new_chat),
+        msg.timeout_secs
+      ).then(sendResponse);
+      return true;
+    }
+    if (msg.type === 'stop_chat') {
+      const clicked = clickStopButton();
+      sendResponse({ ok: clicked, error: clicked ? '' : '当前没有正在生成的回答' });
+      return false;
+    }
+    if (msg.type === 'new_chat') {
+      void clickNewChatIfRequested(true).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+    if (msg.type === 'list_models') {
+      void listWebModels().then(sendResponse);
+      return true;
+    }
+    if (msg.type === 'switch_model') {
+      void switchWebModel(msg.model || '').then(sendResponse);
+      return true;
+    }
+    return false;
+  });
+}

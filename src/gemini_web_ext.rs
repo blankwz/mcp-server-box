@@ -903,41 +903,30 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
     state.gemini_web_ext.unregister(&conn_id).await;
 }
 
+#[derive(rust_embed::RustEmbed)]
+#[folder = "extensions/gemini-web-bridge/"]
+struct ExtensionAssets;
+
 /// Build an in-memory ZIP archive of the built-in Chrome extension (`extensions/gemini-web-bridge/`).
-/// Embedded at compile time so standalone `mcp-server-box` binaries can export it anywhere.
+/// Embedded at compile time via `rust-embed` so standalone `mcp-server-box` binaries can export
+/// all extension files (manifest, scripts, popup UI, icons) anywhere.
 pub fn build_extension_zip_bytes() -> Result<Vec<u8>> {
     use std::io::Write;
-    const FILES: &[(&str, &str)] = &[
-        (
-            "gemini-web-bridge/manifest.json",
-            include_str!("../extensions/gemini-web-bridge/manifest.json"),
-        ),
-        (
-            "gemini-web-bridge/background.js",
-            include_str!("../extensions/gemini-web-bridge/background.js"),
-        ),
-        (
-            "gemini-web-bridge/content.js",
-            include_str!("../extensions/gemini-web-bridge/content.js"),
-        ),
-        (
-            "gemini-web-bridge/popup.html",
-            include_str!("../extensions/gemini-web-bridge/popup.html"),
-        ),
-        (
-            "gemini-web-bridge/popup.js",
-            include_str!("../extensions/gemini-web-bridge/popup.js"),
-        ),
-    ];
+
+    let mut file_names: Vec<String> = ExtensionAssets::iter().map(|s| s.to_string()).collect();
+    file_names.sort();
 
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut cursor);
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        for (name, body) in FILES {
-            writer.start_file(*name, opts)?;
-            writer.write_all(body.as_bytes())?;
+        for rel_path in file_names {
+            if let Some(asset) = ExtensionAssets::get(&rel_path) {
+                let zip_entry = format!("gemini-web-bridge/{rel_path}");
+                writer.start_file(zip_entry, opts)?;
+                writer.write_all(asset.data.as_ref())?;
+            }
         }
         writer.finish()?;
     }
@@ -1016,5 +1005,32 @@ mod tests {
             .expect("unregister should fail in-flight chat immediately")
             .expect("task join ok");
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_build_extension_zip_contains_all_assets() {
+        let bytes = build_extension_zip_bytes().expect("zip build should succeed");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+            .expect("should produce valid zip archive");
+        let mut names = Vec::new();
+        for i in 0..archive.len() {
+            let f = archive.by_index(i).expect("zip entry");
+            names.push(f.name().to_string());
+        }
+        for required in [
+            "gemini-web-bridge/manifest.json",
+            "gemini-web-bridge/background.js",
+            "gemini-web-bridge/content.js",
+            "gemini-web-bridge/antigravity-background.js",
+            "gemini-web-bridge/popup.html",
+            "gemini-web-bridge/popup.js",
+            "gemini-web-bridge/popup.css",
+            "gemini-web-bridge/icons/icon-128.png",
+        ] {
+            assert!(
+                names.iter().any(|n| n == required),
+                "missing {required} in extension zip: {names:?}"
+            );
+        }
     }
 }

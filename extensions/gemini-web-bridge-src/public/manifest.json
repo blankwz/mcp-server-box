@@ -1,0 +1,76 @@
+{
+  "manifest_version": 3,
+  "name": "mcp-server-box Gemini Bridge & AI Hub",
+  "short_name": "mcpbox AI",
+  "version": "2.0.0",
+  "description": "Connects logged-in gemini.google.com tabs to local mcp-server-box over loopback WebSocket, and provides a 100% local Google AI quota & usage dashboard.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "mcp-server-box Gemini Bridge & AI Hub",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://one.google.com/*",
+    "https://aistudio.google.com/*",
+    "https://me.developers.google.com/*",
+    "https://console.cloud.google.com/billing*",
+    "https://flow.google.com/*",
+    "https://labs.google/*",
+    "https://colab.research.google.com/*",
+    "https://gemini.google.com/*",
+    "https://notebooklm.google.com/*",
+    "https://notebook.google.com/*",
+    "https://antigravity.google.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://antigravity.google.com/remote*"
+      ],
+      "js": [
+        "antigravity-background.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://one.google.com/*",
+        "https://aistudio.google.com/*",
+        "https://me.developers.google.com/*",
+        "https://console.cloud.google.com/billing*",
+        "https://flow.google.com/*",
+        "https://labs.google/*",
+        "https://colab.research.google.com/*",
+        "https://gemini.google.com/*",
+        "https://notebooklm.google.com/*",
+        "https://notebook.google.com/*",
+        "https://antigravity.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

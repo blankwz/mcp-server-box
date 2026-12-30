@@ -5,6 +5,7 @@
 # Frontend build & dependencies
 /web/node_modules/
 /web/dist/
+/extensions/gemini-web-bridge-src/node_modules/
 
 # Local runtime config, secrets & database
 config.toml
