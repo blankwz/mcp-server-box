@@ -25,7 +25,10 @@ mod plugins_api;
 mod security_tools;
 mod settings;
 mod upstreams_skills;
-mod vision_bots_nodes;
+mod bots_patrol;
+mod gemini_bridge;
+mod nodes_diag;
+mod vision_previews;
 mod workspaces_tasks;
 
 use auth::*;
@@ -36,7 +39,10 @@ use plugins_api::*;
 use security_tools::*;
 use settings::*;
 use upstreams_skills::*;
-use vision_bots_nodes::*;
+use bots_patrol::*;
+use gemini_bridge::*;
+use nodes_diag::*;
+use vision_previews::*;
 use workspaces_tasks::*;
 
 pub fn admin_router(state: Arc<AppState>) -> Router {
