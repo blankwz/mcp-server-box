@@ -1344,6 +1344,26 @@ pub(super) async fn tool_bot_delegate(
         crate::security::resolve_caller_account_key(&cfg, client)
     };
     if let Some(ref caller) = caller_account {
+        let pid_chk = parent_dispatch_id.to_ascii_uppercase();
+        if let Some(parent_root) = state
+            .db
+            .run(move |db| db.get_bot_dispatch_root(&pid_chk))
+            .await?
+        {
+            if !parent_root.bot_id.trim().is_empty() {
+                let p_bid = parent_root.bot_id.trim().to_ascii_uppercase();
+                if let Some(p_bot) = state.db.run(move |db| db.get_bot_blueprint(&p_bid)).await? {
+                    if !p_bot.owner_account.trim().is_empty()
+                        && p_bot.owner_account.trim() != caller.as_str()
+                    {
+                        bail!(
+                            "ACCOUNT_MISMATCH: parent dispatch '{}' belongs to another AI account",
+                            parent_dispatch_id
+                        );
+                    }
+                }
+            }
+        }
         if !bot_id.is_empty() {
             let bid_chk = bot_id.to_ascii_uppercase();
             if let Some(target_bot) = state.db.run(move |db| db.get_bot_blueprint(&bid_chk)).await? {

@@ -770,6 +770,11 @@ export function BotDispatchDetailDrawer({
                     </div>
                   </div>
                 ))}
+                {snapshots.length > 15 && (
+                  <div className="mb-text-xs mb-muted">
+                    仅展示前 15 项（共 {snapshots.length} 项；「回滚全部」会覆盖全部未回滚快照）
+                  </div>
+                )}
               </div>
             </Section>
           )}

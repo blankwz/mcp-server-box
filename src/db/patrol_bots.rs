@@ -1427,6 +1427,31 @@ impl Database {
         }
     }
 
+    /// Check whether the workspace already has an active or recently-pending (`pending` / `mail_sent` / `received` / `working`)
+    /// dispatch within the 30-minute window, preventing the watchdog from double-promoting queued dispatches.
+    pub fn has_inflight_workspace_dispatch(&self, workspace: &str) -> Result<bool> {
+        let ws = workspace.trim();
+        if ws.is_empty() || ws == "__global__" {
+            return Ok(false);
+        }
+        let active_cutoff = (Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT 1
+             FROM bot_dispatch_messages r
+             WHERE r.workspace = ?1
+               AND r.stage = 'user_task'
+               AND r.status IN ('pending', 'mail_sent', 'received', 'working')
+               AND EXISTS (
+                 SELECT 1 FROM bot_dispatch_messages m
+                 WHERE m.dispatch_id = r.dispatch_id AND m.created_at >= ?2
+               )
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![ws, active_cutoff])?;
+        Ok(rows.next()?.is_some())
+    }
+
     pub fn promote_next_queued_workspace_dispatch(
         &self,
         workspace: &str,

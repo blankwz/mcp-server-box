@@ -824,6 +824,7 @@ export function BotChatroomWorkspace({
       }
 
       const dispatchedIds: string[] = [];
+      const failedWs: string[] = [];
       let queuedCount = 0;
       let lastMailDetail = '';
       let lastTaskId = '';
@@ -833,49 +834,64 @@ export function BotChatroomWorkspace({
       for (const ws of targetWorkspaces) {
         const finalContent =
           rawText || `请对项目「${ws}」执行「${activeName}」全流程。`;
-        const res = await apiFetch<{
-          dispatch_id: string;
-          task_id?: string;
-          queued?: boolean;
-          mail_sent: boolean;
-          mail_detail: string;
-        }>('/api/admin/bots/dispatch', {
-          method: 'POST',
-          body: JSON.stringify({
-            workspace: ws,
-            bot_id: dispatchBot,
-            content: finalContent,
-            task_id: targetWorkspaces.length === 1 ? replyToTask?.taskId || undefined : undefined,
-            send_wake_email: sendWakeEmail,
-          }),
-        });
-        dispatchedIds.push(res.dispatch_id);
-        if (res.queued) queuedCount += 1;
-        lastMailDetail = res.mail_detail;
-        if (res.task_id) lastTaskId = res.task_id;
-        activityUpdates[ws || '__global__'] = nowIso;
-      }
-
-      setDraft('');
-      setReplyToTask(null);
-      if (isBotMode && botModeTargetWsList.length > 1) {
-        setBotModeTargetWsList([]);
-      }
-      setLocalActivity((prev) => ({ ...prev, ...activityUpdates }));
-      if (dispatchedIds.length > 1) {
-        message.success(
-          `已批量派单 ${dispatchedIds.length} 个项目（${dispatchedIds.join(', ')}${queuedCount > 0 ? `，其中 ${queuedCount} 个排队中` : ''}）`
-        );
-      } else {
-        const taskHint = lastTaskId ? `（已关联任务 ${lastTaskId}）` : '';
-        if (queuedCount > 0) {
-          message.info(`已排队 ${dispatchedIds[0]}${taskHint}：${lastMailDetail}`);
-        } else {
-          message.success(`已下发 ${dispatchedIds[0]}${taskHint}：${lastMailDetail}`);
+        try {
+          const res = await apiFetch<{
+            dispatch_id: string;
+            task_id?: string;
+            queued?: boolean;
+            mail_sent: boolean;
+            mail_detail: string;
+          }>('/api/admin/bots/dispatch', {
+            method: 'POST',
+            body: JSON.stringify({
+              workspace: ws,
+              bot_id: dispatchBot,
+              content: finalContent,
+              task_id: targetWorkspaces.length === 1 ? replyToTask?.taskId || undefined : undefined,
+              send_wake_email: sendWakeEmail,
+            }),
+          });
+          dispatchedIds.push(res.dispatch_id);
+          if (res.queued) queuedCount += 1;
+          lastMailDetail = res.mail_detail;
+          if (res.task_id) lastTaskId = res.task_id;
+          activityUpdates[ws || '__global__'] = nowIso;
+        } catch (err: unknown) {
+          if (targetWorkspaces.length === 1) throw err;
+          failedWs.push(`${ws}(${err instanceof Error ? err.message : '失败'})`);
         }
       }
-      await loadMessages(true);
-      onRefreshBots();
+
+      if (dispatchedIds.length > 0) {
+        if (failedWs.length === 0) {
+          setDraft('');
+          setReplyToTask(null);
+          if (isBotMode && botModeTargetWsList.length > 1) {
+            setBotModeTargetWsList([]);
+          }
+        }
+        setLocalActivity((prev) => ({ ...prev, ...activityUpdates }));
+        if (failedWs.length > 0) {
+          message.warning(
+            `部分派单成功：已下发 ${dispatchedIds.join(', ')}；失败 ${failedWs.join('、')}`
+          );
+        } else if (dispatchedIds.length > 1) {
+          message.success(
+            `已批量派单 ${dispatchedIds.length} 个项目（${dispatchedIds.join(', ')}${queuedCount > 0 ? `，其中 ${queuedCount} 个排队中` : ''}）`
+          );
+        } else {
+          const taskHint = lastTaskId ? `（已关联任务 ${lastTaskId}）` : '';
+          if (queuedCount > 0) {
+            message.info(`已排队 ${dispatchedIds[0]}${taskHint}：${lastMailDetail}`);
+          } else {
+            message.success(`已下发 ${dispatchedIds[0]}${taskHint}：${lastMailDetail}`);
+          }
+        }
+        await loadMessages(true);
+        onRefreshBots();
+      } else if (failedWs.length > 0) {
+        message.error(`批量派单全部失败：${failedWs.join('、')}`);
+      }
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '任务下发失败');
     } finally {
@@ -907,6 +923,7 @@ export function BotChatroomWorkspace({
   useEffect(() => {
     setReplyToTask(null);
     setDetailDispatchId(null);
+    setMemoryDrawerOpen(false);
     setStatusFilter('all');
     setFeedQuery('');
   }, [selectedWs, viewMode, selectedBotId]);
@@ -1090,15 +1107,6 @@ export function BotChatroomWorkspace({
     const mm = String(dt.getMinutes()).padStart(2, '0');
     const ss = String(dt.getSeconds()).padStart(2, '0');
     return `${hh}:${mm}:${ss}`;
-  };
-
-  const handleCopyBubbleText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      message.success('已复制内容');
-    } catch {
-      message.error('复制失败');
-    }
   };
 
   const handleClearMessages = async () => {

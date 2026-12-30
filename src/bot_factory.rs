@@ -926,14 +926,12 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                 .unwrap_or_default();
             for q_ws in queued_workspaces {
                 let ws_chk = q_ws.clone();
-                let still_running = state
+                let still_inflight = state
                     .db
-                    .run(move |db| db.find_running_workspace_dispatch(&ws_chk))
+                    .run(move |db| db.has_inflight_workspace_dispatch(&ws_chk))
                     .await
-                    .ok()
-                    .flatten()
-                    .is_some();
-                if !still_running {
+                    .unwrap_or(true);
+                if !still_inflight {
                     let ws_prom = q_ws.clone();
                     if let Ok(Some(next_d)) = state
                         .db
@@ -1310,6 +1308,19 @@ pub async fn delegate_bot_subtask(
     } else {
         workspace.trim().to_string()
     };
+    if !bot_id.trim().is_empty() {
+        let bid_chk = bot_id.trim().to_ascii_uppercase();
+        if let Some(tb) = state.db.run(move |db| db.get_bot_blueprint(&bid_chk)).await? {
+            if tb.status != "active" {
+                bail!(
+                    "目标 Bot '{}' ({}) 当前状态为 {}，请先启用后再委派",
+                    tb.name,
+                    tb.id,
+                    tb.status
+                );
+            }
+        }
+    }
     let mut res = dispatch_bot_task(state, &target_ws, bot_id, content, send_wake_email, None).await?;
     let child_did = res
         .get("dispatch_id")
@@ -1355,14 +1366,10 @@ pub async fn delegate_bot_subtask(
                     &p_ws,
                     &p_bid,
                     &p_bname,
-                    "working",
+                    "system",
                     "system",
                     &note,
-                    if p_status == "done" || p_status == "failed" || p_status == "cancelled" {
-                        &p_status
-                    } else {
-                        "working"
-                    },
+                    &p_status,
                 )
             })
             .await;
@@ -1419,7 +1426,7 @@ pub async fn notify_parent_on_child_settle(
         .count();
     let failed_cnt = siblings.iter().filter(|s| s.status == "failed").count();
     let cancelled_cnt = siblings.iter().filter(|s| s.status == "cancelled").count();
-    let succeeded_cnt = total.saturating_sub(failed_cnt + cancelled_cnt);
+    let succeeded_cnt = siblings.iter().filter(|s| s.status == "done").count();
     let status_zh = match child_stage {
         "failed" => "失败",
         "cancelled" => "已取消",
@@ -1451,11 +1458,6 @@ pub async fn notify_parent_on_child_settle(
     let p_bid = parent_root.bot_id.clone();
     let p_bname = parent_root.bot_name.clone();
     let p_status = parent_root.status.clone();
-    let keep_status = if matches!(p_status.as_str(), "done" | "failed" | "cancelled") {
-        p_status
-    } else {
-        "working".to_string()
-    };
     let _ = state
         .db
         .run(move |db| {
@@ -1464,10 +1466,10 @@ pub async fn notify_parent_on_child_settle(
                 &p_ws,
                 &p_bid,
                 &p_bname,
-                "working",
+                "system",
                 "system",
                 &note,
-                &keep_status,
+                &p_status,
             )
         })
         .await;
@@ -3747,5 +3749,7 @@ mod tests {
         assert_eq!(children.len(), 1);
         assert_eq!(children[0].dispatch_id, child_did);
         assert_eq!(children[0].parent_dispatch_id, did_wf);
+        // `has_inflight_workspace_dispatch` guards against double-promoting queued tasks while `child_did` is pending
+        assert!(state.db.has_inflight_workspace_dispatch("fav").unwrap());
     }
 }

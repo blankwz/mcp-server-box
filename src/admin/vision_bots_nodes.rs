@@ -977,7 +977,7 @@ pub(super) async fn cancel_bot_dispatch_api(
                 if let Ok(Some(next_d)) = state
                     .db
                     .run(move |db| {
-                        if db.find_running_workspace_dispatch(&ws_q)?.is_some() {
+                        if db.has_inflight_workspace_dispatch(&ws_q)? {
                             return Ok(None);
                         }
                         db.promote_next_queued_workspace_dispatch(&ws_q)
@@ -1424,6 +1424,13 @@ pub(super) async fn get_bot_webhook_info_api(
         let cfg = state.config.read().await;
         (cfg.server.bind.clone(), cfg.admin.password_hash.clone())
     };
+    if pw_hash.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "请先完成管理员密码初始化，再生成本地 Webhook 触发链接" })),
+        )
+            .into_response();
+    }
     let port = bind_addr
         .rsplit(':')
         .next()
