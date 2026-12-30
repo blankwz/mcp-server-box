@@ -199,7 +199,7 @@ async function runChat(prompt, requestId, newChat, timeoutSecs) {
     if (lastText) {
       return { ok: true, content: lastText, model: detectModelLabel() };
     }
-    return { ok: false, error: '等待 Gemini 网页响应超时（180s）' };
+    return { ok: false, error: `等待 Gemini 网页响应超时（${Math.round(waitMs / 1000)}s）` };
   } finally {
     isBusy = false;
   }

@@ -1,111 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, InputNumber, Popconfirm, Segmented, Select, Switch, Table, message } from 'antd';
+import { Button, Input, Popconfirm, Segmented, Select, Switch, Tooltip, message } from 'antd';
 import {
-  CheckOutlined,
+  ApiOutlined,
+  AppstoreOutlined,
+  ChromeOutlined,
+  CopyOutlined,
   DeleteOutlined,
-  ImportOutlined,
+  LinkOutlined,
   PlayCircleOutlined,
+  PlusOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
-  SaveOutlined,
   SendOutlined,
+  SettingOutlined,
   StopOutlined,
-  SyncOutlined,
-  ToolOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../api';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
+import { PageHeader, StatusChip, StatusDot } from '../components/ui';
 import {
-  Banner,
-  CodeBlock,
-  CopyText,
-  FilterBar,
-  MetricInline,
-  MetricRow,
-  PageHeader,
-  Section,
-  StatusChip,
-  StatusDot,
-  StickySaveBar,
-} from '../components/ui';
-import styles from './plugins/pluginWorkbench.module.css';
-
-interface ExtTabInfo {
-  tab_id: number;
-  url: string;
-  title: string;
-  model: string;
-  busy: boolean;
-}
-
-interface GeminiWebStatus {
-  installed: boolean;
-  running: boolean;
-  managed_by_sidecar: boolean;
-  mode: string;
-  backend_mode?: 'sidecar' | 'extension';
-  extension_connected?: boolean;
-  extension_tabs?: ExtTabInfo[];
-  extension_token?: string;
-  extension_ws_url?: string;
-  base_url: string;
-  admin_ui_url: string;
-  bridge_base_path: string;
-  bin_path: string | null;
-  configured_bin_path: string;
-  auth_dir: string;
-  port: number;
-  external_url: string;
-  default_model: string;
-  default_thinking_level: string;
-  context_limit: number | null;
-  continue_session: boolean;
-  auto_start: boolean;
-  cdp_address: string;
-  timeout_secs: number;
-  pid: number | null;
-  reachable: boolean;
-  total_models: number;
-  available_models: number;
-  unavailable_models: number;
-  last_error: string | null;
-}
-
-interface GeminiWebModel {
-  id: string;
-  display_name: string;
-  thinking_levels: string[];
-  input_modalities: string[];
-  context_window: number | null;
-  max_tokens: number | null;
-  available_account_count: number | null;
-}
-
-interface GeminiWebCatalog {
-  models: GeminiWebModel[];
-  unavailable: string[];
-  excluded_by_limit: string[];
-}
-
-interface BridgeAccountItem {
-  account_id: string;
-  email?: string;
-  tier?: string;
-  state: string;
-  enabled?: boolean;
-  models?: string[];
-  error?: string;
-  usage?: Record<string, unknown> | null;
-}
-
-interface BridgeGemItem {
-  id: string;
-  display_name: string;
-  gem_id?: string;
-  kind: 'gem' | 'deep_research';
-  predefined?: boolean;
-  account_id: string;
-}
+  GeminiWebConnectionModal,
+  GeminiWebModelsModal,
+  GeminiWebSettingsModal,
+  THINKING_OPTIONS,
+  type BridgeAccountItem,
+  type BridgeGemItem,
+  type GeminiWebCatalog,
+  type GeminiWebStatus,
+} from './geminiWeb/GeminiWebModals';
+import botStyles from './bots/BotChatroomWorkspace.module.css';
 
 interface BridgeAccountsResponse {
   version?: string;
@@ -114,15 +38,17 @@ interface BridgeAccountsResponse {
   accounts: BridgeAccountItem[];
 }
 
-const THINKING_OPTIONS = [
-  { value: '', label: '默认（跟随模型）' },
-  { value: 'off', label: 'off' },
-  { value: 'minimal', label: 'minimal' },
-  { value: 'low', label: 'low' },
-  { value: 'medium', label: 'medium' },
-  { value: 'high', label: 'high' },
-  { value: 'max', label: 'max' },
-];
+interface ChatMessageItem {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  reasoning?: string | null;
+  model?: string;
+  finishReason?: string;
+  latencyMs?: number;
+  targetLabel?: string;
+  time: string;
+}
 
 const QUICK_PROMPTS = [
   '用一句话验证当前模型连通性与身份',
@@ -130,21 +56,30 @@ const QUICK_PROMPTS = [
   '返回一段合法 JSON：{"status":"ok","engine":"gemini-web"}',
 ];
 
+function formatClock(date = new Date()): string {
+  return date.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
 export function GeminiWebPage() {
   const [status, setStatus] = useState<GeminiWebStatus | null>(null);
   const [catalog, setCatalog] = useState<GeminiWebCatalog | null>(null);
   const [accounts, setAccounts] = useState<BridgeAccountItem[]>([]);
   const [gems, setGems] = useState<BridgeGemItem[]>([]);
-  const [testAccountId, setTestAccountId] = useState('');
-  const [testNewChat, setTestNewChat] = useState(false);
-  const [cookieInput, setCookieInput] = useState('');
-  const [accountBusy, setAccountBusy] = useState(false);
+
+  // Modal visibility
+  const [connModalOpen, setConnModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [modelsModalOpen, setModelsModalOpen] = useState(false);
+
+  // Busy states
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [accountBusy, setAccountBusy] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
 
+  // Config form state (inside Settings Modal)
   const [portInput, setPortInput] = useState<number>(18007);
   const [externalUrlInput, setExternalUrlInput] = useState('');
   const [binPathInput, setBinPathInput] = useState('');
@@ -155,16 +90,21 @@ export function GeminiWebPage() {
   const [autoStartInput, setAutoStartInput] = useState(false);
   const [cdpAddressInput, setCdpAddressInput] = useState('127.0.0.1:9222');
   const [timeoutInput, setTimeoutInput] = useState<number>(180);
+  const [cookieInput, setCookieInput] = useState('');
 
+  // Models modal filter
   const [modelSearch, setModelSearch] = useState('');
   const [modelFilter, setModelFilter] = useState<'all' | 'thinking' | 'multimodal'>('all');
 
-  const [testModel, setTestModel] = useState('');
-  const [testThinking, setTestThinking] = useState('');
-  const [testPrompt, setTestPrompt] = useState('');
-  const [testReply, setTestReply] = useState<string>('');
-  const [testLatencyMs, setTestLatencyMs] = useState<number | null>(null);
-  const playgroundRef = useRef<HTMLDivElement | null>(null);
+  // Chatroom state
+  const [selectedExtTabId, setSelectedExtTabId] = useState<number | null>(null);
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [chatModel, setChatModel] = useState<string>('');
+  const [chatThinking, setChatThinking] = useState<string>('');
+  const [chatNewTabSession, setChatNewTabSession] = useState<boolean>(false);
+  const [draft, setDraft] = useState<string>('');
+  const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const feedRef = useRef<HTMLDivElement | null>(null);
 
   const syncFromStatus = useCallback((data: GeminiWebStatus) => {
     setPortInput(data.port || 18007);
@@ -207,50 +147,104 @@ export function GeminiWebPage() {
     timeoutInput,
   ]);
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    try {
-      const data = await apiFetch<GeminiWebStatus>('/api/admin/gemini-web/status');
-      setStatus(data);
-      if (!silent) {
-        syncFromStatus(data);
-      }
+  const load = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const data = await apiFetch<GeminiWebStatus>('/api/admin/gemini-web/status');
+        setStatus(data);
+        if (!silent) {
+          syncFromStatus(data);
+        }
 
-      if (data.reachable || data.running) {
-        const isExt = data.backend_mode === 'extension';
-        const [cat, accRes, gemRes] = await Promise.all([
-          data.reachable
-            ? apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models').catch(() => null)
-            : Promise.resolve(null),
-          !isExt
-            ? apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null)
-            : Promise.resolve(null),
-          !isExt
-            ? apiFetch<{ items?: BridgeGemItem[] }>('/api/admin/gemini-web/gems').catch(() => null)
-            : Promise.resolve(null),
-        ]);
-        setCatalog(cat);
-        setAccounts(accRes?.accounts || []);
-        setGems(gemRes?.items || []);
-      } else {
-        setCatalog(null);
-        setAccounts([]);
-        setGems([]);
+        if (data.reachable || data.running) {
+          const isExt = data.backend_mode === 'extension';
+          const [cat, accRes, gemRes] = await Promise.all([
+            data.reachable
+              ? apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models').catch(() => null)
+              : Promise.resolve(null),
+            !isExt
+              ? apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null)
+              : Promise.resolve(null),
+            !isExt
+              ? apiFetch<{ items?: BridgeGemItem[] }>('/api/admin/gemini-web/gems').catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          setCatalog(cat);
+          setAccounts(accRes?.accounts || []);
+          setGems(gemRes?.items || []);
+        } else {
+          setCatalog(null);
+          setAccounts([]);
+          setGems([]);
+        }
+      } catch (e: unknown) {
+        if (!silent) {
+          message.error(e instanceof Error ? e.message : '加载 Gemini Web 桥接状态失败');
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } catch (e: unknown) {
-      if (!silent) {
-        message.error(e instanceof Error ? e.message : '加载 Gemini Web 桥接状态失败');
-      }
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  }, [syncFromStatus]);
+    },
+    [syncFromStatus]
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  useVisibilityPolling(() => load(true), 20_000, !isDirty);
+  useVisibilityPolling(() => load(true), 15_000, !isDirty);
+
+  useEffect(() => {
+    if (feedRef.current) {
+      feedRef.current.scrollTop = feedRef.current.scrollHeight;
+    }
+  }, [messages.length, chatBusy]);
+
+  const backendMode: 'sidecar' | 'extension' =
+    status?.backend_mode === 'extension' ? 'extension' : 'sidecar';
+  const isExtMode = backendMode === 'extension';
+  const extTabs = status?.extension_tabs || [];
+  const bridgeAlive = Boolean(status?.reachable || status?.running);
+  const bridgePath = status?.bridge_base_path || '/v1/gemini-web';
+
+  const activeExtTab = useMemo(
+    () => (selectedExtTabId != null ? extTabs.find((t) => t.tab_id === selectedExtTabId) || null : null),
+    [extTabs, selectedExtTabId]
+  );
+
+  const appendSystemNote = (text: string) => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        role: 'system',
+        content: text,
+        time: formatClock(),
+      },
+    ]);
+  };
+
+  const handleSwitchBackendMode = async (nextMode: 'sidecar' | 'extension') => {
+    setActionBusy(true);
+    try {
+      await apiFetch('/api/admin/gemini-web/config', {
+        method: 'PUT',
+        body: JSON.stringify({ backend_mode: nextMode }),
+      });
+      message.success(
+        nextMode === 'extension' ? '已切换为 Chrome 插件直控模式' : '已切换为内置 Go 边车模式'
+      );
+      setSelectedExtTabId(null);
+      setSelectedAccountId('');
+      setChatModel('');
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '切换运行模式失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   const handleInstall = async () => {
     setInstalling(true);
@@ -265,6 +259,121 @@ export function GeminiWebPage() {
       message.error(e instanceof Error ? e.message : '编译本地桥接引擎失败');
     } finally {
       setInstalling(false);
+    }
+  };
+
+  const handleStart = async () => {
+    setActionBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; pid: number }>('/api/admin/gemini-web/start', {
+        method: 'POST',
+      });
+      message.success(`gemini-web-bridge 边车已启动（PID ${res.pid}）`);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '启动边车失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleStop = async () => {
+    setActionBusy(true);
+    try {
+      await apiFetch('/api/admin/gemini-web/stop', { method: 'POST' });
+      message.success('已停止 gemini-web-bridge 边车');
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '停止边车失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleKeepalive = async (force: boolean) => {
+    setActionBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        action: string;
+        usable_models_before: number;
+        usable_models_after: number;
+        stderr: string;
+      }>('/api/admin/gemini-web/keepalive', {
+        method: 'POST',
+        body: JSON.stringify({ force }),
+      });
+      if (res.action === 'healthy') {
+        message.info(`当前已有 ${res.usable_models_after} 个可用模型，无需刷新`);
+      } else if (res.ok) {
+        message.success(
+          `CDP 会话刷新完成（可用模型：${res.usable_models_before} -> ${res.usable_models_after}）`
+        );
+      } else {
+        message.warning(`CDP 刷新返回异常：${res.stderr || '请确认本机 Chrome 已开启远程调试端口'}`);
+      }
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : 'CDP 保活刷新失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDoctor = async () => {
+    setActionBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        drift_detected?: boolean;
+        live_models?: number;
+        unavailable_models?: number;
+        error?: string;
+      }>('/api/admin/gemini-web/doctor');
+      if (res.ok) {
+        message.success(
+          `目录核验通过：在线 ${res.live_models ?? 0} 个可用模型${
+            res.drift_detected ? '（已刷新缓存）' : ''
+          }`
+        );
+      } else {
+        message.error(`目录核验失败：${res.error || '未知错误'}`);
+      }
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : 'Doctor 核验失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRotateExtensionToken = async () => {
+    setActionBusy(true);
+    try {
+      await apiFetch('/api/admin/gemini-web/extension/rotate-token', { method: 'POST' });
+      message.success('已重新生成 Chrome 扩展配对 Token，请在浏览器扩展弹窗中更新');
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '重置配对 Token 失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleExtTabAction = async (tabId: number, action: 'stop' | 'new-chat') => {
+    setActionBusy(true);
+    try {
+      await apiFetch(`/api/admin/gemini-web/extension/tabs/${tabId}/${action}`, {
+        method: 'POST',
+      });
+      const tip = action === 'stop' ? `已中止标签页 #${tabId} 生成` : `已让标签页 #${tabId} 新开对话`;
+      message.success(tip);
+      appendSystemNote(tip);
+      await load(true);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '执行标签页控制失败');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -381,21 +490,6 @@ export function GeminiWebPage() {
     }
   };
 
-  const handleExtTabAction = async (tabId: number, action: 'stop' | 'new-chat') => {
-    setActionBusy(true);
-    try {
-      await apiFetch(`/api/admin/gemini-web/extension/tabs/${tabId}/${action}`, {
-        method: 'POST',
-      });
-      message.success(action === 'stop' ? `已中止标签页 #${tabId} 生成` : `已让标签页 #${tabId} 新开对话`);
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '执行标签页控制失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
   const handleDeleteAccount = async (id: string) => {
     setAccountBusy(true);
     try {
@@ -403,129 +497,12 @@ export function GeminiWebPage() {
         method: 'DELETE',
       });
       message.success(`已删除账号 ${id}`);
+      if (selectedAccountId === id) setSelectedAccountId('');
       await load();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '删除账号失败');
     } finally {
       setAccountBusy(false);
-    }
-  };
-
-  const handleSwitchBackendMode = async (nextMode: 'sidecar' | 'extension') => {
-    setActionBusy(true);
-    try {
-      await apiFetch('/api/admin/gemini-web/config', {
-        method: 'PUT',
-        body: JSON.stringify({ backend_mode: nextMode }),
-      });
-      message.success(
-        nextMode === 'extension'
-          ? '已切换为 Chrome 插件直控模式'
-          : '已切换为内置 Go 边车模式'
-      );
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '切换运行模式失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleRotateExtensionToken = async () => {
-    setActionBusy(true);
-    try {
-      await apiFetch('/api/admin/gemini-web/extension/rotate-token', { method: 'POST' });
-      message.success('已重新生成 Chrome 扩展配对 Token，请在浏览器扩展弹窗中更新');
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '重置配对 Token 失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleStart = async () => {
-    setActionBusy(true);
-    try {
-      const res = await apiFetch<{ ok: boolean; pid: number }>('/api/admin/gemini-web/start', {
-        method: 'POST',
-      });
-      message.success(`gemini-web-bridge 边车已启动（PID ${res.pid}）`);
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '启动边车失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleStop = async () => {
-    setActionBusy(true);
-    try {
-      await apiFetch('/api/admin/gemini-web/stop', { method: 'POST' });
-      message.success('已停止 gemini-web-bridge 边车');
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '停止边车失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleKeepalive = async (force: boolean) => {
-    setActionBusy(true);
-    try {
-      const res = await apiFetch<{
-        ok: boolean;
-        action: string;
-        usable_models_before: number;
-        usable_models_after: number;
-        stderr: string;
-      }>('/api/admin/gemini-web/keepalive', {
-        method: 'POST',
-        body: JSON.stringify({ force }),
-      });
-      if (res.action === 'healthy') {
-        message.info(`当前已有 ${res.usable_models_after} 个可用模型，无需刷新`);
-      } else if (res.ok) {
-        message.success(
-          `CDP 会话刷新完成（可用模型：${res.usable_models_before} -> ${res.usable_models_after}）`
-        );
-      } else {
-        message.warning(`CDP 刷新返回异常：${res.stderr || '请确认本机 Chrome 已开启远程调试端口'}`);
-      }
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : 'CDP 保活刷新失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleDoctor = async () => {
-    setActionBusy(true);
-    try {
-      const res = await apiFetch<{
-        ok: boolean;
-        drift_detected?: boolean;
-        live_models?: number;
-        unavailable_models?: number;
-        error?: string;
-      }>('/api/admin/gemini-web/doctor');
-      if (res.ok) {
-        message.success(
-          `目录核验通过：在线 ${res.live_models ?? 0} 个可用模型，${res.unavailable_models ?? 0} 个无账号模型${
-            res.drift_detected ? '（检测到目录变更，已刷新缓存）' : ''
-          }`
-        );
-      } else {
-        message.error(`目录核验失败：${res.error || '未知错误'}`);
-      }
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : 'Doctor 核验失败');
-    } finally {
-      setActionBusy(false);
     }
   };
 
@@ -548,7 +525,7 @@ export function GeminiWebPage() {
           timeout_secs: timeoutInput,
         }),
       });
-      message.success('Gemini Web 插件配置已保存');
+      message.success('Gemini Web 配置已保存');
       await load();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '保存配置失败');
@@ -557,15 +534,49 @@ export function GeminiWebPage() {
     }
   };
 
-  const handleQuickChat = async (overridePrompt?: string) => {
-    const promptToSend = (overridePrompt ?? testPrompt).trim();
+  const handleSendChat = async (overridePrompt?: string) => {
+    const promptToSend = (overridePrompt ?? draft).trim();
     if (!promptToSend) {
-      message.warning('请输入测试提示词');
+      message.warning('请输入要发送的内容');
       return;
     }
+    if (!status?.reachable) {
+      message.warning(
+        isExtMode
+          ? '请先在 Chrome 加载扩展并打开 gemini.google.com'
+          : '请先启动本地 Go 边车并导入至少 1 个账号'
+      );
+      return;
+    }
+
+    const effectiveModel = isExtMode
+      ? selectedExtTabId != null
+        ? `gemini-ext-tab-${selectedExtTabId}`
+        : 'gemini-web-ext'
+      : chatModel.trim() || undefined;
+
+    const targetLabel = isExtMode
+      ? activeExtTab
+        ? `#${activeExtTab.tab_id} ${activeExtTab.title || 'Gemini'}`
+        : 'Chrome 自动调度'
+      : selectedAccountId
+        ? `账号 ${selectedAccountId}`
+        : '边车自动轮换';
+
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `u_${Date.now()}`,
+        role: 'user',
+        content: promptToSend,
+        targetLabel,
+        model: effectiveModel,
+        time: formatClock(),
+      },
+    ]);
+    if (!overridePrompt) setDraft('');
     setChatBusy(true);
-    setTestReply('');
-    setTestLatencyMs(null);
+
     const t0 = performance.now();
     try {
       const res = await apiFetch<{
@@ -577,20 +588,31 @@ export function GeminiWebPage() {
         method: 'POST',
         body: JSON.stringify({
           prompt: promptToSend,
-          model: testModel.trim() || undefined,
-          reasoning_effort: testThinking.trim() || undefined,
-          account_id: !isExtMode && testAccountId.trim() ? testAccountId.trim() : undefined,
-          new_chat: isExtMode ? testNewChat : undefined,
+          model: effectiveModel,
+          reasoning_effort: !isExtMode && chatThinking.trim() ? chatThinking.trim() : undefined,
+          account_id: !isExtMode && selectedAccountId.trim() ? selectedAccountId.trim() : undefined,
+          new_chat: isExtMode ? chatNewTabSession : undefined,
         }),
       });
-      setTestLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
-      const out = res.reasoning_content
-        ? `[Thinking]\n${res.reasoning_content}\n\n[Reply · ${res.model} · ${res.finish_reason}]\n${res.content}`
-        : `[${res.model} · ${res.finish_reason}]\n${res.content}`;
-      setTestReply(out);
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a_${Date.now()}`,
+          role: 'assistant',
+          content: res.content,
+          reasoning: res.reasoning_content,
+          model: res.model,
+          finishReason: res.finish_reason,
+          latencyMs,
+          time: formatClock(),
+        },
+      ]);
+      void load(true);
     } catch (e: unknown) {
-      setTestLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
-      message.error(e instanceof Error ? e.message : '直控测试调用失败');
+      const errText = e instanceof Error ? e.message : '调用失败';
+      appendSystemNote(`调用失败：${errText}`);
+      message.error(errText);
     } finally {
       setChatBusy(false);
     }
@@ -616,18 +638,34 @@ export function GeminiWebPage() {
     });
   }, [catalog?.models, modelSearch, modelFilter]);
 
-  const bridgePath = status?.bridge_base_path || '/v1/gemini-web';
-  const backendMode: 'sidecar' | 'extension' =
-    status?.backend_mode === 'extension' ? 'extension' : 'sidecar';
-  const isExtMode = backendMode === 'extension';
-  const extTabs = status?.extension_tabs || [];
-  const bridgeAlive = Boolean(status?.reachable || status?.running);
+  const currentHeaderTitle = isExtMode
+    ? activeExtTab
+      ? `#${activeExtTab.tab_id} ${activeExtTab.title || 'Gemini'}`
+      : 'Chrome 插件自动调度'
+    : selectedAccountId
+      ? `指定账号 · ${selectedAccountId}`
+      : 'Go 边车自动轮换';
+
+  const currentHeaderSubline = isExtMode
+    ? activeExtTab
+      ? `网页模型：${activeExtTab.model || 'gemini-web'} · ${activeExtTab.url}`
+      : `当前已连 ${extTabs.length} 个 Gemini 标签页 · 端点 ${bridgePath}`
+    : `可用模型 ${status?.available_models ?? 0}/${status?.total_models ?? 0} · 端点 ${bridgePath}`;
+
+  const modelSelectOptions = useMemo(() => {
+    const base = [{ value: '', label: `默认模型 (${defaultModelInput || 'gemini-auto'})` }];
+    const items = (catalog?.models || []).map((m) => ({
+      value: m.id,
+      label: m.display_name ? `${m.display_name} (${m.id})` : m.id,
+    }));
+    return [...base, ...items];
+  }, [catalog?.models, defaultModelInput]);
 
   return (
-    <div className="mb-stack-16">
+    <div className="mb-stack-12">
       <PageHeader
         title="Gemini Web 逆向桥接"
-        description="支持「内置 Go 边车（纯协议逆向）」与「Chrome 插件直控（零风控真浏览器）」双模式自由切换，统一暴露 MCP 工具与 /v1/gemini-web OpenAI 端点。"
+        description="Bot 聊天室式直控工作台：左侧切换目标标签页 / 账号，右侧实时对话，配对与设置收纳在右上角弹窗。"
         actions={
           <>
             <Segmented
@@ -635,793 +673,551 @@ export function GeminiWebPage() {
               disabled={actionBusy}
               value={backendMode}
               options={[
-                { label: 'Go 边车模式', value: 'sidecar' },
-                { label: 'Chrome 插件模式', value: 'extension' },
+                { label: 'Go 边车', value: 'sidecar' },
+                { label: 'Chrome 插件', value: 'extension' },
               ]}
               onChange={(val) => void handleSwitchBackendMode(val as 'sidecar' | 'extension')}
             />
             <Button
               size="small"
-              icon={<SafetyCertificateOutlined />}
-              loading={actionBusy}
-              onClick={() => void handleDoctor()}
+              type={status?.reachable ? 'default' : 'primary'}
+              icon={isExtMode ? <ChromeOutlined /> : <LinkOutlined />}
+              onClick={() => setConnModalOpen(true)}
             >
-              目录核验
+              {isExtMode ? `配对 (${extTabs.length})` : `账号与引擎 (${accounts.length})`}
             </Button>
-            <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
-              刷新
+            <Button
+              size="small"
+              icon={<AppstoreOutlined />}
+              onClick={() => setModelsModalOpen(true)}
+            >
+              模型 ({catalog?.models.length ?? status?.available_models ?? 0})
             </Button>
-            {!isExtMode && (
+            <Button
+              size="small"
+              icon={<SettingOutlined />}
+              onClick={() => setSettingsModalOpen(true)}
+            >
+              {isDirty ? '设置 *' : '设置'}
+            </Button>
+            <Tooltip title="刷新状态">
               <Button
                 size="small"
-                type="primary"
-                icon={<ToolOutlined />}
-                loading={installing}
-                onClick={() => void handleInstall()}
-              >
-                {status?.installed ? '重新编译引擎' : '编译本地引擎'}
-              </Button>
-            )}
+                icon={<ReloadOutlined />}
+                loading={loading}
+                onClick={() => void load()}
+              />
+            </Tooltip>
           </>
         }
       />
 
-      <Banner tone="warning">
-        非官方网页协议提示：Cookie 仅保存在本机认证目录，不写入 mcp-server-box 配置文件；请仅在受信任的单用户设备上使用。
-      </Banner>
-
-      <div className={styles.telemetryStrip}>
-        <div className={styles.telemetryLeft}>
-          <div className={styles.statusHero}>
-            <StatusDot
-              status={status?.reachable ? 'ok' : status?.running ? 'warn' : 'idle'}
-            />
-            <span>
-              {isExtMode
-                ? status?.reachable
-                  ? `Chrome 插件在线（${extTabs.length} 个标签页）`
-                  : status?.extension_connected
-                    ? '插件已连接（等待打开 gemini.google.com）'
-                    : 'Chrome 插件未连接'
-                : status?.reachable
-                  ? status.mode === 'external'
-                    ? '外部实例在线'
-                    : `边车在线 (PID ${status.pid ?? '-'})`
-                  : status?.running
-                    ? '边车启动中'
-                    : '未运行'}
-            </span>
-          </div>
-          <MetricRow>
-            <MetricInline
-              label="可用模型"
-              value={`${status?.available_models ?? 0}/${status?.total_models ?? 0}`}
-            />
-            <MetricInline
-              label={isExtMode ? '已连标签页' : '已导账号'}
-              value={String(isExtMode ? extTabs.length : accounts.length)}
-            />
-            <MetricInline
-              label="运行模式"
-              value={
-                isExtMode
-                  ? 'Chrome 插件直控'
-                  : status?.mode === 'external'
-                    ? '外部环回'
-                    : '内置 Go 边车'
-              }
-            />
-          </MetricRow>
-        </div>
-        <div className={styles.telemetryRight}>
-          <CopyText text={bridgePath} mono />
-          {!isExtMode && status?.mode !== 'external' &&
-            (status?.managed_by_sidecar ? (
-              <Popconfirm
-                title="确认停止 gemini-web-bridge 边车进程？"
-                onConfirm={() => void handleStop()}
-                okText="确认停止"
-                cancelText="取消"
-                okButtonProps={{ danger: true }}
-              >
-                <Button size="small" danger icon={<StopOutlined />} loading={actionBusy}>
-                  停止
-                </Button>
-              </Popconfirm>
-            ) : (
+      <div className={botStyles.shell}>
+        {/* Left Sidebar: Live Tabs (Extension mode) or Accounts & Gems (Sidecar mode) */}
+        <aside className={botStyles.sidebar}>
+          <div className={botStyles.sidebarHeader}>
+            <div className="mb-row-between">
+              <div className="mb-row">
+                <StatusDot
+                  status={status?.reachable ? 'ok' : status?.running ? 'warn' : 'idle'}
+                />
+                <span className={botStyles.channelName}>
+                  {isExtMode
+                    ? status?.reachable
+                      ? '插件在线'
+                      : status?.extension_connected
+                        ? '等待标签页'
+                        : '插件未连接'
+                    : status?.reachable
+                      ? '边车在线'
+                      : status?.running
+                        ? '边车启动中'
+                        : '边车未运行'}
+                </span>
+              </div>
               <Button
                 size="small"
+                type="link"
+                onClick={() => setConnModalOpen(true)}
+              >
+                {isExtMode ? '配对' : '管理'}
+              </Button>
+            </div>
+            {!isExtMode && !status?.reachable && status?.installed && (
+              <Button
+                size="small"
+                type="primary"
                 icon={<PlayCircleOutlined />}
                 loading={actionBusy}
-                disabled={!status?.installed}
                 onClick={() => void handleStart()}
               >
-                启动边车
+                启动本地边车
               </Button>
-            ))}
-          {!isExtMode && (
-            <>
-              <Button
-                size="small"
-                icon={<SyncOutlined />}
-                loading={actionBusy}
-                disabled={!status?.installed}
-                onClick={() => void handleKeepalive(false)}
-              >
-                CDP 保活
-              </Button>
-              <Popconfirm
-                title="强制通过本机 Chrome CDP 刷新会话 Cookie？"
-                description="仅当账号掉线或可用模型数为 0 时建议强制刷新。"
-                okText="强制刷新"
-                cancelText="取消"
-                onConfirm={() => void handleKeepalive(true)}
-              >
-                <Button
-                  size="small"
-                  loading={actionBusy}
-                  disabled={!status?.installed}
+            )}
+          </div>
+
+          <div className={botStyles.channelList}>
+            {isExtMode ? (
+              <>
+                <button
+                  type="button"
+                  className={`${botStyles.channelItem} ${
+                    selectedExtTabId === null ? botStyles.channelItemActive : ''
+                  }`}
+                  onClick={() => setSelectedExtTabId(null)}
                 >
-                  强制刷新
-                </Button>
-              </Popconfirm>
-            </>
-          )}
-        </div>
-      </div>
+                  <div className={botStyles.channelMain}>
+                    <span className={botStyles.channelName}>自动调度（全部标签页）</span>
+                    <span className={botStyles.channelMeta}>优先挑选空闲 Gemini 标签页</span>
+                  </div>
+                  <span className={botStyles.softBadge}>{extTabs.length}</span>
+                </button>
 
-      {status?.last_error && !status.reachable && (
-        <Banner tone="danger">状态说明：{status.last_error}</Banner>
-      )}
+                {extTabs.map((tab) => {
+                  const active = selectedExtTabId === tab.tab_id;
+                  return (
+                    <button
+                      key={tab.tab_id}
+                      type="button"
+                      className={`${botStyles.channelItem} ${
+                        active ? botStyles.channelItemActive : ''
+                      }`}
+                      onClick={() => setSelectedExtTabId(tab.tab_id)}
+                    >
+                      <div className={botStyles.channelMain}>
+                        <span className={botStyles.channelName} title={tab.title || 'Gemini'}>
+                          #{tab.tab_id} {tab.title || 'Gemini'}
+                        </span>
+                        <span className={botStyles.channelMeta}>{tab.model || 'gemini-web'}</span>
+                      </div>
+                      <div className={botStyles.sidebarBadgeGroup}>
+                        {tab.busy ? (
+                          <span className={`${botStyles.liveBadge} ${botStyles.liveBadgeRunning}`}>
+                            <span className={botStyles.pulseDot} />
+                            生成中
+                          </span>
+                        ) : (
+                          <span className={`${botStyles.softBadge} ${botStyles.softBadgeCyan}`}>
+                            空闲
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`${botStyles.channelItem} ${
+                    selectedAccountId === '' ? botStyles.channelItemActive : ''
+                  }`}
+                  onClick={() => setSelectedAccountId('')}
+                >
+                  <div className={botStyles.channelMain}>
+                    <span className={botStyles.channelName}>自动轮换（全部账号）</span>
+                    <span className={botStyles.channelMeta}>均衡调度所有就绪账号</span>
+                  </div>
+                  <span className={botStyles.softBadge}>{accounts.length}</span>
+                </button>
 
-      {isExtMode ? (
-        <Section
-          title="Chrome 插件直控（零风控真浏览器）"
-          description="复用你平时登录的 Chrome 标签页直接对话，免抓 Cookie、免 TLS 伪装、天然兼容网页端所有新模型与 Gem。"
-          actions={
-            <Popconfirm
-              title="确认重新生成 Chrome 扩展配对 Token？"
-              description="重置后需在 Chrome 扩展弹窗里重新粘贴新 Token。"
-              okText="确认重置"
-              cancelText="取消"
-              onConfirm={() => void handleRotateExtensionToken()}
-            >
-              <Button size="small" loading={actionBusy}>
-                重置配对 Token
-              </Button>
-            </Popconfirm>
-          }
-        >
-          <div className={styles.surfaceCard}>
-            <div className={styles.formGrid2}>
-              <div className={styles.formField}>
-                <span className={styles.fieldLabel}>1. 本机 WebSocket 地址（填入插件）</span>
-                <CopyText text={status?.extension_ws_url || 'ws://127.0.0.1:18787/ws/gemini-web-ext'} mono />
-              </div>
-              <div className={styles.formField}>
-                <span className={styles.fieldLabel}>2. 插件配对 Token（仅限本机环回）</span>
-                <CopyText text={status?.extension_token || ''} mono />
-              </div>
-            </div>
-
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>3. 扩展加载步骤</span>
-              <CodeBlock
-                code={
-                  '1. Chrome 打开 chrome://extensions/ 并开启右上角「开发者模式」\n' +
-                  '2. 点击「加载已解压的扩展程序」，选择仓库内 extensions/gemini-web-bridge 目录\n' +
-                  '3. 点开扩展弹窗粘贴上方 WebSocket 地址与配对 Token，再打开 https://gemini.google.com 登录即可'
-                }
-              />
-            </div>
-
-            <Table<ExtTabInfo>
-              size="small"
-              rowKey="tab_id"
-              pagination={false}
-              dataSource={extTabs}
-              locale={{ emptyText: status?.extension_connected ? '扩展已连接，请打开 https://gemini.google.com 标签页' : '等待 Chrome 扩展连接...' }}
-              columns={[
-                { title: 'Tab ID', dataIndex: 'tab_id', key: 'tab_id', width: 90 },
-                { title: '标签页标题', dataIndex: 'title', key: 'title' },
-                { title: '当前网页模型', dataIndex: 'model', key: 'model' },
-                {
-                  title: '状态',
-                  dataIndex: 'busy',
-                  key: 'busy',
-                  render: (busy: boolean) => (
-                    <StatusChip tone={busy ? 'warning' : 'success'}>{busy ? '生成中' : '空闲'}</StatusChip>
-                  ),
-                },
-                {
-                  title: '反控操作',
-                  key: 'actions',
-                  render: (_, row) => (
-                    <>
-                      <Button
-                        size="small"
-                        type="link"
-                        disabled={actionBusy}
-                        onClick={() => void handleExtTabAction(row.tab_id, 'new-chat')}
+                {accounts.map((acc) => {
+                  const active = selectedAccountId === acc.account_id;
+                  const ready = acc.state === 'ready' || acc.state === 'available';
+                  return (
+                    <button
+                      key={acc.account_id}
+                      type="button"
+                      className={`${botStyles.channelItem} ${
+                        active ? botStyles.channelItemActive : ''
+                      }`}
+                      onClick={() => setSelectedAccountId(acc.account_id)}
+                    >
+                      <div className={botStyles.channelMain}>
+                        <span className={botStyles.channelName} title={acc.email || acc.account_id}>
+                          {acc.email || acc.account_id}
+                        </span>
+                        <span className={botStyles.channelMeta}>{acc.tier || acc.account_id}</span>
+                      </div>
+                      <span
+                        className={`${botStyles.softBadge} ${
+                          ready ? botStyles.softBadgeCyan : ''
+                        }`}
                       >
-                        新开对话
-                      </Button>
-                      <Button
-                        size="small"
-                        type="link"
-                        danger
-                        disabled={actionBusy || !row.busy}
-                        onClick={() => void handleExtTabAction(row.tab_id, 'stop')}
-                      >
-                        中止生成
-                      </Button>
-                      <Button
-                        size="small"
-                        type="link"
+                        {acc.state}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {gems.length > 0 && (
+                  <>
+                    <div className={botStyles.sidebarHeader}>
+                      <span className={botStyles.channelMeta}>Gem / Deep Research 快捷切换</span>
+                    </div>
+                    {gems.map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        className={`${botStyles.channelItem} ${
+                          chatModel === g.id ? botStyles.channelItemActive : ''
+                        }`}
                         onClick={() => {
-                          setTestModel(`gemini-ext-tab-${row.tab_id}`);
-                          playgroundRef.current?.scrollIntoView({ behavior: 'smooth' });
+                          setChatModel(g.id);
+                          setSelectedAccountId(g.account_id);
                         }}
                       >
-                        定向测试
-                      </Button>
-                    </>
-                  ),
-                },
-              ]}
-            />
+                        <div className={botStyles.channelMain}>
+                          <span className={botStyles.channelName}>{g.display_name}</span>
+                          <span className={botStyles.channelMeta}>
+                            {g.kind === 'deep_research' ? 'Deep Research' : 'Gem'}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </>
+            )}
           </div>
-        </Section>
-      ) : (
-        <Section
-        title="账号管理（内置直管）"
-        description="直接在 mcp-server-box 内管理 Google 会话 Cookie，无需打开第三方管理页。"
-        actions={
-          <>
-            <Button
-              size="small"
-              icon={<ImportOutlined />}
-              loading={accountBusy}
-              disabled={!bridgeAlive}
-              onClick={() => void handleImportChrome()}
-            >
-              从本机 Chrome 导入
-            </Button>
-            <Button
-              size="small"
-              icon={<SyncOutlined />}
-              loading={accountBusy}
-              disabled={!bridgeAlive}
-              onClick={() => void handleImportCdp()}
-            >
-              从 CDP 导入
-            </Button>
-          </>
-        }
-      >
-        <div className={styles.surfaceCard}>
-          <div className={styles.formGrid2}>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>粘贴 Cookie / cURL 快速导入</span>
-              <Input.TextArea
-                rows={2}
-                value={cookieInput}
-                onChange={(e) => setCookieInput(e.target.value)}
-                placeholder="支持 __Secure-1PSID=...; __Secure-1PSIDTS=... 或浏览器 Copy as cURL"
-                disabled={!bridgeAlive}
-              />
+        </aside>
+
+        {/* Right Main Chatroom Pane */}
+        <section className={botStyles.chatCard}>
+          <header className={botStyles.chatHeader}>
+            <div className={botStyles.chatHeaderLeft}>
+              <div className={botStyles.chatTitle}>
+                <span>{currentHeaderTitle}</span>
+                <span className={`${botStyles.softBadge} ${botStyles.softBadgeAccent}`}>
+                  {isExtMode ? 'Chrome 插件直控' : 'Go 边车协议'}
+                </span>
+                {status?.last_error && !status.reachable && (
+                  <StatusChip tone="danger">异常</StatusChip>
+                )}
+              </div>
+              <div className={botStyles.headerSubline} title={currentHeaderSubline}>
+                {currentHeaderSubline}
+              </div>
             </div>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>操作</span>
+
+            <div className={botStyles.chatActions}>
+              {isExtMode && activeExtTab && (
+                <>
+                  <Button
+                    size="small"
+                    icon={<PlusOutlined />}
+                    loading={actionBusy}
+                    onClick={() => void handleExtTabAction(activeExtTab.tab_id, 'new-chat')}
+                  >
+                    新开对话
+                  </Button>
+                  <Button
+                    size="small"
+                    danger
+                    icon={<StopOutlined />}
+                    loading={actionBusy}
+                    disabled={!activeExtTab.busy}
+                    onClick={() => void handleExtTabAction(activeExtTab.tab_id, 'stop')}
+                  >
+                    中止生成
+                  </Button>
+                </>
+              )}
               <Button
-                type="primary"
                 size="small"
-                icon={<ImportOutlined />}
-                loading={accountBusy}
-                disabled={!bridgeAlive || !cookieInput.trim()}
-                onClick={() => void handleImportCookie()}
+                icon={<SafetyCertificateOutlined />}
+                loading={actionBusy}
+                onClick={() => void handleDoctor()}
               >
-                导入 Cookie
+                核验
               </Button>
+              <Popconfirm
+                title="确认清空当前聊天室的本地对话记录？"
+                okText="清空"
+                cancelText="取消"
+                disabled={messages.length === 0}
+                onConfirm={() => setMessages([])}
+              >
+                <Tooltip title="清空对话">
+                  <Button
+                    size="small"
+                    danger
+                    icon={<DeleteOutlined />}
+                    disabled={messages.length === 0}
+                  />
+                </Tooltip>
+              </Popconfirm>
             </div>
+          </header>
+
+          {/* Chat Feed */}
+          <div className={botStyles.feed} ref={feedRef}>
+            {messages.length === 0 ? (
+              <div className={botStyles.emptyFeed}>
+                {status?.reachable ? (
+                  <>
+                    已就绪：当前为 <strong>{currentHeaderTitle}</strong>。
+                    <br />
+                    在下方输入框输入内容按 <kbd>Ctrl+Enter</kbd> 发送，即可直接反控 Gemini Web。
+                  </>
+                ) : (
+                  <>
+                    {isExtMode
+                      ? '尚未检测到已连接的 Chrome Gemini 标签页。点击右上角「配对」查看 WS 地址与配对 Token，在 Chrome 加载扩展并打开 gemini.google.com 即可。'
+                      : 'Go 边车尚未在线或未导入账号。点击右上角「账号与引擎」编译启动并导入 Google Cookie。'}
+                    {status?.last_error && (
+                      <>
+                        <br />
+                        状态说明：{status.last_error}
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              messages.map((msg) => {
+                if (msg.role === 'system') {
+                  return (
+                    <div key={msg.id} className={botStyles.rowSystem}>
+                      <div className={botStyles.bubbleSystem}>
+                        <span>{msg.content}</span>
+                        <span className={botStyles.monoId}>{msg.time}</span>
+                      </div>
+                    </div>
+                  );
+                }
+                if (msg.role === 'user') {
+                  return (
+                    <div key={msg.id} className={botStyles.rowUser}>
+                      <div className={botStyles.bubbleUser}>
+                        <div className={botStyles.bubbleMeta}>
+                          <span>你</span>
+                          {msg.targetLabel && <span>→ {msg.targetLabel}</span>}
+                          <span className={botStyles.monoId}>{msg.time}</span>
+                        </div>
+                        <div className={botStyles.bubbleText}>{msg.content}</div>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={msg.id} className={botStyles.rowAgent}>
+                    <div className={botStyles.bubbleAgent}>
+                      <div className={botStyles.bubbleMeta}>
+                        <ApiOutlined />
+                        <span>{msg.model || 'Gemini'}</span>
+                        {msg.latencyMs != null && (
+                          <span className={botStyles.monoId}>{msg.latencyMs}ms</span>
+                        )}
+                        <span className={botStyles.monoId}>{msg.time}</span>
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<CopyOutlined />}
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(msg.content);
+                            message.success('已复制回复');
+                          }}
+                        />
+                      </div>
+                      {msg.reasoning && (
+                        <div className={botStyles.bubbleSystem}>
+                          <span>Thinking: {msg.reasoning}</span>
+                        </div>
+                      )}
+                      <div className={botStyles.bubbleText}>{msg.content}</div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            {chatBusy && (
+              <div className={botStyles.rowSystem}>
+                <div className={botStyles.bubbleSystem}>
+                  <span className={botStyles.pulseDot} />
+                  <span>Gemini 正在生成回复…</span>
+                </div>
+              </div>
+            )}
           </div>
 
-          <Table<BridgeAccountItem>
-            size="small"
-            rowKey="account_id"
-            pagination={false}
-            dataSource={accounts}
-            locale={{ emptyText: bridgeAlive ? '暂无已导入账号，请点击上方按钮导入' : '请先启动本地桥接引擎' }}
-            columns={[
-              { title: '账号 ID', dataIndex: 'account_id', key: 'account_id' },
-              { title: '邮箱', dataIndex: 'email', key: 'email', render: (v?: string) => v || '-' },
-              { title: '套餐', dataIndex: 'tier', key: 'tier', render: (v?: string) => v || '-' },
-              {
-                title: '额度',
-                dataIndex: 'usage',
-                key: 'usage',
-                render: (u?: Record<string, unknown> | null) => {
-                  if (!u) return '-';
-                  const pct = typeof u.remaining_percent === 'number' ? `${u.remaining_percent}%` : null;
-                  const rem = u.remaining != null ? String(u.remaining) : null;
-                  const lim = u.limit != null ? String(u.limit) : null;
-                  if (rem && lim) return `${rem}/${lim}`;
-                  if (pct) return `剩余 ${pct}`;
-                  return '已获取';
-                },
-              },
-              {
-                title: '状态',
-                dataIndex: 'state',
-                key: 'state',
-                render: (v: string, row: BridgeAccountItem) => (
-                  <>
-                    <StatusChip tone={v === 'ready' || v === 'available' ? 'success' : 'warning'}>{v}</StatusChip>
-                    {row.error ? ` ${row.error}` : ''}
-                  </>
-                ),
-              },
-              {
-                title: '启用',
-                key: 'enabled',
-                width: 72,
-                render: (_, row) => (
+          {/* Bottom Composer (mirrors BotDispatchComposer) */}
+          <div className={botStyles.composer}>
+            <div className={botStyles.composerBox}>
+              <div className={botStyles.composerTop}>
+                <div className={botStyles.composerControls}>
+                  {isExtMode ? (
+                    <span className={botStyles.monoId}>
+                      目标：{activeExtTab ? `gemini-ext-tab-${activeExtTab.tab_id}` : 'gemini-web-ext（自动）'}
+                    </span>
+                  ) : (
+                    <>
+                      <Select
+                        size="small"
+                        variant="borderless"
+                        value={chatModel}
+                        onChange={setChatModel}
+                        options={modelSelectOptions}
+                      />
+                      <Select
+                        size="small"
+                        variant="borderless"
+                        value={chatThinking}
+                        onChange={setChatThinking}
+                        options={THINKING_OPTIONS}
+                      />
+                    </>
+                  )}
+                </div>
+                {isExtMode && (
                   <Switch
                     size="small"
-                    checked={row.state !== 'disabled' && row.enabled !== false}
-                    disabled={accountBusy}
-                    onChange={(checked) => void handleToggleAccount(row.account_id, checked)}
+                    checked={chatNewTabSession}
+                    onChange={setChatNewTabSession}
+                    checkedChildren="每次新开对话"
+                    unCheckedChildren="续接当前对话"
                   />
-                ),
-              },
-              {
-                title: '操作',
-                key: 'actions',
-                render: (_, row) => (
-                  <>
-                    <Button
-                      size="small"
-                      type="link"
-                      disabled={accountBusy}
-                      onClick={() => void handleFetchAccountUsage(row.account_id)}
-                    >
-                      查额度
-                    </Button>
-                    <Button
-                      size="small"
-                      type="link"
-                      disabled={accountBusy}
-                      onClick={() => void handleVerifyAccount(row.account_id)}
-                    >
-                      核验
-                    </Button>
-                    <Button
-                      size="small"
-                      type="link"
+                )}
+              </div>
+
+              {!draft.trim() && (
+                <div className={botStyles.quickPromptBar}>
+                  <ThunderboltOutlined className="mb-muted" />
+                  {QUICK_PROMPTS.map((qp) => (
+                    <button
+                      key={qp}
+                      type="button"
+                      className={botStyles.quickPromptChip}
+                      disabled={!status?.reachable || chatBusy}
                       onClick={() => {
-                        setTestAccountId(row.account_id);
-                        playgroundRef.current?.scrollIntoView({ behavior: 'smooth' });
+                        setDraft(qp);
                       }}
                     >
-                      定向测
-                    </Button>
-                    <Popconfirm
-                      title={`确认移除账号 ${row.account_id}？`}
-                      okText="确认删除"
-                      cancelText="取消"
-                      okButtonProps={{ danger: true }}
-                      onConfirm={() => void handleDeleteAccount(row.account_id)}
-                    >
-                      <Button size="small" type="link" danger icon={<DeleteOutlined />} disabled={accountBusy}>
-                        删除
-                      </Button>
-                    </Popconfirm>
-                  </>
-                ),
-              },
-            ]}
-          />
-
-          {gems.length > 0 && (
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>Gem 与 Deep Research 快捷反控（点击直接选中测试）</span>
-              <div className={styles.chipWrap}>
-                {gems.map((g) => (
-                  <Button
-                    key={g.id}
-                    size="small"
-                    type={testModel === g.id ? 'primary' : 'default'}
-                    onClick={() => {
-                      setTestModel(g.id);
-                      setTestAccountId(g.account_id);
-                      playgroundRef.current?.scrollIntoView({ behavior: 'smooth' });
-                    }}
-                  >
-                    {g.kind === 'deep_research' ? 'Deep Research' : 'Gem'} · {g.display_name}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </Section>
-      )}
-
-      <Section
-        title="桥接与边车配置"
-        description="支持按 Ctrl/Cmd+S 快速保存并应用。"
-        actions={
-          <Button
-            size="small"
-            type="primary"
-            icon={<SaveOutlined />}
-            disabled={!isDirty}
-            loading={saving}
-            onClick={() => void handleSaveConfig()}
-          >
-            保存配置
-          </Button>
-        }
-      >
-        <div className={styles.surfaceCard}>
-          <div className={styles.formGrid3}>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>边车监听端口 (127.0.0.1)</span>
-              <InputNumber
-                className={styles.fullWidth}
-                min={1024}
-                max={65535}
-                value={portInput}
-                onChange={(v) => setPortInput(Number(v) || 18007)}
-              />
-            </div>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>默认模型 ID</span>
-              <Input
-                value={defaultModelInput}
-                onChange={(e) => setDefaultModelInput(e.target.value)}
-                placeholder="gemini-auto"
-              />
-            </div>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>默认思考强度</span>
-              <Select
-                className={styles.fullWidth}
-                value={defaultThinkingInput}
-                options={THINKING_OPTIONS}
-                onChange={setDefaultThinkingInput}
-              />
-            </div>
-          </div>
-
-          <div className={styles.formGrid2}>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>外部环回地址（留空使用内置边车）</span>
-              <Input
-                value={externalUrlInput}
-                onChange={(e) => setExternalUrlInput(e.target.value)}
-                placeholder="例如 http://127.0.0.1:8007/v1"
-              />
-            </div>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>自定义二进制路径（留空自动探测）</span>
-              <Input
-                value={binPathInput}
-                onChange={(e) => setBinPathInput(e.target.value)}
-                placeholder="自动探测 <config_dir>/bin/gemini-web-bridge"
-              />
-            </div>
-          </div>
-
-          <div className={styles.formGrid3}>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>上下文窗口上限（留空不限流）</span>
-              <InputNumber
-                className={styles.fullWidth}
-                min={8192}
-                max={2000000}
-                value={contextLimitInput}
-                onChange={(v) => setContextLimitInput(v == null ? null : Number(v))}
-                placeholder="例如 131072"
-              />
-            </div>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>CDP 保活地址</span>
-              <Input
-                value={cdpAddressInput}
-                onChange={(e) => setCdpAddressInput(e.target.value)}
-                placeholder="127.0.0.1:9222"
-              />
-            </div>
-            <div className={styles.formField}>
-              <span className={styles.fieldLabel}>请求超时 (15-600 秒)</span>
-              <InputNumber
-                className={styles.fullWidth}
-                min={15}
-                max={600}
-                value={timeoutInput}
-                onChange={(v) => setTimeoutInput(Number(v) || 180)}
-              />
-            </div>
-          </div>
-
-          <div className={styles.toggleGrid}>
-            <div className={styles.toggleCard}>
-              <div className={styles.toggleCardText}>
-                <span className={styles.toggleCardTitle}>增量会话续传 (GEMINI_CONTINUE_SESSION)</span>
-                <span className={styles.toggleCardDesc}>多轮对话复用网页端上下文，降低重复发送开销</span>
-              </div>
-              <Switch size="small" checked={continueSessionInput} onChange={setContinueSessionInput} />
-            </div>
-            <div className={styles.toggleCard}>
-              <div className={styles.toggleCardText}>
-                <span className={styles.toggleCardTitle}>随 mcp-server-box 自动启动边车</span>
-                <span className={styles.toggleCardDesc}>主服务启动后自动拉起本地 gemini-web-bridge</span>
-              </div>
-              <Switch size="small" checked={autoStartInput} onChange={setAutoStartInput} />
-            </div>
-          </div>
-        </div>
-      </Section>
-
-      {catalog && catalog.models.length > 0 && (
-        <Section
-          title={`实时可用模型目录 (${catalog.models.length})`}
-          description="点击「设为默认」快速填入上方配置，点击「去测试」直接载入下方演练场。"
-        >
-          <div className="mb-stack-12">
-            <FilterBar
-              searchValue={modelSearch}
-              searchPlaceholder="筛选模型 ID 或名称…"
-              onSearchChange={setModelSearch}
-              chips={[
-                { key: 'all', label: '全部', count: catalog.models.length },
-                {
-                  key: 'thinking',
-                  label: '支持思考',
-                  count: catalog.models.filter((m) => m.thinking_levels?.length > 0).length,
-                },
-                {
-                  key: 'multimodal',
-                  label: '多模态',
-                  count: catalog.models.filter((m) => (m.input_modalities?.length ?? 0) > 1).length,
-                },
-              ]}
-              activeChip={modelFilter}
-              onChipChange={(k) => setModelFilter(k as 'all' | 'thinking' | 'multimodal')}
-              hasActiveFilter={modelFilter !== 'all' || Boolean(modelSearch.trim())}
-              onClear={() => {
-                setModelFilter('all');
-                setModelSearch('');
-              }}
-              resultCount={filteredModels.length}
-              resultUnit="个模型"
-            />
-            <div className="mb-surface">
-              <Table
-                size="small"
-                rowKey="id"
-                pagination={false}
-                dataSource={filteredModels}
-                columns={[
-                  {
-                    title: '模型 ID',
-                    dataIndex: 'id',
-                    key: 'id',
-                    render: (id: string) => <CopyText text={id} mono />,
-                  },
-                  { title: '显示名称', dataIndex: 'display_name', key: 'display_name' },
-                  {
-                    title: '思考强度',
-                    dataIndex: 'thinking_levels',
-                    key: 'thinking_levels',
-                    render: (levels: string[]) =>
-                      levels?.length ? (
-                        <div className="mb-row-wrap">
-                          {levels.map((l) => (
-                            <StatusChip key={l} tone="neutral">
-                              {l}
-                            </StatusChip>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="mb-muted">-</span>
-                      ),
-                  },
-                  {
-                    title: '上下文',
-                    dataIndex: 'context_window',
-                    key: 'context_window',
-                    render: (v: number | null) => (v ? v.toLocaleString() : '默认'),
-                  },
-                  {
-                    title: '账号',
-                    dataIndex: 'available_account_count',
-                    key: 'available_account_count',
-                    render: (v: number | null) =>
-                      v != null ? <StatusChip tone="success">{v}</StatusChip> : '-',
-                  },
-                  {
-                    title: '快捷操作',
-                    key: 'actions',
-                    render: (_: unknown, row: GeminiWebModel) => {
-                      const isDef = defaultModelInput === row.id;
-                      return (
-                        <div className="mb-row">
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={isDef ? <CheckOutlined /> : undefined}
-                            disabled={isDef}
-                            onClick={() => {
-                              setDefaultModelInput(row.id);
-                              message.info(`已填入默认模型：${row.id}（请保存配置生效）`);
-                            }}
-                          >
-                            {isDef ? '当前默认' : '设为默认'}
-                          </Button>
-                          <Button
-                            size="small"
-                            type="link"
-                            onClick={() => {
-                              setTestModel(row.id);
-                              playgroundRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            }}
-                          >
-                            去测试
-                          </Button>
-                        </div>
-                      );
-                    },
-                  },
-                ]}
-              />
-            </div>
-            {((catalog.unavailable?.length ?? 0) > 0 || (catalog.excluded_by_limit?.length ?? 0) > 0) && (
-              <div className={styles.endpointRow}>
-                {(catalog.unavailable?.length ?? 0) > 0 && (
-                  <StatusChip tone="warning">
-                    无可用账号模型: {catalog.unavailable.length} 个
-                  </StatusChip>
-                )}
-                {(catalog.excluded_by_limit?.length ?? 0) > 0 && (
-                  <StatusChip tone="neutral">
-                    超上下文上限已过滤: {catalog.excluded_by_limit.length} 个
-                  </StatusChip>
-                )}
-              </div>
-            )}
-          </div>
-        </Section>
-      )}
-
-      <div ref={playgroundRef}>
-        <Section
-          title="直控模型演练场"
-          description="走内置协议校验网关直测模型连通性，按 Ctrl/Cmd+Enter 快速发送。"
-          actions={
-            testLatencyMs !== null ? (
-              <StatusChip tone="accent">耗时 {testLatencyMs} ms</StatusChip>
-            ) : undefined
-          }
-        >
-          <div className={styles.surfaceCard}>
-            <div className={styles.playgroundBar}>
-              <div className="mb-row-wrap">
-                <Input
-                  value={testModel}
-                  onChange={(e) => setTestModel(e.target.value)}
-                  placeholder={isExtMode ? 'gemini-web-ext 或 gemini-ext-tab-<id>' : '模型 ID（留空使用默认）'}
-                />
-                {!isExtMode && (
-                  <>
-                    <Select
-                      value={testThinking}
-                      options={THINKING_OPTIONS}
-                      onChange={setTestThinking}
-                    />
-                    <Input
-                      value={testAccountId}
-                      onChange={(e) => setTestAccountId(e.target.value)}
-                      placeholder="指定账号 ID（留空自动轮换）"
-                    />
-                  </>
-                )}
-                {isExtMode && (
-                  <div className="mb-row">
-                    <span className={styles.fieldHint}>每次新开对话</span>
-                    <Switch size="small" checked={testNewChat} onChange={setTestNewChat} />
-                  </div>
-                )}
-              </div>
-              <Button
-                type="primary"
-                size="small"
-                icon={<SendOutlined />}
-                loading={chatBusy}
-                disabled={!status?.reachable}
-                onClick={() => void handleQuickChat()}
-              >
-                发送测试
-              </Button>
-            </div>
-
-            <div className={styles.quickChipsRow}>
-              <span className={styles.fieldHint}>快捷提示词：</span>
-              {QUICK_PROMPTS.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  className={styles.quickChip}
-                  disabled={!status?.reachable || chatBusy}
-                  onClick={() => {
-                    setTestPrompt(p);
-                    void handleQuickChat(p);
-                  }}
-                >
-                  {p}
-                </button>
-              ))}
-            </div>
-
-            <Input.TextArea
-              rows={3}
-              value={testPrompt}
-              onChange={(e) => setTestPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && status?.reachable) {
-                  e.preventDefault();
-                  void handleQuickChat();
-                }
-              }}
-              placeholder="输入一段测试提示词（Ctrl/Cmd+Enter 立即发送）…"
-            />
-
-            {testReply && (
-              <div className="mb-stack-8">
-                <div className="mb-row-between">
-                  <span className={styles.fieldHint}>模型回复</span>
-                  <Button
-                    size="small"
-                    type="text"
-                    onClick={() => {
-                      setTestReply('');
-                      setTestLatencyMs(null);
-                    }}
-                  >
-                    清空回复
-                  </Button>
+                      {qp}
+                    </button>
+                  ))}
                 </div>
-                <CodeBlock code={testReply} language="markdown" />
-              </div>
-            )}
+              )}
 
-            <div className={styles.endpointRow}>
-              <span className={styles.fieldHint}>OpenAI 兼容 Base URL：</span>
-              <CopyText text={`${window.location.origin}${bridgePath}`} mono />
-              <Button
-                size="small"
-                type="text"
-                onClick={() => {
-                  const m = testModel.trim() || defaultModelInput.trim() || 'gemini-auto';
-                  const cmd = `curl -X POST '${window.location.origin}${bridgePath}/chat/completions' -H 'Content-Type: application/json' -H 'Authorization: Bearer <YOUR_MCP_TOKEN>' -d '{"model":"${m}","messages":[{"role":"user","content":"hello"}]}'`;
-                  void navigator.clipboard?.writeText(cmd);
-                  message.success('已复制 OpenAI 兼容 cURL 示例');
-                }}
-              >
-                复制 cURL 示例
-              </Button>
+              <div className={botStyles.composerInputRow}>
+                <Input.TextArea
+                  variant="borderless"
+                  className={botStyles.composerTextarea}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder={
+                    status?.reachable
+                      ? `向「${currentHeaderTitle}」发消息（Ctrl+Enter 发送）…`
+                      : '请先在右上角完成配对或启动边车…'
+                  }
+                  autoSize={{ minRows: 2, maxRows: 5 }}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && status?.reachable && !chatBusy) {
+                      e.preventDefault();
+                      void handleSendChat();
+                    }
+                  }}
+                />
+                <Button
+                  type="primary"
+                  size="middle"
+                  icon={<SendOutlined />}
+                  loading={chatBusy}
+                  disabled={!status?.reachable}
+                  onClick={() => void handleSendChat()}
+                >
+                  发送
+                </Button>
+              </div>
             </div>
           </div>
-        </Section>
+        </section>
       </div>
 
-      <StickySaveBar
-        open={isDirty}
+      {/* Modals for Connection/Accounts, Settings, and Models */}
+      <GeminiWebConnectionModal
+        open={connModalOpen}
+        onClose={() => setConnModalOpen(false)}
+        isExtMode={isExtMode}
+        status={status}
+        bridgeAlive={bridgeAlive}
+        extTabs={extTabs}
+        accounts={accounts}
+        cookieInput={cookieInput}
+        onChangeCookieInput={setCookieInput}
+        accountBusy={accountBusy}
+        actionBusy={actionBusy}
+        installing={installing}
+        onRotateExtensionToken={() => void handleRotateExtensionToken()}
+        onExtTabAction={(tabId, act) => void handleExtTabAction(tabId, act)}
+        onSelectExtTab={(tabId) => setSelectedExtTabId(tabId)}
+        onImportChrome={() => void handleImportChrome()}
+        onImportCdp={() => void handleImportCdp()}
+        onImportCookie={() => void handleImportCookie()}
+        onToggleAccount={(id, en) => void handleToggleAccount(id, en)}
+        onFetchAccountUsage={(id) => void handleFetchAccountUsage(id)}
+        onVerifyAccount={(id) => void handleVerifyAccount(id)}
+        onDeleteAccount={(id) => void handleDeleteAccount(id)}
+        onSelectAccount={(id) => setSelectedAccountId(id)}
+        onInstall={() => void handleInstall()}
+        onStart={() => void handleStart()}
+        onStop={() => void handleStop()}
+        onKeepalive={(force) => void handleKeepalive(force)}
+      />
+
+      <GeminiWebSettingsModal
+        open={settingsModalOpen}
+        onClose={() => setSettingsModalOpen(false)}
+        bridgePath={bridgePath}
+        isDirty={isDirty}
         saving={saving}
-        summary="Gemini Web 配置有未保存的更改"
+        portInput={portInput}
+        externalUrlInput={externalUrlInput}
+        binPathInput={binPathInput}
+        defaultModelInput={defaultModelInput}
+        defaultThinkingInput={defaultThinkingInput}
+        contextLimitInput={contextLimitInput}
+        continueSessionInput={continueSessionInput}
+        autoStartInput={autoStartInput}
+        cdpAddressInput={cdpAddressInput}
+        timeoutInput={timeoutInput}
+        onChangePort={setPortInput}
+        onChangeExternalUrl={setExternalUrlInput}
+        onChangeBinPath={setBinPathInput}
+        onChangeDefaultModel={setDefaultModelInput}
+        onChangeDefaultThinking={setDefaultThinkingInput}
+        onChangeContextLimit={setContextLimitInput}
+        onChangeContinueSession={setContinueSessionInput}
+        onChangeAutoStart={setAutoStartInput}
+        onChangeCdpAddress={setCdpAddressInput}
+        onChangeTimeout={setTimeoutInput}
         onSave={() => void handleSaveConfig()}
         onDiscard={() => status && syncFromStatus(status)}
+      />
+
+      <GeminiWebModelsModal
+        open={modelsModalOpen}
+        onClose={() => setModelsModalOpen(false)}
+        catalog={catalog}
+        filteredModels={filteredModels}
+        modelSearch={modelSearch}
+        modelFilter={modelFilter}
+        defaultModelInput={defaultModelInput}
+        onChangeSearch={setModelSearch}
+        onChangeFilter={setModelFilter}
+        onSetDefaultModel={(id) => {
+          setDefaultModelInput(id);
+          message.info(`已填入默认模型：${id}（请在「设置」弹窗中保存生效）`);
+        }}
+        onPickModelForChat={(id) => {
+          if (isExtMode && id.startsWith('gemini-ext-tab-')) {
+            const parsed = Number(id.replace('gemini-ext-tab-', ''));
+            if (Number.isFinite(parsed)) setSelectedExtTabId(parsed);
+          } else {
+            setChatModel(id);
+          }
+        }}
       />
     </div>
   );
