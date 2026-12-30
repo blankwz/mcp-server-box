@@ -63,6 +63,13 @@ pub struct GeminiWebConfig {
     pub extension_token: String,
 }
 
+impl GeminiWebConfig {
+    /// Returns true when the active backend mode is Chrome extension (the default unless explicitly `"sidecar"`).
+    pub fn is_extension_mode(&self) -> bool {
+        !self.backend_mode.trim().eq_ignore_ascii_case("sidecar")
+    }
+}
+
 impl Default for GeminiWebConfig {
     fn default() -> Self {
         Self {

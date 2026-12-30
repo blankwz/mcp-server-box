@@ -126,7 +126,7 @@ async fn build_gemini_web_status_json(state: &Arc<AppState>) -> Value {
     let ext_status = state.gemini_web_ext.status().await;
     let mut base = serde_json::to_value(state.gemini_web.status(&cfg, &state.config_path).await)
         .unwrap_or_else(|_| json!({}));
-    let backend_mode = if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+    let backend_mode = if cfg.is_extension_mode() {
         "extension"
     } else {
         "sidecar"
@@ -353,7 +353,7 @@ pub(super) async fn gemini_web_stop_api(State(state): State<Arc<AppState>>) -> R
 
 pub(super) async fn gemini_web_models_api(State(state): State<Arc<AppState>>) -> Response {
     let cfg = state.config.read().await.gemini_web.clone();
-    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+    if cfg.is_extension_mode() {
         return Json(state.gemini_web_ext.catalog().await).into_response();
     }
     match state.gemini_web.fetch_catalog(&cfg).await {
@@ -368,7 +368,7 @@ pub(super) async fn gemini_web_models_api(State(state): State<Arc<AppState>>) ->
 
 pub(super) async fn gemini_web_doctor_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let cfg = state.config.read().await.gemini_web.clone();
-    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+    if cfg.is_extension_mode() {
         let ext = state.gemini_web_ext.status().await;
         let cat = state.gemini_web_ext.catalog().await;
         return Json(json!({
@@ -441,7 +441,7 @@ pub(super) async fn gemini_web_chat_api(
     Json(req): Json<GeminiWebChatReq>,
 ) -> Response {
     let cfg = state.config.read().await.gemini_web.clone();
-    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+    if cfg.is_extension_mode() {
         let new_chat = req.new_chat.unwrap_or(!cfg.continue_session);
         if req.stream {
             return state
@@ -777,6 +777,38 @@ pub(super) async fn gemini_web_ext_tab_switch_model_api(
     match state
         .gemini_web_ext
         .tab_action_data(tab_id, "switch_model", Some(target))
+        .await
+    {
+        Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct NavigateExtTabReq {
+    url: String,
+}
+
+pub(super) async fn gemini_web_ext_tab_navigate_api(
+    State(state): State<Arc<AppState>>,
+    Path(tab_id): Path<i64>,
+    Json(req): Json<NavigateExtTabReq>,
+) -> Response {
+    let target = req.url.trim();
+    if !target.starts_with("https://gemini.google.com/") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "仅允许跳转到 https://gemini.google.com/ 会话地址" })),
+        )
+            .into_response();
+    }
+    match state
+        .gemini_web_ext
+        .tab_action_data(tab_id, "navigate", Some(target))
         .await
     {
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),

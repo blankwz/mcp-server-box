@@ -199,11 +199,43 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
   const tab_id = typeof msg.tab_id === 'number' ? msg.tab_id : undefined;
   const action = String(msg.action || '');
   const model = String(msg.model || '');
+  const navUrl = String(msg.url || '');
 
   const tabs = await scanGeminiTabs();
   const target = tabs.find((t) => tab_id && t.tab_id === tab_id) || tabs[0];
   if (!target) {
     sendJson({ type: 'action_result', request_id, ok: false, error: '未找到目标 Gemini 标签页' });
+    return;
+  }
+  if (action === 'navigate') {
+    if (!navUrl.startsWith('https://gemini.google.com/')) {
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: false,
+        error: '仅允许跳转到 https://gemini.google.com/ 会话地址',
+      });
+      return;
+    }
+    try {
+      await chrome.tabs.update(target.tab_id, { url: navUrl });
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: true,
+        error: '',
+        data: { url: navUrl },
+      });
+    } catch (e) {
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: false,
+        error: friendlyTabError(e),
+      });
+    } finally {
+      await pushTabsUpdate();
+    }
     return;
   }
   const msgType =

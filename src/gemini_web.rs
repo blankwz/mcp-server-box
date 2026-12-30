@@ -1304,7 +1304,7 @@ async fn bridge_models_handler(
         return resp;
     }
     let cfg = state.config.read().await.gemini_web.clone();
-    let cat_res = if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+    let cat_res = if cfg.is_extension_mode() {
         Ok(state.gemini_web_ext.catalog().await)
     } else {
         state.gemini_web.fetch_catalog(&cfg).await
@@ -1385,7 +1385,7 @@ async fn bridge_chat_completions_handler(
     }
 
     let cfg = state.config.read().await.gemini_web.clone();
-    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+    if cfg.is_extension_mode() {
         let mut system_parts = Vec::new();
         let mut user_parts = Vec::new();
         if let Some(msgs) = request.get("messages").and_then(Value::as_array) {

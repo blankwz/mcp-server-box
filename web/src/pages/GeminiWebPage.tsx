@@ -62,7 +62,12 @@ interface ChatThread {
   mode: 'extension' | 'sidecar';
   title: string;
   updatedAt: string;
+  chatUrl?: string;
   messages: ChatMessageItem[];
+}
+
+function isConcreteGeminiChatUrl(url?: string): boolean {
+  return Boolean(url && /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app\/[a-zA-Z0-9_-]+/.test(url));
 }
 
 const THREADS_STORAGE_KEY = 'mcpbox.gemini_web.threads.v2';
@@ -352,6 +357,19 @@ export function GeminiWebPage() {
     [extTabs, selectedExtTabId]
   );
 
+  // Bind concrete Chrome Gemini conversation URL to the active thread automatically
+  useEffect(() => {
+    if (!isExtMode || !activeThread || !activeExtTab?.url) return;
+    if (!isConcreteGeminiChatUrl(activeExtTab.url)) return;
+    if (activeThread.chatUrl === activeExtTab.url) return;
+    if (activeThread.messages.length === 0) return;
+    // Do not steal a URL already owned by another thread
+    if (threads.some((t) => t.id !== activeThread.id && t.chatUrl === activeExtTab.url)) return;
+    setThreads((prev) =>
+      prev.map((t) => (t.id === activeThread.id ? { ...t, chatUrl: activeExtTab.url } : t))
+    );
+  }, [isExtMode, activeThread, activeExtTab?.url, threads]);
+
   const appendSystemNote = useCallback(
     (text: string, threadId = activeThread?.id) => {
       if (!threadId) return;
@@ -368,9 +386,33 @@ export function GeminiWebPage() {
     [activeThread?.id, updateThreadMessages]
   );
 
+  const handleSelectThread = async (th: ChatThread) => {
+    setActiveThreadId(th.id);
+    if (isExtMode && activeExtTab && th.chatUrl && activeExtTab.url !== th.chatUrl) {
+      try {
+        await apiFetch(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/navigate`, {
+          method: 'POST',
+          body: JSON.stringify({ url: th.chatUrl }),
+        });
+        await load(true);
+      } catch (e: unknown) {
+        message.warning(e instanceof Error ? e.message : '同步切换 Chrome 会话失败');
+      }
+    }
+  };
+
   const handleCreateNewThread = async () => {
+    const prevActiveId = activeThread?.id;
+    const prevUrl = activeExtTab?.url;
     const fresh = makeThread(backendMode, '新会话');
-    setThreads((prev) => [fresh, ...prev].slice(0, MAX_THREADS));
+    setThreads((prev) => {
+      const updatedPrev = prev.map((t) =>
+        t.id === prevActiveId && !t.chatUrl && isConcreteGeminiChatUrl(prevUrl)
+          ? { ...t, chatUrl: prevUrl }
+          : t
+      );
+      return [fresh, ...updatedPrev].slice(0, MAX_THREADS);
+    });
     setActiveThreadId(fresh.id);
     if (isExtMode && activeExtTab) {
       try {
@@ -1196,7 +1238,7 @@ export function GeminiWebPage() {
                 <div
                   key={th.id}
                   className={`${botStyles.channelItem} ${active ? botStyles.channelItemActive : ''}`}
-                  onClick={() => setActiveThreadId(th.id)}
+                  onClick={() => void handleSelectThread(th)}
                 >
                   <div className={botStyles.channelMain}>
                     <span className={botStyles.channelName} title={th.title}>

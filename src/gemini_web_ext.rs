@@ -434,14 +434,17 @@ impl GeminiWebExtHub {
         self.tab_action_data(tab_id, action, None).await.map(|_| ())
     }
 
-    /// Send a remote control action (`"stop"`, `"new_chat"`, `"list_models"`, `"switch_model"`) and return structured data.
+    /// Send a remote control action (`"stop"`, `"new_chat"`, `"list_models"`, `"switch_model"`, `"navigate"`) and return structured data.
     pub async fn tab_action_data(
         &self,
         tab_id: i64,
         action: &str,
         model: Option<&str>,
     ) -> Result<Value> {
-        if !matches!(action, "stop" | "new_chat" | "list_models" | "switch_model") {
+        if !matches!(
+            action,
+            "stop" | "new_chat" | "list_models" | "switch_model" | "navigate"
+        ) {
             bail!("不支持的标签页操作: {action}");
         }
         let req_id = format!("act_{}", uuid::Uuid::new_v4().simple());
@@ -470,6 +473,7 @@ impl GeminiWebExtHub {
             "tab_id": tab_id,
             "action": action,
             "model": model.unwrap_or(""),
+            "url": if action == "navigate" { model.unwrap_or("") } else { "" },
         });
         if conn_tx.send(payload.to_string()).is_err() {
             let mut guard = self.inner.lock().await;

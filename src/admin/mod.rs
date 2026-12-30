@@ -193,6 +193,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             post(gemini_web_ext_tab_switch_model_api),
         )
         .route(
+            "/api/admin/gemini-web/extension/tabs/{tab_id}/navigate",
+            post(gemini_web_ext_tab_navigate_api),
+        )
+        .route(
             "/api/admin/gemini-web/extension/download",
             get(gemini_web_ext_download_zip_api),
         )

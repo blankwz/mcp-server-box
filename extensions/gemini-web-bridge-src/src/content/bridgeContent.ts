@@ -358,33 +358,48 @@ function findModelSwitcherButton(): HTMLElement | null {
     'bard-mode-switcher button',
     'button.logo-pill-btn',
   ];
+  const forbidden = /(上传|添加|文件|云端|工具|麦克风|upload|attach|add|drive|tools|mic)/i;
   for (const sel of selectors) {
-    const el = document.querySelector<HTMLElement>(sel);
-    if (el) return el;
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>(sel));
+    for (const el of nodes) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const hint = `${el.getAttribute('aria-label') || ''} ${el.textContent || ''}`.trim();
+      if (forbidden.test(hint)) continue;
+      return el;
+    }
   }
   return null;
 }
 
 function collectModelMenuItems(): Array<{ label: string; fullText: string; el: HTMLElement }> {
   const menuSelectors = [
-    '.cdk-overlay-container [role="menuitem"]',
-    '.cdk-overlay-container [role="option"]',
     '.cdk-overlay-container button.bard-mode-list-button',
-    '.cdk-overlay-container .mat-mdc-menu-item',
-    '[role="menu"] [role="menuitem"]',
+    '.cdk-overlay-container [data-test-id^="bard-mode-option"]',
+    'button.bard-mode-list-button',
+    '[data-test-id^="bard-mode-option"]',
+    '.cdk-overlay-container .mat-mdc-menu-panel [role="menuitem"]',
+    '.cdk-overlay-container [role="listbox"] [role="option"]',
   ];
+  const nonModelPattern =
+    /(上传|云端|文件|图片|照片|导入|相机|画布|工具|麦克风|设置|删除|重命名|固定|分享|导出|新对话|帮助|反馈|upload|drive|file|photo|image|import|camera|canvas|tools|mic|settings|delete|rename|pin|share|export|new chat|help|feedback)/i;
   const seen = new Set<string>();
   const items: Array<{ label: string; fullText: string; el: HTMLElement }> = [];
   for (const sel of menuSelectors) {
     const nodes = Array.from(document.querySelectorAll<HTMLElement>(sel));
     for (const el of nodes) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
       const titleEl =
         el.querySelector(
-          '.title-and-description .gds-label-l, .mode-title, [data-test-id="mode-title"], span'
+          '.title-and-description .gds-label-l, .mode-title, [data-test-id="mode-title"], .gds-label-l, span'
         ) || el;
       const raw = (titleEl.textContent || el.textContent || '').replace(/\s+/g, ' ').trim();
       const firstLine = raw.split(/\n/)[0].trim().slice(0, 48);
       if (!firstLine || firstLine.length < 2) continue;
+      if (nonModelPattern.test(firstLine) || nonModelPattern.test(el.getAttribute('aria-label') || '')) {
+        continue;
+      }
       const key = firstLine.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);

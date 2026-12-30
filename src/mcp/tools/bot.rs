@@ -81,7 +81,7 @@ pub(super) async fn tool_gemini_api_run(
 
 pub(super) async fn tool_gemini_web_status(state: &Arc<AppState>) -> Result<String> {
     let cfg = state.config.read().await.gemini_web.clone();
-    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+    if cfg.is_extension_mode() {
         let ext = state.gemini_web_ext.status().await;
         let cat = state.gemini_web_ext.catalog().await;
         return Ok(serde_json::to_string_pretty(&serde_json::json!({
@@ -104,7 +104,7 @@ pub(super) async fn tool_gemini_web_models(
     args: &JsonObject,
 ) -> Result<String> {
     let cfg = state.config.read().await.gemini_web.clone();
-    let cat = if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+    let cat = if cfg.is_extension_mode() {
         state.gemini_web_ext.catalog().await
     } else {
         state.gemini_web.fetch_catalog(&cfg).await?
@@ -161,7 +161,7 @@ pub(super) async fn tool_gemini_web_chat(
     let max_tokens = args.get("max_tokens").and_then(|v| v.as_u64());
     let temperature = args.get("temperature").and_then(|v| v.as_f64());
     let cfg = state.config.read().await.gemini_web.clone();
-    let res = if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+    let res = if cfg.is_extension_mode() {
         state
             .gemini_web_ext
             .chat(
