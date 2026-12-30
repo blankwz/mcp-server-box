@@ -152,6 +152,14 @@ async function connect() {
   };
 }
 
+function friendlyTabError(err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes('Receiving end does not exist') || msg.includes('Could not establish connection')) {
+    return '页面内容脚本尚未注入，请刷新已打开的 gemini.google.com 标签页后再试';
+  }
+  return msg;
+}
+
 async function handleTabAction(msg) {
   const { request_id, tab_id, action } = msg;
   const tabs = await scanGeminiTabs();
@@ -175,7 +183,7 @@ async function handleTabAction(msg) {
       type: 'action_result',
       request_id,
       ok: false,
-      error: e instanceof Error ? e.message : String(e),
+      error: friendlyTabError(e),
     });
   } finally {
     await pushTabsUpdate();
@@ -183,7 +191,7 @@ async function handleTabAction(msg) {
 }
 
 async function handleChatRequest(msg) {
-  const { request_id, tab_id, prompt, system_prompt, new_chat } = msg;
+  const { request_id, tab_id, prompt, system_prompt, new_chat, timeout_secs } = msg;
   const tabs = await scanGeminiTabs();
   let target = tabs.find((t) => tab_id && t.tab_id === tab_id);
   if (!target) {
@@ -211,6 +219,7 @@ async function handleChatRequest(msg) {
       request_id,
       prompt: combinedPrompt,
       new_chat: Boolean(new_chat),
+      timeout_secs: Number(timeout_secs) || 180,
     });
     if (res && res.ok) {
       sendJson({
@@ -231,7 +240,7 @@ async function handleChatRequest(msg) {
     sendJson({
       type: 'chat_error',
       request_id,
-      error: e instanceof Error ? e.message : String(e),
+      error: friendlyTabError(e),
     });
   } finally {
     await pushTabsUpdate();

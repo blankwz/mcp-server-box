@@ -1391,16 +1391,22 @@ async fn bridge_chat_completions_handler(
         if let Some(msgs) = request.get("messages").and_then(Value::as_array) {
             for m in msgs {
                 let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
-                let text = m
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
+                let text = match m.get("content") {
+                    Some(Value::String(s)) => s.trim().to_string(),
+                    Some(Value::Array(parts)) => parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                };
                 if text.is_empty() {
                     continue;
                 }
                 if role == "system" {
-                    system_parts.push(text.to_string());
+                    system_parts.push(text);
                 } else {
                     user_parts.push(format!("{role}: {text}"));
                 }

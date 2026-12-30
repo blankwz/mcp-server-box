@@ -93,11 +93,18 @@ async function setPromptText(el, text) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return;
   }
-  // Contenteditable / Quill editor on gemini.google.com
+  // Contenteditable / Quill editor on gemini.google.com — preserve multiline paragraphs
   el.innerHTML = '';
-  const p = document.createElement('p');
-  p.textContent = text;
-  el.appendChild(p);
+  const lines = String(text).split(/\r?\n/);
+  for (const line of lines) {
+    const p = document.createElement('p');
+    if (line.length === 0) {
+      p.appendChild(document.createElement('br'));
+    } else {
+      p.textContent = line;
+    }
+    el.appendChild(p);
+  }
   el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
 }
 
@@ -120,7 +127,7 @@ async function clickNewChatIfRequested(newChat) {
   }
 }
 
-async function runChat(prompt, requestId, newChat) {
+async function runChat(prompt, requestId, newChat, timeoutSecs) {
   if (isBusy) {
     return { ok: false, error: '当前标签页正在执行另一条对话，请稍候或打开新标签页' };
   }
@@ -148,7 +155,8 @@ async function runChat(prompt, requestId, newChat) {
       );
     }
 
-    const deadline = Date.now() + 180_000;
+    const waitMs = Math.min(600, Math.max(15, Number(timeoutSecs) || 180)) * 1000;
+    const deadline = Date.now() + waitMs;
     let lastText = '';
     let stableSince = 0;
     let sawProgress = false;
@@ -224,7 +232,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
   if (msg.type === 'run_chat') {
-    void runChat(msg.prompt || '', msg.request_id || '', Boolean(msg.new_chat)).then(sendResponse);
+    void runChat(
+      msg.prompt || '',
+      msg.request_id || '',
+      Boolean(msg.new_chat),
+      msg.timeout_secs
+    ).then(sendResponse);
     return true;
   }
   if (msg.type === 'stop_chat') {

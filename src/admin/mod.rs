@@ -169,6 +169,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/admin/gemini-web/gems", get(gemini_web_gems_list_api))
         .route(
+            "/api/admin/gemini-web/conversations/{cid}",
+            delete(gemini_web_delete_conversation_api),
+        )
+        .route(
             "/api/admin/gemini-web/extension/rotate-token",
             post(gemini_web_extension_rotate_token_api),
         )

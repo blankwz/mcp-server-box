@@ -937,6 +937,20 @@ export function GeminiWebPage() {
               { title: '邮箱', dataIndex: 'email', key: 'email', render: (v?: string) => v || '-' },
               { title: '套餐', dataIndex: 'tier', key: 'tier', render: (v?: string) => v || '-' },
               {
+                title: '额度',
+                dataIndex: 'usage',
+                key: 'usage',
+                render: (u?: Record<string, unknown> | null) => {
+                  if (!u) return '-';
+                  const pct = typeof u.remaining_percent === 'number' ? `${u.remaining_percent}%` : null;
+                  const rem = u.remaining != null ? String(u.remaining) : null;
+                  const lim = u.limit != null ? String(u.limit) : null;
+                  if (rem && lim) return `${rem}/${lim}`;
+                  if (pct) return `剩余 ${pct}`;
+                  return '已获取';
+                },
+              },
+              {
                 title: '状态',
                 dataIndex: 'state',
                 key: 'state',

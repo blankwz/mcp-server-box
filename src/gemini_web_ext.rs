@@ -9,7 +9,7 @@ use crate::state::AppState;
 use anyhow::{anyhow, bail, Result};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -49,18 +49,25 @@ pub struct GeminiWebExtStatus {
 
 struct ExtConnection {
     tx: mpsc::UnboundedSender<String>,
+    shutdown_tx: Option<oneshot::Sender<()>>,
     tabs: Vec<ExtTabInfo>,
 }
 
 struct PendingChat {
+    conn_id: String,
     tx: oneshot::Sender<Result<GeminiWebChatResult>>,
     delta_tx: Option<mpsc::UnboundedSender<String>>,
+}
+
+struct PendingAction {
+    conn_id: String,
+    tx: oneshot::Sender<Result<()>>,
 }
 
 struct ExtHubInner {
     connections: HashMap<String, ExtConnection>,
     pending: HashMap<String, PendingChat>,
-    pending_actions: HashMap<String, oneshot::Sender<Result<()>>>,
+    pending_actions: HashMap<String, PendingAction>,
 }
 
 pub struct GeminiWebExtHub {
@@ -118,41 +125,47 @@ impl GeminiWebExtHub {
         let req_id = format!("ext_{}", uuid::Uuid::new_v4().simple());
         let (tx, rx) = oneshot::channel();
 
+        let clamped_timeout = timeout_secs.clamp(15, 600);
         let (conn_tx, target_tab_id) = {
             let mut guard = self.inner.lock().await;
-            let mut chosen: Option<(mpsc::UnboundedSender<String>, i64)> = None;
+            let mut chosen: Option<(String, mpsc::UnboundedSender<String>, i64)> = None;
 
             if let Some(pref_id) = preferred_tab_id {
-                for conn in guard.connections.values() {
+                for (cid, conn) in &guard.connections {
                     if let Some(tab) = conn.tabs.iter().find(|t| t.tab_id == pref_id) {
-                        chosen = Some((conn.tx.clone(), tab.tab_id));
+                        chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
                     }
                 }
             }
             if chosen.is_none() {
-                for conn in guard.connections.values() {
+                for (cid, conn) in &guard.connections {
                     if let Some(tab) = conn.tabs.iter().find(|t| !t.busy) {
-                        chosen = Some((conn.tx.clone(), tab.tab_id));
+                        chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
                     }
                 }
             }
             if chosen.is_none() {
-                for conn in guard.connections.values() {
+                for (cid, conn) in &guard.connections {
                     if let Some(tab) = conn.tabs.first() {
-                        chosen = Some((conn.tx.clone(), tab.tab_id));
+                        chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
                     }
                 }
             }
 
-            let Some((conn_tx, tab_id)) = chosen else {
+            let Some((conn_id, conn_tx, tab_id)) = chosen else {
                 bail!("当前没有已连接的 Chrome Gemini 标签页，请先在 Chrome 中加载扩展并打开 https://gemini.google.com");
             };
-            guard
-                .pending
-                .insert(req_id.clone(), PendingChat { tx, delta_tx: None });
+            guard.pending.insert(
+                req_id.clone(),
+                PendingChat {
+                    conn_id,
+                    tx,
+                    delta_tx: None,
+                },
+            );
             (conn_tx, tab_id)
         };
 
@@ -163,6 +176,7 @@ impl GeminiWebExtHub {
             "prompt": prompt_trimmed,
             "system_prompt": system_prompt.unwrap_or(""),
             "new_chat": new_chat,
+            "timeout_secs": clamped_timeout,
         });
 
         if conn_tx.send(payload.to_string()).is_err() {
@@ -171,7 +185,7 @@ impl GeminiWebExtHub {
             bail!("Chrome 扩展 WebSocket 连接已断开，请检查浏览器扩展状态");
         }
 
-        let wait_dur = Duration::from_secs(timeout_secs.clamp(15, 600));
+        let wait_dur = Duration::from_secs(clamped_timeout);
         match tokio::time::timeout(wait_dur, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(anyhow!("Chrome 扩展连接在响应完成前断开")),
@@ -193,6 +207,7 @@ impl GeminiWebExtHub {
         system_prompt: Option<&str>,
         requested_model: Option<&str>,
         new_chat: bool,
+        timeout_secs: u64,
     ) -> Result<(
         String,
         mpsc::UnboundedReceiver<String>,
@@ -209,40 +224,42 @@ impl GeminiWebExtHub {
         let req_id = format!("ext_{}", uuid::Uuid::new_v4().simple());
         let (tx, rx) = oneshot::channel();
         let (delta_tx, delta_rx) = mpsc::unbounded_channel();
+        let clamped_timeout = timeout_secs.clamp(15, 600);
 
         let (conn_tx, target_tab_id) = {
             let mut guard = self.inner.lock().await;
-            let mut chosen: Option<(mpsc::UnboundedSender<String>, i64)> = None;
+            let mut chosen: Option<(String, mpsc::UnboundedSender<String>, i64)> = None;
             if let Some(pref_id) = preferred_tab_id {
-                for conn in guard.connections.values() {
+                for (cid, conn) in &guard.connections {
                     if let Some(tab) = conn.tabs.iter().find(|t| t.tab_id == pref_id) {
-                        chosen = Some((conn.tx.clone(), tab.tab_id));
+                        chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
                     }
                 }
             }
             if chosen.is_none() {
-                for conn in guard.connections.values() {
+                for (cid, conn) in &guard.connections {
                     if let Some(tab) = conn.tabs.iter().find(|t| !t.busy) {
-                        chosen = Some((conn.tx.clone(), tab.tab_id));
+                        chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
                     }
                 }
             }
             if chosen.is_none() {
-                for conn in guard.connections.values() {
+                for (cid, conn) in &guard.connections {
                     if let Some(tab) = conn.tabs.first() {
-                        chosen = Some((conn.tx.clone(), tab.tab_id));
+                        chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
                     }
                 }
             }
-            let Some((conn_tx, tab_id)) = chosen else {
+            let Some((conn_id, conn_tx, tab_id)) = chosen else {
                 bail!("当前没有已连接的 Chrome Gemini 标签页，请先在 Chrome 中加载扩展并打开 https://gemini.google.com");
             };
             guard.pending.insert(
                 req_id.clone(),
                 PendingChat {
+                    conn_id,
                     tx,
                     delta_tx: Some(delta_tx),
                 },
@@ -257,6 +274,7 @@ impl GeminiWebExtHub {
             "prompt": prompt_trimmed,
             "system_prompt": system_prompt.unwrap_or(""),
             "new_chat": new_chat,
+            "timeout_secs": clamped_timeout,
         });
         if conn_tx.send(payload.to_string()).is_err() {
             let mut guard = self.inner.lock().await;
@@ -266,17 +284,28 @@ impl GeminiWebExtHub {
         Ok((req_id, delta_rx, rx))
     }
 
+    pub async fn cancel_pending(&self, req_id: &str) {
+        let mut guard = self.inner.lock().await;
+        guard.pending.remove(req_id);
+    }
+
     /// Build a true OpenAI SSE `Response` backed by live `chat_delta` chunks from the Chrome extension.
     pub async fn stream_openai_sse_response(
-        &self,
+        self: &Arc<Self>,
         prompt: &str,
         system_prompt: Option<&str>,
         requested_model: Option<&str>,
         new_chat: bool,
         timeout_secs: u64,
     ) -> Response {
-        let (_req_id, mut delta_rx, done_rx) = match self
-            .chat_stream(prompt, system_prompt, requested_model, new_chat)
+        let (req_id, mut delta_rx, done_rx) = match self
+            .chat_stream(
+                prompt,
+                system_prompt,
+                requested_model,
+                new_chat,
+                timeout_secs,
+            )
             .await
         {
             Ok(tuple) => tuple,
@@ -296,26 +325,36 @@ impl GeminiWebExtHub {
             .to_string();
         let id = format!("chatcmpl-ext-{}", uuid::Uuid::new_v4().simple());
         let wait_dur = Duration::from_secs(timeout_secs.clamp(15, 600));
+        let hub = Arc::clone(self);
 
         tokio::spawn(async move {
             let mut sent_any_delta = false;
+            let mut delta_closed = false;
             let mut done_fut = Box::pin(tokio::time::timeout(wait_dur, done_rx));
             loop {
                 tokio::select! {
-                    maybe_delta = delta_rx.recv() => {
-                        if let Some(delta) = maybe_delta {
-                            sent_any_delta = true;
-                            let chunk = json!({
-                                "id": id,
-                                "object": "chat.completion.chunk",
-                                "model": model_label,
-                                "choices": [{
-                                    "index": 0,
-                                    "delta": { "content": delta },
-                                    "finish_reason": Value::Null
-                                }]
-                            });
-                            let _ = out_tx.send(Ok(format!("data: {chunk}\n\n")));
+                    maybe_delta = delta_rx.recv(), if !delta_closed => {
+                        match maybe_delta {
+                            Some(delta) => {
+                                sent_any_delta = true;
+                                let chunk = json!({
+                                    "id": id,
+                                    "object": "chat.completion.chunk",
+                                    "model": model_label,
+                                    "choices": [{
+                                        "index": 0,
+                                        "delta": { "content": delta },
+                                        "finish_reason": Value::Null
+                                    }]
+                                });
+                                if out_tx.send(Ok(format!("data: {chunk}\n\n"))).is_err() {
+                                    hub.cancel_pending(&req_id).await;
+                                    break;
+                                }
+                            }
+                            None => {
+                                delta_closed = true;
+                            }
                         }
                     }
                     finished = &mut done_fut => {
@@ -350,8 +389,14 @@ impl GeminiWebExtHub {
                                 let err_chunk = json!({ "error": { "message": e.to_string() } });
                                 let _ = out_tx.send(Ok(format!("data: {err_chunk}\n\ndata: [DONE]\n\n")));
                             }
-                            _ => {
-                                let err_chunk = json!({ "error": { "message": "Chrome 扩展流式响应超时或断开" } });
+                            Ok(Err(_)) => {
+                                hub.cancel_pending(&req_id).await;
+                                let err_chunk = json!({ "error": { "message": "Chrome 扩展连接已断开" } });
+                                let _ = out_tx.send(Ok(format!("data: {err_chunk}\n\ndata: [DONE]\n\n")));
+                            }
+                            Err(_) => {
+                                hub.cancel_pending(&req_id).await;
+                                let err_chunk = json!({ "error": { "message": "Chrome 扩展流式响应超时" } });
                                 let _ = out_tx.send(Ok(format!("data: {err_chunk}\n\ndata: [DONE]\n\n")));
                             }
                         }
@@ -382,16 +427,18 @@ impl GeminiWebExtHub {
         let conn_tx = {
             let mut guard = self.inner.lock().await;
             let mut found = None;
-            for conn in guard.connections.values() {
+            for (cid, conn) in &guard.connections {
                 if conn.tabs.iter().any(|t| t.tab_id == tab_id) {
-                    found = Some(conn.tx.clone());
+                    found = Some((cid.clone(), conn.tx.clone()));
                     break;
                 }
             }
-            let Some(conn_tx) = found else {
+            let Some((conn_id, conn_tx)) = found else {
                 bail!("未找到已连接的标签页 #{tab_id}");
             };
-            guard.pending_actions.insert(req_id.clone(), tx);
+            guard
+                .pending_actions
+                .insert(req_id.clone(), PendingAction { conn_id, tx });
             conn_tx
         };
 
@@ -431,11 +478,11 @@ impl GeminiWebExtHub {
             let mut guard = self.inner.lock().await;
             guard.pending_actions.remove(req_id)
         };
-        if let Some(tx) = pending {
+        if let Some(pa) = pending {
             if ok {
-                let _ = tx.send(Ok(()));
+                let _ = pa.tx.send(Ok(()));
             } else {
-                let _ = tx.send(Err(anyhow!(if err_msg.is_empty() {
+                let _ = pa.tx.send(Err(anyhow!(if err_msg.is_empty() {
                     "标签页操作失败".to_string()
                 } else {
                     err_msg
@@ -444,12 +491,18 @@ impl GeminiWebExtHub {
         }
     }
 
-    async fn register(&self, conn_id: String, tx: mpsc::UnboundedSender<String>) {
+    async fn register(
+        &self,
+        conn_id: String,
+        tx: mpsc::UnboundedSender<String>,
+        shutdown_tx: Option<oneshot::Sender<()>>,
+    ) {
         let mut guard = self.inner.lock().await;
         guard.connections.insert(
             conn_id,
             ExtConnection {
                 tx,
+                shutdown_tx,
                 tabs: Vec::new(),
             },
         );
@@ -466,8 +519,65 @@ impl GeminiWebExtHub {
     }
 
     async fn unregister(&self, conn_id: &str) {
-        let mut guard = self.inner.lock().await;
-        guard.connections.remove(conn_id);
+        let (failed_chats, failed_actions) = {
+            let mut guard = self.inner.lock().await;
+            guard.connections.remove(conn_id);
+            let chat_keys: Vec<String> = guard
+                .pending
+                .iter()
+                .filter(|(_, p)| p.conn_id == conn_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut chats = Vec::with_capacity(chat_keys.len());
+            for k in chat_keys {
+                if let Some(p) = guard.pending.remove(&k) {
+                    chats.push(p);
+                }
+            }
+            let action_keys: Vec<String> = guard
+                .pending_actions
+                .iter()
+                .filter(|(_, a)| a.conn_id == conn_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut actions = Vec::with_capacity(action_keys.len());
+            for k in action_keys {
+                if let Some(a) = guard.pending_actions.remove(&k) {
+                    actions.push(a);
+                }
+            }
+            (chats, actions)
+        };
+        for p in failed_chats {
+            let _ = p.tx.send(Err(anyhow!("Chrome 扩展连接已断开")));
+        }
+        for a in failed_actions {
+            let _ = a.tx.send(Err(anyhow!("Chrome 扩展连接已断开")));
+        }
+    }
+
+    pub async fn disconnect_all(&self) {
+        let (conns, failed_chats, failed_actions) = {
+            let mut guard = self.inner.lock().await;
+            let conns: Vec<ExtConnection> = guard.connections.drain().map(|(_, c)| c).collect();
+            let chats: Vec<PendingChat> = guard.pending.drain().map(|(_, p)| p).collect();
+            let actions: Vec<PendingAction> =
+                guard.pending_actions.drain().map(|(_, a)| a).collect();
+            (conns, chats, actions)
+        };
+        for conn in conns {
+            if let Some(stx) = conn.shutdown_tx {
+                let _ = stx.send(());
+            }
+        }
+        for p in failed_chats {
+            let _ =
+                p.tx.send(Err(anyhow!("Chrome 扩展配对 Token 已重置，连接已断开")));
+        }
+        for a in failed_actions {
+            let _ =
+                a.tx.send(Err(anyhow!("Chrome 扩展配对 Token 已重置，连接已断开")));
+        }
     }
 
     async fn resolve_done(&self, req_id: &str, content: String, model: String) {
@@ -590,7 +700,20 @@ pub async fn rotate_extension_token(state: &Arc<AppState>) -> Result<String> {
         cfg.gemini_web.extension_token = generated.clone();
     }
     state.persist_config().await?;
+    state.gemini_web_ext.disconnect_all().await;
     Ok(generated)
+}
+
+fn is_allowed_ws_origin(origin: Option<&str>) -> bool {
+    let Some(raw) = origin else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("chrome-extension://") || lower.starts_with("moz-extension://")
 }
 
 #[derive(Deserialize)]
@@ -608,6 +731,7 @@ pub fn ws_router(state: Arc<AppState>) -> Router {
 async fn ws_handler(
     ws: WebSocketUpgrade,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Query(query): Query<ExtWsQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
@@ -615,6 +739,16 @@ async fn ws_handler(
         return (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "仅允许本机环回连接 Chrome 扩展桥接" })),
+        )
+            .into_response();
+    }
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    if !is_allowed_ws_origin(origin) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "拒绝非浏览器扩展来源的 WebSocket 连接" })),
         )
             .into_response();
     }
@@ -633,8 +767,12 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
     let conn_id = format!("conn_{}", uuid::Uuid::new_v4().simple());
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
 
-    state.gemini_web_ext.register(conn_id.clone(), tx).await;
+    state
+        .gemini_web_ext
+        .register(conn_id.clone(), tx, Some(shutdown_tx))
+        .await;
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -644,7 +782,14 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
         }
     });
 
-    while let Some(Ok(frame)) = ws_rx.next().await {
+    loop {
+        let frame_opt = tokio::select! {
+            _ = &mut shutdown_rx => None,
+            next = ws_rx.next() => next,
+        };
+        let Some(Ok(frame)) = frame_opt else {
+            break;
+        };
         match frame {
             Message::Text(txt) => {
                 if let Ok(val) = serde_json::from_str::<Value>(&txt) {
@@ -756,5 +901,51 @@ mod tests {
         assert_eq!(cat.models[0].id, "gemini-web-ext");
         assert_eq!(cat.models[1].id, "gemini-ext-tab-42");
         assert!(cat.models[1].display_name.contains("2.5 Pro"));
+    }
+
+    #[test]
+    fn test_ws_origin_guard() {
+        assert!(is_allowed_ws_origin(None));
+        assert!(is_allowed_ws_origin(Some("")));
+        assert!(is_allowed_ws_origin(Some(
+            "chrome-extension://abcdef123456"
+        )));
+        assert!(is_allowed_ws_origin(Some("MOZ-EXTENSION://uuid-1234")));
+        assert!(!is_allowed_ws_origin(Some("https://evil.example.com")));
+        assert!(!is_allowed_ws_origin(Some("http://127.0.0.1:8080")));
+        assert!(!is_allowed_ws_origin(Some("null")));
+    }
+
+    #[tokio::test]
+    async fn test_unregister_fails_inflight_immediately() {
+        let hub = Arc::new(GeminiWebExtHub::new());
+        let (tx, _rx) = mpsc::unbounded_channel::<String>();
+        hub.register("c1".to_string(), tx, None).await;
+        hub.update_tabs(
+            "c1",
+            vec![ExtTabInfo {
+                tab_id: 7,
+                url: "https://gemini.google.com/app".to_string(),
+                title: "Gemini".to_string(),
+                model: "2.5 Pro".to_string(),
+                busy: false,
+                connection_id: String::new(),
+            }],
+        )
+        .await;
+
+        let hub_clone = Arc::clone(&hub);
+        let chat_task =
+            tokio::spawn(async move { hub_clone.chat("hello", None, None, false, 120).await });
+
+        // Wait briefly for the chat request to register in `pending`.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        hub.unregister("c1").await;
+
+        let res = tokio::time::timeout(Duration::from_secs(2), chat_task)
+            .await
+            .expect("unregister should fail in-flight chat immediately")
+            .expect("task join ok");
+        assert!(res.is_err());
     }
 }

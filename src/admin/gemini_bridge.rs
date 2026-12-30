@@ -460,6 +460,16 @@ pub(super) async fn gemini_web_chat_api(
                 .into_response(),
         };
     }
+    if let Some(ref acc) = req.account_id {
+        let trimmed = acc.trim();
+        if !trimmed.is_empty() && !is_valid_bridge_account_id(trimmed) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "无效的 account_id" })),
+            )
+                .into_response();
+        }
+    }
     match state
         .gemini_web
         .chat(
@@ -662,6 +672,26 @@ pub(super) async fn gemini_web_accounts_toggle_api(
 
 pub(super) async fn gemini_web_gems_list_api(State(state): State<Arc<AppState>>) -> Response {
     forward_bridge_accounts(&state, reqwest::Method::GET, "gems", None).await
+}
+
+pub(super) async fn gemini_web_delete_conversation_api(
+    State(state): State<Arc<AppState>>,
+    Path(cid): Path<String>,
+) -> Response {
+    if !is_valid_bridge_account_id(&cid) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "无效的会话 ID" })),
+        )
+            .into_response();
+    }
+    forward_bridge_accounts(
+        &state,
+        reqwest::Method::DELETE,
+        &format!("conversations/{}", cid.trim()),
+        None,
+    )
+    .await
 }
 
 pub(super) async fn gemini_web_ext_tab_stop_api(
