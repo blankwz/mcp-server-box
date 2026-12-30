@@ -16,9 +16,10 @@ import {
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { apiFetch } from '../api';
+import { apiFetch, getAdminToken } from '../api';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import { PageHeader, StatusChip, StatusDot } from '../components/ui';
+import { ChatMarkdown } from './chat/ChatMarkdown';
 import {
   GeminiWebConnectionModal,
   GeminiWebModelsModal,
@@ -47,8 +48,12 @@ interface ChatMessageItem {
   finishReason?: string;
   latencyMs?: number;
   targetLabel?: string;
+  streaming?: boolean;
   time: string;
 }
+
+const STORAGE_KEY = 'mcpbox.gemini_web.chat_sessions.v1';
+const MAX_MSGS_PER_CHANNEL = 60;
 
 const QUICK_PROMPTS = [
   '用一句话验证当前模型连通性与身份',
@@ -58,6 +63,38 @@ const QUICK_PROMPTS = [
 
 function formatClock(date = new Date()): string {
   return date.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function loadStoredChannelSessions(): Record<string, ChatMessageItem[]> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, ChatMessageItem[]>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const cleaned: Record<string, ChatMessageItem[]> = {};
+    for (const [k, list] of Object.entries(parsed)) {
+      if (Array.isArray(list)) {
+        cleaned[k] = list.slice(-MAX_MSGS_PER_CHANNEL).map((m) => ({ ...m, streaming: false }));
+      }
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredChannelSessions(map: Record<string, ChatMessageItem[]>): void {
+  try {
+    const trimmed: Record<string, ChatMessageItem[]> = {};
+    for (const [k, list] of Object.entries(map)) {
+      if (list.length > 0) {
+        trimmed[k] = list.slice(-MAX_MSGS_PER_CHANNEL).map((m) => ({ ...m, streaming: false }));
+      }
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export function GeminiWebPage() {
@@ -96,15 +133,18 @@ export function GeminiWebPage() {
   const [modelSearch, setModelSearch] = useState('');
   const [modelFilter, setModelFilter] = useState<'all' | 'thinking' | 'multimodal'>('all');
 
-  // Chatroom state
+  // Chatroom state (per-channel persisted)
   const [selectedExtTabId, setSelectedExtTabId] = useState<number | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [chatModel, setChatModel] = useState<string>('');
   const [chatThinking, setChatThinking] = useState<string>('');
   const [chatNewTabSession, setChatNewTabSession] = useState<boolean>(false);
   const [draft, setDraft] = useState<string>('');
-  const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const [sessionsByChannel, setSessionsByChannel] = useState<Record<string, ChatMessageItem[]>>(
+    () => loadStoredChannelSessions()
+  );
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const syncFromStatus = useCallback((data: GeminiWebStatus) => {
     setPortInput(data.port || 18007);
@@ -195,35 +235,75 @@ export function GeminiWebPage() {
 
   useVisibilityPolling(() => load(true), 15_000, !isDirty);
 
+  const backendMode: 'sidecar' | 'extension' =
+    status?.backend_mode === 'extension' ? 'extension' : 'sidecar';
+  const isExtMode = backendMode === 'extension';
+  const extTabs = useMemo(() => status?.extension_tabs || [], [status?.extension_tabs]);
+  const bridgeAlive = Boolean(status?.reachable || status?.running);
+  const bridgePath = status?.bridge_base_path || '/v1/gemini-web';
+
+  // Auto-fallback if selected Chrome tab was closed
+  useEffect(() => {
+    if (isExtMode && selectedExtTabId != null && status != null) {
+      if (!extTabs.some((t) => t.tab_id === selectedExtTabId)) {
+        setSelectedExtTabId(null);
+      }
+    }
+  }, [isExtMode, selectedExtTabId, extTabs, status]);
+
+  // Persist channel sessions
+  useEffect(() => {
+    saveStoredChannelSessions(sessionsByChannel);
+  }, [sessionsByChannel]);
+
+  const activeChannelKey = isExtMode
+    ? selectedExtTabId != null
+      ? `ext:tab:${selectedExtTabId}`
+      : 'ext:auto'
+    : selectedAccountId
+      ? `sidecar:acc:${selectedAccountId}`
+      : 'sidecar:auto';
+
+  const messages = useMemo(
+    () => sessionsByChannel[activeChannelKey] || [],
+    [sessionsByChannel, activeChannelKey]
+  );
+
+  const updateChannelMessages = useCallback(
+    (channelKey: string, updater: (prev: ChatMessageItem[]) => ChatMessageItem[]) => {
+      setSessionsByChannel((prev) => ({
+        ...prev,
+        [channelKey]: updater(prev[channelKey] || []).slice(-MAX_MSGS_PER_CHANNEL),
+      }));
+    },
+    []
+  );
+
   useEffect(() => {
     if (feedRef.current) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight;
     }
-  }, [messages.length, chatBusy]);
-
-  const backendMode: 'sidecar' | 'extension' =
-    status?.backend_mode === 'extension' ? 'extension' : 'sidecar';
-  const isExtMode = backendMode === 'extension';
-  const extTabs = status?.extension_tabs || [];
-  const bridgeAlive = Boolean(status?.reachable || status?.running);
-  const bridgePath = status?.bridge_base_path || '/v1/gemini-web';
+  }, [messages, chatBusy]);
 
   const activeExtTab = useMemo(
     () => (selectedExtTabId != null ? extTabs.find((t) => t.tab_id === selectedExtTabId) || null : null),
     [extTabs, selectedExtTabId]
   );
 
-  const appendSystemNote = (text: string) => {
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        role: 'system',
-        content: text,
-        time: formatClock(),
-      },
-    ]);
-  };
+  const appendSystemNote = useCallback(
+    (text: string, channelKey = activeChannelKey) => {
+      updateChannelMessages(channelKey, (prev) => [
+        ...prev,
+        {
+          id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          role: 'system',
+          content: text,
+          time: formatClock(),
+        },
+      ]);
+    },
+    [activeChannelKey, updateChannelMessages]
+  );
 
   const handleSwitchBackendMode = async (nextMode: 'sidecar' | 'extension') => {
     setActionBusy(true);
@@ -534,6 +614,27 @@ export function GeminiWebPage() {
     }
   };
 
+  const handleAbortChat = async () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    if (isExtMode) {
+      const targetTab = activeExtTab || extTabs.find((t) => t.busy) || extTabs[0];
+      if (targetTab) {
+        try {
+          await apiFetch(`/api/admin/gemini-web/extension/tabs/${targetTab.tab_id}/stop`, {
+            method: 'POST',
+          });
+        } catch {
+          // Best-effort remote stop
+        }
+      }
+    }
+    setChatBusy(false);
+    appendSystemNote('已手动中止本次生成');
+  };
+
   const handleSendChat = async (overridePrompt?: string) => {
     const promptToSend = (overridePrompt ?? draft).trim();
     if (!promptToSend) {
@@ -549,6 +650,7 @@ export function GeminiWebPage() {
       return;
     }
 
+    const channelKey = activeChannelKey;
     const effectiveModel = isExtMode
       ? selectedExtTabId != null
         ? `gemini-ext-tab-${selectedExtTabId}`
@@ -563,10 +665,11 @@ export function GeminiWebPage() {
         ? `账号 ${selectedAccountId}`
         : '边车自动轮换';
 
-    setMessages((prev) => [
+    const userMsgId = `u_${Date.now()}`;
+    updateChannelMessages(channelKey, (prev) => [
       ...prev,
       {
-        id: `u_${Date.now()}`,
+        id: userMsgId,
         role: 'user',
         content: promptToSend,
         targetLabel,
@@ -578,6 +681,139 @@ export function GeminiWebPage() {
     setChatBusy(true);
 
     const t0 = performance.now();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    // Extension mode: true SSE streaming!
+    if (isExtMode) {
+      const assistantId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      updateChannelMessages(channelKey, (prev) => [
+        ...prev,
+        {
+          id: assistantId,
+          role: 'assistant',
+          content: '',
+          model: activeExtTab?.model || 'gemini-web-ext',
+          streaming: true,
+          time: formatClock(),
+        },
+      ]);
+
+      try {
+        const token = getAdminToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+
+        const resp = await fetch('/api/admin/gemini-web/chat', {
+          method: 'POST',
+          headers,
+          credentials: 'same-origin',
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: promptToSend,
+            model: effectiveModel,
+            new_chat: chatNewTabSession,
+            stream: true,
+          }),
+        });
+
+        if (!resp.ok || !resp.body) {
+          let errMsg = `HTTP ${resp.status}`;
+          try {
+            const errJson = (await resp.json()) as { error?: string | { message?: string } };
+            if (typeof errJson.error === 'string') errMsg = errJson.error;
+            else if (errJson.error?.message) errMsg = errJson.error.message;
+          } catch {
+            // fallback to status code
+          }
+          throw new Error(errMsg);
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let finalModel = activeExtTab?.model || 'gemini-web-ext';
+        let streamErr: string | null = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() || '';
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const dataStr = line.slice(5).trim();
+            if (!dataStr || dataStr === '[DONE]') continue;
+            try {
+              const payload = JSON.parse(dataStr) as {
+                model?: string;
+                error?: { message?: string } | string;
+                choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>;
+              };
+              if (payload.error) {
+                streamErr =
+                  typeof payload.error === 'string'
+                    ? payload.error
+                    : payload.error.message || '流式输出中断';
+                continue;
+              }
+              if (payload.model) finalModel = payload.model;
+              const delta = payload.choices?.[0]?.delta?.content;
+              if (delta) {
+                updateChannelMessages(channelKey, (prev) =>
+                  prev.map((m) =>
+                    m.id === assistantId ? { ...m, content: m.content + delta, model: finalModel } : m
+                  )
+                );
+              }
+            } catch {
+              // ignore non-JSON SSE keepalive lines
+            }
+          }
+        }
+
+        const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+        updateChannelMessages(channelKey, (prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  model: finalModel,
+                  latencyMs,
+                  streaming: false,
+                  content: m.content || (streamErr ? '' : '（空回复）'),
+                }
+              : m
+          )
+        );
+        if (streamErr) {
+          appendSystemNote(`调用异常：${streamErr}`, channelKey);
+          message.error(streamErr);
+        }
+        void load(true);
+      } catch (e: unknown) {
+        const isAbort = e instanceof DOMException && e.name === 'AbortError';
+        const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+        updateChannelMessages(channelKey, (prev) =>
+          prev
+            .map((m) => (m.id === assistantId ? { ...m, streaming: false, latencyMs } : m))
+            .filter((m) => !(m.id === assistantId && !m.content.trim()))
+        );
+        if (!isAbort) {
+          const errText = e instanceof Error ? e.message : '流式调用失败';
+          appendSystemNote(`调用失败：${errText}`, channelKey);
+          message.error(errText);
+        }
+      } finally {
+        if (abortRef.current === controller) abortRef.current = null;
+        setChatBusy(false);
+      }
+      return;
+    }
+
+    // Sidecar mode: JSON call
     try {
       const res = await apiFetch<{
         model: string;
@@ -586,16 +822,16 @@ export function GeminiWebPage() {
         reasoning_content?: string | null;
       }>('/api/admin/gemini-web/chat', {
         method: 'POST',
+        signal: controller.signal,
         body: JSON.stringify({
           prompt: promptToSend,
           model: effectiveModel,
-          reasoning_effort: !isExtMode && chatThinking.trim() ? chatThinking.trim() : undefined,
-          account_id: !isExtMode && selectedAccountId.trim() ? selectedAccountId.trim() : undefined,
-          new_chat: isExtMode ? chatNewTabSession : undefined,
+          reasoning_effort: chatThinking.trim() || undefined,
+          account_id: selectedAccountId.trim() || undefined,
         }),
       });
       const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-      setMessages((prev) => [
+      updateChannelMessages(channelKey, (prev) => [
         ...prev,
         {
           id: `a_${Date.now()}`,
@@ -610,10 +846,14 @@ export function GeminiWebPage() {
       ]);
       void load(true);
     } catch (e: unknown) {
-      const errText = e instanceof Error ? e.message : '调用失败';
-      appendSystemNote(`调用失败：${errText}`);
-      message.error(errText);
+      const isAbort = e instanceof DOMException && e.name === 'AbortError';
+      if (!isAbort) {
+        const errText = e instanceof Error ? e.message : '调用失败';
+        appendSystemNote(`调用失败：${errText}`, channelKey);
+        message.error(errText);
+      }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setChatBusy(false);
     }
   };
@@ -649,7 +889,7 @@ export function GeminiWebPage() {
   const currentHeaderSubline = isExtMode
     ? activeExtTab
       ? `网页模型：${activeExtTab.model || 'gemini-web'} · ${activeExtTab.url}`
-      : `当前已连 ${extTabs.length} 个 Gemini 标签页 · 端点 ${bridgePath}`
+      : `当前已连 ${extTabs.length} 个 Gemini 标签页 · 实时 SSE 流式直控 · ${bridgePath}`
     : `可用模型 ${status?.available_models ?? 0}/${status?.total_models ?? 0} · 端点 ${bridgePath}`;
 
   const modelSelectOptions = useMemo(() => {
@@ -665,7 +905,7 @@ export function GeminiWebPage() {
     <div className="mb-stack-12">
       <PageHeader
         title="Gemini Web 逆向桥接"
-        description="Bot 聊天室式直控工作台：左侧切换目标标签页 / 账号，右侧实时对话，配对与设置收纳在右上角弹窗。"
+        description="Bot 聊天室式直控工作台：左侧分通道切换标签页 / 账号，右侧实时流式 Markdown 对话，配对与设置收纳在右上角弹窗。"
         actions={
           <>
             <Segmented
@@ -735,11 +975,7 @@ export function GeminiWebPage() {
                         : '边车未运行'}
                 </span>
               </div>
-              <Button
-                size="small"
-                type="link"
-                onClick={() => setConnModalOpen(true)}
-              >
+              <Button size="small" type="link" onClick={() => setConnModalOpen(true)}>
                 {isExtMode ? '配对' : '管理'}
               </Button>
             </div>
@@ -775,6 +1011,7 @@ export function GeminiWebPage() {
 
                 {extTabs.map((tab) => {
                   const active = selectedExtTabId === tab.tab_id;
+                  const tabMsgs = sessionsByChannel[`ext:tab:${tab.tab_id}`]?.length || 0;
                   return (
                     <button
                       key={tab.tab_id}
@@ -788,7 +1025,10 @@ export function GeminiWebPage() {
                         <span className={botStyles.channelName} title={tab.title || 'Gemini'}>
                           #{tab.tab_id} {tab.title || 'Gemini'}
                         </span>
-                        <span className={botStyles.channelMeta}>{tab.model || 'gemini-web'}</span>
+                        <span className={botStyles.channelMeta}>
+                          {tab.model || 'gemini-web'}
+                          {tabMsgs > 0 ? ` · ${tabMsgs} 条` : ''}
+                        </span>
                       </div>
                       <div className={botStyles.sidebarBadgeGroup}>
                         {tab.busy ? (
@@ -825,6 +1065,7 @@ export function GeminiWebPage() {
                 {accounts.map((acc) => {
                   const active = selectedAccountId === acc.account_id;
                   const ready = acc.state === 'ready' || acc.state === 'available';
+                  const accMsgs = sessionsByChannel[`sidecar:acc:${acc.account_id}`]?.length || 0;
                   return (
                     <button
                       key={acc.account_id}
@@ -838,7 +1079,10 @@ export function GeminiWebPage() {
                         <span className={botStyles.channelName} title={acc.email || acc.account_id}>
                           {acc.email || acc.account_id}
                         </span>
-                        <span className={botStyles.channelMeta}>{acc.tier || acc.account_id}</span>
+                        <span className={botStyles.channelMeta}>
+                          {acc.tier || acc.account_id}
+                          {accMsgs > 0 ? ` · ${accMsgs} 条` : ''}
+                        </span>
                       </div>
                       <span
                         className={`${botStyles.softBadge} ${
@@ -890,7 +1134,7 @@ export function GeminiWebPage() {
               <div className={botStyles.chatTitle}>
                 <span>{currentHeaderTitle}</span>
                 <span className={`${botStyles.softBadge} ${botStyles.softBadgeAccent}`}>
-                  {isExtMode ? 'Chrome 插件直控' : 'Go 边车协议'}
+                  {isExtMode ? 'Chrome 插件 · SSE 流式' : 'Go 边车协议'}
                 </span>
                 {status?.last_error && !status.reachable && (
                   <StatusChip tone="danger">异常</StatusChip>
@@ -933,13 +1177,13 @@ export function GeminiWebPage() {
                 核验
               </Button>
               <Popconfirm
-                title="确认清空当前聊天室的本地对话记录？"
+                title={`确认清空「${currentHeaderTitle}」的本地对话记录？`}
                 okText="清空"
                 cancelText="取消"
                 disabled={messages.length === 0}
-                onConfirm={() => setMessages([])}
+                onConfirm={() => updateChannelMessages(activeChannelKey, () => [])}
               >
-                <Tooltip title="清空对话">
+                <Tooltip title="清空当前通道记录">
                   <Button
                     size="small"
                     danger
@@ -957,22 +1201,40 @@ export function GeminiWebPage() {
               <div className={botStyles.emptyFeed}>
                 {status?.reachable ? (
                   <>
-                    已就绪：当前为 <strong>{currentHeaderTitle}</strong>。
+                    已就绪：当前通道为 <strong>{currentHeaderTitle}</strong>（会话按通道自动本地保存）。
                     <br />
-                    在下方输入框输入内容按 <kbd>Ctrl+Enter</kbd> 发送，即可直接反控 Gemini Web。
+                    在下方输入框输入内容按 <kbd>Ctrl+Enter</kbd> 发送，或点击下方快捷词直接开聊。
                   </>
                 ) : (
-                  <>
-                    {isExtMode
-                      ? '尚未检测到已连接的 Chrome Gemini 标签页。点击右上角「配对」查看 WS 地址与配对 Token，在 Chrome 加载扩展并打开 gemini.google.com 即可。'
-                      : 'Go 边车尚未在线或未导入账号。点击右上角「账号与引擎」编译启动并导入 Google Cookie。'}
-                    {status?.last_error && (
-                      <>
-                        <br />
-                        状态说明：{status.last_error}
-                      </>
-                    )}
-                  </>
+                  <div className="mb-stack-12">
+                    <div>
+                      {isExtMode
+                        ? '尚未检测到已连接的 Chrome Gemini 标签页。加载内置扩展填入配对 Token 并打开 gemini.google.com 即可开始对话。'
+                        : 'Go 边车尚未在线或未导入账号。启动本地引擎并导入 Google Cookie 即可使用。'}
+                    </div>
+                    {status?.last_error && <div className="mb-muted">{status.last_error}</div>}
+                    <div className="mb-row-wrap">
+                      {!isExtMode && status?.installed && (
+                        <Button
+                          type="primary"
+                          size="small"
+                          icon={<PlayCircleOutlined />}
+                          loading={actionBusy}
+                          onClick={() => void handleStart()}
+                        >
+                          一键启动边车
+                        </Button>
+                      )}
+                      <Button
+                        type={isExtMode || !status?.installed ? 'primary' : 'default'}
+                        size="small"
+                        icon={isExtMode ? <ChromeOutlined /> : <LinkOutlined />}
+                        onClick={() => setConnModalOpen(true)}
+                      >
+                        {isExtMode ? '打开插件配对向导' : '打开账号与引擎管理'}
+                      </Button>
+                    </div>
+                  </div>
                 )}
               </div>
             ) : (
@@ -1007,36 +1269,51 @@ export function GeminiWebPage() {
                       <div className={botStyles.bubbleMeta}>
                         <ApiOutlined />
                         <span>{msg.model || 'Gemini'}</span>
+                        {msg.streaming && (
+                          <span className={`${botStyles.liveBadge} ${botStyles.liveBadgeRunning}`}>
+                            <span className={botStyles.pulseDot} />
+                            生成中
+                          </span>
+                        )}
                         {msg.latencyMs != null && (
                           <span className={botStyles.monoId}>{msg.latencyMs}ms</span>
                         )}
                         <span className={botStyles.monoId}>{msg.time}</span>
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<CopyOutlined />}
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(msg.content);
-                            message.success('已复制回复');
-                          }}
-                        />
+                        {msg.content && (
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<CopyOutlined />}
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(msg.content);
+                              message.success('已复制回复');
+                            }}
+                          />
+                        )}
                       </div>
                       {msg.reasoning && (
-                        <div className={botStyles.bubbleSystem}>
-                          <span>Thinking: {msg.reasoning}</span>
-                        </div>
+                        <details className={botStyles.needsYouCard}>
+                          <summary className={botStyles.channelMeta}>
+                            思考过程（{msg.reasoning.length} 字）
+                          </summary>
+                          <div className={botStyles.bubbleText}>{msg.reasoning}</div>
+                        </details>
                       )}
-                      <div className={botStyles.bubbleText}>{msg.content}</div>
+                      {msg.content ? (
+                        <ChatMarkdown content={msg.content} />
+                      ) : msg.streaming ? (
+                        <div className={botStyles.channelMeta}>等待 Gemini 吐出首字…</div>
+                      ) : null}
                     </div>
                   </div>
                 );
               })
             )}
-            {chatBusy && (
+            {chatBusy && !isExtMode && (
               <div className={botStyles.rowSystem}>
                 <div className={botStyles.bubbleSystem}>
                   <span className={botStyles.pulseDot} />
-                  <span>Gemini 正在生成回复…</span>
+                  <span>Gemini 边车正在生成回复…</span>
                 </div>
               </div>
             )}
@@ -1090,9 +1367,7 @@ export function GeminiWebPage() {
                       type="button"
                       className={botStyles.quickPromptChip}
                       disabled={!status?.reachable || chatBusy}
-                      onClick={() => {
-                        setDraft(qp);
-                      }}
+                      onClick={() => void handleSendChat(qp)}
                     >
                       {qp}
                     </button>
@@ -1119,16 +1394,27 @@ export function GeminiWebPage() {
                     }
                   }}
                 />
-                <Button
-                  type="primary"
-                  size="middle"
-                  icon={<SendOutlined />}
-                  loading={chatBusy}
-                  disabled={!status?.reachable}
-                  onClick={() => void handleSendChat()}
-                >
-                  发送
-                </Button>
+                {chatBusy ? (
+                  <Button
+                    danger
+                    type="primary"
+                    size="middle"
+                    icon={<StopOutlined />}
+                    onClick={() => void handleAbortChat()}
+                  >
+                    中止
+                  </Button>
+                ) : (
+                  <Button
+                    type="primary"
+                    size="middle"
+                    icon={<SendOutlined />}
+                    disabled={!status?.reachable}
+                    onClick={() => void handleSendChat()}
+                  >
+                    发送
+                  </Button>
+                )}
               </div>
             </div>
           </div>

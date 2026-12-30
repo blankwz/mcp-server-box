@@ -432,6 +432,8 @@ pub(super) struct GeminiWebChatReq {
     account_id: Option<String>,
     #[serde(default)]
     new_chat: Option<bool>,
+    #[serde(default)]
+    stream: bool,
 }
 
 pub(super) async fn gemini_web_chat_api(
@@ -441,6 +443,18 @@ pub(super) async fn gemini_web_chat_api(
     let cfg = state.config.read().await.gemini_web.clone();
     if cfg.backend_mode.eq_ignore_ascii_case("extension") {
         let new_chat = req.new_chat.unwrap_or(!cfg.continue_session);
+        if req.stream {
+            return state
+                .gemini_web_ext
+                .stream_openai_sse_response(
+                    &req.prompt,
+                    req.system_prompt.as_deref(),
+                    req.model.as_deref(),
+                    new_chat,
+                    cfg.timeout_secs,
+                )
+                .await;
+        }
         return match state
             .gemini_web_ext
             .chat(
