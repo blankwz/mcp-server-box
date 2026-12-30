@@ -141,18 +141,6 @@ pub fn infer_origin(headers: &HeaderMap, fallback_bind: &str) -> String {
     format!("{}://{}", proto, host)
 }
 
-fn record_public_origin_if_remote(state: &AppState, origin: &str) {
-    let is_public = origin.starts_with("https://")
-        && !origin.starts_with("https://localhost")
-        && !origin.starts_with("https://127.0.0.1")
-        && !origin.starts_with("https://[::1]");
-    if is_public {
-        if let Ok(mut guard) = state.last_public_origin.lock() {
-            *guard = Some(origin.to_string());
-        }
-    }
-}
-
 async fn protected_resource_metadata(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -172,7 +160,6 @@ async fn protected_resource_metadata(
         )
     };
     let origin = infer_origin(&headers, &bind);
-    record_public_origin_if_remote(&state, &origin);
     let logo_uri = crate::web::resolve_public_icon_url(&origin, icon_url.as_deref());
     Json(json!({
         "resource": format!("{}/mcp", origin),
@@ -205,7 +192,6 @@ async fn protected_group_resource_metadata(
         )
     };
     let origin = infer_origin(&headers, &bind);
-    record_public_origin_if_remote(&state, &origin);
     let logo_uri = crate::web::resolve_public_icon_url(&origin, icon_url.as_deref());
     Json(json!({
         "resource": format!("{}/mcp/g/{}", origin, group),
@@ -227,7 +213,6 @@ async fn authorization_server_metadata(
         (cfg.server.bind.clone(), cfg.server.mcp_icon_url.clone())
     };
     let origin = infer_origin(&headers, &bind);
-    record_public_origin_if_remote(&state, &origin);
     let logo_uri = crate::web::resolve_public_icon_url(&origin, icon_url.as_deref());
     Json(json!({
         "issuer": origin,

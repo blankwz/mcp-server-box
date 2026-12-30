@@ -185,11 +185,6 @@ pub async fn mcp_auth_middleware(
                 .into_response();
         }
     }
-    if let Some(origin) = infer_public_origin_from_headers(req.headers()) {
-        if let Ok(mut guard) = state.last_public_origin.lock() {
-            *guard = Some(origin);
-        }
-    }
 
     // Always strip `?token=<secret>` from the request URI before verification, logging, or
     // forwarding so secrets never leak into tracing logs, diagnostic JSON, or downstream handlers.
@@ -241,6 +236,13 @@ pub async fn mcp_auth_middleware(
 
     match auth_res {
         Ok(client) => {
+            // Only record public origin after authentication succeeds so unauthenticated callers
+            // cannot poison `last_public_origin` used by transfer/share URL builders.
+            if let Some(origin) = infer_public_origin_from_headers(req.headers()) {
+                if let Ok(mut guard) = state.last_public_origin.lock() {
+                    *guard = Some(origin);
+                }
+            }
             // Per-token sliding-window RPM rate limit
             let rpm_limit = state.config.read().await.security.max_requests_per_minute;
             if let Err(retry_secs) = state

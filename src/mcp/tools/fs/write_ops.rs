@@ -716,6 +716,7 @@ pub(in crate::mcp::tools) async fn tool_fs_rollback_batch(
 
 pub(in crate::mcp::tools) async fn tool_fs_undo_edit(
     state: &Arc<AppState>,
+    client: &AuthenticatedClient,
     args: &JsonObject,
 ) -> Result<String> {
     let ws_raw = arg_str(args, "workspace").unwrap_or("default");
@@ -723,14 +724,16 @@ pub(in crate::mcp::tools) async fn tool_fs_undo_edit(
     let path = arg_str(args, "path");
     let force = arg_bool(args, "force").unwrap_or(false);
 
-    let canonical_ws = {
+    let resolved = {
         let cfg = state.config.read().await;
-        if let Ok(resolved) = resolve_workspace_path(&cfg, ws_raw, ".", true) {
-            resolved.workspace_name
-        } else {
-            ws_raw.to_string()
-        }
+        resolve_workspace_path(&cfg, ws_raw, ".", true)?
     };
+    let canonical_ws = resolved.workspace_name;
+    let base_ws = canonical_ws
+        .split_once('@')
+        .map(|(b, _)| b)
+        .unwrap_or(&canonical_ws);
+    check_workspace_access(&client.allowed_workspaces, base_ws)?;
     let outcome = state.fs_undo.undo(&canonical_ws, edit_id, path, force)?;
     Ok(serde_json::to_string_pretty(&outcome)?)
 }

@@ -328,6 +328,11 @@ async fn handle_preview_request(
     query_token: Option<String>,
     req: Request,
 ) -> Response {
+    let peer_ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
     {
         let cfg = state.config.read().await;
         if let Err(e) = check_kill_switch(&cfg) {
@@ -339,7 +344,7 @@ async fn handle_preview_request(
             &cfg.server.bind,
             active_tunnel.as_deref(),
             req.headers(),
-            "127.0.0.1",
+            &peer_ip,
         ) {
             return (StatusCode::FORBIDDEN, e.to_string()).into_response();
         }

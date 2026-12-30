@@ -114,11 +114,13 @@ pub(super) async fn admin_origin_guard_middleware(req: Request, next: Next) -> R
         .headers()
         .get(http::header::ORIGIN)
         .and_then(|v| v.to_str().ok());
-    let host_hdr = req
-        .headers()
-        .get("x-forwarded-host")
-        .or_else(|| req.headers().get(http::header::HOST))
-        .and_then(|v| v.to_str().ok());
+    let peer_ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let trusted_host = crate::security::extract_trusted_request_host(req.headers(), &peer_ip);
+    let host_hdr = (!trusted_host.is_empty()).then_some(trusted_host.as_str());
 
     if let Err(reason) = validate_admin_write_origin_headers(req.method(), origin_hdr, host_hdr) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": reason }))).into_response();
@@ -392,6 +394,7 @@ pub(super) struct WsQuery {
 
 pub(super) async fn admin_ws_handler(
     State(state): State<Arc<AppState>>,
+    extensions: http::Extensions,
     headers: http::HeaderMap,
     Query(q): Query<WsQuery>,
     ws: WebSocketUpgrade,
@@ -399,10 +402,12 @@ pub(super) async fn admin_ws_handler(
     let origin_hdr = headers
         .get(http::header::ORIGIN)
         .and_then(|v| v.to_str().ok());
-    let host_hdr = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(http::header::HOST))
-        .and_then(|v| v.to_str().ok());
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let trusted_host = crate::security::extract_trusted_request_host(&headers, &peer_ip);
+    let host_hdr = (!trusted_host.is_empty()).then_some(trusted_host.as_str());
     if let Err(reason) =
         validate_admin_write_origin_headers(&http::Method::POST, origin_hdr, host_hdr)
     {

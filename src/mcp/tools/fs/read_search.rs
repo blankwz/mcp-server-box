@@ -491,12 +491,16 @@ pub(in crate::mcp::tools) async fn tool_search_start(
 
 pub(in crate::mcp::tools) async fn tool_search_next(
     state: &Arc<AppState>,
+    client: &AuthenticatedClient,
     args: &JsonObject,
 ) -> Result<String> {
     let search_id = arg_str(args, "search_id")
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("missing required parameter 'search_id'"))?;
+    if let Some(owner_ws) = state.search_pool.get_session_workspace(search_id).await {
+        check_workspace_access(&client.allowed_workspaces, &owner_ws)?;
+    }
     let page_size = arg_u64(args, "page_size").unwrap_or(50).clamp(1, 200) as usize;
     let page = state.search_pool.next_page(search_id, page_size).await?;
     Ok(serde_json::to_string_pretty(&page)?)
@@ -504,12 +508,16 @@ pub(in crate::mcp::tools) async fn tool_search_next(
 
 pub(in crate::mcp::tools) async fn tool_search_stop(
     state: &Arc<AppState>,
+    client: &AuthenticatedClient,
     args: &JsonObject,
 ) -> Result<String> {
     let search_id = arg_str(args, "search_id")
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("missing required parameter 'search_id'"))?;
+    if let Some(owner_ws) = state.search_pool.get_session_workspace(search_id).await {
+        check_workspace_access(&client.allowed_workspaces, &owner_ws)?;
+    }
     let stopped = state.search_pool.stop_search(search_id).await?;
     Ok(serde_json::to_string_pretty(&json!({
         "search_id": search_id,

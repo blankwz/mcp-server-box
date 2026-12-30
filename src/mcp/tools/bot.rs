@@ -573,14 +573,23 @@ pub(super) async fn tool_worker_dispatch(
     Ok(serde_json::to_string_pretty(&rec)?)
 }
 
-pub(super) async fn tool_worker_status(state: &Arc<AppState>, args: &JsonObject) -> Result<String> {
+pub(super) async fn tool_worker_status(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+    args: &JsonObject,
+) -> Result<String> {
     let id = arg_str(args, "worker_id")
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("missing required argument: worker_id"))?;
     let id_upper = id.to_ascii_uppercase();
     match state.db.run(move |db| db.get_cli_worker(&id_upper)).await? {
-        Some(rec) => Ok(serde_json::to_string_pretty(&rec)?),
+        Some(rec) => {
+            if !rec.workspace.trim().is_empty() {
+                check_workspace_access(&client.allowed_workspaces, &rec.workspace)?;
+            }
+            Ok(serde_json::to_string_pretty(&rec)?)
+        }
         None => bail!("NOT_FOUND: cli worker '{}' not found", id),
     }
 }

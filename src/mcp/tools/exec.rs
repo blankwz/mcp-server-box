@@ -1045,8 +1045,17 @@ pub(super) async fn tool_sys_service_control(
     }))?)
 }
 
-pub(super) async fn tool_term_list(state: &Arc<AppState>) -> Result<String> {
-    let sessions = state.term_pool.list_sessions().await;
+pub(super) async fn tool_term_list(
+    state: &Arc<AppState>,
+    client: &AuthenticatedClient,
+) -> Result<String> {
+    let sessions: Vec<_> = state
+        .term_pool
+        .list_sessions()
+        .await
+        .into_iter()
+        .filter(|s| check_workspace_access(&client.allowed_workspaces, &s.workspace).is_ok())
+        .collect();
     Ok(serde_json::to_string_pretty(&json!({
         "count": sessions.len(),
         "sessions": sessions

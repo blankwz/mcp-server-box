@@ -760,18 +760,28 @@ async fn handle_share_root(
     State(state): State<Arc<AppState>>,
     AxumPath(token): AxumPath<String>,
     Query(q): Query<ShareQuery>,
+    extensions: http::Extensions,
     headers: HeaderMap,
 ) -> Response {
-    handle_share_inner(state, token, String::new(), q, headers).await
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    handle_share_inner(state, token, String::new(), q, headers, peer_ip).await
 }
 
 async fn handle_share_subpath(
     State(state): State<Arc<AppState>>,
     AxumPath((token, subpath)): AxumPath<(String, String)>,
     Query(q): Query<ShareQuery>,
+    extensions: http::Extensions,
     headers: HeaderMap,
 ) -> Response {
-    handle_share_inner(state, token, subpath, q, headers).await
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    handle_share_inner(state, token, subpath, q, headers, peer_ip).await
 }
 
 async fn handle_share_inner(
@@ -780,6 +790,7 @@ async fn handle_share_inner(
     subpath: String,
     q: ShareQuery,
     headers: HeaderMap,
+    peer_ip: String,
 ) -> Response {
     {
         let cfg = state.config.read().await;
@@ -792,7 +803,7 @@ async fn handle_share_inner(
             &cfg.server.bind,
             active_tunnel.as_deref(),
             &headers,
-            "127.0.0.1",
+            &peer_ip,
         )
         .is_err()
         {
@@ -947,9 +958,14 @@ async fn handle_share_upload(
     State(state): State<Arc<AppState>>,
     AxumPath(token): AxumPath<String>,
     Query(q): Query<ShareQuery>,
+    extensions: http::Extensions,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
     {
         let cfg = state.config.read().await;
         if check_kill_switch(&cfg).is_err() {
@@ -968,7 +984,7 @@ async fn handle_share_upload(
             &cfg.server.bind,
             active_tunnel.as_deref(),
             &headers,
-            "127.0.0.1",
+            &peer_ip,
         )
         .is_err()
         {

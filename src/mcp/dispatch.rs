@@ -135,7 +135,32 @@ impl McpBoxHandler {
             }
         }
 
-        // Enforce Tool Group boundary if connected via `/mcp/g/{group}`
+        // Resolve persistent tool aliases (`security.tool_aliases`: old_name -> canonical_name)
+        // Must run BEFORE human-only guard, Tool Group boundary, Tool Pinning, and dispatch so
+        // aliases can never bypass Tool Group boundaries, human-only restrictions, or SHA-256
+        // Rug-Pull pinning, and can never target lazy meta-tools (`mcp_tool_*`).
+        let mut alias_of: Option<String> = None;
+        {
+            let cfg = self.state.config.read().await;
+            if let Some(target) = cfg.security.tool_aliases.get(&tool_name) {
+                let canonical = target.trim();
+                if !canonical.is_empty()
+                    && canonical != tool_name
+                    && !canonical.starts_with("mcp_tool_")
+                {
+                    alias_of = Some(tool_name.clone());
+                    tool_name = canonical.to_string();
+                }
+            }
+        }
+        if is_human_only_operation(&tool_name) {
+            return Ok(CallToolResult::error(vec![Content::text(format!(
+                "HUMAN_ONLY_OPERATION: '{}' is strictly restricted to Admin Web UI or local CLI and cannot be invoked by LLM tools.",
+                tool_name
+            ))]));
+        }
+
+        // Enforce Tool Group boundary if connected via `/mcp/g/{group}` (on resolved canonical name)
         if let Some(ref gid) = active_group_id {
             let allowed = {
                 let cfg = self.state.config.read().await;
@@ -151,24 +176,6 @@ impl McpBoxHandler {
                     tool_name, gid
                 );
                 return Ok(CallToolResult::error(vec![Content::text(msg)]));
-            }
-        }
-
-        // Resolve persistent tool aliases (`security.tool_aliases`: old_name -> canonical_name)
-        // Must run BEFORE Tool Pinning and external/rest/upstream dispatch so aliases work uniformly
-        // and can never bypass SHA-256 Rug-Pull pinning or target lazy meta-tools (`mcp_tool_*`).
-        let mut alias_of: Option<String> = None;
-        {
-            let cfg = self.state.config.read().await;
-            if let Some(target) = cfg.security.tool_aliases.get(&tool_name) {
-                let canonical = target.trim();
-                if !canonical.is_empty()
-                    && canonical != tool_name
-                    && !canonical.starts_with("mcp_tool_")
-                {
-                    alias_of = Some(tool_name.clone());
-                    tool_name = canonical.to_string();
-                }
             }
         }
 

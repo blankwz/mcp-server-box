@@ -262,6 +262,11 @@ impl SearchSessionPool {
         })
     }
 
+    pub async fn get_session_workspace(&self, search_id: &str) -> Option<String> {
+        let map = self.sessions.read().await;
+        map.get(search_id).map(|s| s.workspace.clone())
+    }
+
     pub async fn stop_search(&self, search_id: &str) -> Result<bool> {
         let removed = self.sessions.write().await.remove(search_id);
         if let Some(s) = removed {

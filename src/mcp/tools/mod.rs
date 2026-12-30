@@ -55,6 +55,21 @@ pub async fn dispatch_tool(
         !s.is_empty() && !s.eq_ignore_ascii_case("local") && !s.eq_ignore_ascii_case("hub")
     }) {
         if !matches!(tool_name, "device_list" | "device_ping" | "device_shutdown") {
+            if !client.allowed_workspaces.is_empty() {
+                if let Some(raw_ws) = arg_str(args, "workspace")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let base_ws = raw_ws.split_once('@').map(|(b, _)| b).unwrap_or(raw_ws);
+                    let canonical_ws = {
+                        let cfg = state.config.read().await;
+                        cfg.find_workspace(base_ws)
+                            .map(|w| w.name.clone())
+                            .unwrap_or_else(|| base_ws.to_string())
+                    };
+                    check_workspace_access(&client.allowed_workspaces, &canonical_ws)?;
+                }
+            }
             let max_bytes = state.config.read().await.security.max_output_bytes;
             let val = state
                 .node_hub
@@ -159,10 +174,10 @@ pub async fn dispatch_tool(
         "patrol_directive_create" => bot::tool_patrol_directive_create(state, args).await?,
         "patrol_directive_ack" => bot::tool_patrol_directive_ack(state, args).await?,
         "worker_dispatch" => bot::tool_worker_dispatch(state, client, args).await?,
-        "worker_status" => bot::tool_worker_status(state, args).await?,
+        "worker_status" => bot::tool_worker_status(state, client, args).await?,
         "worker_list" => bot::tool_worker_list(state, client, args).await?,
         "fs_rollback_batch" => fs::tool_fs_rollback_batch(state, client, args).await?,
-        "fs_undo_edit" => fs::tool_fs_undo_edit(state, args).await?,
+        "fs_undo_edit" => fs::tool_fs_undo_edit(state, client, args).await?,
         "expose_manage" => bot::tool_expose_manage(state, client, args).await?,
         "run_timeline" => bot::tool_run_timeline(state, client, args).await?,
         "bot_templates" => bot::tool_bot_templates().await?,
@@ -202,10 +217,10 @@ pub async fn dispatch_tool(
         "term_open" => exec::tool_term_open(state, args).await?,
         "term_send" => exec::tool_term_send(state, client, args).await?,
         "term_close" => exec::tool_term_close(state, client, args).await?,
-        "term_list" => exec::tool_term_list(state).await?,
+        "term_list" => exec::tool_term_list(state, client).await?,
         "search_start" => fs::tool_search_start(state, args).await?,
-        "search_next" => fs::tool_search_next(state, args).await?,
-        "search_stop" => fs::tool_search_stop(state, args).await?,
+        "search_next" => fs::tool_search_next(state, client, args).await?,
+        "search_stop" => fs::tool_search_stop(state, client, args).await?,
         "audit_recent_activity" => exec::tool_audit_recent_activity(state, args).await?,
         "audit_usage_stats" => exec::tool_audit_usage_stats(state, args).await?,
         "device_list" => exec::tool_device_list(state).await?,

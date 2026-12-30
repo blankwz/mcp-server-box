@@ -1049,10 +1049,31 @@ pub(super) async fn trigger_bot_webhook_api(
     body: Option<Json<TriggerBotWebhookReq>>,
 ) -> Response {
     let bid = bot_id.trim().to_ascii_uppercase();
-    let pw_hash = {
+    let (pw_hash, kill_switch) = {
         let cfg = state.config.read().await;
-        cfg.admin.password_hash.clone()
+        (cfg.admin.password_hash.clone(), cfg.security.kill_switch)
     };
+    if kill_switch {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Kill switch is active" })),
+        )
+            .into_response();
+    }
+    if let Err(retry_secs) = state
+        .rate_limiter
+        .check_token_rpm(&format!("bot_webhook:{}", bid), 20)
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "ok": false,
+                "error": format!("Bot webhook rate limit exceeded; retry in {}s", retry_secs),
+                "retry_after_secs": retry_secs
+            })),
+        )
+            .into_response();
+    }
     if pw_hash.trim().is_empty()
         || !crate::bot_factory::verify_bot_webhook_token(&pw_hash, &bid, &token)
     {
@@ -1121,6 +1142,18 @@ pub(super) async fn trigger_bot_webhook_api(
             }
         }
     };
+    // Prevent a workspace-bound Bot's webhook from being redirected to a different workspace
+    let bound_ws = bot.workspace.trim();
+    if !bound_ws.is_empty() && bound_ws != "__global__" && workspace != bound_ws {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "error": format!("Bot '{}' is bound to workspace '{}' and cannot be triggered for '{}'", bot.id, bound_ws, workspace)
+            })),
+        )
+            .into_response();
+    }
     let content = req
         .content
         .as_deref()
