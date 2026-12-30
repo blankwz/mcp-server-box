@@ -249,7 +249,7 @@ impl GeminiWebManager {
 
     pub async fn start(&self, cfg: &GeminiWebConfig, config_path: &Path) -> Result<u32> {
         if !cfg.external_url.trim().is_empty() {
-            bail!("当前已配置外部 Gemini-Web2API 地址（external_url），无需启动内置 Sidecar");
+            bail!("当前已配置外部 gemini-web-bridge 地址（external_url），无需启动内置 Sidecar");
         }
         let (running, existing_pid) = self.is_sidecar_running().await;
         if running {
@@ -300,7 +300,7 @@ impl GeminiWebManager {
 
         let child = cmd
             .spawn()
-            .with_context(|| format!("启动 gemini-web2api 失败: {}", bin.display()))?;
+            .with_context(|| format!("启动 gemini-web-bridge 失败: {}", bin.display()))?;
         let pid = child.id().unwrap_or(0);
 
         {
@@ -312,6 +312,7 @@ impl GeminiWebManager {
 
         // Brief readiness wait (up to 4 seconds) with early-exit crash diagnostics
         let v1_base = format!("http://{}/v1", listen);
+        let accounts_probe = format!("http://{}/api/accounts", listen);
         for _ in 0..16 {
             {
                 let mut rt = self.runtime.lock().await;
@@ -321,9 +322,9 @@ impl GeminiWebManager {
                         rt.pid = None;
                         let tail = read_log_tail(&log_path, 5);
                         let msg = if tail.is_empty() {
-                            format!("gemini-web2api 启动后立即退出（{exit}），请检查端口 {port} 是否被占用")
+                            format!("gemini-web-bridge 启动后立即退出（{exit}），请检查端口 {port} 是否被占用")
                         } else {
-                            format!("gemini-web2api 启动后立即退出（{exit}）: {tail}")
+                            format!("gemini-web-bridge 启动后立即退出（{exit}）: {tail}")
                         };
                         rt.last_error = Some(msg.clone());
                         bail!("{msg}");
@@ -332,12 +333,20 @@ impl GeminiWebManager {
             }
             if self
                 .http
-                .get(format!("{}/models", v1_base))
+                .get(&accounts_probe)
                 .timeout(Duration::from_millis(500))
                 .send()
                 .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false)
+                || self
+                    .http
+                    .get(format!("{}/models", v1_base))
+                    .timeout(Duration::from_millis(500))
+                    .send()
+                    .await
+                    .map(|r| r.status().is_success())
+                    .unwrap_or(false)
             {
                 break;
             }
@@ -371,10 +380,10 @@ impl GeminiWebManager {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .with_context(|| format!("无法连接本地 Gemini-Web2API ({})", v1_base))?;
+            .with_context(|| format!("无法连接本地 gemini-web-bridge ({})", v1_base))?;
         if !resp.status().is_success() {
             bail!(
-                "Gemini-Web2API /v1/models 返回 HTTP {}",
+                "gemini-web-bridge /v1/models 返回 HTTP {}",
                 resp.status().as_u16()
             );
         }
@@ -494,7 +503,7 @@ impl GeminiWebManager {
 
         if cat.unavailable.iter().any(|id| id == &chosen_model) {
             bail!(
-                "模型 '{}' 当前没有可用账号，请在 Gemini-Web2API 管理页导入或刷新账号",
+                "模型 '{}' 当前没有可用账号，请在「账号管理」区域导入或刷新账号",
                 chosen_model
             );
         }
@@ -567,7 +576,7 @@ impl GeminiWebManager {
             .json(&payload)
             .send()
             .await
-            .with_context(|| format!("请求 Gemini-Web2API 失败 ({})", v1_base))?;
+            .with_context(|| format!("请求 gemini-web-bridge 失败 ({})", v1_base))?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -580,7 +589,7 @@ impl GeminiWebManager {
                     }
                 }
             }
-            bail!("Gemini-Web2API 返回 HTTP {}", status.as_u16());
+            bail!("gemini-web-bridge 返回 HTTP {}", status.as_u16());
         }
 
         let reply: Value = resp.json().await.context("解析模型响应 JSON 失败")?;
@@ -624,7 +633,7 @@ impl GeminiWebManager {
 
     /// Borrowed from `gemini-web-bridge/integrations/backend/keepalive.sh`:
     /// Check whether any model has an available account; if not (or `force=true`), run
-    /// `gemini-web2api setup --cdp <cdp_address> --output <auth_dir>` to refresh session cookies.
+    /// `gemini-web-bridge setup --cdp <cdp_address> --output <auth_dir>` to refresh session cookies.
     pub async fn keepalive(
         &self,
         cfg: &GeminiWebConfig,
@@ -676,7 +685,7 @@ impl GeminiWebManager {
         let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
             .await
             .context("CDP 刷新会话超时（30s）")?
-            .context("执行 gemini-web2api setup --cdp 失败")?;
+            .context("执行 gemini-web-bridge setup --cdp 失败")?;
 
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -846,11 +855,16 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiWebIns
     std::fs::create_dir_all(&bin_dir)
         .with_context(|| format!("创建二进制目录失败: {}", bin_dir.display()))?;
     let dest_bin = bin_dir.join(binary_filename());
+    let staging_bin = bin_dir.join(if cfg!(target_os = "windows") {
+        "gemini-web-bridge.new.exe"
+    } else {
+        "gemini-web-bridge.new"
+    });
 
     let mut cmd = Command::new("go");
     cmd.arg("build")
         .arg("-o")
-        .arg(&dest_bin)
+        .arg(&staging_bin)
         .arg("./cmd/gemini-web-bridge")
         .current_dir(&src_dir)
         .stdout(Stdio::piped())
@@ -868,8 +882,20 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiWebIns
         .context("调用 go build 失败，请确认本机已安装 Go 工具链")?;
 
     if !output.status.success() {
+        let _ = std::fs::remove_file(&staging_bin);
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         bail!("编译本地桥接引擎失败: {stderr}");
+    }
+
+    // Stop any running managed sidecar before swapping the binary (prevents Windows exe lock).
+    let was_running = state.gemini_web.stop().await;
+    if let Err(e) = std::fs::rename(&staging_bin, &dest_bin) {
+        let _ = std::fs::remove_file(&staging_bin);
+        bail!("替换本地桥接引擎二进制失败（请确认没有外部进程占用）: {e}");
+    }
+    if was_running {
+        let cfg = state.config.read().await.gemini_web.clone();
+        let _ = state.gemini_web.start(&cfg, &state.config_path).await;
     }
 
     #[cfg(unix)]

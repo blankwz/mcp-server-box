@@ -95,7 +95,9 @@ func Open(path string) (*Store, error) {
 	}
 	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
 		var loaded persistedState
-		if json.Unmarshal(data, &loaded) == nil {
+		if err := json.Unmarshal(data, &loaded); err != nil {
+			logging.Warn(logging.SourceService, "状态文件解析失败，将使用空状态启动", "路径", path, "错误", err)
+		} else {
 			if loaded.Sessions != nil {
 				s.state.Sessions = loaded.Sessions
 			}

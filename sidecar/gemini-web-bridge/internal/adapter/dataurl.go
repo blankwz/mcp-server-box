@@ -3,7 +3,9 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"mcp-server-box/gemini-web-bridge/internal/gemini"
@@ -28,7 +30,57 @@ func mediaTokens(_ []gemini.FileData) int {
 	return 0
 }
 
-func restrictAllowedTools(_ *ToolBridge, _ json.RawMessage) error {
+// restrictAllowedTools honors OpenAI tool_choice.allowed_tools filtering and mode enforcement.
+func restrictAllowedTools(bridge *ToolBridge, raw json.RawMessage) error {
+	type reference struct {
+		Type     string `json:"type"`
+		Name     string `json:"name"`
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+		Custom struct {
+			Name string `json:"name"`
+		} `json:"custom"`
+	}
+	var choice struct {
+		Type         string      `json:"type"`
+		Mode         string      `json:"mode"`
+		Tools        []reference `json:"tools"`
+		AllowedTools *struct {
+			Mode  string      `json:"mode"`
+			Tools []reference `json:"tools"`
+		} `json:"allowed_tools"`
+	}
+	if json.Unmarshal(raw, &choice) != nil || choice.Type != "allowed_tools" {
+		return nil
+	}
+	if choice.AllowedTools != nil {
+		choice.Mode, choice.Tools = choice.AllowedTools.Mode, choice.AllowedTools.Tools
+	}
+	if choice.Mode != "auto" && choice.Mode != "required" {
+		return fmt.Errorf("allowed_tools 的 mode 必须是 auto 或 required")
+	}
+	names := map[string]bool{}
+	types := map[string]bool{}
+	for _, tool := range choice.Tools {
+		types[tool.Type] = true
+		for _, name := range []string{tool.Name, tool.Function.Name, tool.Custom.Name} {
+			if name != "" {
+				names[name] = true
+			}
+		}
+	}
+	bridge.Definitions = slices.DeleteFunc(bridge.Definitions, func(definition ToolDefinition) bool {
+		name := definition.Name
+		if definition.Namespace != "" {
+			name = definition.Namespace + "." + definition.Name
+		}
+		return !names[definition.Name] && !names[name]
+	})
+	bridge.CodeExecution = bridge.CodeExecution && types["code_interpreter"]
+	bridge.WebSearch = bridge.WebSearch && (types["web_search"] || types["web_search_preview"] || types["web_search_2025_08_26"] || types["web_search_preview_2025_03_11"])
+	bridge.ImageGeneration = bridge.ImageGeneration && types["image_generation"]
+	bridge.Choice = choice.Mode
 	return nil
 }
 

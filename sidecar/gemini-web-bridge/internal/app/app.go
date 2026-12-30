@@ -124,6 +124,9 @@ func loadConfig(args []string) (config.Config, error) {
 	if cfg.ListenAddress == "" {
 		return config.Config{}, fmt.Errorf("监听地址不能为空")
 	}
+	if !adapter.LoopbackHost(cfg.ListenAddress) && !strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_NON_LOOPBACK")), "true") {
+		return config.Config{}, fmt.Errorf("出于安全边界限制，gemini-web-bridge 默认仅允许监听本机环回地址（%s）；如需覆盖请显式设置 ALLOW_NON_LOOPBACK=true", cfg.ListenAddress)
+	}
 	return cfg, nil
 }
 

@@ -3,7 +3,10 @@
 package bridgeapi
 
 import (
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -26,8 +29,50 @@ type accountView struct {
 	Abuse *gemini.AbuseStatus `json:"abuse,omitempty"`
 }
 
+func loopbackAndCSRFGuard() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		host, _, err := net.SplitHostPort(c.Request.RemoteAddr)
+		if err != nil {
+			host = c.Request.RemoteAddr
+		}
+		ip := net.ParseIP(strings.Trim(host, "[]"))
+		if ip == nil || !ip.IsLoopback() {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "仅允许本机环回访问管理接口"})
+			return
+		}
+		if origin := strings.TrimSpace(c.GetHeader("Origin")); origin != "" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "拒绝跨站浏览器请求"})
+			return
+		}
+		c.Next()
+	}
+}
+
+func validateLoopbackCDPAddress(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "127.0.0.1:9222", nil
+	}
+	probe := trimmed
+	if !strings.Contains(probe, "://") {
+		probe = "http://" + probe
+	}
+	parsed, err := url.Parse(probe)
+	if err != nil || parsed.Host == "" {
+		return "", fmt.Errorf("无效的 CDP 地址: %q", trimmed)
+	}
+	h := strings.ToLower(parsed.Hostname())
+	if h != "127.0.0.1" && h != "localhost" && h != "::1" {
+		return "", fmt.Errorf("出于安全限制，CDP 地址仅允许本机环回（127.0.0.1 / localhost / ::1）")
+	}
+	if parsed.Port() == "" {
+		return "", fmt.Errorf("CDP 地址必须包含端口号（如 127.0.0.1:9222）")
+	}
+	return trimmed, nil
+}
+
 func Mount(router *gin.Engine, deps Deps) {
-	g := router.Group("/api")
+	g := router.Group("/api", loopbackAndCSRFGuard())
 	g.GET("/accounts", func(c *gin.Context) {
 		status := deps.Pool.Status()
 		views := make([]accountView, len(status.Accounts))
@@ -143,9 +188,10 @@ func Mount(router *gin.Engine, deps Deps) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求体: " + err.Error()})
 			return
 		}
-		addr := strings.TrimSpace(req.Address)
-		if addr == "" {
-			addr = "127.0.0.1:9222"
+		addr, err := validateLoopbackCDPAddress(req.Address)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
 		}
 		discovery, err := deps.Accounts.DiscoverBrowser(c.Request.Context(), addr, strings.TrimSpace(req.Proxy))
 		if err != nil {

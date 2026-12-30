@@ -368,11 +368,14 @@ pub(super) async fn gemini_web_chat_api(
 fn is_valid_bridge_account_id(id: &str) -> bool {
     let trimmed = id.trim();
     !trimmed.is_empty()
+        && trimmed.len() <= 128
         && !trimmed.contains('/')
         && !trimmed.contains('\\')
         && !trimmed.contains('?')
         && !trimmed.contains('#')
+        && !trimmed.contains('%')
         && !trimmed.contains("..")
+        && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 async fn forward_bridge_accounts(

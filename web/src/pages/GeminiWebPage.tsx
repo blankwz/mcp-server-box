@@ -189,18 +189,15 @@ export function GeminiWebPage() {
         syncFromStatus(data);
       }
 
-      if (data.reachable) {
-        try {
-          const [cat, accRes] = await Promise.all([
-            apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models'),
-            apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null),
-          ]);
-          setCatalog(cat);
-          setAccounts(accRes?.accounts || []);
-        } catch {
-          setCatalog(null);
-          setAccounts([]);
-        }
+      if (data.reachable || data.running) {
+        const [cat, accRes] = await Promise.all([
+          data.reachable
+            ? apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models').catch(() => null)
+            : Promise.resolve(null),
+          apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null),
+        ]);
+        setCatalog(cat);
+        setAccounts(accRes?.accounts || []);
       } else {
         setCatalog(null);
         setAccounts([]);
@@ -334,7 +331,7 @@ export function GeminiWebPage() {
       const res = await apiFetch<{ ok: boolean; pid: number }>('/api/admin/gemini-web/start', {
         method: 'POST',
       });
-      message.success(`Gemini-Web2API 边车已启动（PID ${res.pid}）`);
+      message.success(`gemini-web-bridge 边车已启动（PID ${res.pid}）`);
       await load();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '启动边车失败');
@@ -347,7 +344,7 @@ export function GeminiWebPage() {
     setActionBusy(true);
     try {
       await apiFetch('/api/admin/gemini-web/stop', { method: 'POST' });
-      message.success('已停止 Gemini-Web2API 边车');
+      message.success('已停止 gemini-web-bridge 边车');
       await load();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '停止边车失败');
@@ -499,6 +496,7 @@ export function GeminiWebPage() {
   }, [catalog?.models, modelSearch, modelFilter]);
 
   const bridgePath = status?.bridge_base_path || '/v1/gemini-web';
+  const bridgeAlive = Boolean(status?.reachable || status?.running);
 
   return (
     <div className="mb-stack-16">
@@ -555,6 +553,10 @@ export function GeminiWebPage() {
             <MetricInline
               label="可用模型"
               value={`${status?.available_models ?? 0}/${status?.total_models ?? 0}`}
+            />
+            <MetricInline
+              label="已导账号"
+              value={String(accounts.length)}
             />
             <MetricInline
               label="运行模式"
@@ -628,7 +630,7 @@ export function GeminiWebPage() {
               size="small"
               icon={<ImportOutlined />}
               loading={accountBusy}
-              disabled={!status?.reachable}
+              disabled={!bridgeAlive}
               onClick={() => void handleImportChrome()}
             >
               从本机 Chrome 导入
@@ -637,7 +639,7 @@ export function GeminiWebPage() {
               size="small"
               icon={<SyncOutlined />}
               loading={accountBusy}
-              disabled={!status?.reachable}
+              disabled={!bridgeAlive}
               onClick={() => void handleImportCdp()}
             >
               从 CDP 导入
@@ -654,7 +656,7 @@ export function GeminiWebPage() {
                 value={cookieInput}
                 onChange={(e) => setCookieInput(e.target.value)}
                 placeholder="支持 __Secure-1PSID=...; __Secure-1PSIDTS=... 或浏览器 Copy as cURL"
-                disabled={!status?.reachable}
+                disabled={!bridgeAlive}
               />
             </div>
             <div className={styles.formField}>
@@ -664,7 +666,7 @@ export function GeminiWebPage() {
                 size="small"
                 icon={<ImportOutlined />}
                 loading={accountBusy}
-                disabled={!status?.reachable || !cookieInput.trim()}
+                disabled={!bridgeAlive || !cookieInput.trim()}
                 onClick={() => void handleImportCookie()}
               >
                 导入 Cookie
@@ -677,7 +679,7 @@ export function GeminiWebPage() {
             rowKey="account_id"
             pagination={false}
             dataSource={accounts}
-            locale={{ emptyText: status?.reachable ? '暂无已导入账号，请点击上方按钮导入' : '请先启动本地桥接引擎' }}
+            locale={{ emptyText: bridgeAlive ? '暂无已导入账号，请点击上方按钮导入' : '请先启动本地桥接引擎' }}
             columns={[
               { title: '账号 ID', dataIndex: 'account_id', key: 'account_id' },
               { title: '邮箱', dataIndex: 'email', key: 'email', render: (v?: string) => v || '-' },
@@ -686,8 +688,11 @@ export function GeminiWebPage() {
                 title: '状态',
                 dataIndex: 'state',
                 key: 'state',
-                render: (v: string) => (
-                  <StatusChip tone={v === 'ready' || v === 'available' ? 'success' : 'warning'}>{v}</StatusChip>
+                render: (v: string, row: BridgeAccountItem) => (
+                  <>
+                    <StatusChip tone={v === 'ready' || v === 'available' ? 'success' : 'warning'}>{v}</StatusChip>
+                    {row.error ? ` ${row.error}` : ''}
+                  </>
                 ),
               },
               {
@@ -831,7 +836,7 @@ export function GeminiWebPage() {
             <div className={styles.toggleCard}>
               <div className={styles.toggleCardText}>
                 <span className={styles.toggleCardTitle}>随 mcp-server-box 自动启动边车</span>
-                <span className={styles.toggleCardDesc}>主服务启动后自动拉起 Gemini-Web2API</span>
+                <span className={styles.toggleCardDesc}>主服务启动后自动拉起本地 gemini-web-bridge</span>
               </div>
               <Switch size="small" checked={autoStartInput} onChange={setAutoStartInput} />
             </div>
