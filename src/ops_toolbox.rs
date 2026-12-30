@@ -103,7 +103,9 @@ pub async fn generate_script_via_magpie(
     model_override: &str,
 ) -> Result<(String, String)> {
     if !state.is_magpie_enabled().await {
-        bail!("Magpie 网关未启用，请先在「系统设置 → Magpie 网关」或插件中心开启本地 Magpie 服务。");
+        bail!(
+            "Magpie 网关未启用，请先在「系统设置 → Magpie 网关」或插件中心开启本地 Magpie 服务。"
+        );
     }
     let (magpie_cfg, blocked_patterns) = {
         let cfg = state.config.read().await;

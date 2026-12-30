@@ -720,7 +720,11 @@ impl Database {
                     id,
                     name,
                     if role.is_empty() { "custom" } else { role },
-                    if workspace == "__global__" { "" } else { workspace },
+                    if workspace == "__global__" {
+                        ""
+                    } else {
+                        workspace
+                    },
                     if tool_profile.is_empty() {
                         "patrol-only"
                     } else {
@@ -946,11 +950,7 @@ impl Database {
         Ok(Some(stmt.query_row(params![id], map_bot_blueprint_row)?))
     }
 
-    pub fn set_bot_kind(
-        &self,
-        id: &str,
-        bot_kind: &str,
-    ) -> Result<Option<BotBlueprintRecord>> {
+    pub fn set_bot_kind(&self, id: &str, bot_kind: &str) -> Result<Option<BotBlueprintRecord>> {
         let norm = match bot_kind.trim().to_ascii_lowercase().as_str() {
             "workflow" => "workflow",
             _ => "patrol",
@@ -1349,10 +1349,9 @@ impl Database {
             return Ok(n);
         }
         let n = match workspace.map(str::trim) {
-            Some("__global__") => conn.execute(
-                "DELETE FROM bot_dispatch_messages WHERE workspace = ''",
-                [],
-            )?,
+            Some("__global__") => {
+                conn.execute("DELETE FROM bot_dispatch_messages WHERE workspace = ''", [])?
+            }
             Some(ws) if !ws.is_empty() && ws != "*" => conn.execute(
                 "DELETE FROM bot_dispatch_messages WHERE workspace = ?1",
                 params![ws],
@@ -1599,7 +1598,10 @@ impl Database {
     /// Cancel a pending/mail_sent/queued dispatch so Gemini will no longer claim it.
     /// Returns the cancelled root record if cancellable, or None if not found / already terminal.
     #[allow(dead_code)]
-    pub fn cancel_bot_dispatch(&self, dispatch_id: &str) -> Result<Option<BotDispatchMessageRecord>> {
+    pub fn cancel_bot_dispatch(
+        &self,
+        dispatch_id: &str,
+    ) -> Result<Option<BotDispatchMessageRecord>> {
         self.cancel_bot_dispatch_with_options(dispatch_id, false)
     }
 

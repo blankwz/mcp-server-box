@@ -1325,18 +1325,7 @@ export function BotChatroomWorkspace({
         </header>
 
         {(liveInflight || recentAudit) && (
-          <div
-            className="mb-row"
-            style={{
-              padding: '6px 14px',
-              borderBottom: '1px solid var(--mb-border)',
-              background: liveInflight
-                ? 'var(--mb-accent-subtle)'
-                : 'var(--mb-bg-subtle)',
-              fontSize: 12,
-              gap: 8,
-            }}
-          >
+          <div className={`mb-row ${styles.liveBar} ${liveInflight ? styles.liveBarActive : ''}`}>
             {liveInflight ? (
               <>
                 <StatusChip tone="accent" dot>
@@ -1344,15 +1333,7 @@ export function BotChatroomWorkspace({
                 </StatusChip>
                 <span className="mb-mono">{liveInflight.tool_name}</span>
                 {liveInflight.args_summary && (
-                  <span
-                    className="mb-muted"
-                    style={{
-                      maxWidth: 420,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
+                  <span className={`mb-muted ${styles.liveArgs}`}>
                     {liveInflight.args_summary}
                   </span>
                 )}
@@ -1367,15 +1348,7 @@ export function BotChatroomWorkspace({
                 </StatusChip>
                 <span className="mb-mono">{recentAudit.tool_name}</span>
                 {recentAudit.args_summary && (
-                  <span
-                    className="mb-muted"
-                    style={{
-                      maxWidth: 420,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
+                  <span className={`mb-muted ${styles.liveArgs}`}>
                     {recentAudit.args_summary}
                   </span>
                 )}
@@ -1445,7 +1418,7 @@ export function BotChatroomWorkspace({
                   {isFilteredEmpty ? (
                     <>
                       当前筛选条件下无匹配派单记录。
-                      <div style={{ marginTop: 8 }}>
+                      <div className={styles.mt8}>
                         <Button
                           size="small"
                           onClick={() => {
@@ -1543,8 +1516,7 @@ export function BotChatroomWorkspace({
                           <span className={styles.monoId}>{d.dispatchId}</span>
                           {d.parentDispatchId && (
                             <Tag
-                              className="mb-mono"
-                              style={{ marginInlineEnd: 0, fontSize: 11 }}
+                              className={`mb-mono ${styles.tagCompact}`}
                               title={`由主任务 ${d.parentDispatchId} 委派`}
                             >
                               子任务 ← {d.parentDispatchId}
@@ -1552,8 +1524,7 @@ export function BotChatroomWorkspace({
                           )}
                           {d.taskId && d.workspace && d.workspace !== '__global__' && (
                             <Tag
-                              className="mb-mono"
-                              style={{ marginInlineEnd: 0, cursor: 'pointer', fontSize: 11 }}
+                              className={`mb-mono ${styles.tagCompactClickable}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void openTaskDrawer(d.workspace, d.taskId);
@@ -1564,7 +1535,7 @@ export function BotChatroomWorkspace({
                           )}
                           <Tooltip title={tooltipContent} placement="topLeft">
                             <span
-                              style={{ display: 'inline-flex', alignItems: 'center' }}
+                              className={styles.inlineCenter}
                               onClick={(e) => e.stopPropagation()}
                             >
                               <StatusChip tone={statusMeta.tone} dot>
@@ -1577,8 +1548,8 @@ export function BotChatroomWorkspace({
                             </span>
                           </Tooltip>
                           {isTerminal && elapsedText && (
-                            <span className={styles.monoId} title="总耗时" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                              <ClockCircleOutlined style={{ fontSize: 11 }} />
+                            <span className={`${styles.monoId} ${styles.elapsedBadge}`} title="总耗时">
+                              <ClockCircleOutlined className={styles.iconXs} />
                               {elapsedText}
                             </span>
                           )}
@@ -1675,18 +1646,18 @@ export function BotChatroomWorkspace({
                         ? '编码中'
                         : '编码失败';
                   return (
-                    <div key={`w-${w.id}`} className={styles.dispatchRow} style={{ cursor: 'default' }}>
+                    <div key={`w-${w.id}`} className={`${styles.dispatchRow} ${styles.cursorDefault}`}>
                       <div className={styles.dispatchMain}>
                         <div className={styles.dispatchTopLine}>
                           <CodeOutlined />
                           <span className={styles.dispatchProject}>{w.engine}</span>
-                          <Tag className="mb-mono" style={{ marginInlineEnd: 0 }}>
+                          <Tag className={`mb-mono ${styles.tagFlush}`}>
                             {w.id}
                           </Tag>
                           <StatusChip tone={workerTone} dot>
                             {workerLabel}
                           </StatusChip>
-                          {w.branch && <Tag style={{ marginInlineEnd: 0 }}>{w.branch}</Tag>}
+                          {w.branch && <Tag className={styles.tagFlush}>{w.branch}</Tag>}
                           <RelativeTime value={w.created_at} />
                         </div>
                         <div className={styles.dispatchSummary} title={w.prompt}>

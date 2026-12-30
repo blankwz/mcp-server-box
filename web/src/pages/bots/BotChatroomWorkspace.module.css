@@ -697,3 +697,203 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.liveBar {
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--mb-border);
+  background: var(--mb-bg-subtle);
+  font-size: 12px;
+  gap: 8px;
+}
+
+.liveBarActive {
+  background: var(--mb-accent-subtle);
+}
+
+.liveArgs {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mt8 {
+  margin-top: 8px;
+}
+
+.tagCompact {
+  margin-inline-end: 0;
+  font-size: 11px;
+}
+
+.tagCompactClickable {
+  margin-inline-end: 0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tagFlush {
+  margin-inline-end: 0;
+}
+
+.tagFlushClickable {
+  margin-inline-end: 0;
+  cursor: pointer;
+}
+
+.inlineCenter {
+  display: inline-flex;
+  align-items: center;
+}
+
+.elapsedBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.iconXs {
+  font-size: 11px;
+}
+
+.cursorDefault {
+  cursor: default;
+}
+
+.replyBanner {
+  justify-content: space-between;
+  padding: 4px 10px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background: var(--mb-accent-subtle);
+  font-size: 12px;
+}
+
+.wsMultiSelect {
+  min-width: 160px;
+  max-width: 280px;
+}
+
+.composerTextarea {
+  padding: 2px 0;
+}
+
+.rowGap6 {
+  gap: 6px;
+}
+
+.rowGap8 {
+  gap: 8px;
+}
+
+.rowBetween {
+  justify-content: space-between;
+}
+
+.rowBetweenMb4 {
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.rowBetweenMb6 {
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.rowBetweenMb8 {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.rowBetweenMb10Sm {
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+
+.fieldLabelFlush {
+  margin-bottom: 0;
+}
+
+.linkBtnFlush {
+  padding: 0;
+  height: auto;
+}
+
+.drawerCard {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-subtle);
+}
+
+.drawerSubCard {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-subtle);
+}
+
+.drawerCancelledCard {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-subtle);
+}
+
+.drawerListRow {
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--mb-border);
+  gap: 8px;
+}
+
+.drawerChildRow {
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--mb-border);
+  gap: 8px;
+}
+
+.drawerChildRowClickable {
+  cursor: pointer;
+}
+
+.rowMin0Gap6 {
+  gap: 6px;
+  min-width: 0;
+}
+
+.rowShrink0Gap6 {
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.shrink0 {
+  flex-shrink: 0;
+}
+
+.flex1 {
+  flex: 1;
+}
+
+.ellipsisText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inlineGap4 {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.eventMarkdown {
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: break-word;
+  color: var(--mb-text);
+}

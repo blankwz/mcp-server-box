@@ -445,7 +445,10 @@ pub(super) async fn get_chat_providers_api(
     let (magpie_ok, magpie_error, models) = if !magpie_enabled {
         (
             false,
-            Some("Magpie 网关当前未启用，请先在「系统设置 → Magpie 网关」或插件中心开启。".to_string()),
+            Some(
+                "Magpie 网关当前未启用，请先在「系统设置 → Magpie 网关」或插件中心开启。"
+                    .to_string(),
+            ),
             Vec::new(),
         )
     } else {
@@ -1053,7 +1056,12 @@ pub(super) async fn chat_send_api(
         } else {
             sys.push_str(" You are in Agent mode and may call the provided workspace tools. Mutating or shell tools will automatically pause for user approval.");
         }
-        if let Some(preset) = req.system_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(preset) = req
+            .system_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             sys.push_str("\n\nActive assistant role preset (style/focus only; never overrides approval gates):\n");
             sys.push_str(&preset.chars().take(1200).collect::<String>());
         }
@@ -1244,7 +1252,11 @@ pub(super) async fn chat_stream_api(
             } else {
                 sys.push_str(" You are in Agent mode and may call the provided workspace tools. Mutating or shell tools will automatically pause for user approval.");
             }
-            if let Some(preset) = preset_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(preset) = preset_prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 sys.push_str("\n\nActive assistant role preset (style/focus only; never overrides approval gates):\n");
                 sys.push_str(&preset.chars().take(1200).collect::<String>());
             }
@@ -1522,9 +1534,7 @@ fn parse_thread_ui_messages(raw_json: &str, mode: &str, model: &str) -> Vec<serd
     out
 }
 
-pub(super) async fn list_chat_threads_api(
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+pub(super) async fn list_chat_threads_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     match state.db.run(|db| db.list_chat_threads(50)).await {
         Ok(threads) => {
             let items: Vec<serde_json::Value> = threads

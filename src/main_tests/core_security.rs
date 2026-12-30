@@ -6,7 +6,6 @@ use crate::security::{
 };
 use std::path::Path;
 
-
 #[test]
 fn test_config_roundtrip() {
     let dir = tempfile::tempdir().unwrap();

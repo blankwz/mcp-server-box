@@ -221,8 +221,8 @@ export function BotEditorDrawerAndModal<TBot extends BotEditableFields>({
               />
             </div>
             <div>
-              <div className="mb-row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
-                <div className={styles.fieldLabel} style={{ marginBottom: 0 }}>
+              <div className={`mb-row ${styles.rowBetweenMb4}`}>
+                <div className={`${styles.fieldLabel} ${styles.fieldLabelFlush}`}>
                   持久记忆（Bot 每次接单都会读取，可直接写入长期规范）
                 </div>
                 {(editingBot.memory_notes || '').trim() && (
@@ -232,7 +232,7 @@ export function BotEditorDrawerAndModal<TBot extends BotEditableFields>({
                     cancelText="保留"
                     onConfirm={() => onChangeEditingBot({ ...editingBot, memory_notes: '' })}
                   >
-                    <Button size="small" type="link" danger style={{ padding: 0, height: 'auto' }}>
+                    <Button size="small" type="link" danger className={styles.linkBtnFlush}>
                       清空记忆
                     </Button>
                   </Popconfirm>
@@ -258,7 +258,7 @@ export function BotEditorDrawerAndModal<TBot extends BotEditableFields>({
               <div className={styles.fieldLabel}>
                 本地 Webhook 触发（可接入 Git Hook / CI / 脚本免密唤醒）
               </div>
-              <div className="mb-row" style={{ gap: 8 }}>
+              <div className={`mb-row ${styles.rowGap8}`}>
                 <Button
                   size="small"
                   icon={<ApiOutlined />}

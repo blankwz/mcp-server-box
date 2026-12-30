@@ -209,4 +209,3 @@ pub fn find_template(id: &str) -> Option<BotTemplate> {
     let norm = id.trim().to_ascii_lowercase();
     builtin_bot_templates().into_iter().find(|t| t.id == norm)
 }
-

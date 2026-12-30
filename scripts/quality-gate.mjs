@@ -4,13 +4,17 @@
  * Checks:
  *   1. Version parity across Cargo.toml, Cargo.lock, and web/package.json
  *   2. Monolith size audit (enforces source files <= 2000 lines)
- *   3. Optional --full mode: runs web build + cargo test --locked
+ *   3. README.md zero-emoji constitution & zero `debugger;` statements in web/src
+ *   4. Optional --full mode: runs full local CI mirror (typecheck, lint:ui, web test, web build, cargo fmt, cargo clippy, cargo test --locked)
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+const root = path.resolve(
+  path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')),
+  '..'
+);
 const fullMode = process.argv.includes('--full');
 
 function readText(rel) {
@@ -45,40 +49,68 @@ function walk(dir, exts, out = []) {
     if (entry.isDirectory()) {
       walk(full, exts, out);
     } else if (exts.some((ext) => entry.name.endsWith(ext))) {
-      const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/).length;
-      out.push({ rel: path.relative(root, full).replace(/\\/g, '/'), lines });
+      const content = fs.readFileSync(full, 'utf8');
+      const lines = content.split(/\r?\n/).length;
+      out.push({ rel: path.relative(root, full).replace(/\\/g, '/'), lines, content });
     }
   }
   return out;
 }
 
-function auditFileSizes() {
-  const files = [
-    ...walk(path.join(root, 'src'), ['.rs']),
-    ...walk(path.join(root, 'web/src'), ['.ts', '.tsx']),
-  ].sort((a, b) => b.lines - a.lines);
+function auditFileSizesAndHygiene() {
+  const rsFiles = walk(path.join(root, 'src'), ['.rs']);
+  const webFiles = walk(path.join(root, 'web/src'), ['.ts', '.tsx']);
+  const files = [...rsFiles, ...webFiles].sort((a, b) => b.lines - a.lines);
 
   const MAX_LINES = 2000;
   const oversized = files.filter((f) => f.lines > MAX_LINES);
-  console.log(`[quality-gate] Top 5 largest source files:`);
+  console.log('[quality-gate] Top 5 largest source files:');
   for (const f of files.slice(0, 5)) {
     console.log(`  - ${String(f.lines).padStart(5, ' ')} lines  ${f.rel}`);
   }
   if (oversized.length > 0) {
     console.error(`[quality-gate] FAIL: ${oversized.length} file(s) exceed ${MAX_LINES} lines.`);
     process.exit(1);
-  } else {
-    console.log(`[quality-gate] PASS no source file exceeds ${MAX_LINES} lines.`);
+  }
+  console.log(`[quality-gate] PASS no source file exceeds ${MAX_LINES} lines.`);
+
+  const debuggerHits = webFiles.filter((f) => /\bdebugger\s*;/.test(f.content)).map((f) => f.rel);
+  if (debuggerHits.length > 0) {
+    console.error(`[quality-gate] FAIL: found debugger statement in: ${debuggerHits.join(', ')}`);
+    process.exit(1);
+  }
+  console.log('[quality-gate] PASS zero debugger statements in web/src.');
+
+  const readmePath = path.join(root, 'README.md');
+  if (fs.existsSync(readmePath)) {
+    const readme = fs.readFileSync(readmePath, 'utf8');
+    const emojiMatches = readme.match(/\p{Extended_Pictographic}/gu) || [];
+    if (emojiMatches.length > 0) {
+      console.error(
+        `[quality-gate] FAIL: README.md contains ${emojiMatches.length} emoji character(s) (zero-emoji policy).`
+      );
+      process.exit(1);
+    }
+    console.log('[quality-gate] PASS README.md zero-emoji policy.');
   }
 }
 
 checkVersionParity();
-auditFileSizes();
+auditFileSizesAndHygiene();
 
 if (fullMode) {
-  console.log('[quality-gate] Running web build...');
-  execSync('npm --prefix web run build', { cwd: root, stdio: 'inherit' });
-  console.log('[quality-gate] Running cargo test --locked...');
-  execSync('cargo test --locked', { cwd: root, stdio: 'inherit' });
+  const steps = [
+    ['Web typecheck', 'npm --prefix web run typecheck'],
+    ['Web UI lint', 'npm --prefix web run lint:ui'],
+    ['Web unit tests', 'npm --prefix web test'],
+    ['Web production build', 'npm --prefix web run build'],
+    ['Rust rustfmt check', 'cargo fmt --all -- --check'],
+    ['Rust clippy (-D warnings)', 'cargo clippy --all-targets --locked -- -D warnings'],
+    ['Rust unit & integration tests', 'cargo test --locked'],
+  ];
+  for (const [label, cmd] of steps) {
+    console.log(`[quality-gate] Running ${label}...`);
+    execSync(cmd, { cwd: root, stdio: 'inherit' });
+  }
   console.log('[quality-gate] ALL FULL CHECKS PASSED.');
 }

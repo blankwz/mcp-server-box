@@ -1,6 +1,5 @@
 use super::*;
 
-
 #[test]
 fn test_local_skills_discovery_read_jail_and_disable() {
     let tmp = tempfile::tempdir().unwrap();

@@ -59,17 +59,7 @@ export function BotDispatchComposer({
   return (
     <div className={styles.composer}>
       {replyToTask && (
-        <div
-          className="mb-row"
-          style={{
-            justifyContent: 'space-between',
-            padding: '4px 10px',
-            marginBottom: 6,
-            borderRadius: 6,
-            background: 'var(--mb-accent-subtle)',
-            fontSize: 12,
-          }}
-        >
+        <div className={`mb-row ${styles.replyBanner}`}>
           <span>
             正在续做任务 <strong>{replyToTask.taskId}</strong>（项目：{replyToTask.workspace}，复用此任务卡不新建碎卡）
           </span>
@@ -107,7 +97,7 @@ export function BotDispatchComposer({
                   maxTagCount="responsive"
                   showSearch
                   variant="borderless"
-                  style={{ minWidth: 160, maxWidth: 280 }}
+                  className={styles.wsMultiSelect}
                   allowClear
                   value={botModeTargetWsList}
                   onChange={(vals) => onChangeTargetWsList(vals)}
@@ -153,7 +143,7 @@ export function BotDispatchComposer({
         </div>
         {!draft.trim() && quickPrompts.length > 0 && (
           <div className={styles.quickPromptBar}>
-            <ThunderboltOutlined className="mb-muted" style={{ fontSize: 11 }} />
+            <ThunderboltOutlined className={`mb-muted ${styles.iconXs}`} />
             {quickPrompts.map((qp) => (
               <button
                 key={qp}
@@ -170,7 +160,7 @@ export function BotDispatchComposer({
           <Input.TextArea
             ref={composerInputRef}
             variant="borderless"
-            style={{ padding: '2px 0' }}
+            className={styles.composerTextarea}
             value={draft}
             onChange={(e) => onChangeDraft(e.target.value)}
             placeholder={

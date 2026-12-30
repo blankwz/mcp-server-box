@@ -1,5 +1,5 @@
-use super::*;
 use super::preflight::collect_local_preflight;
+use super::*;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BotSyncStatePayload {
@@ -77,10 +77,8 @@ pub fn build_sync_state(state: &Arc<AppState>) -> Result<BotSyncStatePayload> {
         .db
         .latest_dispatch_activity_by_workspace()
         .unwrap_or_default();
-    let (room_active_counts, bot_active_counts) = state
-        .db
-        .active_dispatch_counts()
-        .unwrap_or_default();
+    let (room_active_counts, bot_active_counts) =
+        state.db.active_dispatch_counts().unwrap_or_default();
 
     Ok(BotSyncStatePayload {
         server_time_utc: now.to_rfc3339(),
@@ -270,11 +268,13 @@ pub fn build_bot_heartbeat_scoped(
         .db
         .list_bot_blueprints(None, None, 200)?
         .into_iter()
-        .filter(|b| match opts.workspace.map(str::trim).filter(|s| !s.is_empty()) {
-            None => true,
-            Some("__global__") => b.workspace.trim().is_empty() || b.bot_kind == "workflow",
-            Some(ws) => b.workspace.trim() == ws || b.bot_kind == "workflow",
-        })
+        .filter(
+            |b| match opts.workspace.map(str::trim).filter(|s| !s.is_empty()) {
+                None => true,
+                Some("__global__") => b.workspace.trim().is_empty() || b.bot_kind == "workflow",
+                Some(ws) => b.workspace.trim() == ws || b.bot_kind == "workflow",
+            },
+        )
         .collect();
     let unbound_legacy_bot_count = if !effective_owner.is_empty() {
         raw_bots
@@ -307,10 +307,8 @@ pub fn build_bot_heartbeat_scoped(
         })
         .collect();
 
-    let all_owned_bot_ids: Vec<String> = all_bots
-        .iter()
-        .map(|b| b.id.to_ascii_uppercase())
-        .collect();
+    let all_owned_bot_ids: Vec<String> =
+        all_bots.iter().map(|b| b.id.to_ascii_uppercase()).collect();
     let mut matched_bot_ids: Vec<String> = all_bots
         .iter()
         .filter(|b| b.status == "active")
@@ -479,9 +477,10 @@ pub fn build_bot_heartbeat_scoped(
             if d_bid.is_empty() {
                 return true;
             }
-            let scope_ok = scoped_bot_ids.is_empty() || scoped_bot_ids.iter().any(|id| id == &d_bid);
-            let owner_ok = effective_owner.is_empty()
-                || all_owned_bot_ids.iter().any(|id| id == &d_bid);
+            let scope_ok =
+                scoped_bot_ids.is_empty() || scoped_bot_ids.iter().any(|id| id == &d_bid);
+            let owner_ok =
+                effective_owner.is_empty() || all_owned_bot_ids.iter().any(|id| id == &d_bid);
             scope_ok && owner_ok
         })
         .collect();
@@ -489,10 +488,7 @@ pub fn build_bot_heartbeat_scoped(
         let ack_sender = if peer.is_empty() { "AI" } else { peer };
         for d in &pending_dispatches {
             if d.status == "pending" || d.status == "mail_sent" {
-                let note = format!(
-                    "{} 已收到任务 {} 并开始接管执行",
-                    ack_sender, d.dispatch_id
-                );
+                let note = format!("{} 已收到任务 {} 并开始接管执行", ack_sender, d.dispatch_id);
                 let _ = state.db.append_bot_dispatch_message(
                     &d.dispatch_id,
                     &d.workspace,
@@ -949,4 +945,3 @@ pub async fn try_handle_bot_command(
 
     Some("未知子命令。发送 /bot help 查看支持的指令。".to_string())
 }
-

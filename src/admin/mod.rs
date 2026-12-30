@@ -18,30 +18,30 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod auth;
+mod bots_patrol;
 mod core;
+mod gemini_bridge;
 mod magpie_chat;
+mod nodes_diag;
 mod ops_channels;
 mod plugins_api;
 mod security_tools;
 mod settings;
 mod upstreams_skills;
-mod bots_patrol;
-mod gemini_bridge;
-mod nodes_diag;
 mod vision_previews;
 mod workspaces_tasks;
 
 use auth::*;
+use bots_patrol::*;
 use core::*;
+use gemini_bridge::*;
 use magpie_chat::*;
+use nodes_diag::*;
 use ops_channels::*;
 use plugins_api::*;
 use security_tools::*;
 use settings::*;
 use upstreams_skills::*;
-use bots_patrol::*;
-use gemini_bridge::*;
-use nodes_diag::*;
 use vision_previews::*;
 use workspaces_tasks::*;
 
@@ -50,7 +50,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/auth-status", get(admin_auth_status))
         .route("/api/admin/setup", post(admin_initial_setup))
         .route("/api/admin/login", post(admin_login))
-        .route("/api/hooks/bots/{bot_id}/{token}", post(trigger_bot_webhook_api))
+        .route(
+            "/api/hooks/bots/{bot_id}/{token}",
+            post(trigger_bot_webhook_api),
+        )
         .route("/api/admin/ws", get(admin_ws_handler))
         .route(
             "/_magpie/plugin/{token}/_magpie/bridge.js",

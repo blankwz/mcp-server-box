@@ -6,12 +6,12 @@ pub mod schema;
 pub mod tools;
 pub mod workflows;
 
-#[allow(unused_imports)]
-pub use auth::{mcp_auth_middleware, ToolGroupScope};
-use auth::{extract_client, extract_tool_group};
 use crate::config::AppConfig;
 use crate::security::AuthenticatedClient;
 use crate::state::AppState;
+use auth::{extract_client, extract_tool_group};
+#[allow(unused_imports)]
+pub use auth::{mcp_auth_middleware, ToolGroupScope};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, GetPromptRequestParams, GetPromptResult, Icon,
     Implementation, ListPromptsResult, ListResourcesResult, ListToolsResult,

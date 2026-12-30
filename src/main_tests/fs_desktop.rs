@@ -2,7 +2,6 @@ use super::*;
 use crate::config::AppConfig;
 use std::path::Path;
 
-
 #[tokio::test]
 async fn test_fs_read_batch_patch_tolerance_move_and_write_guard() {
     use crate::config::{AppConfig, SecurityMode, WorkspacePermission};

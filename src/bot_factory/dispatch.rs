@@ -105,7 +105,14 @@ pub async fn send_room_nudge_email(
             .db
             .run(move |db| {
                 db.append_bot_dispatch_message(
-                    &did_db, &ws_db, &bid_db, &bname_db, "mail_sent", "system", &note, "mail_sent",
+                    &did_db,
+                    &ws_db,
+                    &bid_db,
+                    &bname_db,
+                    "mail_sent",
+                    "system",
+                    &note,
+                    "mail_sent",
                 )
             })
             .await;
@@ -113,7 +120,10 @@ pub async fn send_room_nudge_email(
     Ok(sent)
 }
 
-pub async fn nudge_room_dispatches(state: &Arc<AppState>, workspace: &str) -> Result<serde_json::Value> {
+pub async fn nudge_room_dispatches(
+    state: &Arc<AppState>,
+    workspace: &str,
+) -> Result<serde_json::Value> {
     let ws_query = if workspace.trim().is_empty() {
         "__global__".to_string()
     } else {
@@ -326,7 +336,11 @@ pub async fn delegate_bot_subtask(
     };
     if !bot_id.trim().is_empty() {
         let bid_chk = bot_id.trim().to_ascii_uppercase();
-        if let Some(tb) = state.db.run(move |db| db.get_bot_blueprint(&bid_chk)).await? {
+        if let Some(tb) = state
+            .db
+            .run(move |db| db.get_bot_blueprint(&bid_chk))
+            .await?
+        {
             if tb.status != "active" {
                 bail!(
                     "目标 Bot '{}' ({}) 当前状态为 {}，请先启用后再委派",
@@ -337,7 +351,8 @@ pub async fn delegate_bot_subtask(
             }
         }
     }
-    let mut res = dispatch_bot_task(state, &target_ws, bot_id, content, send_wake_email, None).await?;
+    let mut res =
+        dispatch_bot_task(state, &target_ws, bot_id, content, send_wake_email, None).await?;
     let child_did = res
         .get("dispatch_id")
         .and_then(|v| v.as_str())
@@ -378,14 +393,7 @@ pub async fn delegate_bot_subtask(
             .db
             .run(move |db| {
                 db.append_bot_dispatch_message(
-                    &pid_log,
-                    &p_ws,
-                    &p_bid,
-                    &p_bname,
-                    "system",
-                    "system",
-                    &note,
-                    &p_status,
+                    &pid_log, &p_ws, &p_bid, &p_bname, "system", "system", &note, &p_status,
                 )
             })
             .await;
@@ -478,14 +486,7 @@ pub async fn notify_parent_on_child_settle(
         .db
         .run(move |db| {
             db.append_bot_dispatch_message(
-                &pid,
-                &p_ws,
-                &p_bid,
-                &p_bname,
-                "system",
-                "system",
-                &note,
-                &p_status,
+                &pid, &p_ws, &p_bid, &p_bname, "system", "system", &note, &p_status,
             )
         })
         .await;
@@ -518,10 +519,7 @@ pub async fn dispatch_bot_task(
     let mut bid_upper = bot_id.trim().to_ascii_uppercase();
     let target_bot: Option<BotBlueprintRecord> = if !bid_upper.is_empty() {
         let bid_q = bid_upper.clone();
-        state
-            .db
-            .run(move |db| db.get_bot_blueprint(&bid_q))
-            .await?
+        state.db.run(move |db| db.get_bot_blueprint(&bid_q)).await?
     } else {
         let ws_lookup = if norm_ws.is_empty() {
             "__global__".to_string()
@@ -608,7 +606,11 @@ pub async fn dispatch_bot_task(
                     "已通过 Bot 工厂派单 [{}] 给 {} ({})",
                     dispatch_id,
                     bot_name,
-                    if bid_upper.is_empty() { "自动指派" } else { &bid_upper }
+                    if bid_upper.is_empty() {
+                        "自动指派"
+                    } else {
+                        &bid_upper
+                    }
                 );
                 let updated_ok = tokio::task::spawn_blocking(move || {
                     crate::tasks::update_workspace_task(
@@ -795,7 +797,10 @@ pub async fn dispatch_bot_task(
         match crate::ops_toolbox::send_bot_wake_email(state, &subject, &body).await {
             Ok(true) => {
                 mail_sent = true;
-                mail_detail = format!("已发送秒级唤醒邮件 [WS:{}][{}]，等待 Gemini 接单", ws_tag, dispatch_id);
+                mail_detail = format!(
+                    "已发送秒级唤醒邮件 [WS:{}][{}]，等待 Gemini 接单",
+                    ws_tag, dispatch_id
+                );
                 let did_db = dispatch_id.clone();
                 let ws_db = norm_ws.clone();
                 let bid_db = bid_upper.clone();
@@ -805,7 +810,13 @@ pub async fn dispatch_bot_task(
                     .db
                     .run(move |db| {
                         db.append_bot_dispatch_message(
-                            &did_db, &ws_db, &bid_db, &bname_db, "mail_sent", "system", &note_db,
+                            &did_db,
+                            &ws_db,
+                            &bid_db,
+                            &bname_db,
+                            "mail_sent",
+                            "system",
+                            &note_db,
                             "mail_sent",
                         )
                     })
@@ -889,4 +900,3 @@ pub async fn send_test_wake_email(state: &Arc<AppState>) -> Result<serde_json::V
         }
     }))
 }
-

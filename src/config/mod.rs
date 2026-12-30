@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-
 mod persistence;
 mod plugins;
 mod policy;
@@ -81,11 +80,9 @@ pub struct AppConfig {
     pub gemini_web: GeminiWebConfig,
 }
 
-
 pub(super) fn default_true() -> bool {
     true
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
@@ -376,7 +373,6 @@ fn default_refresh_grace_secs() -> i64 {
 fn default_policy_id() -> String {
     "low".to_string()
 }
-
 
 pub fn sha256_hex(input: &str) -> String {
     let mut hasher = Sha256::new();

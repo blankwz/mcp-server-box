@@ -23,7 +23,6 @@ pub const ALLOWED_BOT_STATUSES: &[&str] = &["active", "paused", "tripped"];
 pub const ALLOWED_RUN_OUTCOMES: &[&str] = &["ok", "skipped", "failed"];
 pub const ALLOWED_REMOTE_SCHEDULE_STATUSES: &[&str] = &["active", "paused", "deleted", "unknown"];
 
-
 mod dispatch;
 mod heartbeat;
 mod preflight;
@@ -309,4 +308,3 @@ pub fn trim_active_workers(
         })
         .collect()
 }
-

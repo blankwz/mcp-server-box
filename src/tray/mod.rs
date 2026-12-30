@@ -1,12 +1,12 @@
 //! Lightweight cross-platform desktop launch helpers & native Windows system tray (zero external crates).
 
 mod icon;
+#[cfg(target_os = "macos")]
+mod mac_tray;
 mod phrases;
 #[cfg(target_os = "windows")]
 #[allow(clippy::upper_case_acronyms)]
 mod win_tray;
-#[cfg(target_os = "macos")]
-mod mac_tray;
 
 #[allow(unused_imports)]
 pub use icon::{build_custom_tray_icon_dib, build_custom_tray_icon_rgba};
@@ -83,7 +83,6 @@ pub fn show_error_dialog(title: &str, body: &str) {
         eprintln!("{}: {}", title, body);
     }
 }
-
 
 #[cfg(target_os = "macos")]
 pub fn init_macos_tray_channel() -> std::sync::mpsc::Receiver<mac_tray::MacTrayCmd> {

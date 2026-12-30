@@ -1,4 +1,5 @@
 import { Button, Drawer, Input, Popconfirm } from 'antd';
+import styles from './BotChatroomWorkspace.module.css';
 
 interface Props {
   open: boolean;
@@ -26,7 +27,7 @@ export function BotMemoryDrawer({
       onClose={onClose}
       width={520}
       extra={
-        <div className="mb-row" style={{ gap: 8 }}>
+        <div className={`mb-row ${styles.rowGap8}`}>
           {memoryDraft.trim() && (
             <Popconfirm
               title="确认清空该 Bot 的全部记忆？"

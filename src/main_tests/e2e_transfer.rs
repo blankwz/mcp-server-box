@@ -1,7 +1,6 @@
 use super::*;
 use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
 
-
 #[tokio::test]
 async fn test_binary_transfer_chunked_write_ro_guard_and_image_metadata() {
     use base64::engine::general_purpose::STANDARD;

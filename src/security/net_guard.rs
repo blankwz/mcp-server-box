@@ -32,8 +32,10 @@ fn parse_ip_literal(raw: &str) -> Option<std::net::IpAddr> {
 
 /// Snapshot all non-unspecified/non-multicast IPv4/IPv6 addresses assigned to local network
 /// interfaces (cached for 30s to avoid per-request OS enumeration overhead).
+type LocalIpCacheEntry = (Instant, Vec<String>, HashSet<String>);
+
 pub fn local_interface_ips() -> Vec<String> {
-    static CACHE: OnceLock<Mutex<(Instant, Vec<String>, HashSet<String>)>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<LocalIpCacheEntry>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| {
         Mutex::new((
             Instant::now() - Duration::from_secs(60),
@@ -48,7 +50,7 @@ pub fn local_interface_ips() -> Vec<String> {
         let networks = sysinfo::Networks::new_with_refreshed_list();
         let mut set = HashSet::new();
         let mut list = Vec::new();
-        for (_iface, data) in networks.list() {
+        for data in networks.list().values() {
             for net in data.ip_networks() {
                 let ip = net.addr;
                 if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
@@ -146,6 +148,7 @@ fn is_default_loopback_only_rules(rules: &[String]) -> bool {
 /// - the raw `Host` header is itself a loopback or private/local IP literal (e.g. Caddy/Nginx
 ///   on a LAN router, Docker host, or VPS over WireGuard/Tailscale rewriting `Host` to
 ///   `192.168.8.101:8787` while passing the public domain in `X-Forwarded-Host`).
+///
 /// Direct non-loopback connections with a non-IP domain in `Host` (e.g. `Host: attacker.com`)
 /// always validate the raw `Host` header to prevent `X-Forwarded-Host` spoofing.
 pub fn extract_trusted_request_host(headers: &http::HeaderMap, peer_ip: &str) -> String {

@@ -117,8 +117,7 @@ pub fn run_main_loop(rx: mpsc::Receiver<MacTrayCmd>) {
                         &item_quit,
                     ]);
 
-                    let icon =
-                        Icon::from_rgba(super::build_custom_tray_icon_rgba(), 32, 32).ok();
+                    let icon = Icon::from_rgba(super::build_custom_tray_icon_rgba(), 32, 32).ok();
                     let mut builder = TrayIconBuilder::new()
                         .with_menu(Box::new(menu))
                         .with_tooltip(format!("MCP Server Box ({})", payload.ui_url));
@@ -175,16 +174,14 @@ pub fn run_main_loop(rx: mpsc::Receiver<MacTrayCmd>) {
                         .spawn();
                 }
                 "reload" => {
-                    if let (Some(state), Some(rt)) = (active_state.clone(), active_rt.as_ref())
-                    {
+                    if let (Some(state), Some(rt)) = (active_state.clone(), active_rt.as_ref()) {
                         rt.spawn(async move {
                             let _ = crate::hot_reload::reload_now(&state, "tray").await;
                         });
                     }
                 }
                 "toggle_kill" => {
-                    if let (Some(state), Some(rt)) = (active_state.clone(), active_rt.as_ref())
-                    {
+                    if let (Some(state), Some(rt)) = (active_state.clone(), active_rt.as_ref()) {
                         let next_enable = !last_kill_paused;
                         last_kill_paused = next_enable;
                         if let Some(k_item) = kill_item.as_ref() {

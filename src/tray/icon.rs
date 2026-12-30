@@ -170,8 +170,6 @@ fn point_in_quad(
         || (c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0 && c4 <= 0.0)
 }
 
-/// Parse a human-readable global hotkey string such as `"Alt+Q"`, `"Ctrl+Shift+P"`, `"Ctrl+Alt+V"`,
-
 /// Convert the 32x32 bottom-up BGRA DIB into a top-down 32x32 RGBA pixel buffer (for macOS tray icon).
 #[allow(dead_code)]
 pub fn build_custom_tray_icon_rgba() -> Vec<u8> {

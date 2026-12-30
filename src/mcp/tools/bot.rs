@@ -756,10 +756,10 @@ pub(super) async fn tool_bot_create(
         .filter(|s| !s.is_empty())
         .or_else(|| tpl.as_ref().map(|t| t.name))
         .unwrap_or("");
-    let role = tpl
-        .as_ref()
-        .map(|t| t.role)
-        .unwrap_or_else(|| if bot_id.is_some() { "" } else { "custom" });
+    let role =
+        tpl.as_ref()
+            .map(|t| t.role)
+            .unwrap_or_else(|| if bot_id.is_some() { "" } else { "custom" });
     let prompt = arg_str(args, "prompt")
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1149,7 +1149,13 @@ pub(super) async fn tool_bot_record_run(
                     .db
                     .run(move |db| {
                         db.append_bot_dispatch_message(
-                            &did_db, &ws_db, "", &bname_db, &stage_db, &sender_db, &content_db,
+                            &did_db,
+                            &ws_db,
+                            "",
+                            &bname_db,
+                            &stage_db,
+                            &sender_db,
+                            &content_db,
                             &stage_db,
                         )
                     })
@@ -1269,8 +1275,14 @@ pub(super) async fn tool_bot_record_run(
                     .db
                     .run(move |db| {
                         db.append_bot_dispatch_message(
-                            &did_db, &ws_db, &bid_db, &bname_db, &stage_db, &sender_db,
-                            &content_db, &stage_db,
+                            &did_db,
+                            &ws_db,
+                            &bid_db,
+                            &bname_db,
+                            &stage_db,
+                            &sender_db,
+                            &content_db,
+                            &stage_db,
                         )
                     })
                     .await;
@@ -1338,7 +1350,12 @@ pub(super) async fn tool_bot_delegate(
                 .iter()
                 .find(|w| w.name == workspace || w.aliases.iter().any(|a| a == workspace))
                 .map(|w| w.name.as_str())
-                .ok_or_else(|| anyhow::anyhow!("UNKNOWN_WORKSPACE: workspace '{}' is not configured", workspace))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "UNKNOWN_WORKSPACE: workspace '{}' is not configured",
+                        workspace
+                    )
+                })?;
             check_workspace_access(&client.allowed_workspaces, resolved_ws)?;
         }
         crate::security::resolve_caller_account_key(&cfg, client)
@@ -1366,7 +1383,11 @@ pub(super) async fn tool_bot_delegate(
         }
         if !bot_id.is_empty() {
             let bid_chk = bot_id.to_ascii_uppercase();
-            if let Some(target_bot) = state.db.run(move |db| db.get_bot_blueprint(&bid_chk)).await? {
+            if let Some(target_bot) = state
+                .db
+                .run(move |db| db.get_bot_blueprint(&bid_chk))
+                .await?
+            {
                 if !target_bot.owner_account.trim().is_empty()
                     && target_bot.owner_account.trim() != caller.as_str()
                 {

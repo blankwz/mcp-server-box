@@ -107,10 +107,7 @@ fn collect_tasks_preflight(
                     priority = v.trim().trim_matches('"').to_ascii_lowercase();
                 }
             }
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("task");
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("task");
             let tag = format!("{}:{}", ws_name, stem);
             if status == "in_review" {
                 in_review_ids.push(tag);
@@ -302,14 +299,23 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                         let ws_db = bot.workspace.clone();
                         let bid_db = bot.id.clone();
                         let bname_db = bot.name.clone();
-                        let msg_db = format!("本地哨兵触发异常并已发送秒级唤醒邮件 ({})：{}", subject, snap.summary);
+                        let msg_db = format!(
+                            "本地哨兵触发异常并已发送秒级唤醒邮件 ({})：{}",
+                            subject, snap.summary
+                        );
                         let _ = state
                             .db
                             .run(move |db| {
                                 let did = db.next_bot_dispatch_id()?;
                                 db.append_bot_dispatch_message(
-                                    &did, &ws_db, &bid_db, &bname_db, "mail_sent", "system",
-                                    &msg_db, "mail_sent",
+                                    &did,
+                                    &ws_db,
+                                    &bid_db,
+                                    &bname_db,
+                                    "mail_sent",
+                                    "system",
+                                    &msg_db,
+                                    "mail_sent",
                                 )
                             })
                             .await;
@@ -379,11 +385,12 @@ pub fn spawn_bot_watchdog(state: Arc<AppState>) {
                     continue;
                 }
                 let attempt = prev_count + 1;
-                if let Ok(true) = send_room_nudge_email(&state, &ws_key, &items, Some(attempt)).await {
+                if let Ok(true) =
+                    send_room_nudge_email(&state, &ws_key, &items, Some(attempt)).await
+                {
                     dispatch_retry.insert(ws_key, (attempt, now));
                 }
             }
         }
     });
 }
-

@@ -45,11 +45,11 @@ export function BotNeedsYouInbox({
       {questions.map((q) => (
         <div key={q.id} className={styles.needsYouCard}>
           <div className={styles.needsYouHeader}>
-            <div className="mb-row" style={{ gap: 6 }}>
+            <div className={`mb-row ${styles.rowGap6}`}>
               <span className={styles.monoId}>{q.id}</span>
-              {q.workspace && <Tag style={{ marginInlineEnd: 0 }}>{q.workspace}</Tag>}
+              {q.workspace && <Tag className={styles.tagFlush}>{q.workspace}</Tag>}
               {q.task_id && (
-                <Tag className="mb-mono" style={{ marginInlineEnd: 0 }}>
+                <Tag className={`mb-mono ${styles.tagFlush}`}>
                   {q.task_id}
                 </Tag>
               )}

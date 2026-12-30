@@ -238,8 +238,7 @@ fn remote_schedules_heartbeat_meta_and_directive_delete_roundtrip() {
 
 #[test]
 fn bot_owner_account_isolation_and_clear_workspace_work() {
-    let dir =
-        std::env::temp_dir().join(format!("mcp_bot_owner_{}", uuid::Uuid::new_v4().simple()));
+    let dir = std::env::temp_dir().join(format!("mcp_bot_owner_{}", uuid::Uuid::new_v4().simple()));
     let _ = std::fs::create_dir_all(&dir);
     let cfg = crate::config::AppConfig::new_default("admin", "tok", &dir);
     let db = Arc::new(crate::db::Database::open_in_memory().unwrap());
@@ -591,16 +590,33 @@ fn verify_only_empty_warns_and_trims_stale_workers_and_memory_timeline() {
     let did = db.next_bot_dispatch_id().unwrap();
     assert_eq!(did, "D-001");
     db.append_bot_dispatch_message(
-        &did, "flowpic", "B-001", "研发 Bot", "user_task", "user", "加一个 SVG 导出", "pending",
+        &did,
+        "flowpic",
+        "B-001",
+        "研发 Bot",
+        "user_task",
+        "user",
+        "加一个 SVG 导出",
+        "pending",
     )
     .unwrap();
     db.append_bot_dispatch_message(
-        &did, "flowpic", "B-001", "研发 Bot", "mail_sent", "system", "已发邮件", "mail_sent",
+        &did,
+        "flowpic",
+        "B-001",
+        "研发 Bot",
+        "mail_sent",
+        "system",
+        "已发邮件",
+        "mail_sent",
     )
     .unwrap();
     assert_eq!(sanitize_ws_wake_token("flowpic"), "McpHomeWake_flowpic");
     assert_eq!(sanitize_ws_wake_token(""), "McpHomeWake_global");
-    assert_eq!(sanitize_ws_wake_token("my-proj.v2"), "McpHomeWake_my_proj_v2");
+    assert_eq!(
+        sanitize_ws_wake_token("my-proj.v2"),
+        "McpHomeWake_my_proj_v2"
+    );
 
     // dry_run=true must NOT mutate dispatch status or insert a received bubble
     let hb_dry = build_bot_heartbeat_scoped(
@@ -644,14 +660,26 @@ fn verify_only_empty_warns_and_trims_stale_workers_and_memory_timeline() {
     assert!(hb_ws.needs_attention);
     assert_eq!(hb_ws.pending_dispatches.len(), 1);
     assert!(hb_ws.agent_instructions.contains("USER_DISPATCH"));
-    let msgs = db.list_bot_dispatch_messages(Some("flowpic"), None, 20).unwrap();
+    let msgs = db
+        .list_bot_dispatch_messages(Some("flowpic"), None, 20)
+        .unwrap();
     assert_eq!(msgs.len(), 3);
     assert_eq!(msgs[2].stage, "received");
     db.append_bot_dispatch_message(
-        &did, "flowpic", "B-001", "研发 Bot", "done", "Gemini", "已完成 SVG 导出", "done",
+        &did,
+        "flowpic",
+        "B-001",
+        "研发 Bot",
+        "done",
+        "Gemini",
+        "已完成 SVG 导出",
+        "done",
     )
     .unwrap();
-    assert!(db.list_pending_bot_dispatches(Some("flowpic"), 20).unwrap().is_empty());
+    assert!(db
+        .list_pending_bot_dispatches(Some("flowpic"), 20)
+        .unwrap()
+        .is_empty());
 
     // Round 4/5 regression tests: __global__ room isolation + cross-account dispatch protection
     let b_proj = db
@@ -673,7 +701,9 @@ fn verify_only_empty_warns_and_trims_stale_workers_and_memory_timeline() {
         .unwrap();
     db.set_bot_owner_account(&b_proj.id, "oauth:cid_a").unwrap();
     // __global__ blueprint query must NOT return project-bound bots
-    let global_only_bots = db.list_bot_blueprints(None, Some("__global__"), 50).unwrap();
+    let global_only_bots = db
+        .list_bot_blueprints(None, Some("__global__"), 50)
+        .unwrap();
     assert!(global_only_bots.iter().all(|b| b.workspace.is_empty()));
 
     let did2 = db.next_bot_dispatch_id().unwrap();

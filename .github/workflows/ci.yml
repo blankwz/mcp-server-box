@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   rust-tests:
     name: Rust Build, Clippy & Tests (${{ matrix.os }})
@@ -61,13 +68,15 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Install, Build, Unit Test & Lint Web UI
+      - name: Install, Quality Gate, Typecheck, Build, Unit Test & Lint Web UI
         working-directory: web
         run: |
           npm ci
-          npm run build
-          npm test
+          npm run check:gate
+          npm run typecheck
           npm run lint:ui
+          npm test
+          npm run build
 
       - name: Playwright Demo Smoke Test (?demo=1)
         working-directory: web

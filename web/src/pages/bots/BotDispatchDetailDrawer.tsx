@@ -17,6 +17,7 @@ import { AuditRecord, SnapshotItem, WorkspaceItem, apiFetch } from '../../api';
 import { DetailDrawer, ListSkeleton, RelativeTime, Section, StatusChip } from '../../components/ui';
 import type { BotDispatchMessageItem } from './BotChatroomWorkspace';
 import type { BotBlueprintItem } from './botFactoryTypes';
+import styles from './BotChatroomWorkspace.module.css';
 
 export interface GroupedBotDispatch {
   dispatchId: string;
@@ -368,7 +369,7 @@ export function BotDispatchDetailDrawer({
       }
       headerExtra={
         dispatch ? (
-          <div className="mb-row" style={{ gap: 6 }}>
+          <div className={`mb-row ${styles.rowGap6}`}>
             {onFillEdit && (
               <Button
                 size="small"
@@ -455,24 +456,13 @@ export function BotDispatchDetailDrawer({
       {dispatch && (
         <div className="mb-stack-16">
           {stepProgress && (
-            <div
-              style={{
-                padding: '12px 14px',
-                borderRadius: 10,
-                border: '1px solid var(--mb-border)',
-                background: 'var(--mb-bg-subtle)',
-              }}
-            >
-              <div
-                className="mb-row"
-                style={{ justifyContent: 'space-between', marginBottom: 10, fontSize: 12 }}
-              >
-                <div className="mb-row" style={{ gap: 8 }}>
+            <div className={styles.drawerCard}>
+              <div className={`mb-row ${styles.rowBetweenMb10Sm}`}>
+                <div className={`mb-row ${styles.rowGap8}`}>
                   <span className="mb-muted">执行阶段</span>
                   {parentId && (
                     <Tag
-                      className="mb-mono"
-                      style={{ marginInlineEnd: 0, cursor: onSelectDispatchId ? 'pointer' : 'default' }}
+                      className={`mb-mono ${onSelectDispatchId ? styles.tagFlushClickable : styles.tagFlush}`}
                       onClick={() => onSelectDispatchId?.(parentId)}
                     >
                       由主任务 {parentId} 委派
@@ -480,7 +470,7 @@ export function BotDispatchDetailDrawer({
                   )}
                 </div>
                 {durationText && (
-                  <span className="mb-mono mb-muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <span className={`mb-mono mb-muted ${styles.inlineGap4}`}>
                     <ClockCircleOutlined />
                     {isTerminal ? `总耗时 ${durationText}` : `已耗时 ${durationText}`}
                   </span>
@@ -503,7 +493,7 @@ export function BotDispatchDetailDrawer({
 
           <Section title={`委派子任务 (${children.filter((c) => c.status === 'done').length}/${children.length})`}>
             <div className="mb-stack-8">
-              <div className="mb-row" style={{ justifyContent: 'space-between' }}>
+              <div className={`mb-row ${styles.rowBetween}`}>
                 <span className="mb-text-xs mb-muted">
                   可拆分任务并行委派给其他 Bot 或项目，子任务完成后自动汇总回本单
                 </span>
@@ -519,21 +509,13 @@ export function BotDispatchDetailDrawer({
                 </Button>
               </div>
               {delegateOpen && (
-                <div
-                  className="mb-stack-8"
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    border: '1px solid var(--mb-border)',
-                    background: 'var(--mb-bg-subtle)',
-                  }}
-                >
-                  <div className="mb-row" style={{ gap: 8 }}>
+                <div className={`mb-stack-8 ${styles.drawerSubCard}`}>
+                  <div className={`mb-row ${styles.rowGap8}`}>
                     <Select
                       size="small"
                       allowClear
                       showSearch
-                      style={{ flex: 1 }}
+                      className={styles.flex1}
                       placeholder="目标项目（留空沿用当前）"
                       value={delegateWs || undefined}
                       onChange={(v) => setDelegateWs(v || '')}
@@ -542,14 +524,14 @@ export function BotDispatchDetailDrawer({
                     <Select
                       size="small"
                       allowClear
-                      style={{ flex: 1 }}
+                      className={styles.flex1}
                       placeholder="目标 Bot（留空自动指派）"
                       value={delegateBotId || undefined}
                       onChange={(v) => setDelegateBotId(v || '')}
                       options={bots.map((b) => ({ label: b.name, value: b.id }))}
                     />
                   </div>
-                  <div className="mb-row" style={{ gap: 8 }}>
+                  <div className={`mb-row ${styles.rowGap8}`}>
                     <Input
                       size="small"
                       value={delegateContent}
@@ -575,34 +557,25 @@ export function BotDispatchDetailDrawer({
                     return (
                       <div
                         key={ch.dispatch_id}
-                        className="mb-row"
-                        style={{
-                          justifyContent: 'space-between',
-                          padding: '8px 10px',
-                          borderRadius: 8,
-                          border: '1px solid var(--mb-border)',
-                          cursor: onSelectDispatchId ? 'pointer' : 'default',
-                          gap: 8,
-                        }}
+                        className={`mb-row ${styles.drawerChildRow} ${onSelectDispatchId ? styles.drawerChildRowClickable : ''}`}
                         onClick={() => onSelectDispatchId?.(ch.dispatch_id, ch.workspace)}
                       >
-                        <div className="mb-row" style={{ gap: 6, minWidth: 0 }}>
+                        <div className={`mb-row ${styles.rowMin0Gap6}`}>
                           <span className="mb-mono mb-text-xs">{ch.dispatch_id}</span>
                           <StatusChip tone={chMeta.tone} dot>
                             {chMeta.label}
                           </StatusChip>
-                          <Tag style={{ marginInlineEnd: 0 }}>
+                          <Tag className={styles.tagFlush}>
                             {ch.workspace || '全局主机'}
                           </Tag>
                           <span
-                            className="mb-text-xs mb-muted"
-                            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                            className={`mb-text-xs mb-muted ${styles.ellipsisText}`}
                             title={ch.content}
                           >
                             {ch.bot_name}: {ch.content}
                           </span>
                         </div>
-                        <span className="mb-text-xs mb-muted" style={{ flexShrink: 0 }}>
+                        <span className={`mb-text-xs mb-muted ${styles.shrink0}`}>
                           <RelativeTime value={ch.created_at} />
                         </span>
                       </div>
@@ -618,20 +591,9 @@ export function BotDispatchDetailDrawer({
               {dispatch.events.map((ev) => {
                 const evMeta = getDispatchStatusMeta(ev.stage);
                 return (
-                  <div
-                    key={ev.id}
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: 8,
-                      border: '1px solid var(--mb-border)',
-                      background: 'var(--mb-bg-subtle)',
-                    }}
-                  >
-                    <div
-                      className="mb-row"
-                      style={{ justifyContent: 'space-between', marginBottom: 6 }}
-                    >
-                      <div className="mb-row" style={{ gap: 6 }}>
+                  <div key={ev.id} className={styles.drawerSubCard}>
+                    <div className={`mb-row ${styles.rowBetweenMb6}`}>
+                      <div className={`mb-row ${styles.rowGap6}`}>
                         <StatusChip tone={evMeta.tone} dot>
                           {evMeta.label}
                         </StatusChip>
@@ -648,14 +610,7 @@ export function BotDispatchDetailDrawer({
                         onClick={() => void handleCopy(ev.content)}
                       />
                     </div>
-                    <div
-                      style={{
-                        fontSize: 13,
-                        lineHeight: 1.6,
-                        wordBreak: 'break-word',
-                        color: 'var(--mb-text)',
-                      }}
-                    >
+                    <div className={styles.eventMarkdown}>
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>
                         {ev.content}
                       </ReactMarkdown>
@@ -665,14 +620,7 @@ export function BotDispatchDetailDrawer({
               })}
               {dispatch.latestStatus === 'cancelled' &&
                 !dispatch.events.some((e) => e.stage === 'cancelled') && (
-                  <div
-                    style={{
-                      padding: '8px 12px',
-                      borderRadius: 8,
-                      border: '1px solid var(--mb-border)',
-                      background: 'var(--mb-bg-subtle)',
-                    }}
-                  >
+                  <div className={styles.drawerCancelledCard}>
                     <StatusChip tone="neutral" dot>
                       已取消
                     </StatusChip>
@@ -684,7 +632,7 @@ export function BotDispatchDetailDrawer({
           {snapshots.length > 0 && (
             <Section title={`文件变更快照 (${snapshots.length})`}>
               {unrolledSnapshots.length > 0 && (
-                <div className="mb-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                <div className={`mb-row ${styles.rowBetweenMb8}`}>
                   <span className="mb-text-xs mb-muted">
                     发现 {unrolledSnapshots.length} 处未回滚的文件修改，可随时一键撤销恢复
                   </span>
@@ -709,30 +657,19 @@ export function BotDispatchDetailDrawer({
               )}
               <div className="mb-stack-8">
                 {snapshots.slice(0, 15).map((snap) => (
-                  <div
-                    key={snap.id}
-                    className="mb-row"
-                    style={{
-                      justifyContent: 'space-between',
-                      padding: '6px 10px',
-                      borderRadius: 8,
-                      border: '1px solid var(--mb-border)',
-                      gap: 8,
-                    }}
-                  >
-                    <div className="mb-row" style={{ gap: 6, minWidth: 0 }}>
+                  <div key={snap.id} className={`mb-row ${styles.drawerListRow}`}>
+                    <div className={`mb-row ${styles.rowMin0Gap6}`}>
                       <StatusChip tone={snap.rolled_back ? 'neutral' : 'accent'} dot>
                         {snap.rolled_back ? '已回滚' : snap.operation || 'edit'}
                       </StatusChip>
                       <span
-                        className="mb-mono mb-text-xs"
-                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        className={`mb-mono mb-text-xs ${styles.ellipsisText}`}
                         title={snap.rel_path}
                       >
                         {snap.rel_path}
                       </span>
                     </div>
-                    <div className="mb-row" style={{ gap: 6, flexShrink: 0 }}>
+                    <div className={`mb-row ${styles.rowShrink0Gap6}`}>
                       <span className="mb-text-xs mb-muted">
                         <RelativeTime value={snap.timestamp} />
                       </span>
@@ -741,7 +678,7 @@ export function BotDispatchDetailDrawer({
                           size="small"
                           type="link"
                           icon={<DiffOutlined />}
-                          style={{ padding: 0 }}
+                          className={styles.linkBtnFlush}
                           onClick={() => onOpenSnapshotDiff(snap.id)}
                         >
                           看 Diff
@@ -761,7 +698,7 @@ export function BotDispatchDetailDrawer({
                             danger
                             icon={<RollbackOutlined />}
                             loading={rollingBackId === snap.id}
-                            style={{ padding: 0 }}
+                            className={styles.linkBtnFlush}
                           >
                             回滚
                           </Button>
@@ -787,30 +724,19 @@ export function BotDispatchDetailDrawer({
             ) : (
               <div className="mb-stack-8">
                 {audits.map((a) => (
-                  <div
-                    key={a.id}
-                    className="mb-row"
-                    style={{
-                      justifyContent: 'space-between',
-                      padding: '6px 10px',
-                      borderRadius: 8,
-                      border: '1px solid var(--mb-border)',
-                      gap: 8,
-                    }}
-                  >
-                    <div className="mb-row" style={{ gap: 6, minWidth: 0 }}>
+                  <div key={a.id} className={`mb-row ${styles.drawerListRow}`}>
+                    <div className={`mb-row ${styles.rowMin0Gap6}`}>
                       <StatusChip tone={a.status === 'ok' ? 'success' : 'danger'} dot>
                         {a.tool_name}
                       </StatusChip>
                       <span
-                        className="mb-text-xs mb-muted"
-                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        className={`mb-text-xs mb-muted ${styles.ellipsisText}`}
                         title={a.args_summary}
                       >
                         {a.args_summary}
                       </span>
                     </div>
-                    <span className="mb-text-xs mb-muted" style={{ flexShrink: 0 }}>
+                    <span className={`mb-text-xs mb-muted ${styles.shrink0}`}>
                       {a.duration_ms}ms · <RelativeTime value={a.timestamp} />
                     </span>
                   </div>

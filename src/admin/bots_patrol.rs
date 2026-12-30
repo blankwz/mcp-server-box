@@ -514,8 +514,7 @@ pub(super) async fn cancel_bot_dispatch_api(
                     cfg.workspaces
                         .iter()
                         .find(|w| {
-                            w.name == rec.workspace
-                                || w.aliases.iter().any(|a| a == &rec.workspace)
+                            w.name == rec.workspace || w.aliases.iter().any(|a| a == &rec.workspace)
                         })
                         .map(|w| std::path::PathBuf::from(&w.path))
                 };
@@ -1132,17 +1131,15 @@ pub(super) async fn trigger_bot_webhook_api(
             if workspace.trim().is_empty() {
                 format!("Webhook 触发执行「{}」", bot.name)
             } else {
-                format!("Webhook 触发：请对项目「{}」执行「{}」全流程。", workspace, bot.name)
+                format!(
+                    "Webhook 触发：请对项目「{}」执行「{}」全流程。",
+                    workspace, bot.name
+                )
             }
         });
     let send_wake = req.send_wake_email.unwrap_or(true);
     match crate::bot_factory::dispatch_bot_task(
-        &state,
-        &workspace,
-        &bot.id,
-        &content,
-        send_wake,
-        None,
+        &state, &workspace, &bot.id, &content, send_wake, None,
     )
     .await
     {

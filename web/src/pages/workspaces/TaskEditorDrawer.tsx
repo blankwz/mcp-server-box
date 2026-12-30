@@ -310,7 +310,7 @@ export function TaskEditorDrawer({
                 if (next) void loadDispatchBots();
               }}
               content={
-                <div className="mb-stack-8" style={{ width: 260 }}>
+                <div className="mb-stack-8">
                   <div className="mb-text-xs mb-muted">
                     将任务 {editingTask.id} 派发到 Bot 工厂执行，进展与结果将自动回写到本任务卡。
                   </div>

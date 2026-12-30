@@ -25,10 +25,14 @@ jobs:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
-      - name: Install & Build Web UI
+      - name: Install, Gate, Test & Build Web UI
         working-directory: web
         run: |
           npm ci
+          npm run check:gate
+          npm run typecheck
+          npm run lint:ui
+          npm test
           npm run build
       - name: Upload web/dist
         uses: actions/upload-artifact@v7
@@ -140,7 +144,7 @@ jobs:
           key: macos-universal
 
       - name: Run unit tests (macOS native arch)
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build & Package macOS (aarch64 + x86_64)
         shell: bash

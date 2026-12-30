@@ -830,7 +830,10 @@ mod rustxng_hardening_tests {
 
         // Local external proxy (e.g. cloudflared/frpc/Caddy on 127.0.0.1) with default allowed_hosts
         let mut local_proxy_hdrs = http::HeaderMap::new();
-        local_proxy_hdrs.insert(http::header::HOST, "work101.vps.blank8.win".parse().unwrap());
+        local_proxy_hdrs.insert(
+            http::header::HOST,
+            "work101.vps.blank8.win".parse().unwrap(),
+        );
         local_proxy_hdrs.insert("x-forwarded-proto", "https".parse().unwrap());
         local_proxy_hdrs.insert("x-forwarded-for", "34.1.2.3".parse().unwrap());
         assert!(check_allowed_host_for_request(

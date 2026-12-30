@@ -343,7 +343,9 @@ impl PluginManager {
         if !pf.order_migrated_v48 {
             if let (Some(ai_idx), Some(bot_idx)) = (
                 pf.plugins.iter().position(|p| p.spec == BUILTIN_AI_CHAT),
-                pf.plugins.iter().position(|p| p.spec == BUILTIN_BOT_FACTORY),
+                pf.plugins
+                    .iter()
+                    .position(|p| p.spec == BUILTIN_BOT_FACTORY),
             ) {
                 if bot_idx != ai_idx + 1 {
                     let bot_entry = pf.plugins.remove(bot_idx);

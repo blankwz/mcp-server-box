@@ -227,12 +227,7 @@ extern "system" {
     fn SetForegroundWindow(h_wnd: HWND) -> i32;
     fn ShowWindow(h_wnd: HWND, n_cmd_show: i32) -> i32;
     fn IsWindowVisible(h_wnd: HWND) -> i32;
-    fn MessageBoxW(
-        h_wnd: HWND,
-        lp_text: *const u16,
-        lp_caption: *const u16,
-        u_type: u32,
-    ) -> i32;
+    fn MessageBoxW(h_wnd: HWND, lp_text: *const u16, lp_caption: *const u16, u_type: u32) -> i32;
     fn RegisterHotKey(h_wnd: HWND, id: i32, fs_modifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(h_wnd: HWND, id: i32) -> i32;
     fn PostMessageW(h_wnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> i32;
@@ -641,8 +636,7 @@ unsafe fn ensure_picker_window(h_instance: HINSTANCE) -> HWND {
     );
 
     let static_cls = to_wide("STATIC");
-    let hint_txt =
-        to_wide("↑↓ 选择 · Enter 复制到剪贴板 · 1~9(空搜索)或 Alt+1~9 速选 · Esc 关闭");
+    let hint_txt = to_wide("↑↓ 选择 · Enter 复制到剪贴板 · 1~9(空搜索)或 Alt+1~9 速选 · Esc 关闭");
     let hint_hwnd = CreateWindowExW(
         0,
         static_cls.as_ptr(),
@@ -747,8 +741,7 @@ unsafe fn show_phrase_picker(h_instance: HINSTANCE) {
     } else {
         0
     };
-    let attached =
-        fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+    let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
     BringWindowToTop(hwnd);
     SetForegroundWindow(hwnd);
     if !edit_hwnd.is_null() {
@@ -779,9 +772,8 @@ unsafe fn register_configured_hotkey(hwnd: HWND) {
             if let Ok(cfg) = ctx.state.config.try_read() {
                 cfg.quick_phrases.hotkey.clone()
             } else {
-                ctx.rt.block_on(async {
-                    ctx.state.config.read().await.quick_phrases.hotkey.clone()
-                })
+                ctx.rt
+                    .block_on(async { ctx.state.config.read().await.quick_phrases.hotkey.clone() })
             }
         })
         .unwrap_or_else(|| "Alt+Q".to_string());
@@ -1124,12 +1116,7 @@ unsafe extern "system" fn wnd_proc(
                             } else {
                                 "内网穿透"
                             });
-                            AppendMenuW(
-                                menu,
-                                MF_POPUP,
-                                tunnel_sub as usize,
-                                sub_title.as_ptr(),
-                            );
+                            AppendMenuW(menu, MF_POPUP, tunnel_sub as usize, sub_title.as_ptr());
                             AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         }
                     }
@@ -1142,12 +1129,7 @@ unsafe extern "system" fn wnd_proc(
                         } else {
                             "显示日志控制台"
                         });
-                        AppendMenuW(
-                            menu,
-                            MF_STRING,
-                            CMD_TOGGLE_CONSOLE,
-                            toggle_console.as_ptr(),
-                        );
+                        AppendMenuW(menu, MF_STRING, CMD_TOGGLE_CONSOLE, toggle_console.as_ptr());
                     } else {
                         let open_logs = to_wide("查看实时活动日志");
                         AppendMenuW(menu, MF_STRING, CMD_OPEN_LOGS, open_logs.as_ptr());

@@ -1,3 +1,4 @@
+/// Parse a human-readable global hotkey string such as `"Alt+Q"`, `"Ctrl+Shift+P"`, `"Ctrl+Alt+V"`,
 /// or `"Alt+Space"` into Win32 `(modifiers, vk_code)` suitable for `RegisterHotKey`.
 /// Returns `None` if empty, `"none"`, `"disabled"`, or invalid.
 pub fn parse_phrase_hotkey(spec: &str) -> Option<(u32, u32)> {

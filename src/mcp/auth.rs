@@ -11,7 +11,10 @@ use rmcp::RoleServer;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-pub(super) fn extract_client(state: &AppState, context: &RequestContext<RoleServer>) -> AuthenticatedClient {
+pub(super) fn extract_client(
+    state: &AppState,
+    context: &RequestContext<RoleServer>,
+) -> AuthenticatedClient {
     context
         .extensions
         .get::<http::request::Parts>()
@@ -28,7 +31,6 @@ pub(super) fn extract_client(state: &AppState, context: &RequestContext<RoleServ
 
 #[derive(Debug, Clone)]
 pub struct ToolGroupScope(pub String);
-
 
 pub(super) fn extract_tool_group(context: &RequestContext<RoleServer>) -> Option<String> {
     context
