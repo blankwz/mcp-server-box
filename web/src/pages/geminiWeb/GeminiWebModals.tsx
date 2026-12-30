@@ -10,6 +10,7 @@ import {
   ToolOutlined,
 } from '@ant-design/icons';
 import { CodeBlock, CopyText, FilterBar, StatusChip } from '../../components/ui';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import styles from '../plugins/pluginWorkbench.module.css';
 
 export interface ExtTabInfo {
@@ -469,9 +470,12 @@ export function GeminiWebConnectionModal({
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
+  isExtMode: boolean;
+  status: GeminiWebStatus | null;
   bridgePath: string;
   isDirty: boolean;
   saving: boolean;
+  actionBusy: boolean;
   portInput: number;
   externalUrlInput: string;
   binPathInput: string;
@@ -492,6 +496,7 @@ interface SettingsModalProps {
   onChangeAutoStart: (v: boolean) => void;
   onChangeCdpAddress: (v: string) => void;
   onChangeTimeout: (v: number) => void;
+  onRotateExtensionToken: () => void;
   onSave: () => void;
   onDiscard: () => void;
 }
@@ -499,9 +504,12 @@ interface SettingsModalProps {
 export function GeminiWebSettingsModal({
   open,
   onClose,
+  isExtMode,
+  status,
   bridgePath,
   isDirty,
   saving,
+  actionBusy,
   portInput,
   externalUrlInput,
   binPathInput,
@@ -522,6 +530,7 @@ export function GeminiWebSettingsModal({
   onChangeAutoStart,
   onChangeCdpAddress,
   onChangeTimeout,
+  onRotateExtensionToken,
   onSave,
   onDiscard,
 }: SettingsModalProps) {
@@ -530,7 +539,7 @@ export function GeminiWebSettingsModal({
       open={open}
       onCancel={onClose}
       width={760}
-      title="桥接与边车设置"
+      title={isExtMode ? 'Chrome 插件模式设置' : 'Go 边车与桥接设置'}
       footer={
         <div className="mb-row-between">
           <div className="mb-row">
@@ -539,10 +548,12 @@ export function GeminiWebSettingsModal({
               size="small"
               type="text"
               onClick={() => {
-                const m = defaultModelInput.trim() || 'gemini-auto';
-                const cmd = `curl -X POST '${window.location.origin}${bridgePath}/chat/completions' -H 'Content-Type: application/json' -H 'Authorization: Bearer <YOUR_MCP_TOKEN>' -d '{"model":"${m}","messages":[{"role":"user","content":"hello"}]}'`;
-                void navigator.clipboard?.writeText(cmd);
-                message.success('已复制 OpenAI 兼容 cURL 示例');
+                const m = isExtMode ? 'gemini-web-ext' : defaultModelInput.trim() || 'gemini-auto';
+                const cmd = `curl -X POST '${window.location.origin}${bridgePath}/chat/completions' -H 'Content-Type: application/json' -H 'Authorization: Bearer <YOUR_MCP_TOKEN>' -d '{"model":"${m}","stream":true,"messages":[{"role":"user","content":"hello"}]}'`;
+                void copyTextToClipboard(cmd).then((ok) => {
+                  if (ok) message.success('已复制 OpenAI 兼容 cURL 示例');
+                  else message.error('复制失败，请手动复制');
+                });
               }}
             >
               复制 cURL
@@ -571,105 +582,160 @@ export function GeminiWebSettingsModal({
         </div>
       }
     >
-      <div className="mb-stack-16">
-        <div className={styles.formGrid3}>
-          <div className={styles.formField}>
-            <span className={styles.fieldLabel}>边车监听端口 (127.0.0.1)</span>
-            <InputNumber
-              className={styles.fullWidth}
-              min={1024}
-              max={65535}
-              value={portInput}
-              onChange={(v) => onChangePort(Number(v) || 18007)}
-            />
-          </div>
-          <div className={styles.formField}>
-            <span className={styles.fieldLabel}>默认模型 ID</span>
-            <Input
-              value={defaultModelInput}
-              onChange={(e) => onChangeDefaultModel(e.target.value)}
-              placeholder="gemini-auto"
-            />
-          </div>
-          <div className={styles.formField}>
-            <span className={styles.fieldLabel}>默认思考强度</span>
-            <Select
-              className={styles.fullWidth}
-              value={defaultThinkingInput}
-              options={THINKING_OPTIONS}
-              onChange={onChangeDefaultThinking}
-            />
-          </div>
-        </div>
-
-        <div className={styles.formGrid2}>
-          <div className={styles.formField}>
-            <span className={styles.fieldLabel}>外部环回地址（留空使用内置边车）</span>
-            <Input
-              value={externalUrlInput}
-              onChange={(e) => onChangeExternalUrl(e.target.value)}
-              placeholder="例如 http://127.0.0.1:8007/v1"
-            />
-          </div>
-          <div className={styles.formField}>
-            <span className={styles.fieldLabel}>自定义二进制路径（留空自动探测）</span>
-            <Input
-              value={binPathInput}
-              onChange={(e) => onChangeBinPath(e.target.value)}
-              placeholder="自动探测 <config_dir>/bin/gemini-web-bridge"
-            />
-          </div>
-        </div>
-
-        <div className={styles.formGrid3}>
-          <div className={styles.formField}>
-            <span className={styles.fieldLabel}>上下文窗口上限（留空不限流）</span>
-            <InputNumber
-              className={styles.fullWidth}
-              min={8192}
-              max={2000000}
-              value={contextLimitInput}
-              onChange={(v) => onChangeContextLimit(v == null ? null : Number(v))}
-              placeholder="例如 131072"
-            />
-          </div>
-          <div className={styles.formField}>
-            <span className={styles.fieldLabel}>CDP 保活地址</span>
-            <Input
-              value={cdpAddressInput}
-              onChange={(e) => onChangeCdpAddress(e.target.value)}
-              placeholder="127.0.0.1:9222"
-            />
-          </div>
-          <div className={styles.formField}>
-            <span className={styles.fieldLabel}>请求超时 (15-600 秒)</span>
-            <InputNumber
-              className={styles.fullWidth}
-              min={15}
-              max={600}
-              value={timeoutInput}
-              onChange={(v) => onChangeTimeout(Number(v) || 180)}
-            />
-          </div>
-        </div>
-
-        <div className={styles.toggleGrid}>
-          <div className={styles.toggleCard}>
-            <div className={styles.toggleCardText}>
-              <span className={styles.toggleCardTitle}>增量会话续传 (GEMINI_CONTINUE_SESSION)</span>
-              <span className={styles.toggleCardDesc}>多轮对话复用网页端上下文，降低重复发送开销</span>
+      {isExtMode ? (
+        <div className="mb-stack-16">
+          <div className={styles.formGrid2}>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>本机 WebSocket 地址（填入 Chrome 扩展）</span>
+              <CopyText
+                text={status?.extension_ws_url || 'ws://127.0.0.1:18787/ws/gemini-web-ext'}
+                mono
+              />
             </div>
-            <Switch size="small" checked={continueSessionInput} onChange={onChangeContinueSession} />
-          </div>
-          <div className={styles.toggleCard}>
-            <div className={styles.toggleCardText}>
-              <span className={styles.toggleCardTitle}>随 mcp-server-box 自动启动边车</span>
-              <span className={styles.toggleCardDesc}>主服务启动后自动拉起本地 gemini-web-bridge</span>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>插件配对 Token（仅限本机环回）</span>
+              <div className="mb-row-between">
+                <CopyText text={status?.extension_token || ''} mono />
+                <Popconfirm
+                  title="确认重新生成 Chrome 扩展配对 Token？"
+                  description="重置后旧连接会立即断开，需在 Chrome 扩展弹窗中粘贴新 Token。"
+                  okText="确认重置"
+                  cancelText="取消"
+                  onConfirm={onRotateExtensionToken}
+                >
+                  <Button size="small" loading={actionBusy}>
+                    重置 Token
+                  </Button>
+                </Popconfirm>
+              </div>
             </div>
-            <Switch size="small" checked={autoStartInput} onChange={onChangeAutoStart} />
+          </div>
+
+          <div className={styles.formGrid2}>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>请求超时 (15-600 秒)</span>
+              <InputNumber
+                className={styles.fullWidth}
+                min={15}
+                max={600}
+                value={timeoutInput}
+                onChange={(v) => onChangeTimeout(Number(v) || 180)}
+              />
+            </div>
+            <div className={styles.toggleCard}>
+              <div className={styles.toggleCardText}>
+                <span className={styles.toggleCardTitle}>默认续接当前标签页对话</span>
+                <span className={styles.toggleCardDesc}>关闭后，每次通过 API/MCP 调用都会在网页端新开对话</span>
+              </div>
+              <Switch
+                size="small"
+                checked={continueSessionInput}
+                onChange={onChangeContinueSession}
+              />
+            </div>
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="mb-stack-16">
+          <div className={styles.formGrid3}>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>边车监听端口 (127.0.0.1)</span>
+              <InputNumber
+                className={styles.fullWidth}
+                min={1024}
+                max={65535}
+                value={portInput}
+                onChange={(v) => onChangePort(Number(v) || 18007)}
+              />
+            </div>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>默认模型 ID</span>
+              <Input
+                value={defaultModelInput}
+                onChange={(e) => onChangeDefaultModel(e.target.value)}
+                placeholder="gemini-auto"
+              />
+            </div>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>默认思考强度</span>
+              <Select
+                className={styles.fullWidth}
+                value={defaultThinkingInput}
+                options={THINKING_OPTIONS}
+                onChange={onChangeDefaultThinking}
+              />
+            </div>
+          </div>
+
+          <div className={styles.formGrid2}>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>外部环回地址（留空使用内置边车）</span>
+              <Input
+                value={externalUrlInput}
+                onChange={(e) => onChangeExternalUrl(e.target.value)}
+                placeholder="例如 http://127.0.0.1:8007/v1"
+              />
+            </div>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>自定义二进制路径（留空自动探测）</span>
+              <Input
+                value={binPathInput}
+                onChange={(e) => onChangeBinPath(e.target.value)}
+                placeholder="自动探测 <config_dir>/bin/gemini-web-bridge"
+              />
+            </div>
+          </div>
+
+          <div className={styles.formGrid3}>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>上下文窗口上限（留空不限流）</span>
+              <InputNumber
+                className={styles.fullWidth}
+                min={8192}
+                max={2000000}
+                value={contextLimitInput}
+                onChange={(v) => onChangeContextLimit(v == null ? null : Number(v))}
+                placeholder="例如 131072"
+              />
+            </div>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>CDP 保活地址</span>
+              <Input
+                value={cdpAddressInput}
+                onChange={(e) => onChangeCdpAddress(e.target.value)}
+                placeholder="127.0.0.1:9222"
+              />
+            </div>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>请求超时 (15-600 秒)</span>
+              <InputNumber
+                className={styles.fullWidth}
+                min={15}
+                max={600}
+                value={timeoutInput}
+                onChange={(v) => onChangeTimeout(Number(v) || 180)}
+              />
+            </div>
+          </div>
+
+          <div className={styles.toggleGrid}>
+            <div className={styles.toggleCard}>
+              <div className={styles.toggleCardText}>
+                <span className={styles.toggleCardTitle}>增量会话续传 (GEMINI_CONTINUE_SESSION)</span>
+                <span className={styles.toggleCardDesc}>多轮对话复用网页端上下文，降低重复发送开销</span>
+              </div>
+              <Switch size="small" checked={continueSessionInput} onChange={onChangeContinueSession} />
+            </div>
+            <div className={styles.toggleCard}>
+              <div className={styles.toggleCardText}>
+                <span className={styles.toggleCardTitle}>随 mcp-server-box 自动启动边车</span>
+                <span className={styles.toggleCardDesc}>主服务启动后自动拉起本地 gemini-web-bridge</span>
+              </div>
+              <Switch size="small" checked={autoStartInput} onChange={onChangeAutoStart} />
+            </div>
+          </div>
+        </div>
+      )}
     </Modal>
   );
 }

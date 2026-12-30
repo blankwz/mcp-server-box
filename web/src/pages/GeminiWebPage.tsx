@@ -17,6 +17,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { apiFetch, getAdminToken } from '../api';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import { PageHeader, StatusChip, StatusDot } from '../components/ui';
 import { ChatMarkdown } from './chat/ChatMarkdown';
@@ -702,7 +703,7 @@ export function GeminiWebPage() {
       try {
         const token = getAdminToken();
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (token) headers['Authorization'] = `Bearer ${token}`;
+        if (token) headers['x-admin-token'] = token;
 
         const resp = await fetch('/api/admin/gemini-web/chat', {
           method: 'POST',
@@ -924,15 +925,17 @@ export function GeminiWebPage() {
               icon={isExtMode ? <ChromeOutlined /> : <LinkOutlined />}
               onClick={() => setConnModalOpen(true)}
             >
-              {isExtMode ? `配对 (${extTabs.length})` : `账号与引擎 (${accounts.length})`}
+              {isExtMode ? `配对与标签页 (${extTabs.length})` : `账号与引擎 (${accounts.length})`}
             </Button>
-            <Button
-              size="small"
-              icon={<AppstoreOutlined />}
-              onClick={() => setModelsModalOpen(true)}
-            >
-              模型 ({catalog?.models.length ?? status?.available_models ?? 0})
-            </Button>
+            {!isExtMode && (
+              <Button
+                size="small"
+                icon={<AppstoreOutlined />}
+                onClick={() => setModelsModalOpen(true)}
+              >
+                模型 ({catalog?.models.length ?? status?.available_models ?? 0})
+              </Button>
+            )}
             <Button
               size="small"
               icon={<SettingOutlined />}
@@ -979,6 +982,31 @@ export function GeminiWebPage() {
                 {isExtMode ? '配对' : '管理'}
               </Button>
             </div>
+            {isExtMode && extTabs.length > 0 && (
+              <Button
+                size="small"
+                type="primary"
+                icon={<PlusOutlined />}
+                loading={actionBusy}
+                onClick={() => {
+                  const target = activeExtTab || extTabs[0];
+                  if (target) {
+                    void handleExtTabAction(target.tab_id, 'new-chat').then(() => {
+                      updateChannelMessages(activeChannelKey, () => [
+                        {
+                          id: `sys_${Date.now()}`,
+                          role: 'system',
+                          content: `已在标签页 #${target.tab_id} 开启全新对话`,
+                          time: formatClock(),
+                        },
+                      ]);
+                    });
+                  }
+                }}
+              >
+                新开对话
+              </Button>
+            )}
             {!isExtMode && !status?.reachable && status?.installed && (
               <Button
                 size="small"
@@ -1257,6 +1285,17 @@ export function GeminiWebPage() {
                           <span>你</span>
                           {msg.targetLabel && <span>→ {msg.targetLabel}</span>}
                           <span className={botStyles.monoId}>{msg.time}</span>
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<CopyOutlined />}
+                            onClick={() => {
+                              void copyTextToClipboard(msg.content).then((ok) => {
+                                if (ok) message.success('已复制消息');
+                                else message.error('复制失败，请手动选中复制');
+                              });
+                            }}
+                          />
                         </div>
                         <div className={botStyles.bubbleText}>{msg.content}</div>
                       </div>
@@ -1285,8 +1324,10 @@ export function GeminiWebPage() {
                             type="text"
                             icon={<CopyOutlined />}
                             onClick={() => {
-                              void navigator.clipboard?.writeText(msg.content);
-                              message.success('已复制回复');
+                              void copyTextToClipboard(msg.content).then((ok) => {
+                                if (ok) message.success('已复制回复');
+                                else message.error('复制失败，请手动选中复制');
+                              });
                             }}
                           />
                         )}
@@ -1455,9 +1496,12 @@ export function GeminiWebPage() {
       <GeminiWebSettingsModal
         open={settingsModalOpen}
         onClose={() => setSettingsModalOpen(false)}
+        isExtMode={isExtMode}
+        status={status}
         bridgePath={bridgePath}
         isDirty={isDirty}
         saving={saving}
+        actionBusy={actionBusy}
         portInput={portInput}
         externalUrlInput={externalUrlInput}
         binPathInput={binPathInput}
@@ -1478,6 +1522,7 @@ export function GeminiWebPage() {
         onChangeAutoStart={setAutoStartInput}
         onChangeCdpAddress={setCdpAddressInput}
         onChangeTimeout={setTimeoutInput}
+        onRotateExtensionToken={() => void handleRotateExtensionToken()}
         onSave={() => void handleSaveConfig()}
         onDiscard={() => status && syncFromStatus(status)}
       />
