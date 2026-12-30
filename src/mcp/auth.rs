@@ -32,6 +32,17 @@ pub(super) fn extract_client(
 #[derive(Debug, Clone)]
 pub struct ToolGroupScope(pub String);
 
+#[derive(Debug, Clone)]
+pub struct SoftSessionId(pub String);
+
+pub(super) fn extract_soft_session_id(context: &RequestContext<RoleServer>) -> Option<String> {
+    context
+        .extensions
+        .get::<http::request::Parts>()
+        .and_then(|p| p.extensions.get::<SoftSessionId>())
+        .map(|s| s.0.clone())
+}
+
 pub(super) fn extract_tool_group(context: &RequestContext<RoleServer>) -> Option<String> {
     context
         .extensions
@@ -320,6 +331,7 @@ pub async fn mcp_auth_middleware(
                         "Auto-renewed MCP session via soft Mcp-Session-Id routing"
                     );
                 }
+                req.extensions_mut().insert(SoftSessionId(sid.clone()));
             }
             req.extensions_mut().insert(client);
             req.extensions_mut().insert(route_info.clone());

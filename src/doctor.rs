@@ -499,6 +499,21 @@ pub async fn run_doctor(config_path: &Path, public_url: Option<&str>) -> Result<
                 hint: None,
             }),
         }
+
+        // 6d. Google/Gemini Custom Connector hostname-binding advisory
+        let parsed_host = url::Url::parse(base)
+            .ok()
+            .and_then(|u| u.host_str().map(String::from))
+            .unwrap_or_else(|| base.to_string());
+        items.push(CheckItem {
+            level: CheckLevel::Pass,
+            name: "Google/Gemini Connector Hostname Binding".to_string(),
+            detail: format!("public hostname='{}' (1 hostname <-> 1 OAuth connector)", parsed_host),
+            hint: Some(
+                "Do not register a second test connector on the same hostname (even on a different port) or Google will overwrite/revoke the shared OAuth link. For local Gemini Desktop without tunnels, use `mcp-server-box stdio --config <abs_config.toml>`."
+                    .to_string(),
+            ),
+        });
     }
 
     // Fast file search index probe (Everything / Spotlight / walk fallback)

@@ -669,6 +669,10 @@ impl Default for TunnelConfig {
     }
 }
 
+fn default_max_injected_skills() -> usize {
+    20
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillsConfig {
     #[serde(default = "default_true")]
@@ -677,6 +681,13 @@ pub struct SkillsConfig {
     pub paths: Vec<String>,
     #[serde(default)]
     pub disabled_skills: Vec<String>,
+    /// Optional opt-in: inject a deterministic, compact catalog of enabled local skills into
+    /// MCP ServerInfo.instructions on initialize (default false to keep Prompt Cache prefixes minimal).
+    #[serde(default)]
+    pub inject_into_instructions: bool,
+    /// Max number of skills included when `inject_into_instructions` is enabled (clamped 1..=40).
+    #[serde(default = "default_max_injected_skills")]
+    pub max_injected_skills: usize,
 }
 
 impl Default for SkillsConfig {
@@ -685,6 +696,8 @@ impl Default for SkillsConfig {
             enabled: true,
             paths: default_skills_paths(),
             disabled_skills: vec![],
+            inject_into_instructions: false,
+            max_injected_skills: default_max_injected_skills(),
         }
     }
 }
@@ -694,5 +707,6 @@ fn default_skills_paths() -> Vec<String> {
         "~/.mcp-server-box/skills".to_string(),
         "~/.agents/skills".to_string(),
         "~/.claude/skills".to_string(),
+        "~/.codex/skills".to_string(),
     ]
 }

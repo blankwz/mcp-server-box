@@ -285,8 +285,15 @@ impl ServerHandler for McpBoxHandler {
             .enable_resources()
             .build();
         info.server_info = Implementation::new("mcp-server-box", env!("CARGO_PKG_VERSION"));
-        let instructions = String::from(workflows::SLIM_SERVER_INSTRUCTIONS);
+        let mut instructions = String::from(workflows::SLIM_SERVER_INSTRUCTIONS);
         if let Ok(cfg) = self.state.config.try_read() {
+            if cfg.skills.enabled && cfg.skills.inject_into_instructions {
+                if let Some(skill_idx) =
+                    crate::skills::format_skills_instructions(&cfg.skills, &cfg.workspaces)
+                {
+                    instructions.push_str(&skill_idx);
+                }
+            }
             if let Some(title) = cfg
                 .server
                 .mcp_title

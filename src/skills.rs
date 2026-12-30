@@ -442,35 +442,46 @@ pub fn delete_local_skill(cfg: &SkillsConfig, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Format concise skill index for optional prompt/diagnostic export.
-#[allow(dead_code)]
+/// Format deterministic, length-bounded skill index for MCP `ServerInfo.instructions`
+/// when `skills.inject_into_instructions` is enabled.
 pub fn format_skills_instructions(
     cfg: &SkillsConfig,
     workspaces: &[WorkspaceConfig],
 ) -> Option<String> {
-    let skills = discover_local_skills(cfg, workspaces);
+    const MAX_TOTAL_BYTES: usize = 4096;
+    let mut skills = discover_local_skills(cfg, workspaces);
     if skills.is_empty() {
         return None;
     }
+    // Stable sort guarantees deterministic prompt prefix across reconnects (Prompt Cache friendly)
+    skills.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.workspace.cmp(&b.workspace)));
+    let max_items = cfg.max_injected_skills.clamp(1, 40);
     let mut buf = String::from(
-        "\n\nLocal & project skills available (automatically call `skill_read(name)` when the user's request matches any skill below):",
+        "\n\nLocal & project skills available (call `skill_read(name)` when a request matches):",
     );
-    for s in skills.iter().take(40) {
+    let mut included = 0usize;
+    for s in skills.iter().take(max_items) {
         let ws_tag = s
             .workspace
             .as_deref()
             .map(|w| format!(" [project:{}]", w))
             .unwrap_or_default();
-        if s.description.is_empty() {
-            buf.push_str(&format!("\n- `{}`{}", s.name, ws_tag));
+        let line = if s.description.is_empty() {
+            format!("\n- `{}`{}", s.name, ws_tag)
         } else {
-            buf.push_str(&format!("\n- `{}`{}: {}", s.name, ws_tag, s.description));
+            let short_desc: String = s.description.chars().take(120).collect();
+            format!("\n- `{}`{}: {}", s.name, ws_tag, short_desc)
+        };
+        if buf.len() + line.len() + 80 > MAX_TOTAL_BYTES {
+            break;
         }
+        buf.push_str(&line);
+        included += 1;
     }
-    if skills.len() > 40 {
+    if skills.len() > included {
         buf.push_str(&format!(
             "\n- ... (+{} more; call `skill_list` to search all)",
-            skills.len() - 40
+            skills.len() - included
         ));
     }
     Some(buf)

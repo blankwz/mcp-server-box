@@ -25,6 +25,7 @@ fn test_local_skills_discovery_read_jail_and_disable() {
         enabled: true,
         paths: vec![skills_root.to_string_lossy().to_string()],
         disabled_skills: vec![],
+        ..Default::default()
     };
 
     let content = "---\nname: deploy-check\ndescription: Verify release build and version bump.\n---\n# Steps\n1. Run cargo test\n";

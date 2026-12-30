@@ -1,4 +1,6 @@
-use super::auth::{extract_client, extract_route_info, extract_tool_group};
+use super::auth::{
+    extract_client, extract_route_info, extract_soft_session_id, extract_tool_group,
+};
 use super::{error, is_human_only_operation, tools, McpBoxHandler};
 use crate::config::SecurityMode;
 use crate::security::check_tool_gate;
@@ -19,7 +21,20 @@ impl McpBoxHandler {
         let mut args = request.arguments.unwrap_or_default();
         let client = extract_client(&self.state, &context);
         let route_info = extract_route_info(&context);
-        let mut args_summary = summarize_args(&args);
+        let soft_session_id = extract_soft_session_id(&context);
+        let format_summary_with_sid = |base: String| -> String {
+            if let Some(ref sid) = soft_session_id {
+                let short_sid: String = sid.chars().take(16).collect();
+                if base.is_empty() {
+                    format!("[sid:{}]", short_sid)
+                } else {
+                    format!("[sid:{}] {}", short_sid, base)
+                }
+            } else {
+                base
+            }
+        };
+        let mut args_summary = format_summary_with_sid(summarize_args(&args));
         let mut req_bytes = serde_json::to_string(&args).map(|s| s.len()).unwrap_or(0);
         let active_group_id = extract_tool_group(&context);
 
@@ -63,7 +78,7 @@ impl McpBoxHandler {
                 // Rewrite in-place and fall through to the standard guarded execution pipeline
                 tool_name = target_name;
                 args = target_args;
-                args_summary = summarize_args(&args);
+                args_summary = format_summary_with_sid(summarize_args(&args));
                 req_bytes = serde_json::to_string(&args).map(|s| s.len()).unwrap_or(0);
             } else {
                 let cfg = self.state.config.read().await;

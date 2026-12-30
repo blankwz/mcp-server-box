@@ -1251,3 +1251,134 @@ async fn test_t087_run_checks_concurrent_and_whitelist_guard() {
         text
     );
 }
+
+#[tokio::test]
+async fn test_t088_fs_read_byte_offset_pagination_and_multimodal_media() {
+    use crate::config::AppConfig;
+    use crate::db::Database;
+    use crate::mcp::tools::dispatch_tool;
+    use crate::security::AuthenticatedClient;
+    use crate::state::AppState;
+    use serde_json::{json, Map};
+
+    let dir = tempfile::tempdir().unwrap();
+    // 1. UTF-8 multi-byte text file > 1024 bytes for byte_offset pagination
+    let long_utf8 = "中文测试片段-".repeat(200); // ~3800 UTF-8 bytes
+    std::fs::write(dir.path().join("long_utf8.txt"), &long_utf8).unwrap();
+    // 2. Minimal PDF magic-byte file
+    std::fs::write(dir.path().join("sample.pdf"), b"%PDF-1.4\n%fake-body\n%%EOF").unwrap();
+    // 3. Minimal WAV magic-byte file
+    std::fs::write(
+        dir.path().join("sample.wav"),
+        b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00",
+    )
+    .unwrap();
+    // 4. Minimal MP3 magic-byte file (ID3 header)
+    std::fs::write(dir.path().join("sample.mp3"), b"ID3\x03\x00\x00\x00\x00\x00\x00").unwrap();
+
+    let cfg_path = dir.path().join("config.toml");
+    let cfg = AppConfig::new_default("pw", "tok", dir.path());
+    cfg.save(&cfg_path).unwrap();
+
+    let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
+    let state = AppState::new(cfg_path, cfg, db);
+    let client = AuthenticatedClient {
+        token_name: "tester".to_string(),
+        client_ip: "127.0.0.1".to_string(),
+        policy_id: "full".to_string(),
+        allowed_workspaces: vec![],
+    };
+
+    // Byte-offset page 1 (pass mid-character offset 1 to verify UTF-8 boundary alignment)
+    let mut args = Map::new();
+    args.insert("path".into(), json!("long_utf8.txt"));
+    args.insert("byte_offset".into(), json!(1));
+    args.insert("max_bytes".into(), json!(1024));
+    let page1 = dispatch_tool(&state, &client, "fs_read", &args)
+        .await
+        .unwrap();
+    let p1_text = page1[0].as_text().unwrap().text.as_str();
+    assert!(p1_text.contains("bytes 3-"), "should align to UTF-8 char boundary: {}", p1_text);
+    assert!(p1_text.contains("pass byte_offset="), "should emit continuation hint: {}", p1_text);
+
+    // PDF inline resource block
+    let mut pdf_args = Map::new();
+    pdf_args.insert("path".into(), json!("sample.pdf"));
+    let pdf_res = dispatch_tool(&state, &client, "fs_read", &pdf_args)
+        .await
+        .unwrap();
+    assert_eq!(pdf_res.len(), 2);
+    assert!(pdf_res[1]
+        .as_text()
+        .unwrap()
+        .text
+        .contains("application/pdf"));
+
+    // WAV inline resource block
+    let mut wav_args = Map::new();
+    wav_args.insert("path".into(), json!("sample.wav"));
+    let wav_res = dispatch_tool(&state, &client, "fs_read", &wav_args)
+        .await
+        .unwrap();
+    assert_eq!(wav_res.len(), 2);
+    assert!(wav_res[1].as_text().unwrap().text.contains("audio/wav"));
+
+    // MP3 inline resource block
+    let mut mp3_args = Map::new();
+    mp3_args.insert("path".into(), json!("sample.mp3"));
+    let mp3_res = dispatch_tool(&state, &client, "fs_read", &mp3_args)
+        .await
+        .unwrap();
+    assert_eq!(mp3_res.len(), 2);
+    assert!(mp3_res[1].as_text().unwrap().text.contains("audio/mpeg"));
+}
+
+#[test]
+fn test_t088_skills_instructions_opt_in_and_deterministic_order() {
+    use crate::config::AppConfig;
+    use crate::db::Database;
+    use crate::mcp::McpBoxHandler;
+    use crate::state::AppState;
+    use rmcp::ServerHandler;
+
+    let dir = tempfile::tempdir().unwrap();
+    let skills_root = dir.path().join("skills");
+    std::fs::create_dir_all(skills_root.join("zeta-skill")).unwrap();
+    std::fs::create_dir_all(skills_root.join("alpha-skill")).unwrap();
+    std::fs::write(
+        skills_root.join("zeta-skill").join("SKILL.md"),
+        "---\nname: zeta-skill\ndescription: Zeta task helper\n---\n# Body\n",
+    )
+    .unwrap();
+    std::fs::write(
+        skills_root.join("alpha-skill").join("SKILL.md"),
+        "---\nname: alpha-skill\ndescription: Alpha task helper\n---\n# Body\n",
+    )
+    .unwrap();
+
+    let cfg_path = dir.path().join("config.toml");
+    let mut cfg = AppConfig::new_default("pw", "tok", dir.path());
+    cfg.skills.paths = vec![skills_root.to_string_lossy().to_string()];
+    cfg.skills.inject_into_instructions = false;
+    cfg.save(&cfg_path).unwrap();
+
+    let db = Arc::new(Database::open(&dir.path().join("test.db")).unwrap());
+    let state = AppState::new(cfg_path.clone(), cfg.clone(), db.clone());
+    let handler = McpBoxHandler::new(state);
+
+    // Default opt-out: instructions stay slim without local skill list
+    let info_off = handler.get_info();
+    let ins_off = info_off.instructions.unwrap_or_default();
+    assert!(!ins_off.contains("alpha-skill"));
+
+    // Opt-in: deterministic alphabetical order
+    let mut cfg_on = cfg;
+    cfg_on.skills.inject_into_instructions = true;
+    let state_on = AppState::new(cfg_path, cfg_on, db);
+    let handler_on = McpBoxHandler::new(state_on);
+    let info_on = handler_on.get_info();
+    let ins_on = info_on.instructions.unwrap_or_default();
+    let pos_alpha = ins_on.find("alpha-skill").expect("alpha-skill injected");
+    let pos_zeta = ins_on.find("zeta-skill").expect("zeta-skill injected");
+    assert!(pos_alpha < pos_zeta, "skills must be sorted deterministically");
+}

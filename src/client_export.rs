@@ -222,11 +222,16 @@ pub fn build_client_manifests(
         )
     });
 
-    // 7. Web AI Connector Guide (ChatGPT / claude.ai)
+    // 7. Web AI Connector Guide (Gemini Web / ChatGPT / claude.ai + Local stdio)
     let mut web_connector_guide = format!(
-        "1. 打开 ChatGPT (设置 -> Apps & Connectors -> 开发者模式 -> 创建连接器) 或 claude.ai (Settings -> Connectors -> Add custom connector)。\n\
+        "1. 打开 Gemini Web (gemini.google.com/customize/connectors -> + Custom)、ChatGPT (设置 -> Apps & Connectors -> 开发者模式 -> 创建连接器) 或 claude.ai (Settings -> Connectors -> Add custom connector)。\n\
          2. 填写远程 MCP 服务地址：{}\n\
-         3. 认证方式选择 OAuth 2.0（无需手动粘贴密钥），点击连接后使用你的管理员账号完成授权即可。",
+         3. 认证方式选择 OAuth 2.0/2.1（无需手动粘贴密钥，留空 Client ID/Secret 即可自动动态注册），点击连接后使用管理员密码完成授权。\n\n\
+         [Google/Gemini 连接器避坑提醒]\n\
+         - Google 按公网域名（hostname）绑定 OAuth 账号；请勿在同一域名下（即使更换端口）重复注册第二个测试连接器，否则会互相覆盖/踢掉已授权链接。如需并行测试，请使用独立域名。\n\n\
+         [Gemini 桌面端 / 本地零隧道 stdio 模式]\n\
+         - 无需公网隧道与 OAuth，在 Local MCP Command 中直接配置绝对路径：\n\
+           mcp-server-box stdio --config <config.toml绝对路径> --policy full",
         endpoint_url
     );
     if let Some(ref utok_url) = url_token_endpoint {

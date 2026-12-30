@@ -262,7 +262,7 @@ fn build_all_tool_definitions() -> Vec<Tool> {
         ),
         make_tool(
             "fs_read",
-            "Read file contents by 1-based line range or tail_lines inside an allowed workspace.",
+            "Read file contents by 1-based line range, tail_lines, or UTF-8 safe byte_offset pagination inside an allowed workspace. Auto-detects PNG/JPEG/GIF/WebP, PDF, and MP3/WAV (<= 5MB) by magic bytes for multimodal inline return.",
             json!({
                 "type": "object",
                 "required": ["path"],
@@ -271,7 +271,9 @@ fn build_all_tool_definitions() -> Vec<Tool> {
                     "path": { "type": "string", "description": "Relative file path" },
                     "start_line": { "type": "integer", "description": "1-based start line (default: 1)" },
                     "end_line": { "type": "integer", "description": "1-based end line inclusive (default: start_line + 199)" },
-                    "tail_lines": { "type": "integer", "description": "Optional: read last N lines of the file (overrides start_line/end_line)" }
+                    "tail_lines": { "type": "integer", "description": "Optional: read last N lines of the file (overrides start_line/end_line)" },
+                    "byte_offset": { "type": "integer", "description": "Optional: 0-based UTF-8 safe byte offset for paginated reading of long/minified text files (overrides line range)" },
+                    "max_bytes": { "type": "integer", "description": "Optional: page size in bytes when byte_offset is set (1024-262144, default: 46080)" }
                 }
             }),
             ann_readonly(false),

@@ -84,15 +84,39 @@ pub(super) async fn tool_fs_tree(state: &Arc<AppState>, args: &JsonObject) -> Re
     .await?
 }
 
+fn detect_inline_media_mime_strict(bytes: &[u8]) -> Option<&'static str> {
+    // PDF: %PDF-
+    if bytes.len() >= 5 && &bytes[..5] == b"%PDF-" {
+        return Some("application/pdf");
+    }
+    // WAV: RIFF....WAVE
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    // MP3: ID3 tag or MPEG audio frame sync (0xFF 0xFB / 0xF3 / 0xF2)
+    if bytes.len() >= 3 && &bytes[..3] == b"ID3" {
+        return Some("audio/mpeg");
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && matches!(bytes[1], 0xFB | 0xF3 | 0xF2) {
+        return Some("audio/mpeg");
+    }
+    None
+}
+
 pub(super) async fn tool_fs_read(
     state: &Arc<AppState>,
     token_name: &str,
     args: &JsonObject,
 ) -> Result<Vec<Content>> {
-    const MAX_INLINE_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+    const MAX_INLINE_MEDIA_BYTES: usize = 5 * 1024 * 1024;
+    const DEFAULT_BYTE_PAGE: usize = 46_080;
+    const MAX_BYTE_PAGE: usize = 262_144;
+    const MAX_LINES_PER_BYTE_PAGE: usize = 800;
+
     let ws = workspace_arg(args);
     let rel = arg_str(args, "path").ok_or_else(|| anyhow!("missing required parameter 'path'"))?;
     let tail_lines = arg_u64(args, "tail_lines").map(|v| v.clamp(1, 2000) as usize);
+    let byte_offset_arg = args.get("byte_offset").and_then(|v| v.as_u64()).map(|v| v as usize);
 
     let resolved = {
         let cfg = state.config.read().await;
@@ -101,9 +125,9 @@ pub(super) async fn tool_fs_read(
     let bytes = tokio::fs::read(&resolved.abs_path).await?;
     state.mark_file_read(token_name, &resolved.abs_path).await;
 
-    // 1. Magic-byte multimodal image detection (PNG / JPEG / GIF / WebP)
+    // 1a. Magic-byte multimodal image detection (PNG / JPEG / GIF / WebP)
     if let Some(mime) = detect_image_mime_strict(&bytes) {
-        if bytes.len() <= MAX_INLINE_IMAGE_BYTES {
+        if bytes.len() <= MAX_INLINE_MEDIA_BYTES {
             let b64 = STANDARD.encode(&bytes);
             return Ok(vec![
                 Content::image(b64, mime),
@@ -117,6 +141,44 @@ pub(super) async fn tool_fs_read(
         } else {
             return Ok(vec![Content::text(format!(
                 "Binary image '{}' ({}, {} bytes) exceeds 5MB inline limit.",
+                resolved.rel_path,
+                mime,
+                bytes.len()
+            ))]);
+        }
+    }
+
+    // 1b. Magic-byte multimodal PDF / Audio (MP3, WAV) detection
+    if let Some(mime) = detect_inline_media_mime_strict(&bytes) {
+        if bytes.len() <= MAX_INLINE_MEDIA_BYTES {
+            let b64 = STANDARD.encode(&bytes);
+            let uri = format!(
+                "mcpbox://workspace/{}/{}",
+                resolved.workspace_name, resolved.rel_path
+            );
+            let kind_label = if mime.starts_with("audio/") {
+                "Audio"
+            } else {
+                "Document"
+            };
+            return Ok(vec![
+                Content::resource(rmcp::model::ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type: Some(mime.to_string()),
+                    blob: b64,
+                    meta: None,
+                }),
+                Content::text(format!(
+                    "{} '{}' ({}, {} bytes; auto-detected by magic bytes)",
+                    kind_label,
+                    resolved.rel_path,
+                    mime,
+                    bytes.len()
+                )),
+            ]);
+        } else {
+            return Ok(vec![Content::text(format!(
+                "Binary media '{}' ({}, {} bytes) exceeds 5MB inline limit.",
                 resolved.rel_path,
                 mime,
                 bytes.len()
@@ -160,7 +222,62 @@ pub(super) async fn tool_fs_read(
         }
     };
 
-    let max_bytes = state.config.read().await.security.max_output_bytes;
+    let cfg_max_bytes = state.config.read().await.security.max_output_bytes;
+
+    // 3. UTF-8 safe byte_offset paginated mode (handles minified/long single-line files cleanly)
+    if let Some(raw_offset) = byte_offset_arg {
+        let total_bytes = content.len();
+        let page_budget = arg_u64(args, "max_bytes")
+            .map(|v| (v as usize).clamp(1024, MAX_BYTE_PAGE))
+            .unwrap_or(DEFAULT_BYTE_PAGE)
+            .min(cfg_max_bytes.max(1024));
+        if raw_offset >= total_bytes {
+            return Ok(vec![Content::text(format!(
+                "# {} (byte_offset {} >= total {} bytes; EOF)\n",
+                resolved.rel_path, raw_offset, total_bytes
+            ))]);
+        }
+        let mut start = raw_offset;
+        while start < total_bytes && !content.is_char_boundary(start) {
+            start += 1;
+        }
+        let mut end = start.saturating_add(page_budget).min(total_bytes);
+        while end > start && !content.is_char_boundary(end) {
+            end -= 1;
+        }
+        // Also cap at MAX_LINES_PER_BYTE_PAGE lines per page
+        let mut chunk = &content[start..end];
+        let mut line_count = 0usize;
+        let mut line_capped_end = end;
+        for (rel_idx, ch) in chunk.char_indices() {
+            if ch == '\n' {
+                line_count += 1;
+                if line_count >= MAX_LINES_PER_BYTE_PAGE {
+                    line_capped_end = start + rel_idx + 1;
+                    break;
+                }
+            }
+        }
+        end = line_capped_end;
+        chunk = &content[start..end];
+
+        let mut out = format!(
+            "# {} (bytes {}-{} of {})\n{}",
+            resolved.rel_path, start, end, total_bytes, chunk
+        );
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        if end < total_bytes {
+            out.push_str(&format!(
+                "... [truncated at byte {} of {}; pass byte_offset={} to continue]\n",
+                end, total_bytes, end
+            ));
+        }
+        return Ok(vec![Content::text(out)]);
+    }
+
+    let max_bytes = cfg_max_bytes;
     let all_lines: Vec<&str> = content.lines().collect();
     let total = all_lines.len();
     let (start_idx, end_idx) = if let Some(tail) = tail_lines {
