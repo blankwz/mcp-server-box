@@ -1,13 +1,14 @@
 {
   "name": "mcp-server-box-web",
   "private": true,
-  "version": "0.53.2",
+  "version": "0.54.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "lint:ui": "node scripts/ui-lint.mjs",
+    "check:gate": "node ../scripts/quality-gate.mjs",
     "test": "node --test tests/*.test.ts",
     "test:e2e": "playwright test"
   },
