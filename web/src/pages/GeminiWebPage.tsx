@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, InputNumber, Popconfirm, Select, Switch, Table, message } from 'antd';
 import {
   CheckOutlined,
-  CloudDownloadOutlined,
-  ExportOutlined,
+  DeleteOutlined,
+  ImportOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
@@ -11,8 +11,9 @@ import {
   SendOutlined,
   StopOutlined,
   SyncOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
-import { apiFetch, isSafeHttpUrl } from '../api';
+import { apiFetch } from '../api';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import {
   Banner,
@@ -73,6 +74,22 @@ interface GeminiWebCatalog {
   excluded_by_limit: string[];
 }
 
+interface BridgeAccountItem {
+  account_id: string;
+  email?: string;
+  tier?: string;
+  state: string;
+  models?: string[];
+  error?: string;
+}
+
+interface BridgeAccountsResponse {
+  version?: string;
+  total: number;
+  available: number;
+  accounts: BridgeAccountItem[];
+}
+
 const THINKING_OPTIONS = [
   { value: '', label: '默认（跟随模型）' },
   { value: 'off', label: 'off' },
@@ -92,6 +109,9 @@ const QUICK_PROMPTS = [
 export function GeminiWebPage() {
   const [status, setStatus] = useState<GeminiWebStatus | null>(null);
   const [catalog, setCatalog] = useState<GeminiWebCatalog | null>(null);
+  const [accounts, setAccounts] = useState<BridgeAccountItem[]>([]);
+  const [cookieInput, setCookieInput] = useState('');
+  const [accountBusy, setAccountBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -171,13 +191,19 @@ export function GeminiWebPage() {
 
       if (data.reachable) {
         try {
-          const cat = await apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models');
+          const [cat, accRes] = await Promise.all([
+            apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models'),
+            apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null),
+          ]);
           setCatalog(cat);
+          setAccounts(accRes?.accounts || []);
         } catch {
           setCatalog(null);
+          setAccounts([]);
         }
       } else {
         setCatalog(null);
+        setAccounts([]);
       }
     } catch (e: unknown) {
       if (!silent) {
@@ -201,12 +227,104 @@ export function GeminiWebPage() {
         '/api/admin/gemini-web/install',
         { method: 'POST' }
       );
-      message.success(`安装成功：${res.tag_name}（${res.asset_name}）`);
+      message.success(`本地桥接引擎编译完成：${res.asset_name}（${res.tag_name}）`);
       await load();
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '一键安装 Gemini-Web2API 失败');
+      message.error(e instanceof Error ? e.message : '编译本地桥接引擎失败');
     } finally {
       setInstalling(false);
+    }
+  };
+
+  const handleImportChrome = async () => {
+    setAccountBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; imported?: string[]; errors?: string[] }>(
+        '/api/admin/gemini-web/accounts/import/chrome',
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      if (res.imported && res.imported.length > 0) {
+        message.success(`已从本机 Chrome 导入 ${res.imported.length} 个账号`);
+      } else {
+        message.warning(res.errors?.join('；') || '未发现可导入的 Chrome 账号');
+      }
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '从 Chrome 导入账号失败');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleImportCdp = async () => {
+    setAccountBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; imported?: string[]; errors?: string[] }>(
+        '/api/admin/gemini-web/accounts/import/cdp',
+        { method: 'POST', body: JSON.stringify({ address: cdpAddressInput.trim() || '127.0.0.1:9222' }) }
+      );
+      if (res.imported && res.imported.length > 0) {
+        message.success(`已从 CDP 导入 ${res.imported.length} 个账号`);
+      } else {
+        message.warning(res.errors?.join('；') || 'CDP 导入未发现账号');
+      }
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '从 CDP 导入账号失败');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleImportCookie = async () => {
+    const raw = cookieInput.trim();
+    if (!raw) {
+      message.warning('请先粘贴 Google Cookie 或 cURL 命令');
+      return;
+    }
+    setAccountBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; id?: string }>(
+        '/api/admin/gemini-web/accounts/import/cookie',
+        { method: 'POST', body: JSON.stringify({ cookies: raw }) }
+      );
+      message.success(`已导入账号：${res.id || '成功'}`);
+      setCookieInput('');
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '导入 Cookie 失败');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleVerifyAccount = async (id: string) => {
+    setAccountBusy(true);
+    try {
+      await apiFetch(`/api/admin/gemini-web/accounts/${encodeURIComponent(id)}/verify`, {
+        method: 'POST',
+      });
+      message.success(`已触发账号 ${id} 重新核验`);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '重新核验账号失败');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleDeleteAccount = async (id: string) => {
+    setAccountBusy(true);
+    try {
+      await apiFetch(`/api/admin/gemini-web/accounts/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      message.success(`已删除账号 ${id}`);
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '删除账号失败');
+    } finally {
+      setAccountBusy(false);
     }
   };
 
@@ -386,7 +504,7 @@ export function GeminiWebPage() {
     <div className="mb-stack-16">
       <PageHeader
         title="Gemini Web 逆向桥接"
-        description="通过本机环回托管 Gemini-Web2API 复用网页版会话，提供 MCP 工具与 OpenAI 兼容校验端点。"
+        description="基于仓库内置裁剪改造的 gemini-web-bridge 轻量逆向引擎，仅保留 OpenAI 对话、Deep Research、Tool Calls 与账号轮换，零第三方桌面壳/前端依赖。"
         actions={
           <>
             <Button
@@ -403,18 +521,18 @@ export function GeminiWebPage() {
             <Button
               size="small"
               type="primary"
-              icon={<CloudDownloadOutlined />}
+              icon={<ToolOutlined />}
               loading={installing}
               onClick={() => void handleInstall()}
             >
-              {status?.installed ? '更新边车' : '一键安装'}
+              {status?.installed ? '重新编译引擎' : '编译本地引擎'}
             </Button>
           </>
         }
       />
 
       <Banner tone="warning">
-        非官方网页协议提示：Cookie 仅保存在本机 Gemini-Web2API 认证目录，不写入 mcp-server-box 配置文件；请仅在受信任的单用户设备上使用。
+        非官方网页协议提示：Cookie 仅保存在本机认证目录，不写入 mcp-server-box 配置文件；请仅在受信任的单用户设备上使用。
       </Banner>
 
       <div className={styles.telemetryStrip}>
@@ -449,7 +567,7 @@ export function GeminiWebPage() {
           {status?.mode !== 'external' &&
             (status?.managed_by_sidecar ? (
               <Popconfirm
-                title="确认停止 Gemini-Web2API 边车进程？"
+                title="确认停止 gemini-web-bridge 边车进程？"
                 onConfirm={() => void handleStop()}
                 okText="确认停止"
                 cancelText="取消"
@@ -494,23 +612,115 @@ export function GeminiWebPage() {
               强制刷新
             </Button>
           </Popconfirm>
-          {isSafeHttpUrl(status?.admin_ui_url) && (
-            <Button
-              size="small"
-              icon={<ExportOutlined />}
-              href={status!.admin_ui_url}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              账号管理页
-            </Button>
-          )}
         </div>
       </div>
 
       {status?.last_error && !status.reachable && (
         <Banner tone="danger">状态说明：{status.last_error}</Banner>
       )}
+
+      <Section
+        title="账号管理（内置直管）"
+        description="直接在 mcp-server-box 内管理 Google 会话 Cookie，无需打开第三方管理页。"
+        actions={
+          <>
+            <Button
+              size="small"
+              icon={<ImportOutlined />}
+              loading={accountBusy}
+              disabled={!status?.reachable}
+              onClick={() => void handleImportChrome()}
+            >
+              从本机 Chrome 导入
+            </Button>
+            <Button
+              size="small"
+              icon={<SyncOutlined />}
+              loading={accountBusy}
+              disabled={!status?.reachable}
+              onClick={() => void handleImportCdp()}
+            >
+              从 CDP 导入
+            </Button>
+          </>
+        }
+      >
+        <div className={styles.surfaceCard}>
+          <div className={styles.formGrid2}>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>粘贴 Cookie / cURL 快速导入</span>
+              <Input.TextArea
+                rows={2}
+                value={cookieInput}
+                onChange={(e) => setCookieInput(e.target.value)}
+                placeholder="支持 __Secure-1PSID=...; __Secure-1PSIDTS=... 或浏览器 Copy as cURL"
+                disabled={!status?.reachable}
+              />
+            </div>
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>操作</span>
+              <Button
+                type="primary"
+                size="small"
+                icon={<ImportOutlined />}
+                loading={accountBusy}
+                disabled={!status?.reachable || !cookieInput.trim()}
+                onClick={() => void handleImportCookie()}
+              >
+                导入 Cookie
+              </Button>
+            </div>
+          </div>
+
+          <Table<BridgeAccountItem>
+            size="small"
+            rowKey="account_id"
+            pagination={false}
+            dataSource={accounts}
+            locale={{ emptyText: status?.reachable ? '暂无已导入账号，请点击上方按钮导入' : '请先启动本地桥接引擎' }}
+            columns={[
+              { title: '账号 ID', dataIndex: 'account_id', key: 'account_id' },
+              { title: '邮箱', dataIndex: 'email', key: 'email', render: (v?: string) => v || '-' },
+              { title: '套餐', dataIndex: 'tier', key: 'tier', render: (v?: string) => v || '-' },
+              {
+                title: '状态',
+                dataIndex: 'state',
+                key: 'state',
+                render: (v: string) => (
+                  <StatusChip tone={v === 'ready' || v === 'available' ? 'success' : 'warning'}>{v}</StatusChip>
+                ),
+              },
+              {
+                title: '操作',
+                key: 'actions',
+                render: (_, row) => (
+                  <>
+                    <Button
+                      size="small"
+                      type="link"
+                      disabled={accountBusy}
+                      onClick={() => void handleVerifyAccount(row.account_id)}
+                    >
+                      核验
+                    </Button>
+                    <Popconfirm
+                      title={`确认移除账号 ${row.account_id}？`}
+                      okText="确认删除"
+                      cancelText="取消"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => void handleDeleteAccount(row.account_id)}
+                    >
+                      <Button size="small" type="link" danger icon={<DeleteOutlined />} disabled={accountBusy}>
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  </>
+                ),
+              },
+            ]}
+          />
+        </div>
+      </Section>
 
       <Section
         title="桥接与边车配置"
@@ -573,7 +783,7 @@ export function GeminiWebPage() {
               <Input
                 value={binPathInput}
                 onChange={(e) => setBinPathInput(e.target.value)}
-                placeholder="自动探测 <config_dir>/bin/gemini-web2api"
+                placeholder="自动探测 <config_dir>/bin/gemini-web-bridge"
               />
             </div>
           </div>

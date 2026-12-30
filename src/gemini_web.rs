@@ -11,22 +11,14 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
-use std::io::Read;
 use std::net::SocketAddr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, Mutex};
 
-pub const GEMINI_WEB2API_RELEASES_API: &str =
-    "https://api.github.com/repos/Mag1cFall/Gemini-Web2API/releases/latest";
-
-const GEMINI_WEB2API_DOWNLOAD_PREFIX: &str =
-    "https://github.com/Mag1cFall/Gemini-Web2API/releases/download/";
-
-const MAX_DOWNLOAD_BYTES: usize = 150 * 1024 * 1024;
 const MAX_CHAT_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 pub const VALID_THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "max"];
@@ -185,18 +177,6 @@ pub struct GeminiWebKeepaliveResult {
     pub stderr: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    assets: Vec<GithubAsset>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GithubAsset {
-    name: String,
-    browser_download_url: String,
-}
-
 struct GeminiWebRuntime {
     child: Option<Child>,
     pid: Option<u32>,
@@ -278,7 +258,7 @@ impl GeminiWebManager {
             }
         }
         let bin = discover_binary(cfg, config_path).ok_or_else(|| {
-            anyhow!("未找到 gemini-web2api 可执行文件，请先点击一键下载安装或配置路径")
+            anyhow!("未找到 gemini-web-bridge 可执行文件，请先点击「编译本地引擎」或配置路径")
         })?;
         let port = if cfg.port == 0 { 18007 } else { cfg.port };
         let listen = format!("127.0.0.1:{}", port);
@@ -674,7 +654,7 @@ impl GeminiWebManager {
         }
 
         let bin = discover_binary(cfg, config_path)
-            .ok_or_else(|| anyhow!("未找到 gemini-web2api 二进制文件，无法执行 CDP 保活刷新"))?;
+            .ok_or_else(|| anyhow!("未找到 gemini-web-bridge 二进制文件，无法执行 CDP 保活刷新"))?;
         let auth_dir = Self::auth_dir_for(cfg, config_path);
         std::fs::create_dir_all(&auth_dir)?;
 
@@ -742,6 +722,39 @@ impl GeminiWebManager {
             }),
         }
     }
+
+    /// Forward a loopback account-management request to our local `gemini-web-bridge` `/api/...` endpoint.
+    pub async fn proxy_bridge_api(
+        &self,
+        cfg: &GeminiWebConfig,
+        method: reqwest::Method,
+        api_subpath: &str,
+        body: Option<Value>,
+    ) -> Result<(StatusCode, Value)> {
+        let origin = Self::effective_origin(cfg)?;
+        let url = format!(
+            "{}/api/{}",
+            origin.trim_end_matches('/'),
+            api_subpath.trim_start_matches('/')
+        );
+        let mut req = self
+            .http
+            .request(method, &url)
+            .timeout(Duration::from_secs(45));
+        if let Some(payload) = body {
+            req = req.json(&payload);
+        }
+        let resp = req
+            .send()
+            .await
+            .with_context(|| format!("无法连接本地 gemini-web-bridge ({origin})"))?;
+        let status =
+            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let text = resp.text().await.unwrap_or_default();
+        let parsed =
+            serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "raw": text }));
+        Ok((status, parsed))
+    }
 }
 
 pub fn default_data_dir(config_path: &Path) -> PathBuf {
@@ -749,7 +762,7 @@ pub fn default_data_dir(config_path: &Path) -> PathBuf {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
-        .join("gemini-web2api")
+        .join("gemini-web-bridge")
 }
 
 pub fn default_bin_dir(config_path: &Path) -> PathBuf {
@@ -762,9 +775,9 @@ pub fn default_bin_dir(config_path: &Path) -> PathBuf {
 
 fn binary_filename() -> &'static str {
     if cfg!(target_os = "windows") {
-        "gemini-web2api.exe"
+        "gemini-web-bridge.exe"
     } else {
-        "gemini-web2api"
+        "gemini-web-bridge"
     }
 }
 
@@ -785,6 +798,14 @@ pub fn discover_binary(cfg: &GeminiWebConfig, config_path: &Path) -> Option<Path
             return Some(cand);
         }
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let cand = dir.join(bin_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
     if let Ok(path_env) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_env) {
             let cand = dir.join(bin_name);
@@ -793,97 +814,62 @@ pub fn discover_binary(cfg: &GeminiWebConfig, config_path: &Path) -> Option<Path
             }
         }
     }
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        let cand = PathBuf::from(home)
-            .join(".gemini-web2api")
-            .join("bin")
-            .join(bin_name);
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
     None
 }
 
-fn select_release_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> {
-    let os_token = if cfg!(target_os = "windows") {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
-    };
-    let arch_token = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "amd64"
-    };
-    let ext = if cfg!(target_os = "windows") {
-        ".zip"
-    } else {
-        ".tar.gz"
-    };
-    assets.iter().find(|a| {
-        let lower = a.name.to_ascii_lowercase();
-        !lower.contains("desktop")
-            && lower.starts_with("gemini-web2api-")
-            && lower.contains(os_token)
-            && lower.contains(arch_token)
-            && lower.ends_with(ext)
-    })
+fn locate_bridge_source_dir() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("sidecar").join("gemini-web-bridge"));
+    }
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    candidates.push(manifest_dir.join("sidecar").join("gemini-web-bridge"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("sidecar").join("gemini-web-bridge"));
+            if let Some(parent) = dir.parent().and_then(|p| p.parent()) {
+                candidates.push(parent.join("sidecar").join("gemini-web-bridge"));
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.join("go.mod").is_file() && p.join("cmd").join("gemini-web-bridge").is_dir())
 }
 
+/// Build our self-owned stripped-down `sidecar/gemini-web-bridge` Go binary locally.
 pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiWebInstallResult> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
-        .build()?;
-
-    let release: GithubRelease = client
-        .get(GEMINI_WEB2API_RELEASES_API)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .context("请求 GitHub Releases API 失败")?
-        .error_for_status()
-        .context("GitHub Releases API 返回异常状态")?
-        .json()
-        .await
-        .context("解析 Release JSON 失败")?;
-
-    let asset = select_release_asset(&release.assets).ok_or_else(|| {
-        anyhow!(
-            "未找到匹配当前系统的 Gemini-Web2API 预编译包 ({})",
-            release.tag_name
-        )
+    let src_dir = locate_bridge_source_dir().ok_or_else(|| {
+        anyhow!("未找到本地桥接源码目录 sidecar/gemini-web-bridge，请确认在 mcp-server-box 仓库内运行或手动配置 bin_path")
     })?;
-
-    if !asset
-        .browser_download_url
-        .starts_with(GEMINI_WEB2API_DOWNLOAD_PREFIX)
-    {
-        bail!("拒绝非官方前缀的下载地址: {}", asset.browser_download_url);
-    }
-
-    let resp = client
-        .get(&asset.browser_download_url)
-        .send()
-        .await
-        .context("下载 Gemini-Web2API 压缩包失败")?
-        .error_for_status()?;
-    let bytes = resp.bytes().await.context("读取下载内容失败")?;
-    if bytes.len() > MAX_DOWNLOAD_BYTES {
-        bail!("下载包超过体积上限 ({} bytes)", MAX_DOWNLOAD_BYTES);
-    }
-
     let bin_dir = default_bin_dir(&state.config_path);
-    std::fs::create_dir_all(&bin_dir)?;
+    std::fs::create_dir_all(&bin_dir)
+        .with_context(|| format!("创建二进制目录失败: {}", bin_dir.display()))?;
     let dest_bin = bin_dir.join(binary_filename());
 
-    if asset.name.ends_with(".zip") {
-        extract_binary_from_zip(&bytes, &dest_bin)?;
-    } else {
-        extract_binary_from_targz(&bytes, &dest_bin)?;
+    let mut cmd = Command::new("go");
+    cmd.arg("build")
+        .arg("-o")
+        .arg(&dest_bin)
+        .arg("./cmd/gemini-web-bridge")
+        .current_dir(&src_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = tokio::time::timeout(Duration::from_secs(180), cmd.output())
+        .await
+        .context("编译 sidecar/gemini-web-bridge 超时（180s）")?
+        .context("调用 go build 失败，请确认本机已安装 Go 工具链")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        bail!("编译本地桥接引擎失败: {stderr}");
     }
 
     #[cfg(unix)]
@@ -900,111 +886,10 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiWebIns
 
     Ok(GeminiWebInstallResult {
         ok: true,
-        tag_name: release.tag_name,
-        asset_name: asset.name.clone(),
+        tag_name: "local-self-built".to_string(),
+        asset_name: "sidecar/gemini-web-bridge".to_string(),
         bin_path: dest_bin.to_string_lossy().to_string(),
     })
-}
-
-fn extract_binary_from_zip(archive_bytes: &[u8], dest_bin: &Path) -> Result<()> {
-    let cursor = std::io::Cursor::new(archive_bytes);
-    let mut zip = zip::ZipArchive::new(cursor).context("打开 ZIP 压缩包失败")?;
-    let target_name = binary_filename();
-    for i in 0..zip.len() {
-        let entry = zip.by_index(i)?;
-        if entry.is_dir() {
-            continue;
-        }
-        let name = entry.name().to_string();
-        let path = Path::new(&name);
-        if path
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
-        {
-            continue;
-        }
-        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if fname.eq_ignore_ascii_case(target_name) {
-            let mut buf = Vec::new();
-            entry
-                .take(MAX_DOWNLOAD_BYTES as u64 + 1)
-                .read_to_end(&mut buf)?;
-            if buf.len() > MAX_DOWNLOAD_BYTES {
-                bail!(
-                    "ZIP 内可执行文件超出体积上限 ({} bytes)",
-                    MAX_DOWNLOAD_BYTES
-                );
-            }
-            let tmp = dest_bin.with_extension("part");
-            std::fs::write(&tmp, &buf)?;
-            std::fs::rename(&tmp, dest_bin)?;
-            return Ok(());
-        }
-    }
-    bail!("ZIP 压缩包中未找到 {}", target_name);
-}
-
-fn extract_binary_from_targz(archive_bytes: &[u8], dest_bin: &Path) -> Result<()> {
-    let tmp_dir = std::env::temp_dir().join(format!("gwb-install-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir)?;
-    let tgz = tmp_dir.join("pkg.tar.gz");
-    std::fs::write(&tgz, archive_bytes)?;
-    let status = std::process::Command::new("tar")
-        .arg("-xzf")
-        .arg(&tgz)
-        .arg("-C")
-        .arg(&tmp_dir)
-        .status()
-        .context("调用 tar 解压失败")?;
-    if !status.success() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        bail!("tar 解压返回非零退出码");
-    }
-    let target_name = binary_filename();
-    let mut found = None;
-    for entry in walk_shallow(&tmp_dir) {
-        if entry
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(|n| n == target_name)
-            .unwrap_or(false)
-        {
-            found = Some(entry);
-            break;
-        }
-    }
-    let res = if let Some(src) = found {
-        let tmp = dest_bin.with_extension("part");
-        std::fs::copy(&src, &tmp)?;
-        std::fs::rename(&tmp, dest_bin)?;
-        Ok(())
-    } else {
-        Err(anyhow!("tar.gz 压缩包中未找到 {}", target_name))
-    };
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    res
-}
-
-fn walk_shallow(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for ent in rd.flatten() {
-        let p = ent.path();
-        if p.is_file() {
-            out.push(p);
-        } else if p.is_dir() {
-            if let Ok(sub) = std::fs::read_dir(&p) {
-                for s in sub.flatten() {
-                    if s.path().is_file() {
-                        out.push(s.path());
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Filter & normalize `/v1/models` catalog (borrowed from `gemini-web-bridge/integrations/catalog.mjs`).

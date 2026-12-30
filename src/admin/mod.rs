@@ -132,6 +132,34 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/admin/gemini-web/chat", post(gemini_web_chat_api))
         .route(
+            "/api/admin/gemini-web/accounts",
+            get(gemini_web_accounts_list_api),
+        )
+        .route(
+            "/api/admin/gemini-web/accounts/chrome",
+            get(gemini_web_accounts_chrome_api),
+        )
+        .route(
+            "/api/admin/gemini-web/accounts/import/chrome",
+            post(gemini_web_accounts_import_chrome_api),
+        )
+        .route(
+            "/api/admin/gemini-web/accounts/import/cookie",
+            post(gemini_web_accounts_import_cookie_api),
+        )
+        .route(
+            "/api/admin/gemini-web/accounts/import/cdp",
+            post(gemini_web_accounts_import_cdp_api),
+        )
+        .route(
+            "/api/admin/gemini-web/accounts/{id}",
+            delete(gemini_web_accounts_delete_api),
+        )
+        .route(
+            "/api/admin/gemini-web/accounts/{id}/verify",
+            post(gemini_web_accounts_verify_api),
+        )
+        .route(
             "/api/admin/patrol/cards",
             get(list_patrol_cards_api).post(upsert_patrol_card_api),
         )
