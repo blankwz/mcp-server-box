@@ -3,7 +3,7 @@
  * Standard Engineering Quality Gate for mcp-server-box.
  * Checks:
  *   1. Version parity across Cargo.toml, Cargo.lock, and web/package.json
- *   2. Monolith size audit (flags source files > 2500 lines)
+ *   2. Monolith size audit (enforces source files <= 2000 lines)
  *   3. Optional --full mode: runs web build + cargo test --locked
  */
 import fs from 'node:fs';
@@ -58,15 +58,17 @@ function auditFileSizes() {
     ...walk(path.join(root, 'web/src'), ['.ts', '.tsx']),
   ].sort((a, b) => b.lines - a.lines);
 
-  const oversized = files.filter((f) => f.lines > 2500);
+  const MAX_LINES = 2000;
+  const oversized = files.filter((f) => f.lines > MAX_LINES);
   console.log(`[quality-gate] Top 5 largest source files:`);
   for (const f of files.slice(0, 5)) {
     console.log(`  - ${String(f.lines).padStart(5, ' ')} lines  ${f.rel}`);
   }
   if (oversized.length > 0) {
-    console.log(`[quality-gate] NOTE: ${oversized.length} legacy file(s) exceed 2500 lines (candidates for future modular split).`);
+    console.error(`[quality-gate] FAIL: ${oversized.length} file(s) exceed ${MAX_LINES} lines.`);
+    process.exit(1);
   } else {
-    console.log('[quality-gate] PASS no source file exceeds 2500 lines.');
+    console.log(`[quality-gate] PASS no source file exceeds ${MAX_LINES} lines.`);
   }
 }
 
