@@ -238,6 +238,56 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
     }
     return;
   }
+  if (action === 'open_session') {
+    if (!navUrl.startsWith('https://gemini.google.com/')) {
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: false,
+        error: '仅允许打开 https://gemini.google.com/ 会话地址',
+      });
+      return;
+    }
+    try {
+      let res = await chrome.tabs.sendMessage(target.tab_id, {
+        type: 'open_session',
+        url: navUrl,
+      });
+      if (res && res.need_tab_navigate) {
+        await chrome.tabs.update(target.tab_id, { url: navUrl });
+        // Wait for tab load complete (up to 6s) then read rendered messages
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 300));
+          const updated = await chrome.tabs.get(target.tab_id);
+          if (updated.status === 'complete') break;
+        }
+        await new Promise((r) => setTimeout(r, 900));
+        res = await chrome.tabs.sendMessage(target.tab_id, { type: 'read_messages' });
+      }
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: Boolean(res && res.ok),
+        error: (res && res.error) || '',
+        data: {
+          cid: (res && res.cid) || '',
+          url: (res && res.url) || navUrl,
+          title: (res && res.title) || '',
+          messages: Array.isArray(res && res.messages) ? res.messages : [],
+        },
+      });
+    } catch (e) {
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: false,
+        error: friendlyTabError(e),
+      });
+    } finally {
+      await pushTabsUpdate();
+    }
+    return;
+  }
   const msgType =
     action === 'stop'
       ? 'stop_chat'
@@ -245,7 +295,11 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
         ? 'list_models'
         : action === 'switch_model'
           ? 'switch_model'
-          : 'new_chat';
+          : action === 'list_sessions'
+            ? 'list_sessions'
+            : action === 'read_messages'
+              ? 'read_messages'
+              : 'new_chat';
   try {
     const res = await chrome.tabs.sendMessage(target.tab_id, {
       type: msgType,
@@ -260,6 +314,13 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
         model: (res && res.model) || '',
         current: (res && res.current) || '',
         models: Array.isArray(res && res.models) ? res.models : [],
+        sessions: Array.isArray(res && res.sessions) ? res.sessions : [],
+        current_cid: (res && res.current_cid) || '',
+        current_url: (res && res.current_url) || '',
+        cid: (res && res.cid) || '',
+        url: (res && res.url) || '',
+        title: (res && res.title) || '',
+        messages: Array.isArray(res && res.messages) ? res.messages : [],
       },
     });
   } catch (e) {

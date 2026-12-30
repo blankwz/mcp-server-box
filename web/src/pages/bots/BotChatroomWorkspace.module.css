@@ -38,6 +38,10 @@
   width: 100%;
 }
 
+.mcpPrefixInput {
+  width: 124px;
+}
+
 .feedFilterBar {
   padding: 8px 18px;
   border-bottom: 1px solid var(--mb-border);

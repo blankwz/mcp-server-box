@@ -820,6 +820,69 @@ pub(super) async fn gemini_web_ext_tab_navigate_api(
     }
 }
 
+pub(super) async fn gemini_web_ext_tab_sessions_api(
+    State(state): State<Arc<AppState>>,
+    Path(tab_id): Path<i64>,
+) -> Response {
+    match state
+        .gemini_web_ext
+        .tab_action_data(tab_id, "list_sessions", None)
+        .await
+    {
+        Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn gemini_web_ext_tab_messages_api(
+    State(state): State<Arc<AppState>>,
+    Path(tab_id): Path<i64>,
+) -> Response {
+    match state
+        .gemini_web_ext
+        .tab_action_data(tab_id, "read_messages", None)
+        .await
+    {
+        Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn gemini_web_ext_tab_open_session_api(
+    State(state): State<Arc<AppState>>,
+    Path(tab_id): Path<i64>,
+    Json(req): Json<NavigateExtTabReq>,
+) -> Response {
+    let target = req.url.trim();
+    if !target.starts_with("https://gemini.google.com/") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "仅允许打开 https://gemini.google.com/ 会话地址" })),
+        )
+            .into_response();
+    }
+    match state
+        .gemini_web_ext
+        .tab_action_data(tab_id, "open_session", Some(target))
+        .await
+    {
+        Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub(super) async fn gemini_web_ext_download_zip_api() -> Response {
     match crate::gemini_web_ext::build_extension_zip_bytes() {
         Ok(bytes) => Response::builder()

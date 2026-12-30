@@ -434,7 +434,7 @@ impl GeminiWebExtHub {
         self.tab_action_data(tab_id, action, None).await.map(|_| ())
     }
 
-    /// Send a remote control action (`"stop"`, `"new_chat"`, `"list_models"`, `"switch_model"`, `"navigate"`) and return structured data.
+    /// Send a remote control action (`"stop"`, `"new_chat"`, `"list_models"`, `"switch_model"`, `"navigate"`, `"list_sessions"`, `"read_messages"`, `"open_session"`) and return structured data.
     pub async fn tab_action_data(
         &self,
         tab_id: i64,
@@ -443,7 +443,14 @@ impl GeminiWebExtHub {
     ) -> Result<Value> {
         if !matches!(
             action,
-            "stop" | "new_chat" | "list_models" | "switch_model" | "navigate"
+            "stop"
+                | "new_chat"
+                | "list_models"
+                | "switch_model"
+                | "navigate"
+                | "list_sessions"
+                | "read_messages"
+                | "open_session"
         ) {
             bail!("不支持的标签页操作: {action}");
         }
@@ -473,20 +480,20 @@ impl GeminiWebExtHub {
             "tab_id": tab_id,
             "action": action,
             "model": model.unwrap_or(""),
-            "url": if action == "navigate" { model.unwrap_or("") } else { "" },
+            "url": if matches!(action, "navigate" | "open_session") { model.unwrap_or("") } else { "" },
         });
         if conn_tx.send(payload.to_string()).is_err() {
             let mut guard = self.inner.lock().await;
             guard.pending_actions.remove(&req_id);
             bail!("Chrome 扩展 WebSocket 连接已断开");
         }
-        match tokio::time::timeout(Duration::from_secs(15), rx).await {
+        match tokio::time::timeout(Duration::from_secs(20), rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(anyhow!("Chrome 扩展连接已断开")),
             Err(_) => {
                 let mut guard = self.inner.lock().await;
                 guard.pending_actions.remove(&req_id);
-                Err(anyhow!("等待 Chrome 扩展执行操作超时（15s）"))
+                Err(anyhow!("等待 Chrome 扩展执行操作超时（20s）"))
             }
         }
     }

@@ -21,9 +21,13 @@ import {
 import { ADMIN_UNAUTHORIZED_EVENT, apiFetch, getAdminToken, setAdminToken } from '../api';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
-import { PageHeader, StatusChip, StatusDot } from '../components/ui';
+import { PageHeader, StatusChip } from '../components/ui';
 import { ChatMarkdown } from './chat/ChatMarkdown';
 import { GeminiWebGuideModal } from './geminiWeb/GeminiWebGuideModal';
+import {
+  GeminiWebSidebar,
+  type WebSidebarSessionItem,
+} from './geminiWeb/GeminiWebSidebar';
 import {
   formatAccountUsage,
   GeminiWebConnectionModal,
@@ -66,13 +70,36 @@ interface ChatThread {
   messages: ChatMessageItem[];
 }
 
-function isConcreteGeminiChatUrl(url?: string): boolean {
-  return Boolean(url && /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app\/[a-zA-Z0-9_-]+/.test(url));
+function mapDomMessagesToItems(
+  raw: Array<{ role?: string; content?: string }>,
+  modelLabel?: string
+): ChatMessageItem[] {
+  const now = formatClock();
+  return raw
+    .filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0)
+    .map((m, idx) => ({
+      id: `dom_${Date.now()}_${idx}`,
+      role: m.role === 'user' ? 'user' : 'assistant',
+      content: m.content || '',
+      model: m.role === 'user' ? undefined : modelLabel || 'gemini-web',
+      time: now,
+    }));
 }
 
 const THREADS_STORAGE_KEY = 'mcpbox.gemini_web.threads.v2';
+const AUTO_MCP_ENABLED_KEY = 'mcpbox.gemini_web.auto_mcp_enabled';
+const AUTO_MCP_NAME_KEY = 'mcpbox.gemini_web.auto_mcp_name';
 const MAX_THREADS = 30;
 const MAX_MSGS_PER_THREAD = 60;
+
+function applyAutoMcpPrefix(rawPrompt: string, enabled: boolean, mcpName: string): string {
+  const cleanName = mcpName.trim().replace(/^@+/, '');
+  if (!enabled || !cleanName) return rawPrompt;
+  const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const alreadyPrefixed = new RegExp(`^@${escaped}(?:\\s|$)`, 'i');
+  if (alreadyPrefixed.test(rawPrompt)) return rawPrompt;
+  return `@${cleanName} ${rawPrompt}`;
+}
 
 const QUICK_PROMPTS = [
   '用一句话验证当前模型连通性与身份',
@@ -173,10 +200,31 @@ export function GeminiWebPage() {
   const [chatModel, setChatModel] = useState<string>('');
   const [chatThinking, setChatThinking] = useState<string>('');
   const [chatNewTabSession, setChatNewTabSession] = useState<boolean>(false);
+  const [autoMcpEnabled, setAutoMcpEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(AUTO_MCP_ENABLED_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [autoMcpName, setAutoMcpName] = useState<string>(() => {
+    try {
+      return localStorage.getItem(AUTO_MCP_NAME_KEY) || 'McpHome';
+    } catch {
+      return 'McpHome';
+    }
+  });
   const [draft, setDraft] = useState<string>('');
+  const [webSessions, setWebSessions] = useState<WebSidebarSessionItem[]>([]);
+  const [webSessionsLoading, setWebSessionsLoading] = useState(false);
+  const [activeWebSessionId, setActiveWebSessionId] = useState<string>('');
+  const [activeWebSessionTitle, setActiveWebSessionTitle] = useState<string>('新会话');
+  const [webSessionMessages, setWebSessionMessages] = useState<ChatMessageItem[]>([]);
+  const lastSyncedTabRef = useRef<number | null>(null);
   const [threads, setThreads] = useState<ChatThread[]>(() => {
     const stored = loadStoredThreads();
-    return stored.length > 0 ? stored : [makeThread('extension', '默认会话')];
+    return stored.length > 0 ? stored : [makeThread('sidecar', '默认会话')];
   });
   const [activeThreadId, setActiveThreadId] = useState<string>(() => {
     const stored = loadStoredThreads();
@@ -293,33 +341,53 @@ export function GeminiWebPage() {
     }
   }, [isExtMode, selectedExtTabId, extTabs, status]);
 
+  // Persist auto-@MCP settings
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_MCP_ENABLED_KEY, String(autoMcpEnabled));
+    } catch {
+      // ignore
+    }
+  }, [autoMcpEnabled]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_MCP_NAME_KEY, autoMcpName);
+    } catch {
+      // ignore
+    }
+  }, [autoMcpName]);
+
   // Persist threads
   useEffect(() => {
     saveStoredThreads(threads);
   }, [threads]);
 
   const modeThreads = useMemo(
-    () => threads.filter((t) => t.mode === backendMode),
-    [threads, backendMode]
+    () => threads.filter((t) => t.mode === 'sidecar'),
+    [threads]
   );
 
-  // Ensure activeThreadId always points to a thread of the current mode
+  // Ensure activeThreadId always points to a sidecar thread
   useEffect(() => {
     if (modeThreads.length === 0) {
-      const fresh = makeThread(backendMode, '新会话');
+      const fresh = makeThread('sidecar', '新会话');
       setThreads((prev) => [fresh, ...prev]);
       setActiveThreadId(fresh.id);
     } else if (!modeThreads.some((t) => t.id === activeThreadId)) {
       setActiveThreadId(modeThreads[0].id);
     }
-  }, [modeThreads, activeThreadId, backendMode]);
+  }, [modeThreads, activeThreadId]);
 
   const activeThread = useMemo(
     () => modeThreads.find((t) => t.id === activeThreadId) || modeThreads[0] || null,
     [modeThreads, activeThreadId]
   );
 
-  const messages = useMemo(() => activeThread?.messages || [], [activeThread]);
+  const messages = useMemo(
+    () => (isExtMode ? webSessionMessages : activeThread?.messages || []),
+    [isExtMode, webSessionMessages, activeThread]
+  );
 
   const updateThreadMessages = useCallback(
     (threadId: string, updater: (prev: ChatMessageItem[]) => ChatMessageItem[], nextTitle?: string) => {
@@ -357,21 +425,22 @@ export function GeminiWebPage() {
     [extTabs, selectedExtTabId]
   );
 
-  // Bind concrete Chrome Gemini conversation URL to the active thread automatically
-  useEffect(() => {
-    if (!isExtMode || !activeThread || !activeExtTab?.url) return;
-    if (!isConcreteGeminiChatUrl(activeExtTab.url)) return;
-    if (activeThread.chatUrl === activeExtTab.url) return;
-    if (activeThread.messages.length === 0) return;
-    // Do not steal a URL already owned by another thread
-    if (threads.some((t) => t.id !== activeThread.id && t.chatUrl === activeExtTab.url)) return;
-    setThreads((prev) =>
-      prev.map((t) => (t.id === activeThread.id ? { ...t, chatUrl: activeExtTab.url } : t))
-    );
-  }, [isExtMode, activeThread, activeExtTab?.url, threads]);
-
   const appendSystemNote = useCallback(
     (text: string, threadId = activeThread?.id) => {
+      if (isExtMode) {
+        setWebSessionMessages((prev) =>
+          [
+            ...prev,
+            {
+              id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              role: 'system' as const,
+              content: text,
+              time: formatClock(),
+            },
+          ].slice(-MAX_MSGS_PER_THREAD)
+        );
+        return;
+      }
       if (!threadId) return;
       updateThreadMessages(threadId, (prev) => [
         ...prev,
@@ -383,54 +452,141 @@ export function GeminiWebPage() {
         },
       ]);
     },
-    [activeThread?.id, updateThreadMessages]
+    [isExtMode, activeThread?.id, updateThreadMessages]
   );
 
-  const handleSelectThread = async (th: ChatThread) => {
-    setActiveThreadId(th.id);
-    if (isExtMode && activeExtTab && th.chatUrl && activeExtTab.url !== th.chatUrl) {
-      try {
-        await apiFetch(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/navigate`, {
-          method: 'POST',
-          body: JSON.stringify({ url: th.chatUrl }),
-        });
-        await load(true);
-      } catch (e: unknown) {
-        message.warning(e instanceof Error ? e.message : '同步切换 Chrome 会话失败');
+  const handleRefreshWebSessions = useCallback(
+    async (silent = false, loadCurrentMessagesIfEmpty = false) => {
+      const target = activeExtTab;
+      if (!target) {
+        if (!silent) message.warning('请先连接至少 1 个 Chrome Gemini 标签页');
+        return;
       }
+      setWebSessionsLoading(true);
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          data?: {
+            sessions?: WebSidebarSessionItem[];
+            current_cid?: string;
+            current_url?: string;
+          };
+        }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/sessions`);
+        const list = res.data?.sessions || [];
+        setWebSessions(list);
+        const curCid = res.data?.current_cid || '';
+        if (curCid) {
+          const matched = list.find((s) => s.id === curCid);
+          setActiveWebSessionId(curCid);
+          if (matched?.title) {
+            setActiveWebSessionTitle(matched.title);
+          }
+          if (loadCurrentMessagesIfEmpty) {
+            const msgRes = await apiFetch<{
+              ok: boolean;
+              data?: {
+                cid?: string;
+                messages?: Array<{ role?: string; content?: string }>;
+              };
+            }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/messages`).catch(() => null);
+            if (msgRes?.data?.messages && msgRes.data.messages.length > 0) {
+              setWebSessionMessages(mapDomMessagesToItems(msgRes.data.messages, target.model));
+            }
+          }
+        }
+        if (!silent) {
+          message.success(`已同步 Chrome 左侧真实会话 ${list.length} 条`);
+        }
+      } catch (e: unknown) {
+        if (!silent) {
+          message.error(e instanceof Error ? e.message : '同步 Chrome 真实会话列表失败');
+        }
+      } finally {
+        setWebSessionsLoading(false);
+      }
+    },
+    [activeExtTab]
+  );
+
+  // Auto-sync real Web sidebar sessions when active Chrome tab connects or changes
+  useEffect(() => {
+    if (!isExtMode || !activeExtTab || !status?.reachable) {
+      if (!isExtMode || !status?.reachable) {
+        lastSyncedTabRef.current = null;
+      }
+      return;
+    }
+    if (lastSyncedTabRef.current !== activeExtTab.tab_id) {
+      lastSyncedTabRef.current = activeExtTab.tab_id;
+      void handleRefreshWebSessions(true, true);
+    }
+  }, [isExtMode, activeExtTab, status?.reachable, handleRefreshWebSessions]);
+
+  const handleSelectWebSession = async (sess: WebSidebarSessionItem) => {
+    const target = activeExtTab;
+    if (!target) {
+      message.warning('请先连接至少 1 个 Chrome Gemini 标签页');
+      return;
+    }
+    setWebSessionsLoading(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        data?: {
+          cid?: string;
+          url?: string;
+          title?: string;
+          messages?: Array<{ role?: string; content?: string }>;
+        };
+      }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/open-session`, {
+        method: 'POST',
+        body: JSON.stringify({ url: sess.url }),
+      });
+      const mapped = mapDomMessagesToItems(res.data?.messages || [], target.model);
+      setActiveWebSessionId(res.data?.cid || sess.id);
+      setActiveWebSessionTitle(sess.title);
+      setWebSessionMessages(mapped);
+      setWebSessions((prev) =>
+        prev.map((item) => ({ ...item, active: item.id === (res.data?.cid || sess.id) }))
+      );
+      void load(true);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '切换 Chrome 网页会话失败');
+    } finally {
+      setWebSessionsLoading(false);
     }
   };
 
   const handleCreateNewThread = async () => {
-    const prevActiveId = activeThread?.id;
-    const prevUrl = activeExtTab?.url;
-    const fresh = makeThread(backendMode, '新会话');
-    setThreads((prev) => {
-      const updatedPrev = prev.map((t) =>
-        t.id === prevActiveId && !t.chatUrl && isConcreteGeminiChatUrl(prevUrl)
-          ? { ...t, chatUrl: prevUrl }
-          : t
-      );
-      return [fresh, ...updatedPrev].slice(0, MAX_THREADS);
-    });
-    setActiveThreadId(fresh.id);
-    if (isExtMode && activeExtTab) {
-      try {
-        await apiFetch(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/new-chat`, {
-          method: 'POST',
-        });
-        updateThreadMessages(fresh.id, () => [
-          {
-            id: `sys_${Date.now()}`,
-            role: 'system',
-            content: `已在 Chrome 标签页 #${activeExtTab.tab_id} 开启全新对话`,
-            time: formatClock(),
-          },
-        ]);
-      } catch (e: unknown) {
-        message.warning(e instanceof Error ? e.message : '同步网页端新对话失败');
+    if (isExtMode) {
+      setActiveWebSessionId('');
+      setActiveWebSessionTitle('新会话');
+      setWebSessions((prev) => prev.map((item) => ({ ...item, active: false })));
+      if (activeExtTab) {
+        try {
+          await apiFetch(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/new-chat`, {
+            method: 'POST',
+          });
+          setWebSessionMessages([
+            {
+              id: `sys_${Date.now()}`,
+              role: 'system',
+              content: `已在 Chrome 标签页 #${activeExtTab.tab_id} 开启全新对话`,
+              time: formatClock(),
+            },
+          ]);
+        } catch (e: unknown) {
+          setWebSessionMessages([]);
+          message.warning(e instanceof Error ? e.message : '同步网页端新对话失败');
+        }
+      } else {
+        setWebSessionMessages([]);
       }
+      return;
     }
+    const fresh = makeThread('sidecar', '新会话');
+    setThreads((prev) => [fresh, ...prev].slice(0, MAX_THREADS));
+    setActiveThreadId(fresh.id);
   };
 
   const handleDeleteThread = (threadId: string) => {
@@ -823,11 +979,12 @@ export function GeminiWebPage() {
   };
 
   const handleSendChat = async (overridePrompt?: string) => {
-    const promptToSend = (overridePrompt ?? draft).trim();
-    if (!promptToSend) {
+    const rawPrompt = (overridePrompt ?? draft).trim();
+    if (!rawPrompt) {
       message.warning('请输入要发送的内容');
       return;
     }
+    const promptToSend = applyAutoMcpPrefix(rawPrompt, autoMcpEnabled, autoMcpName);
     if (!status?.reachable) {
       message.warning(
         isExtMode
@@ -838,8 +995,8 @@ export function GeminiWebPage() {
     }
 
     let threadId = activeThread?.id;
-    if (!threadId) {
-      const fresh = makeThread(backendMode, promptToSend.slice(0, 20));
+    if (!isExtMode && !threadId) {
+      const fresh = makeThread('sidecar', rawPrompt.slice(0, 20));
       setThreads((prev) => [fresh, ...prev]);
       setActiveThreadId(fresh.id);
       threadId = fresh.id;
@@ -860,21 +1017,22 @@ export function GeminiWebPage() {
         : '边车自动轮换';
 
     const userMsgId = `u_${Date.now()}`;
-    updateThreadMessages(
-      threadId,
-      (prev) => [
-        ...prev,
-        {
-          id: userMsgId,
-          role: 'user',
-          content: promptToSend,
-          targetLabel,
-          model: effectiveModel,
-          time: formatClock(),
-        },
-      ],
-      promptToSend
-    );
+    const userMessageObj: ChatMessageItem = {
+      id: userMsgId,
+      role: 'user',
+      content: promptToSend,
+      targetLabel,
+      model: effectiveModel,
+      time: formatClock(),
+    };
+    if (isExtMode) {
+      setWebSessionMessages((prev) => [...prev, userMessageObj].slice(-MAX_MSGS_PER_THREAD));
+      if (activeWebSessionTitle === '新会话') {
+        setActiveWebSessionTitle(rawPrompt.slice(0, 20));
+      }
+    } else if (threadId) {
+      updateThreadMessages(threadId, (prev) => [...prev, userMessageObj], rawPrompt);
+    }
     if (!overridePrompt) setDraft('');
     setChatBusy(true);
 
@@ -884,17 +1042,19 @@ export function GeminiWebPage() {
 
     if (isExtMode) {
       const assistantId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      updateThreadMessages(threadId, (prev) => [
-        ...prev,
-        {
-          id: assistantId,
-          role: 'assistant',
-          content: '',
-          model: activeExtTab?.model || 'gemini-web-ext',
-          streaming: true,
-          time: formatClock(),
-        },
-      ]);
+      setWebSessionMessages((prev) =>
+        [
+          ...prev,
+          {
+            id: assistantId,
+            role: 'assistant' as const,
+            content: '',
+            model: activeExtTab?.model || 'gemini-web-ext',
+            streaming: true,
+            time: formatClock(),
+          },
+        ].slice(-MAX_MSGS_PER_THREAD)
+      );
 
       try {
         const token = getAdminToken();
@@ -967,7 +1127,7 @@ export function GeminiWebPage() {
               if (payload.model) finalModel = payload.model;
               if (typeof payload.replace_content === 'string' && payload.replace_content.length > 0) {
                 const fullText = payload.replace_content;
-                updateThreadMessages(threadId, (prev) =>
+                setWebSessionMessages((prev) =>
                   prev.map((m) =>
                     m.id === assistantId ? { ...m, content: fullText, model: finalModel } : m
                   )
@@ -975,7 +1135,7 @@ export function GeminiWebPage() {
               }
               const delta = payload.choices?.[0]?.delta?.content;
               if (delta) {
-                updateThreadMessages(threadId, (prev) =>
+                setWebSessionMessages((prev) =>
                   prev.map((m) =>
                     m.id === assistantId ? { ...m, content: m.content + delta, model: finalModel } : m
                   )
@@ -988,35 +1148,38 @@ export function GeminiWebPage() {
         }
 
         const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-        updateThreadMessages(threadId, (prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  model: finalModel,
-                  latencyMs,
-                  streaming: false,
-                  content: m.content || (streamErr ? '' : '（空回复）'),
-                }
-              : m
-          )
+        setWebSessionMessages((prev) =>
+          prev
+            .map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    model: finalModel,
+                    latencyMs,
+                    streaming: false,
+                    content: m.content || (streamErr ? '' : '（空回复）'),
+                  }
+                : m
+            )
+            .filter((m) => !(m.id === assistantId && !m.content.trim()))
         );
         if (streamErr) {
-          appendSystemNote(`调用异常：${streamErr}`, threadId);
+          appendSystemNote(`调用异常：${streamErr}`);
           message.error(streamErr);
         }
         void load(true);
+        void handleRefreshWebSessions(true, false);
       } catch (e: unknown) {
         const isAbort = e instanceof DOMException && e.name === 'AbortError';
         const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-        updateThreadMessages(threadId, (prev) =>
+        setWebSessionMessages((prev) =>
           prev
             .map((m) => (m.id === assistantId ? { ...m, streaming: false, latencyMs } : m))
             .filter((m) => !(m.id === assistantId && !m.content.trim()))
         );
         if (!isAbort) {
           const errText = e instanceof Error ? e.message : '流式调用失败';
-          appendSystemNote(`调用失败：${errText}`, threadId);
+          appendSystemNote(`调用失败：${errText}`);
           message.error(errText);
         }
       } finally {
@@ -1091,7 +1254,9 @@ export function GeminiWebPage() {
     });
   }, [catalog?.models, modelSearch, modelFilter]);
 
-  const currentHeaderTitle = activeThread?.title || '新会话';
+  const currentHeaderTitle = isExtMode
+    ? activeWebSessionTitle || '新会话'
+    : activeThread?.title || '新会话';
   const currentHeaderSubline = isExtMode
     ? activeExtTab
       ? `Chrome 标签页 #${activeExtTab.tab_id} · 网页模型：${activeExtTab.model || 'gemini-web'}`
@@ -1183,213 +1348,42 @@ export function GeminiWebPage() {
       />
 
       <div className={botStyles.shell}>
-        {/* Left Sidebar: Sessions + Live Tabs / Accounts */}
-        <aside className={botStyles.sidebar}>
-          <div className={botStyles.sidebarHeader}>
-            <div className="mb-row-between">
-              <div className="mb-row">
-                <StatusDot
-                  status={status?.reachable ? 'ok' : status?.running ? 'warn' : 'idle'}
-                />
-                <span className={botStyles.channelName}>
-                  {isExtMode
-                    ? status?.reachable
-                      ? '插件在线'
-                      : status?.extension_connected
-                        ? '等待标签页'
-                        : '插件未连接'
-                    : status?.reachable
-                      ? '边车在线'
-                      : status?.running
-                        ? '边车启动中'
-                        : '边车未运行'}
-                </span>
-              </div>
-              <Button size="small" type="link" onClick={() => setConnModalOpen(true)}>
-                {isExtMode ? '配对' : '管理'}
-              </Button>
-            </div>
-            <Button
-              size="small"
-              type="primary"
-              icon={<PlusOutlined />}
-              loading={actionBusy}
-              onClick={() => void handleCreateNewThread()}
-            >
-              新建会话
-            </Button>
-            {!isExtMode && !status?.reachable && status?.installed && (
-              <Button
-                size="small"
-                icon={<PlayCircleOutlined />}
-                loading={actionBusy}
-                onClick={() => void handleStart()}
-              >
-                启动本地边车
-              </Button>
-            )}
-          </div>
-
-          <div className={botStyles.channelList}>
-            <div className={botStyles.channelMeta}>会话列表 ({modeThreads.length})</div>
-            {modeThreads.map((th) => {
-              const active = th.id === activeThread?.id;
-              return (
-                <div
-                  key={th.id}
-                  className={`${botStyles.channelItem} ${active ? botStyles.channelItemActive : ''}`}
-                  onClick={() => void handleSelectThread(th)}
-                >
-                  <div className={botStyles.channelMain}>
-                    <span className={botStyles.channelName} title={th.title}>
-                      {th.title}
-                    </span>
-                    <span className={botStyles.channelMeta}>
-                      {th.messages.length} 条 · {th.updatedAt}
-                    </span>
-                  </div>
-                  {modeThreads.length > 1 && (
-                    <Popconfirm
-                      title={`删除会话「${th.title}」？`}
-                      okText="删除"
-                      cancelText="取消"
-                      onConfirm={(e) => {
-                        e?.stopPropagation();
-                        handleDeleteThread(th.id);
-                      }}
-                    >
-                      <Button
-                        size="small"
-                        type="text"
-                        danger
-                        icon={<DeleteOutlined />}
-                        onClick={(e) => e.stopPropagation()}
-                      />
-                    </Popconfirm>
-                  )}
-                </div>
-              );
-            })}
-
-            <div className={botStyles.sidebarHeader}>
-              <span className={botStyles.channelMeta}>
-                {isExtMode ? `目标 Chrome 标签页 (${extTabs.length})` : `目标账号与 Gem (${accounts.length})`}
-              </span>
-            </div>
-
-            {isExtMode ? (
-              <>
-                <button
-                  type="button"
-                  className={`${botStyles.channelItem} ${
-                    selectedExtTabId === null ? botStyles.channelItemActive : ''
-                  }`}
-                  onClick={() => setSelectedExtTabId(null)}
-                >
-                  <div className={botStyles.channelMain}>
-                    <span className={botStyles.channelName}>自动调度（空闲优先）</span>
-                    <span className={botStyles.channelMeta}>默认选择第一个空闲标签页</span>
-                  </div>
-                </button>
-                {extTabs.map((tab) => {
-                  const active = selectedExtTabId === tab.tab_id;
-                  return (
-                    <button
-                      key={tab.tab_id}
-                      type="button"
-                      className={`${botStyles.channelItem} ${
-                        active ? botStyles.channelItemActive : ''
-                      }`}
-                      onClick={() => setSelectedExtTabId(tab.tab_id)}
-                    >
-                      <div className={botStyles.channelMain}>
-                        <span className={botStyles.channelName} title={tab.title || 'Gemini'}>
-                          #{tab.tab_id} {tab.title || 'Gemini'}
-                        </span>
-                        <span className={botStyles.channelMeta}>{tab.model || 'gemini-web'}</span>
-                      </div>
-                      <div className={botStyles.sidebarBadgeGroup}>
-                        {tab.busy ? (
-                          <span className={`${botStyles.liveBadge} ${botStyles.liveBadgeRunning}`}>
-                            <span className={botStyles.pulseDot} />
-                            生成中
-                          </span>
-                        ) : (
-                          <span className={`${botStyles.softBadge} ${botStyles.softBadgeCyan}`}>
-                            空闲
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className={`${botStyles.channelItem} ${
-                    selectedAccountId === '' ? botStyles.channelItemActive : ''
-                  }`}
-                  onClick={() => setSelectedAccountId('')}
-                >
-                  <div className={botStyles.channelMain}>
-                    <span className={botStyles.channelName}>自动轮换（全部账号）</span>
-                    <span className={botStyles.channelMeta}>均衡调度所有就绪账号</span>
-                  </div>
-                </button>
-                {accounts.map((acc) => {
-                  const active = selectedAccountId === acc.account_id;
-                  const ready = acc.state === 'ready' || acc.state === 'available';
-                  return (
-                    <button
-                      key={acc.account_id}
-                      type="button"
-                      className={`${botStyles.channelItem} ${
-                        active ? botStyles.channelItemActive : ''
-                      }`}
-                      onClick={() => setSelectedAccountId(acc.account_id)}
-                    >
-                      <div className={botStyles.channelMain}>
-                        <span className={botStyles.channelName} title={acc.email || acc.account_id}>
-                          {acc.email || acc.account_id}
-                        </span>
-                        <span className={botStyles.channelMeta}>{acc.tier || acc.account_id}</span>
-                      </div>
-                      <span
-                        className={`${botStyles.softBadge} ${
-                          ready ? botStyles.softBadgeCyan : ''
-                        }`}
-                      >
-                        {acc.state}
-                      </span>
-                    </button>
-                  );
-                })}
-                {gems.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    className={`${botStyles.channelItem} ${
-                      chatModel === g.id ? botStyles.channelItemActive : ''
-                    }`}
-                    onClick={() => {
-                      setChatModel(g.id);
-                      setSelectedAccountId(g.account_id);
-                    }}
-                  >
-                    <div className={botStyles.channelMain}>
-                      <span className={botStyles.channelName}>{g.display_name}</span>
-                      <span className={botStyles.channelMeta}>
-                        {g.kind === 'deep_research' ? 'Deep Research' : 'Gem'}
-                      </span>
-                    </div>
-                  </button>
-                ))}
-              </>
-            )}
-          </div>
-        </aside>
+        {/* Left Sidebar: Real Web Sessions (Extension) or Local Threads (Sidecar) */}
+        <GeminiWebSidebar
+          isExtMode={isExtMode}
+          status={status}
+          actionBusy={actionBusy}
+          chatBusy={chatBusy}
+          webSessions={webSessions}
+          webSessionsLoading={webSessionsLoading}
+          activeWebSessionId={activeWebSessionId}
+          onRefreshWebSessions={() => void handleRefreshWebSessions(false, false)}
+          onSelectWebSession={(sess) => void handleSelectWebSession(sess)}
+          sidecarThreads={modeThreads.map((t) => ({
+            id: t.id,
+            title: t.title,
+            updatedAt: t.updatedAt,
+            messageCount: t.messages.length,
+          }))}
+          activeThreadId={activeThread?.id || ''}
+          onSelectSidecarThread={(id) => setActiveThreadId(id)}
+          onDeleteSidecarThread={handleDeleteThread}
+          onOpenConnModal={() => setConnModalOpen(true)}
+          onCreateNewThread={() => void handleCreateNewThread()}
+          onStartSidecar={() => void handleStart()}
+          extTabs={extTabs}
+          selectedExtTabId={selectedExtTabId}
+          onSelectExtTab={setSelectedExtTabId}
+          accounts={accounts}
+          selectedAccountId={selectedAccountId}
+          onSelectAccount={setSelectedAccountId}
+          gems={gems}
+          chatModel={chatModel}
+          onSelectGem={(g) => {
+            setChatModel(g.id);
+            setSelectedAccountId(g.account_id);
+          }}
+        />
 
         {/* Right Main Chatroom Pane */}
         <section className={botStyles.chatCard}>
@@ -1441,11 +1435,17 @@ export function GeminiWebPage() {
                 核验
               </Button>
               <Popconfirm
-                title={`确认清空会话「${currentHeaderTitle}」的消息记录？`}
+                title={`确认清空当前视图中「${currentHeaderTitle}」的消息显示？`}
                 okText="清空"
                 cancelText="取消"
                 disabled={messages.length === 0}
-                onConfirm={() => activeThread && updateThreadMessages(activeThread.id, () => [])}
+                onConfirm={() => {
+                  if (isExtMode) {
+                    setWebSessionMessages([]);
+                  } else if (activeThread) {
+                    updateThreadMessages(activeThread.id, () => []);
+                  }
+                }}
               >
                 <Tooltip title="清空当前会话">
                   <Button
@@ -1651,6 +1651,26 @@ export function GeminiWebPage() {
                         options={THINKING_OPTIONS}
                       />
                     </>
+                  )}
+                  <Tooltip title="开启后发送消息时自动在开头注入 @MCP名称（若已包含则不重复注入）">
+                    <Switch
+                      size="small"
+                      checked={autoMcpEnabled}
+                      onChange={setAutoMcpEnabled}
+                      checkedChildren="自动 @MCP"
+                      unCheckedChildren="不注入 @"
+                    />
+                  </Tooltip>
+                  {autoMcpEnabled && (
+                    <Input
+                      size="small"
+                      prefix="@"
+                      maxLength={32}
+                      className={botStyles.mcpPrefixInput}
+                      value={autoMcpName.replace(/^@+/, '')}
+                      onChange={(e) => setAutoMcpName(e.target.value.replace(/^@+/, ''))}
+                      placeholder="McpHome"
+                    />
                   )}
                 </div>
                 {isExtMode && (

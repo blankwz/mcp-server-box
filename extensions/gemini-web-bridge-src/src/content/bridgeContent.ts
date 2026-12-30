@@ -63,6 +63,37 @@ function detectModelLabel(): string {
   return 'gemini-web';
 }
 
+function extractConversationId(url: string): string {
+  const m = String(url || '').match(/\/(?:u\/\d+\/)?app\/([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : '';
+}
+
+function getUserQueryNodes(): Element[] {
+  const candidates = [
+    'user-query .query-text',
+    'user-query .user-query-text',
+    'user-query',
+  ];
+  for (const sel of candidates) {
+    const list = Array.from(document.querySelectorAll(sel));
+    if (list.length > 0) return list;
+  }
+  return [];
+}
+
+function getUserQueryTexts(): string[] {
+  return getUserQueryNodes()
+    .map((el) => ((el as HTMLElement).innerText || el.textContent || '').trim())
+    .filter(Boolean);
+}
+
+function normalizePromptHead(text: string): string {
+  return String(text || '')
+    .replace(/\s+/g, '')
+    .toLowerCase()
+    .slice(0, 24);
+}
+
 function getResponseNodes(): Element[] {
   const candidates = [
     'model-response .model-response-text',
@@ -253,7 +284,14 @@ async function runChat(
   requestId: string,
   newChat: boolean,
   timeoutSecs?: number
-): Promise<{ ok: boolean; content?: string; model?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  content?: string;
+  model?: string;
+  url?: string;
+  cid?: string;
+  error?: string;
+}> {
   if (isBusy) {
     return { ok: false, error: '当前标签页正在执行另一条对话，请稍候或打开新标签页' };
   }
@@ -268,6 +306,9 @@ async function runChat(
     const beforeNodes = getResponseNodes();
     const beforeCount = beforeNodes.length;
     const beforeLastText = beforeCount > 0 ? extractNodeText(beforeNodes[beforeCount - 1]) : '';
+    const beforeUserCount = getUserQueryTexts().length;
+    let expectedCid = extractConversationId(window.location.href);
+    const promptHead = normalizePromptHead(prompt);
 
     await setPromptText(input, prompt);
     let sendBtn: HTMLButtonElement | null = null;
@@ -289,10 +330,50 @@ async function runChat(
     let lastText = '';
     let stableSince = 0;
     let sawProgress = false;
+    const sessionSwitchErr =
+      '检测到 Chrome 标签页已切换到其他会话，已中止本次采集以防串话（请在等待回复期间勿切走该标签页会话）';
 
     while (Date.now() < deadline) {
       await sleep(400);
+      const currentCid = extractConversationId(window.location.href);
+      const userQueries = getUserQueryTexts();
+      const lastUserHead =
+        userQueries.length > 0 ? normalizePromptHead(userQueries[userQueries.length - 1]) : '';
+
+      // Session-lock check 1: if we already have a locked conversation ID, any change means user switched sessions
+      if (expectedCid) {
+        if (currentCid !== expectedCid) {
+          return { ok: false, error: sessionSwitchErr };
+        }
+      } else if (currentCid) {
+        // Started on fresh /app without CID; a CID just appeared — verify the last user query matches our prompt
+        const queryMatches =
+          !promptHead ||
+          (lastUserHead.length > 0 &&
+            (lastUserHead.startsWith(promptHead.slice(0, 12)) ||
+              promptHead.startsWith(lastUserHead.slice(0, 12))));
+        if (userQueries.length > 0 && !queryMatches) {
+          return { ok: false, error: sessionSwitchErr };
+        }
+        expectedCid = currentCid;
+      }
+
       const nodes = getResponseNodes();
+      // Session-lock check 2: response count shrank below baseline -> DOM was swapped to another session
+      if (beforeCount > 0 && nodes.length < beforeCount) {
+        return { ok: false, error: sessionSwitchErr };
+      }
+      // Session-lock check 3: if user queries appeared and the newest one does not match our prompt, abort
+      if (
+        promptHead &&
+        userQueries.length > beforeUserCount &&
+        lastUserHead &&
+        !lastUserHead.startsWith(promptHead.slice(0, 12)) &&
+        !promptHead.startsWith(lastUserHead.slice(0, 12))
+      ) {
+        return { ok: false, error: sessionSwitchErr };
+      }
+
       const generating = isGenerating();
       if (generating) sawProgress = true;
 
@@ -307,6 +388,11 @@ async function runChat(
       }
 
       if (currentText && currentText !== lastText) {
+        // Re-check URL before emitting any delta
+        const recheckCid = extractConversationId(window.location.href);
+        if (expectedCid && recheckCid !== expectedCid) {
+          return { ok: false, error: sessionSwitchErr };
+        }
         const delta = currentText.startsWith(lastText) ? currentText.slice(lastText.length) : '';
         if (delta) {
           void chrome.runtime
@@ -320,13 +406,33 @@ async function runChat(
 
       if (sawProgress && !generating && lastText.length > 0) {
         if (stableSince > 0 && Date.now() - stableSince >= 1200) {
-          return { ok: true, content: lastText, model: detectModelLabel() };
+          const finalCid = extractConversationId(window.location.href);
+          if (expectedCid && finalCid !== expectedCid) {
+            return { ok: false, error: sessionSwitchErr };
+          }
+          return {
+            ok: true,
+            content: lastText,
+            model: detectModelLabel(),
+            url: window.location.href,
+            cid: finalCid,
+          };
         }
       }
     }
 
+    const timeoutCid = extractConversationId(window.location.href);
+    if (expectedCid && timeoutCid !== expectedCid) {
+      return { ok: false, error: sessionSwitchErr };
+    }
     if (lastText) {
-      return { ok: true, content: lastText, model: detectModelLabel() };
+      return {
+        ok: true,
+        content: lastText,
+        model: detectModelLabel(),
+        url: window.location.href,
+        cid: timeoutCid,
+      };
     }
     return { ok: false, error: `等待 Gemini 网页响应超时（${Math.round(waitMs / 1000)}s）` };
   } finally {
@@ -478,6 +584,212 @@ async function switchWebModel(targetName: string) {
   };
 }
 
+interface WebSessionItem {
+  id: string;
+  title: string;
+  url: string;
+  active: boolean;
+}
+
+interface WebSessionMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+function scrapeSidebarSessions(): WebSessionItem[] {
+  const currentCid = extractConversationId(window.location.href);
+  const containerSelectors = [
+    '[data-test-id="conversations-list"] a[href*="/app/"]',
+    'conversations-list a[href*="/app/"]',
+    'bard-sidenav a[href*="/app/"]',
+    'mat-sidenav a[href*="/app/"]',
+    'nav a[href*="/app/"]',
+    'a[href*="/app/"]',
+  ];
+  let links: HTMLAnchorElement[] = [];
+  for (const sel of containerSelectors) {
+    const found = Array.from(document.querySelectorAll<HTMLAnchorElement>(sel));
+    if (found.length > 0) {
+      links = found;
+      break;
+    }
+  }
+  const seen = new Set<string>();
+  const sessions: WebSessionItem[] = [];
+  for (const a of links) {
+    const rawHref = a.getAttribute('href') || '';
+    const cid = extractConversationId(rawHref);
+    if (!cid || seen.has(cid)) continue;
+    seen.add(cid);
+    const titleEl =
+      a.querySelector(
+        '.conversation-title, [data-test-id="conversation-title"], .gds-label-l, span'
+      ) || a;
+    const rawTitle = (titleEl.textContent || a.textContent || '').replace(/\s+/g, ' ').trim();
+    const title = rawTitle ? rawTitle.slice(0, 80) : `会话 ${cid.slice(0, 8)}`;
+    let fullUrl = '';
+    try {
+      fullUrl = new URL(rawHref, window.location.origin).href;
+    } catch {
+      fullUrl = `https://gemini.google.com/app/${cid}`;
+    }
+    const active =
+      (currentCid.length > 0 && cid === currentCid) ||
+      a.classList.contains('selected') ||
+      a.getAttribute('aria-current') === 'page';
+    sessions.push({ id: cid, title, url: fullUrl, active });
+    if (sessions.length >= 60) break;
+  }
+  return sessions;
+}
+
+function findSidebarToggleButton(): HTMLElement | null {
+  const selectors = [
+    '[data-test-id="side-nav-menu-button"]',
+    'button[aria-label*="Main menu" i]',
+    'button[aria-label*="主菜单"]',
+    'button[aria-label*="展开"]',
+    'button[aria-label*="侧边栏"]',
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return el;
+    }
+  }
+  return null;
+}
+
+async function listWebSessions() {
+  let sessions = scrapeSidebarSessions();
+  let toggled = false;
+  let toggleBtn: HTMLElement | null = null;
+  if (sessions.length === 0) {
+    toggleBtn = findSidebarToggleButton();
+    if (toggleBtn) {
+      toggleBtn.click();
+      toggled = true;
+      for (let i = 0; i < 6; i++) {
+        await sleep(150);
+        sessions = scrapeSidebarSessions();
+        if (sessions.length > 0) break;
+      }
+    }
+  }
+  if (toggled && toggleBtn) {
+    toggleBtn.click();
+    await sleep(120);
+  }
+  return {
+    ok: true,
+    sessions,
+    current_cid: extractConversationId(window.location.href),
+    current_url: window.location.href,
+  };
+}
+
+function readCurrentSessionMessages(): {
+  ok: boolean;
+  cid: string;
+  url: string;
+  title: string;
+  messages: WebSessionMessage[];
+} {
+  const turns = Array.from(document.querySelectorAll('user-query, model-response'));
+  const messages: WebSessionMessage[] = [];
+  for (const node of turns) {
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'user-query') {
+      const qEl =
+        node.querySelector('.query-text, .user-query-text') || node;
+      const txt = ((qEl as HTMLElement).innerText || qEl.textContent || '').trim();
+      if (txt) {
+        messages.push({ role: 'user', content: txt });
+      }
+    } else if (tag === 'model-response') {
+      const rEl =
+        node.querySelector('.model-response-text, message-content, .markdown') || node;
+      const md = extractNodeText(rEl);
+      if (md) {
+        messages.push({ role: 'assistant', content: md });
+      }
+    }
+  }
+  return {
+    ok: true,
+    cid: extractConversationId(window.location.href),
+    url: window.location.href,
+    title: document.title || '',
+    messages,
+  };
+}
+
+async function openWebSession(targetUrl: string) {
+  const targetCid = extractConversationId(targetUrl);
+  if (!targetCid) {
+    return { ok: false, error: '无效的 Gemini 会话地址' };
+  }
+  const currentCid = extractConversationId(window.location.href);
+  if (currentCid === targetCid) {
+    return readCurrentSessionMessages();
+  }
+
+  let matchLink = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]')).find(
+    (a) => extractConversationId(a.getAttribute('href') || '') === targetCid
+  );
+  let toggled = false;
+  let toggleBtn: HTMLElement | null = null;
+  if (!matchLink) {
+    toggleBtn = findSidebarToggleButton();
+    if (toggleBtn) {
+      toggleBtn.click();
+      toggled = true;
+      for (let i = 0; i < 6; i++) {
+        await sleep(150);
+        matchLink = Array.from(
+          document.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]')
+        ).find((a) => extractConversationId(a.getAttribute('href') || '') === targetCid);
+        if (matchLink) break;
+      }
+    }
+  }
+
+  if (!matchLink) {
+    if (toggled && toggleBtn) toggleBtn.click();
+    return { ok: false, need_tab_navigate: true, url: targetUrl };
+  }
+
+  const prevFirstText = (
+    document.querySelector('user-query, model-response')?.textContent || ''
+  ).trim();
+
+  matchLink.click();
+  if (toggled && toggleBtn) {
+    await sleep(150);
+    toggleBtn.click();
+  }
+
+  // Wait for SPA route & new conversation DOM to render (avoid reading stale previous session nodes)
+  let urlMatchedAt = 0;
+  for (let i = 0; i < 25; i++) {
+    await sleep(200);
+    if (extractConversationId(window.location.href) === targetCid) {
+      if (!urlMatchedAt) urlMatchedAt = Date.now();
+      const firstNode = document.querySelector('user-query, model-response');
+      const curFirstText = (firstNode?.textContent || '').trim();
+      if (curFirstText && curFirstText !== prevFirstText) {
+        await sleep(300);
+        break;
+      }
+      if (Date.now() - urlMatchedAt >= 1400 && firstNode) {
+        break;
+      }
+    }
+  }
+  return readCurrentSessionMessages();
+}
+
 export function initGeminiBridgeContent(): void {
   if (window.location.hostname !== 'gemini.google.com') return;
   if (/\/usage(?:\/|$)/i.test(window.location.pathname)) return;
@@ -516,6 +828,18 @@ export function initGeminiBridgeContent(): void {
     }
     if (msg.type === 'switch_model') {
       void switchWebModel(msg.model || '').then(sendResponse);
+      return true;
+    }
+    if (msg.type === 'list_sessions') {
+      void listWebSessions().then(sendResponse);
+      return true;
+    }
+    if (msg.type === 'read_messages') {
+      sendResponse(readCurrentSessionMessages());
+      return false;
+    }
+    if (msg.type === 'open_session') {
+      void openWebSession(msg.url || '').then(sendResponse);
       return true;
     }
     return false;
