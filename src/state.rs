@@ -6,6 +6,7 @@ use crate::desktop_uia::UiElementCache;
 use crate::expose::ExposeManager;
 use crate::fs_undo::FsUndoManager;
 use crate::gemini_web::GeminiWebManager;
+use crate::gemini_web_ext::GeminiWebExtHub;
 use crate::hot_reload::HotReloadManager;
 use crate::inflight::InflightTracker;
 use crate::node_hub::NodeHub;
@@ -76,6 +77,7 @@ pub struct AppState {
     pub rustxng: Arc<RustXngSidecarManager>,
     pub sandbox_proxy: Arc<OutboundProxyManager>,
     pub gemini_web: Arc<GeminiWebManager>,
+    pub gemini_web_ext: Arc<GeminiWebExtHub>,
     pub plugins: Arc<PluginManager>,
     pub approvals: Arc<ApprovalManager>,
     pub tool_pins: Arc<ToolPinManager>,
@@ -144,6 +146,7 @@ impl AppState {
             rustxng: Arc::new(RustXngSidecarManager::new()),
             sandbox_proxy: Arc::new(OutboundProxyManager::new()),
             gemini_web: Arc::new(GeminiWebManager::new()),
+            gemini_web_ext: Arc::new(GeminiWebExtHub::new()),
             plugins,
             approvals: Arc::new(ApprovalManager::new()),
             tool_pins,

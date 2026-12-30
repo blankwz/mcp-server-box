@@ -227,57 +227,57 @@ pub(in crate::mcp::tools) async fn tool_fs_batch_search(
         }
     }
 
-    let walk_cache: Arc<HashMap<(PathBuf, PathBuf), Arc<Vec<WalkedEntry>>>> =
-        tokio::task::spawn_blocking(move || {
-            let mut map = HashMap::with_capacity(unique_dirs.len());
-            for (root, abs_path) in unique_dirs {
-                let mut builder = WalkBuilder::new(&abs_path);
-                builder
-                    .hidden(false)
-                    .git_ignore(true)
-                    .add_custom_ignore_filename(".mcpignore");
-                let mut entries = Vec::new();
-                for entry in builder.build().flatten() {
-                    let p = entry.path();
-                    if p == abs_path {
-                        continue;
-                    }
-                    let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                    let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
-                    if !is_dir && !is_file {
-                        continue;
-                    }
-                    if is_mcpignored(&root, p, is_dir) {
-                        continue;
-                    }
-                    let rel_path = p
-                        .strip_prefix(&root)
-                        .unwrap_or(p)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    let file_name = p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let size_bytes = if is_file {
-                        entry.metadata().map(|m| m.len()).unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    entries.push(WalkedEntry {
-                        abs_path: p.to_path_buf(),
-                        rel_path,
-                        file_name,
-                        is_dir,
-                        size_bytes,
-                    });
+    type WalkCache = Arc<HashMap<(PathBuf, PathBuf), Arc<Vec<WalkedEntry>>>>;
+    let walk_cache: WalkCache = tokio::task::spawn_blocking(move || {
+        let mut map = HashMap::with_capacity(unique_dirs.len());
+        for (root, abs_path) in unique_dirs {
+            let mut builder = WalkBuilder::new(&abs_path);
+            builder
+                .hidden(false)
+                .git_ignore(true)
+                .add_custom_ignore_filename(".mcpignore");
+            let mut entries = Vec::new();
+            for entry in builder.build().flatten() {
+                let p = entry.path();
+                if p == abs_path {
+                    continue;
                 }
-                map.insert((root, abs_path), Arc::new(entries));
+                let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+                if !is_dir && !is_file {
+                    continue;
+                }
+                if is_mcpignored(&root, p, is_dir) {
+                    continue;
+                }
+                let rel_path = p
+                    .strip_prefix(&root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let file_name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let size_bytes = if is_file {
+                    entry.metadata().map(|m| m.len()).unwrap_or(0)
+                } else {
+                    0
+                };
+                entries.push(WalkedEntry {
+                    abs_path: p.to_path_buf(),
+                    rel_path,
+                    file_name,
+                    is_dir,
+                    size_bytes,
+                });
             }
-            Arc::new(map)
-        })
-        .await?;
+            map.insert((root, abs_path), Arc::new(entries));
+        }
+        Arc::new(map)
+    })
+    .await?;
 
     // Shared lazy text-file cache so multiple literal/regex queries read each file at most once
     let text_cache: Arc<Mutex<HashMap<PathBuf, Option<Arc<String>>>>> =
@@ -357,9 +357,8 @@ pub(in crate::mcp::tools) async fn tool_fs_batch_search(
                             Some(Some(c)) => c,
                             Some(None) => continue,
                             None => {
-                                let loaded = std::fs::read_to_string(&entry.abs_path)
-                                    .ok()
-                                    .map(Arc::new);
+                                let loaded =
+                                    std::fs::read_to_string(&entry.abs_path).ok().map(Arc::new);
                                 let mut guard =
                                     text_cache.lock().unwrap_or_else(|e| e.into_inner());
                                 guard.insert(entry.abs_path.clone(), loaded.clone());

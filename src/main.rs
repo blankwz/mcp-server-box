@@ -20,6 +20,7 @@ mod fs_budget;
 mod fs_undo;
 mod gemini_api;
 mod gemini_web;
+mod gemini_web_ext;
 mod hot_reload;
 mod inflight;
 mod install_skill;
@@ -1534,6 +1535,7 @@ pub(crate) fn build_http_app(state: Arc<state::AppState>) -> Router {
         .merge(tunnel::tunnel_proxy_router(Arc::clone(&state)))
         .merge(expose::expose_router(Arc::clone(&state)))
         .merge(gemini_web::bridge_router(Arc::clone(&state)))
+        .merge(gemini_web_ext::ws_router(Arc::clone(&state)))
         .merge(
             protocol_bridge::openapi_router(Arc::clone(&state))
                 .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))

@@ -111,9 +111,72 @@ pub(super) async fn gemini_api_install_skill_api(
     }
 }
 
+async fn build_gemini_web_status_json(state: &Arc<AppState>) -> Value {
+    let (cfg, listen_port) = {
+        let c = state.config.read().await;
+        let port = c
+            .server
+            .bind
+            .rsplit_once(':')
+            .map(|(_, p)| p.to_string())
+            .unwrap_or_else(|| "8787".to_string());
+        (c.gemini_web.clone(), port)
+    };
+    let ext_token = crate::gemini_web_ext::ensure_extension_token(state).await;
+    let ext_status = state.gemini_web_ext.status().await;
+    let mut base = serde_json::to_value(state.gemini_web.status(&cfg, &state.config_path).await)
+        .unwrap_or_else(|_| json!({}));
+    let backend_mode = if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        "extension"
+    } else {
+        "sidecar"
+    };
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("backend_mode".to_string(), json!(backend_mode));
+        obj.insert(
+            "extension_connected".to_string(),
+            json!(ext_status.connected),
+        );
+        obj.insert("extension_tabs".to_string(), json!(ext_status.tabs));
+        obj.insert("extension_token".to_string(), json!(ext_token));
+        obj.insert(
+            "extension_ws_url".to_string(),
+            json!(format!(
+                "ws://127.0.0.1:{}{}",
+                listen_port,
+                crate::gemini_web_ext::EXTENSION_WS_PATH
+            )),
+        );
+        if backend_mode == "extension" {
+            let cat = state.gemini_web_ext.catalog().await;
+            obj.insert("mode".to_string(), json!("extension"));
+            obj.insert("running".to_string(), json!(ext_status.connected));
+            obj.insert("reachable".to_string(), json!(!ext_status.tabs.is_empty()));
+            obj.insert("total_models".to_string(), json!(cat.models.len()));
+            obj.insert("available_models".to_string(), json!(cat.models.len()));
+            obj.insert("unavailable_models".to_string(), json!(0));
+            if ext_status.connected && !ext_status.tabs.is_empty() {
+                obj.insert("last_error".to_string(), Value::Null);
+            } else if ext_status.connected {
+                obj.insert(
+                    "last_error".to_string(),
+                    json!(
+                        "Chrome 扩展已连接，但尚未检测到已打开的 https://gemini.google.com 标签页"
+                    ),
+                );
+            } else {
+                obj.insert(
+                    "last_error".to_string(),
+                    json!("等待 Chrome 扩展连接到本机 WebSocket（请在浏览器加载 extensions/gemini-web-bridge 并填入配对 Token）"),
+                );
+            }
+        }
+    }
+    base
+}
+
 pub(super) async fn gemini_web_status_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.gemini_web.clone();
-    Json(state.gemini_web.status(&cfg, &state.config_path).await)
+    Json(build_gemini_web_status_json(&state).await)
 }
 
 #[derive(Deserialize)]
@@ -142,6 +205,8 @@ pub(super) struct UpdateGeminiWebConfigReq {
     cdp_address: Option<String>,
     #[serde(default)]
     timeout_secs: Option<u64>,
+    #[serde(default)]
+    backend_mode: Option<String>,
 }
 
 pub(super) async fn gemini_web_update_config_api(
@@ -197,7 +262,17 @@ pub(super) async fn gemini_web_update_config_api(
             }
         }
     }
-    let updated_cfg = {
+    if let Some(ref bm) = req.backend_mode {
+        let trimmed = bm.trim();
+        if !matches!(trimmed, "sidecar" | "extension") {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "backend_mode 仅支持 'sidecar' 或 'extension'" })),
+            )
+                .into_response();
+        }
+    }
+    {
         let mut cfg = state.config.write().await;
         if let Some(bp) = req.bin_path {
             cfg.gemini_web.bin_path = bp.trim().to_string();
@@ -234,7 +309,9 @@ pub(super) async fn gemini_web_update_config_api(
         if let Some(ts) = req.timeout_secs {
             cfg.gemini_web.timeout_secs = ts.clamp(15, 600);
         }
-        cfg.gemini_web.clone()
+        if let Some(bm) = req.backend_mode {
+            cfg.gemini_web.backend_mode = bm.trim().to_string();
+        }
     };
     if let Err(e) = state.persist_config().await {
         return (
@@ -243,13 +320,7 @@ pub(super) async fn gemini_web_update_config_api(
         )
             .into_response();
     }
-    Json(
-        state
-            .gemini_web
-            .status(&updated_cfg, &state.config_path)
-            .await,
-    )
-    .into_response()
+    Json(build_gemini_web_status_json(&state).await).into_response()
 }
 
 pub(super) async fn gemini_web_install_api(State(state): State<Arc<AppState>>) -> Response {
@@ -282,6 +353,9 @@ pub(super) async fn gemini_web_stop_api(State(state): State<Arc<AppState>>) -> R
 
 pub(super) async fn gemini_web_models_api(State(state): State<Arc<AppState>>) -> Response {
     let cfg = state.config.read().await.gemini_web.clone();
+    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        return Json(state.gemini_web_ext.catalog().await).into_response();
+    }
     match state.gemini_web.fetch_catalog(&cfg).await {
         Ok(cat) => Json(cat).into_response(),
         Err(e) => (
@@ -294,6 +368,24 @@ pub(super) async fn gemini_web_models_api(State(state): State<Arc<AppState>>) ->
 
 pub(super) async fn gemini_web_doctor_api(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let cfg = state.config.read().await.gemini_web.clone();
+    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        let ext = state.gemini_web_ext.status().await;
+        let cat = state.gemini_web_ext.catalog().await;
+        return Json(json!({
+            "ok": ext.connected && !ext.tabs.is_empty(),
+            "drift_detected": false,
+            "live_models": cat.models.len(),
+            "unavailable_models": 0,
+            "models": cat.models,
+            "error": if !ext.connected {
+                Some("Chrome 扩展未连接")
+            } else if ext.tabs.is_empty() {
+                Some("未发现已打开的 gemini.google.com 标签页")
+            } else {
+                None
+            },
+        }));
+    }
     Json(state.gemini_web.doctor(&cfg).await)
 }
 
@@ -343,6 +435,26 @@ pub(super) async fn gemini_web_chat_api(
     Json(req): Json<GeminiWebChatReq>,
 ) -> Response {
     let cfg = state.config.read().await.gemini_web.clone();
+    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        return match state
+            .gemini_web_ext
+            .chat(
+                &req.prompt,
+                req.system_prompt.as_deref(),
+                req.model.as_deref(),
+                !cfg.continue_session,
+                cfg.timeout_secs,
+            )
+            .await
+        {
+            Ok(res) => Json(res).into_response(),
+            Err(e) => (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        };
+    }
     match state
         .gemini_web
         .chat(
@@ -359,6 +471,19 @@ pub(super) async fn gemini_web_chat_api(
         Ok(res) => Json(res).into_response(),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn gemini_web_extension_rotate_token_api(
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    match crate::gemini_web_ext::rotate_extension_token(&state).await {
+        Ok(token) => Json(json!({ "ok": true, "extension_token": token })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),

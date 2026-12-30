@@ -160,6 +160,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             post(gemini_web_accounts_verify_api),
         )
         .route(
+            "/api/admin/gemini-web/extension/rotate-token",
+            post(gemini_web_extension_rotate_token_api),
+        )
+        .route(
             "/api/admin/patrol/cards",
             get(list_patrol_cards_api).post(upsert_patrol_card_api),
         )

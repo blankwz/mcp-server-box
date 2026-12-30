@@ -81,6 +81,20 @@ pub(super) async fn tool_gemini_api_run(
 
 pub(super) async fn tool_gemini_web_status(state: &Arc<AppState>) -> Result<String> {
     let cfg = state.config.read().await.gemini_web.clone();
+    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        let ext = state.gemini_web_ext.status().await;
+        let cat = state.gemini_web_ext.catalog().await;
+        return Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "mode": "extension",
+            "backend_mode": "extension",
+            "running": ext.connected,
+            "reachable": !ext.tabs.is_empty(),
+            "extension_connected": ext.connected,
+            "extension_tabs": ext.tabs,
+            "available_models": cat.models.len(),
+            "total_models": cat.models.len(),
+        }))?);
+    }
     let status = state.gemini_web.status(&cfg, &state.config_path).await;
     Ok(serde_json::to_string_pretty(&status)?)
 }
@@ -90,7 +104,11 @@ pub(super) async fn tool_gemini_web_models(
     args: &JsonObject,
 ) -> Result<String> {
     let cfg = state.config.read().await.gemini_web.clone();
-    let cat = state.gemini_web.fetch_catalog(&cfg).await?;
+    let cat = if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        state.gemini_web_ext.catalog().await
+    } else {
+        state.gemini_web.fetch_catalog(&cfg).await?
+    };
     let compact = args
         .get("compact")
         .and_then(|v| v.as_bool())
@@ -143,18 +161,31 @@ pub(super) async fn tool_gemini_web_chat(
     let max_tokens = args.get("max_tokens").and_then(|v| v.as_u64());
     let temperature = args.get("temperature").and_then(|v| v.as_f64());
     let cfg = state.config.read().await.gemini_web.clone();
-    let res = state
-        .gemini_web
-        .chat(
-            &cfg,
-            model,
-            prompt,
-            system_prompt,
-            reasoning_effort,
-            max_tokens,
-            temperature,
-        )
-        .await?;
+    let res = if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        state
+            .gemini_web_ext
+            .chat(
+                prompt,
+                system_prompt,
+                model,
+                !cfg.continue_session,
+                cfg.timeout_secs,
+            )
+            .await?
+    } else {
+        state
+            .gemini_web
+            .chat(
+                &cfg,
+                model,
+                prompt,
+                system_prompt,
+                reasoning_effort,
+                max_tokens,
+                temperature,
+            )
+            .await?
+    };
     Ok(serde_json::to_string_pretty(&res)?)
 }
 

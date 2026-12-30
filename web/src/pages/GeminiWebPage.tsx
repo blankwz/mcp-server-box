@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, InputNumber, Popconfirm, Select, Switch, Table, message } from 'antd';
+import { Button, Input, InputNumber, Popconfirm, Segmented, Select, Switch, Table, message } from 'antd';
 import {
   CheckOutlined,
   DeleteOutlined,
@@ -30,11 +30,24 @@ import {
 } from '../components/ui';
 import styles from './plugins/pluginWorkbench.module.css';
 
+interface ExtTabInfo {
+  tab_id: number;
+  url: string;
+  title: string;
+  model: string;
+  busy: boolean;
+}
+
 interface GeminiWebStatus {
   installed: boolean;
   running: boolean;
   managed_by_sidecar: boolean;
   mode: string;
+  backend_mode?: 'sidecar' | 'extension';
+  extension_connected?: boolean;
+  extension_tabs?: ExtTabInfo[];
+  extension_token?: string;
+  extension_ws_url?: string;
   base_url: string;
   admin_ui_url: string;
   bridge_base_path: string;
@@ -325,6 +338,39 @@ export function GeminiWebPage() {
     }
   };
 
+  const handleSwitchBackendMode = async (nextMode: 'sidecar' | 'extension') => {
+    setActionBusy(true);
+    try {
+      await apiFetch('/api/admin/gemini-web/config', {
+        method: 'PUT',
+        body: JSON.stringify({ backend_mode: nextMode }),
+      });
+      message.success(
+        nextMode === 'extension'
+          ? '已切换为 Chrome 插件直控模式'
+          : '已切换为内置 Go 边车模式'
+      );
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '切换运行模式失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRotateExtensionToken = async () => {
+    setActionBusy(true);
+    try {
+      await apiFetch('/api/admin/gemini-web/extension/rotate-token', { method: 'POST' });
+      message.success('已重新生成 Chrome 扩展配对 Token，请在浏览器扩展弹窗中更新');
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '重置配对 Token 失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleStart = async () => {
     setActionBusy(true);
     try {
@@ -496,15 +542,29 @@ export function GeminiWebPage() {
   }, [catalog?.models, modelSearch, modelFilter]);
 
   const bridgePath = status?.bridge_base_path || '/v1/gemini-web';
+  const backendMode: 'sidecar' | 'extension' =
+    status?.backend_mode === 'extension' ? 'extension' : 'sidecar';
+  const isExtMode = backendMode === 'extension';
+  const extTabs = status?.extension_tabs || [];
   const bridgeAlive = Boolean(status?.reachable || status?.running);
 
   return (
     <div className="mb-stack-16">
       <PageHeader
         title="Gemini Web 逆向桥接"
-        description="基于仓库内置裁剪改造的 gemini-web-bridge 轻量逆向引擎，仅保留 OpenAI 对话、Deep Research、Tool Calls 与账号轮换，零第三方桌面壳/前端依赖。"
+        description="支持「内置 Go 边车（纯协议逆向）」与「Chrome 插件直控（零风控真浏览器）」双模式自由切换，统一暴露 MCP 工具与 /v1/gemini-web OpenAI 端点。"
         actions={
           <>
+            <Segmented
+              size="small"
+              disabled={actionBusy}
+              value={backendMode}
+              options={[
+                { label: 'Go 边车模式', value: 'sidecar' },
+                { label: 'Chrome 插件模式', value: 'extension' },
+              ]}
+              onChange={(val) => void handleSwitchBackendMode(val as 'sidecar' | 'extension')}
+            />
             <Button
               size="small"
               icon={<SafetyCertificateOutlined />}
@@ -516,15 +576,17 @@ export function GeminiWebPage() {
             <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
               刷新
             </Button>
-            <Button
-              size="small"
-              type="primary"
-              icon={<ToolOutlined />}
-              loading={installing}
-              onClick={() => void handleInstall()}
-            >
-              {status?.installed ? '重新编译引擎' : '编译本地引擎'}
-            </Button>
+            {!isExtMode && (
+              <Button
+                size="small"
+                type="primary"
+                icon={<ToolOutlined />}
+                loading={installing}
+                onClick={() => void handleInstall()}
+              >
+                {status?.installed ? '重新编译引擎' : '编译本地引擎'}
+              </Button>
+            )}
           </>
         }
       />
@@ -540,13 +602,19 @@ export function GeminiWebPage() {
               status={status?.reachable ? 'ok' : status?.running ? 'warn' : 'idle'}
             />
             <span>
-              {status?.reachable
-                ? status.mode === 'external'
-                  ? '外部实例在线'
-                  : `边车在线 (PID ${status.pid ?? '-'})`
-                : status?.running
-                  ? '边车启动中'
-                  : '未运行'}
+              {isExtMode
+                ? status?.reachable
+                  ? `Chrome 插件在线（${extTabs.length} 个标签页）`
+                  : status?.extension_connected
+                    ? '插件已连接（等待打开 gemini.google.com）'
+                    : 'Chrome 插件未连接'
+                : status?.reachable
+                  ? status.mode === 'external'
+                    ? '外部实例在线'
+                    : `边车在线 (PID ${status.pid ?? '-'})`
+                  : status?.running
+                    ? '边车启动中'
+                    : '未运行'}
             </span>
           </div>
           <MetricRow>
@@ -555,18 +623,24 @@ export function GeminiWebPage() {
               value={`${status?.available_models ?? 0}/${status?.total_models ?? 0}`}
             />
             <MetricInline
-              label="已导账号"
-              value={String(accounts.length)}
+              label={isExtMode ? '已连标签页' : '已导账号'}
+              value={String(isExtMode ? extTabs.length : accounts.length)}
             />
             <MetricInline
               label="运行模式"
-              value={status?.mode === 'external' ? '外部环回' : '内置边车'}
+              value={
+                isExtMode
+                  ? 'Chrome 插件直控'
+                  : status?.mode === 'external'
+                    ? '外部环回'
+                    : '内置 Go 边车'
+              }
             />
           </MetricRow>
         </div>
         <div className={styles.telemetryRight}>
           <CopyText text={bridgePath} mono />
-          {status?.mode !== 'external' &&
+          {!isExtMode && status?.mode !== 'external' &&
             (status?.managed_by_sidecar ? (
               <Popconfirm
                 title="确认停止 gemini-web-bridge 边车进程？"
@@ -590,30 +664,34 @@ export function GeminiWebPage() {
                 启动边车
               </Button>
             ))}
-          <Button
-            size="small"
-            icon={<SyncOutlined />}
-            loading={actionBusy}
-            disabled={!status?.installed}
-            onClick={() => void handleKeepalive(false)}
-          >
-            CDP 保活
-          </Button>
-          <Popconfirm
-            title="强制通过本机 Chrome CDP 刷新会话 Cookie？"
-            description="仅当账号掉线或可用模型数为 0 时建议强制刷新。"
-            okText="强制刷新"
-            cancelText="取消"
-            onConfirm={() => void handleKeepalive(true)}
-          >
-            <Button
-              size="small"
-              loading={actionBusy}
-              disabled={!status?.installed}
-            >
-              强制刷新
-            </Button>
-          </Popconfirm>
+          {!isExtMode && (
+            <>
+              <Button
+                size="small"
+                icon={<SyncOutlined />}
+                loading={actionBusy}
+                disabled={!status?.installed}
+                onClick={() => void handleKeepalive(false)}
+              >
+                CDP 保活
+              </Button>
+              <Popconfirm
+                title="强制通过本机 Chrome CDP 刷新会话 Cookie？"
+                description="仅当账号掉线或可用模型数为 0 时建议强制刷新。"
+                okText="强制刷新"
+                cancelText="取消"
+                onConfirm={() => void handleKeepalive(true)}
+              >
+                <Button
+                  size="small"
+                  loading={actionBusy}
+                  disabled={!status?.installed}
+                >
+                  强制刷新
+                </Button>
+              </Popconfirm>
+            </>
+          )}
         </div>
       </div>
 
@@ -621,7 +699,71 @@ export function GeminiWebPage() {
         <Banner tone="danger">状态说明：{status.last_error}</Banner>
       )}
 
-      <Section
+      {isExtMode ? (
+        <Section
+          title="Chrome 插件直控（零风控真浏览器）"
+          description="复用你平时登录的 Chrome 标签页直接对话，免抓 Cookie、免 TLS 伪装、天然兼容网页端所有新模型与 Gem。"
+          actions={
+            <Popconfirm
+              title="确认重新生成 Chrome 扩展配对 Token？"
+              description="重置后需在 Chrome 扩展弹窗里重新粘贴新 Token。"
+              okText="确认重置"
+              cancelText="取消"
+              onConfirm={() => void handleRotateExtensionToken()}
+            >
+              <Button size="small" loading={actionBusy}>
+                重置配对 Token
+              </Button>
+            </Popconfirm>
+          }
+        >
+          <div className={styles.surfaceCard}>
+            <div className={styles.formGrid2}>
+              <div className={styles.formField}>
+                <span className={styles.fieldLabel}>1. 本机 WebSocket 地址（填入插件）</span>
+                <CopyText text={status?.extension_ws_url || 'ws://127.0.0.1:18787/ws/gemini-web-ext'} mono />
+              </div>
+              <div className={styles.formField}>
+                <span className={styles.fieldLabel}>2. 插件配对 Token（仅限本机环回）</span>
+                <CopyText text={status?.extension_token || ''} mono />
+              </div>
+            </div>
+
+            <div className={styles.formField}>
+              <span className={styles.fieldLabel}>3. 扩展加载步骤</span>
+              <CodeBlock
+                code={
+                  '1. Chrome 打开 chrome://extensions/ 并开启右上角「开发者模式」\n' +
+                  '2. 点击「加载已解压的扩展程序」，选择仓库内 extensions/gemini-web-bridge 目录\n' +
+                  '3. 点开扩展弹窗粘贴上方 WebSocket 地址与配对 Token，再打开 https://gemini.google.com 登录即可'
+                }
+              />
+            </div>
+
+            <Table<ExtTabInfo>
+              size="small"
+              rowKey="tab_id"
+              pagination={false}
+              dataSource={extTabs}
+              locale={{ emptyText: status?.extension_connected ? '扩展已连接，请打开 https://gemini.google.com 标签页' : '等待 Chrome 扩展连接...' }}
+              columns={[
+                { title: 'Tab ID', dataIndex: 'tab_id', key: 'tab_id', width: 90 },
+                { title: '标签页标题', dataIndex: 'title', key: 'title' },
+                { title: '当前网页模型', dataIndex: 'model', key: 'model' },
+                {
+                  title: '状态',
+                  dataIndex: 'busy',
+                  key: 'busy',
+                  render: (busy: boolean) => (
+                    <StatusChip tone={busy ? 'warning' : 'success'}>{busy ? '生成中' : '空闲'}</StatusChip>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        </Section>
+      ) : (
+        <Section
         title="账号管理（内置直管）"
         description="直接在 mcp-server-box 内管理 Google 会话 Cookie，无需打开第三方管理页。"
         actions={
@@ -726,6 +868,7 @@ export function GeminiWebPage() {
           />
         </div>
       </Section>
+      )}
 
       <Section
         title="桥接与边车配置"

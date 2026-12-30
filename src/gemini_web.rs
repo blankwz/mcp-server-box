@@ -1299,7 +1299,12 @@ async fn bridge_models_handler(
         return resp;
     }
     let cfg = state.config.read().await.gemini_web.clone();
-    match state.gemini_web.fetch_catalog(&cfg).await {
+    let cat_res = if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        Ok(state.gemini_web_ext.catalog().await)
+    } else {
+        state.gemini_web.fetch_catalog(&cfg).await
+    };
+    match cat_res {
         Ok(cat) => {
             let data: Vec<Value> = cat
                 .models
@@ -1372,6 +1377,101 @@ async fn bridge_chat_completions_handler(
             Json(json!({ "error": { "message": "Expected non-empty messages array and n=1" } })),
         )
             .into_response();
+    }
+
+    let cfg = state.config.read().await.gemini_web.clone();
+    if cfg.backend_mode.eq_ignore_ascii_case("extension") {
+        let mut system_parts = Vec::new();
+        let mut user_parts = Vec::new();
+        if let Some(msgs) = request.get("messages").and_then(Value::as_array) {
+            for m in msgs {
+                let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
+                let text = m
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if text.is_empty() {
+                    continue;
+                }
+                if role == "system" {
+                    system_parts.push(text.to_string());
+                } else {
+                    user_parts.push(format!("{role}: {text}"));
+                }
+            }
+        }
+        let prompt = if user_parts.len() == 1 {
+            user_parts[0]
+                .split_once(": ")
+                .map(|(_, body)| body.to_string())
+                .unwrap_or_else(|| user_parts[0].clone())
+        } else {
+            user_parts.join("\n\n")
+        };
+        let system_joined = system_parts.join("\n");
+        let sys_opt = if system_joined.is_empty() {
+            None
+        } else {
+            Some(system_joined.as_str())
+        };
+        let req_model = request.get("model").and_then(Value::as_str);
+        let is_stream = request
+            .get("stream")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return match state
+            .gemini_web_ext
+            .chat(
+                &prompt,
+                sys_opt,
+                req_model,
+                !cfg.continue_session,
+                cfg.timeout_secs,
+            )
+            .await
+        {
+            Ok(res) => {
+                let id = format!("chatcmpl-ext-{}", uuid::Uuid::new_v4().simple());
+                if is_stream {
+                    let chunk = json!({
+                        "id": id,
+                        "object": "chat.completion.chunk",
+                        "model": res.model,
+                        "choices": [{
+                            "index": 0,
+                            "delta": { "role": "assistant", "content": res.content },
+                            "finish_reason": "stop"
+                        }]
+                    });
+                    let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "text/event-stream; charset=utf-8")
+                        .body(Body::from(body))
+                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "id": id,
+                        "object": "chat.completion",
+                        "model": res.model,
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": res.content },
+                            "finish_reason": res.finish_reason
+                        }]
+                    })),
+                )
+                    .into_response()
+            }
+            Err(e) => (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": { "message": e.to_string() } })),
+            )
+                .into_response(),
+        };
     }
     let req_model = request.get("model").and_then(Value::as_str).unwrap_or("");
     let req_effort = request.get("reasoning_effort").and_then(Value::as_str);

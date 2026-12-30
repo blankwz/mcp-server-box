@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Gemini Web Bridge</title>
+  <style>
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13px;
+      color: #1f2937;
+      background: #f9fafb;
+    }
+    h3 { margin: 0 0 10px; font-size: 14px; display: flex; align-items: center; justify-content: space-between; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .ok { background: #dcfce7; color: #166534; }
+    .warn { background: #fef3c7; color: #92400e; }
+    .err { background: #fee2e2; color: #991b1b; }
+    label { display: block; font-size: 12px; color: #4b5563; margin: 8px 0 4px; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    button {
+      margin-top: 10px;
+      width: 100%;
+      padding: 7px 10px;
+      border: none;
+      border-radius: 6px;
+      background: #2563eb;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+    .error-box { margin-top: 8px; font-size: 11px; color: #b91c1c; word-break: break-all; }
+    .tabs { margin-top: 12px; border-top: 1px solid #e5e7eb; padding-top: 8px; }
+    .tab-item { font-size: 12px; padding: 4px 0; border-bottom: 1px dashed #e5e7eb; }
+    .tab-meta { font-size: 11px; color: #6b7280; }
+  </style>
+</head>
+<body>
+  <h3>
+    <span>Gemini Web Bridge</span>
+    <span id="stateBadge" class="badge warn">检测中</span>
+  </h3>
+  <label for="wsUrl">mcp-server-box WebSocket 地址</label>
+  <input id="wsUrl" type="text" placeholder="ws://127.0.0.1:18787/ws/gemini-web-ext" />
+  <label for="token">配对 Token（从 mcpbox 页面复制）</label>
+  <input id="token" type="password" placeholder="粘贴配对 Token" />
+  <button id="saveBtn">保存并连接</button>
+  <div id="errorBox" class="error-box"></div>
+  <div class="tabs">
+    <div style="font-weight:600;margin-bottom:4px;">已发现的 Gemini 标签页（<span id="tabCount">0</span>）</div>
+    <div id="tabList"></div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

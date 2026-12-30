@@ -16,6 +16,10 @@ fn default_gemini_web_continue_session() -> bool {
     true
 }
 
+fn default_gemini_web_backend_mode() -> String {
+    "sidecar".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeminiWebConfig {
     /// Optional explicit path to `gemini-web2api(.exe)` binary (auto-discovered if empty)
@@ -51,6 +55,12 @@ pub struct GeminiWebConfig {
     /// Request timeout in seconds (15..=600, default 180)
     #[serde(default = "default_gemini_web_timeout_secs")]
     pub timeout_secs: u64,
+    /// Active backend mode: `"sidecar"` (Go protocol bridge) or `"extension"` (Chrome extension WS)
+    #[serde(default = "default_gemini_web_backend_mode")]
+    pub backend_mode: String,
+    /// Loopback WebSocket pairing token for the built-in Chrome extension
+    #[serde(default)]
+    pub extension_token: String,
 }
 
 impl Default for GeminiWebConfig {
@@ -67,6 +77,8 @@ impl Default for GeminiWebConfig {
             auto_start: false,
             cdp_address: default_gemini_web_cdp_address(),
             timeout_secs: default_gemini_web_timeout_secs(),
+            backend_mode: default_gemini_web_backend_mode(),
+            extension_token: String::new(),
         }
     }
 }
