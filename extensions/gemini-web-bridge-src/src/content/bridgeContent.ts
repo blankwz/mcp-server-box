@@ -465,6 +465,7 @@ async function switchWebModel(targetName: string) {
 
 export function initGeminiBridgeContent(): void {
   if (window.location.hostname !== 'gemini.google.com') return;
+  if (/\/usage(?:\/|$)/i.test(window.location.pathname)) return;
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== 'object') return false;

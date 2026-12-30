@@ -40,8 +40,8 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
     e.preventDefault();
     setSaving(true);
     try {
-      dirtyRef.current = false;
       await onSaveAndConnect(wsUrl.trim() || DEFAULT_WS_URL, token.trim());
+      dirtyRef.current = false;
     } finally {
       setSaving(false);
     }
