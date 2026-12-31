@@ -1,5 +1,7 @@
-import { Button, Input, Select, Switch, Tooltip } from 'antd';
+import { useRef } from 'react';
+import { Button, Input, Select, Switch, Tag, Tooltip } from 'antd';
 import {
+  PaperClipOutlined,
   SendOutlined,
   StopOutlined,
   SyncOutlined,
@@ -7,6 +9,7 @@ import {
 } from '@ant-design/icons';
 import { QUICK_PROMPTS } from './geminiWebUtils';
 import { THINKING_OPTIONS, type ExtTabInfo } from './GeminiWebModals';
+import type { ExtChatAttachment } from './useGeminiWebChatTransport';
 import botStyles from '../bots/BotChatroomWorkspace.module.css';
 
 interface GeminiWebComposerProps {
@@ -30,9 +33,14 @@ interface GeminiWebComposerProps {
   onChangeAutoMcpName: (val: string) => void;
   asyncQueueMode: boolean;
   onChangeAsyncQueueMode: (val: boolean) => void;
+  autoPullAsync: boolean;
+  onChangeAutoPullAsync: (val: boolean) => void;
   chatNewTabSession: boolean;
   onChangeChatNewTabSession: (val: boolean) => void;
   pendingAsyncCount: number;
+  attachments: ExtChatAttachment[];
+  onAddAttachments: (files: FileList | File[]) => void;
+  onRemoveAttachment: (index: number) => void;
   draft: string;
   onChangeDraft: (val: string) => void;
   onSendChat: (overridePrompt?: string) => void;
@@ -60,14 +68,20 @@ export function GeminiWebComposer({
   onChangeAutoMcpName,
   asyncQueueMode,
   onChangeAsyncQueueMode,
+  autoPullAsync,
+  onChangeAutoPullAsync,
   chatNewTabSession,
   onChangeChatNewTabSession,
   pendingAsyncCount,
+  attachments,
+  onAddAttachments,
+  onRemoveAttachment,
   draft,
   onChangeDraft,
   onSendChat,
   onAbortChat,
 }: GeminiWebComposerProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   return (
     <div className={botStyles.composer}>
       <div className={botStyles.composerBox}>
@@ -152,6 +166,17 @@ export function GeminiWebComposer({
                   unCheckedChildren="同步实时"
                 />
               </Tooltip>
+              {asyncQueueMode && (
+                <Tooltip title="开启后，异步发送触发完成时将在后台静默检测网页生成结束并自动拉取最新回复回填">
+                  <Switch
+                    size="small"
+                    checked={autoPullAsync}
+                    onChange={onChangeAutoPullAsync}
+                    checkedChildren="自动回填"
+                    unCheckedChildren="手动同步"
+                  />
+                </Tooltip>
+              )}
               <Tooltip title="开启后每次发送都会先让网页端点击「新对话」；关闭则继续在当前网页会话中追问">
                 <Switch
                   size="small"
@@ -182,12 +207,60 @@ export function GeminiWebComposer({
           </div>
         )}
 
+        {isExtMode && attachments.length > 0 && (
+          <div className="mb-row-wrap" style={{ padding: '4px 10px 0' }}>
+            {attachments.map((att, idx) => (
+              <Tag
+                key={`${att.name}_${idx}`}
+                closable
+                onClose={() => onRemoveAttachment(idx)}
+                style={{ margin: 0 }}
+              >
+                {att.name}
+              </Tag>
+            ))}
+          </div>
+        )}
+
         <div className={botStyles.composerInputRow}>
+          {isExtMode && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.txt,.md,.pdf,.json,.csv"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onAddAttachments(e.target.files);
+                    e.target.value = '';
+                  }
+                }}
+              />
+              <Tooltip title="附带图片或文件（也可直接在输入框粘贴截图，最多 4 个、单个不超过 5MB），将通过扩展透传到网页 AI">
+                <Button
+                  size="middle"
+                  type="text"
+                  icon={<PaperClipOutlined />}
+                  disabled={!reachable || attachments.length >= 4}
+                  onClick={() => fileInputRef.current?.click()}
+                />
+              </Tooltip>
+            </>
+          )}
           <Input.TextArea
             variant="borderless"
             className={botStyles.composerTextarea}
             value={draft}
             onChange={(e) => onChangeDraft(e.target.value)}
+            onPaste={(e) => {
+              if (!isExtMode) return;
+              const files = Array.from(e.clipboardData?.files || []);
+              if (files.length > 0) {
+                onAddAttachments(files);
+              }
+            }}
             placeholder={
               reachable
                 ? autoMcpEnabled && autoMcpName.trim()

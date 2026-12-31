@@ -190,7 +190,15 @@ export function matchSiteProfile(
   for (const p of profiles) {
     if (!p || !p.enabled) continue;
     const hosts = Array.isArray(p.host_patterns) ? p.host_patterns : [];
-    const hostMatched = hosts.some((h) => String(h || '').trim().toLowerCase() === host);
+    const hostMatched = hosts.some((h) => {
+      const pattern = String(h || '').trim().toLowerCase();
+      if (!pattern) return false;
+      if (pattern.startsWith('*.')) {
+        const suffix = pattern.slice(1); // '.example.com'
+        return host.endsWith(suffix) && host.length > suffix.length;
+      }
+      return pattern === host;
+    });
     if (!hostMatched) continue;
     if (p.ignore_path_regex) {
       try {

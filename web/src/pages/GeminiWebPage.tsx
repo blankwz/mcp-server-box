@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, message } from 'antd';
 import { apiFetch } from '../api';
 import { PageHeader } from '../components/ui';
-import { GeminiWebGuideModal } from './geminiWeb/GeminiWebGuideModal';
 import {
   GeminiWebSidebar,
   type WebSidebarSessionItem,
@@ -13,12 +12,7 @@ import {
   MAX_MSGS_PER_THREAD,
   type ChatMessageItem,
 } from './geminiWeb/geminiWebUtils';
-import {
-  GeminiWebConnectionModal,
-  GeminiWebModelsModal,
-  GeminiWebSettingsModal,
-} from './geminiWeb/GeminiWebModals';
-import { GeminiWebProfilesModal } from './geminiWeb/GeminiWebProfilesModal';
+import { GeminiWebModalsHost } from './geminiWeb/GeminiWebModalsHost';
 import { GeminiWebChatHeader } from './geminiWeb/GeminiWebChatHeader';
 import { GeminiWebMessageFeed } from './geminiWeb/GeminiWebMessageFeed';
 import { GeminiWebComposer } from './geminiWeb/GeminiWebComposer';
@@ -110,6 +104,12 @@ export function GeminiWebPage() {
     setAutoMcpName,
     asyncQueueMode,
     setAsyncQueueMode,
+    autoPullAsync,
+    setAutoPullAsync,
+    attachments,
+    handleAddAttachments,
+    handleRemoveAttachment,
+    clearAttachments,
     setThreads,
     setActiveThreadId,
     modeThreads,
@@ -316,7 +316,14 @@ export function GeminiWebPage() {
     load,
   });
 
-  const { pendingAsyncCount, handleSendChat, handleAbortChat } = useGeminiWebChatTransport({
+  const {
+    pendingAsyncCount,
+    asyncQueueItems,
+    cancelAsyncQueueItem,
+    clearAsyncQueueItems,
+    handleSendChat,
+    handleAbortChat,
+  } = useGeminiWebChatTransport({
     isExtMode,
     status,
     activeExtTab,
@@ -327,10 +334,14 @@ export function GeminiWebPage() {
     chatThinking,
     chatNewTabSession,
     asyncQueueMode,
+    autoPullAsync,
     autoMcpEnabled,
     autoMcpName,
     draft,
     setDraft,
+    attachments,
+    onClearAttachments: clearAttachments,
+    onPullWebMessages: handlePullWebMessages,
     setChatBusy,
     activeThread,
     setThreads,
@@ -499,6 +510,9 @@ export function GeminiWebPage() {
             isExtMode={isExtMode}
             asyncQueueMode={asyncQueueMode}
             pendingAsyncCount={pendingAsyncCount}
+            asyncQueueItems={asyncQueueItems}
+            onCancelAsyncItem={cancelAsyncQueueItem}
+            onClearAsyncItems={clearAsyncQueueItems}
             status={status}
             activeExtTab={activeExtTab}
             actionBusy={actionBusy}
@@ -552,9 +566,14 @@ export function GeminiWebPage() {
             onChangeAutoMcpName={setAutoMcpName}
             asyncQueueMode={asyncQueueMode}
             onChangeAsyncQueueMode={setAsyncQueueMode}
+            autoPullAsync={autoPullAsync}
+            onChangeAutoPullAsync={setAutoPullAsync}
             chatNewTabSession={chatNewTabSession}
             onChangeChatNewTabSession={setChatNewTabSession}
             pendingAsyncCount={pendingAsyncCount}
+            attachments={attachments}
+            onAddAttachments={handleAddAttachments}
+            onRemoveAttachment={handleRemoveAttachment}
             draft={draft}
             onChangeDraft={setDraft}
             onSendChat={(qp) => void handleSendChat(qp)}
@@ -563,59 +582,33 @@ export function GeminiWebPage() {
         </section>
       </div>
 
-      <GeminiWebProfilesModal
-        open={profilesModalOpen}
-        onClose={() => setProfilesModalOpen(false)}
-        extTabs={extTabs}
-      />
-
-      <GeminiWebGuideModal
-        open={guideModalOpen}
-        onClose={() => setGuideModalOpen(false)}
-        defaultTab={guideDefaultTab}
-        status={status}
-        bridgePath={bridgePath}
-      />
-
-      <GeminiWebConnectionModal
-        open={connModalOpen}
-        onClose={() => setConnModalOpen(false)}
+      <GeminiWebModalsHost
         isExtMode={isExtMode}
         status={status}
         bridgeAlive={bridgeAlive}
+        bridgePath={bridgePath}
         extTabs={extTabs}
         accounts={accounts}
+        catalog={catalog}
+        filteredModels={filteredModels}
+        profilesModalOpen={profilesModalOpen}
+        onCloseProfiles={() => setProfilesModalOpen(false)}
+        guideModalOpen={guideModalOpen}
+        guideDefaultTab={guideDefaultTab}
+        onCloseGuide={() => setGuideModalOpen(false)}
+        connModalOpen={connModalOpen}
+        onCloseConn={() => setConnModalOpen(false)}
+        settingsModalOpen={settingsModalOpen}
+        onCloseSettings={() => setSettingsModalOpen(false)}
+        modelsModalOpen={modelsModalOpen}
+        onCloseModels={() => setModelsModalOpen(false)}
         cookieInput={cookieInput}
         onChangeCookieInput={setCookieInput}
         accountBusy={accountBusy}
         actionBusy={actionBusy}
         installing={installing}
-        onRotateExtensionToken={() => void handleRotateExtensionToken()}
-        onExtTabAction={(tabId, act) => void handleExtTabAction(tabId, act)}
-        onSelectExtTab={(tabId) => setSelectedExtTabId(tabId)}
-        onImportChrome={() => void handleImportChrome()}
-        onImportCdp={() => void handleImportCdp()}
-        onImportCookie={() => void handleImportCookie()}
-        onToggleAccount={(id, en) => void handleToggleAccount(id, en)}
-        onFetchAccountUsage={(id) => void handleFetchAccountUsage(id)}
-        onVerifyAccount={(id) => void handleVerifyAccount(id)}
-        onDeleteAccount={(id) => void handleDeleteAccount(id)}
-        onSelectAccount={(id) => setSelectedAccountId(id)}
-        onInstall={() => void handleInstall()}
-        onStart={() => void handleStart()}
-        onStop={() => void handleStop()}
-        onKeepalive={(force) => void handleKeepalive(force)}
-      />
-
-      <GeminiWebSettingsModal
-        open={settingsModalOpen}
-        onClose={() => setSettingsModalOpen(false)}
-        isExtMode={isExtMode}
-        status={status}
-        bridgePath={bridgePath}
         isDirty={isDirty}
         saving={saving}
-        actionBusy={actionBusy}
         portInput={portInput}
         externalUrlInput={externalUrlInput}
         binPathInput={binPathInput}
@@ -636,33 +629,28 @@ export function GeminiWebPage() {
         onChangeAutoStart={setAutoStartInput}
         onChangeCdpAddress={setCdpAddressInput}
         onChangeTimeout={setTimeoutInput}
-        onRotateExtensionToken={() => void handleRotateExtensionToken()}
-        onSave={() => void handleSaveConfig()}
-        onDiscard={() => status && syncFromStatus(status)}
-      />
-
-      <GeminiWebModelsModal
-        open={modelsModalOpen}
-        onClose={() => setModelsModalOpen(false)}
-        catalog={catalog}
-        filteredModels={filteredModels}
         modelSearch={modelSearch}
         modelFilter={modelFilter}
-        defaultModelInput={defaultModelInput}
-        onChangeSearch={setModelSearch}
-        onChangeFilter={setModelFilter}
-        onSetDefaultModel={(id) => {
-          setDefaultModelInput(id);
-          message.info(`已填入默认模型：${id}（请在「设置」弹窗中保存生效）`);
-        }}
-        onPickModelForChat={(id) => {
-          if (isExtMode && id.startsWith('gemini-ext-tab-')) {
-            const parsed = Number(id.replace('gemini-ext-tab-', ''));
-            if (Number.isFinite(parsed)) setSelectedExtTabId(parsed);
-          } else {
-            setChatModel(id);
-          }
-        }}
+        onChangeModelSearch={setModelSearch}
+        onChangeModelFilter={setModelFilter}
+        onRotateExtensionToken={() => void handleRotateExtensionToken()}
+        onExtTabAction={(tabId, act) => void handleExtTabAction(tabId, act)}
+        onSelectExtTab={setSelectedExtTabId}
+        onSelectAccount={setSelectedAccountId}
+        onSelectChatModel={setChatModel}
+        onImportChrome={() => void handleImportChrome()}
+        onImportCdp={() => void handleImportCdp()}
+        onImportCookie={() => void handleImportCookie()}
+        onToggleAccount={(id, en) => void handleToggleAccount(id, en)}
+        onFetchAccountUsage={(id) => void handleFetchAccountUsage(id)}
+        onVerifyAccount={(id) => void handleVerifyAccount(id)}
+        onDeleteAccount={(id) => void handleDeleteAccount(id)}
+        onInstall={() => void handleInstall()}
+        onStart={() => void handleStart()}
+        onStop={() => void handleStop()}
+        onKeepalive={(force) => void handleKeepalive(force)}
+        onSaveConfig={() => void handleSaveConfig()}
+        onDiscardConfig={() => status && syncFromStatus(status)}
       />
     </div>
   );

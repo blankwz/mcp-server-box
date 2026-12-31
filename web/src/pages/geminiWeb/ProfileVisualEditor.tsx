@@ -11,8 +11,9 @@ import {
   Tooltip,
   message,
 } from 'antd';
-import { CopyOutlined, DeleteOutlined } from '@ant-design/icons';
+import { BugOutlined, CopyOutlined, DeleteOutlined, LinkOutlined } from '@ant-design/icons';
 import {
+  buildAiRepairPrompt,
   SELECTOR_LABELS,
   type SelectorProbeReport,
   type WebAiSiteProfile,
@@ -90,8 +91,42 @@ export function ProfileVisualEditor({
                 }
               />
             </Space>
-            <Space size={6}>
-              <Tooltip title="复制当前站点配方的完整 JSON，便于分享或交给 AI 调试修复">
+            <Space size={6} wrap>
+              {activeProfile.host_patterns?.[0] && (
+                <Tooltip title={`在新标签页打开 https://${activeProfile.host_patterns[0]}`}>
+                  <Button
+                    size="small"
+                    icon={<LinkOutlined />}
+                    onClick={() => {
+                      const host = activeProfile.host_patterns[0]
+                        .trim()
+                        .replace(/^https?:\/\//, '')
+                        .replace(/\/.*$/, '');
+                      if (host) window.open(`https://${host}/`, '_blank', 'noopener,noreferrer');
+                    }}
+                  >
+                    打开站点
+                  </Button>
+                </Tooltip>
+              )}
+              <Tooltip title="打包当前站点配置与 DOM 探测结果，一键复制给 AI（配合 web-ai-bridge-adapter 技能）快速修复失效选择器">
+                <Button
+                  size="small"
+                  icon={<BugOutlined />}
+                  onClick={async () => {
+                    const text = buildAiRepairPrompt(activeProfile, probeReport);
+                    try {
+                      await navigator.clipboard.writeText(text);
+                      message.success('已复制 AI 修复诊断包，可直接粘贴发给 AI 生成新配方');
+                    } catch {
+                      message.error('复制失败，请检查浏览器剪贴板权限');
+                    }
+                  }}
+                >
+                  复制 AI 修复包
+                </Button>
+              </Tooltip>
+              <Tooltip title="复制当前站点配方的完整 JSON，便于分享或备份">
                 <Button
                   size="small"
                   icon={<CopyOutlined />}

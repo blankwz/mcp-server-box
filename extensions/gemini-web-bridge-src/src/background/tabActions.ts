@@ -1,6 +1,7 @@
 import type { BridgeTabInfo } from '../shared/types';
 import { enqueueTabOp } from './tabQueue';
 import { isAllowedTargetUrl, scanWebAiTabs } from './tabScanner';
+import { ensureTabAwake } from './tabWakeup';
 
 export interface BridgeDispatchDeps {
   sendJson: (obj: Record<string, unknown>) => void;
@@ -244,6 +245,7 @@ async function executeQueuedTabAction(
                 ? 'probe_selectors'
                 : 'new_chat';
   try {
+    await ensureTabAwake(target.tab_id);
     const res = await chrome.tabs.sendMessage(target.tab_id, {
       type: msgType,
       model,

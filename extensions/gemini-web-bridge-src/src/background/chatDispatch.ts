@@ -1,6 +1,7 @@
 import { enqueueTabOp, getTabQueueDepth } from './tabQueue';
 import { getActiveTabsMap, scanWebAiTabs } from './tabScanner';
 import { friendlyTabError, type BridgeDispatchDeps } from './tabActions';
+import { ensureTabAwake } from './tabWakeup';
 
 export async function handleChatRequest(
   msg: Record<string, unknown>,
@@ -13,6 +14,7 @@ export async function handleChatRequest(
   const new_chat = Boolean(msg.new_chat);
   const fire_and_forget = Boolean(msg.fire_and_forget);
   const timeout_secs = Number(msg.timeout_secs) || 180;
+  const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
 
   const tabs = await scanWebAiTabs();
   let target = tab_id != null ? tabs.find((t) => t.tab_id === tab_id) : undefined;
@@ -45,6 +47,7 @@ export async function handleChatRequest(
     deps.sendJson({ type: 'tabs_update', tabs: Array.from(tabsMap.values()) });
 
     try {
+      await ensureTabAwake(targetTab.tab_id);
       const res = await chrome.tabs.sendMessage(targetTab.tab_id, {
         type: 'run_chat',
         request_id,
@@ -52,6 +55,7 @@ export async function handleChatRequest(
         new_chat,
         fire_and_forget,
         timeout_secs,
+        attachments,
       });
       if (res && res.ok) {
         deps.sendJson({

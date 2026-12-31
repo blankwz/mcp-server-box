@@ -1,7 +1,12 @@
 // mcp-server-box Gemini Web Bridge — MV3 Service Worker Module
 // Bridges logged-in gemini.google.com tabs to local mcp-server-box via loopback WebSocket.
 
-import { saveStoredSiteProfiles, type WebAiSiteProfile } from '../shared/siteProfiles';
+import {
+  loadStoredSiteProfiles,
+  saveStoredSiteProfiles,
+  type WebAiSiteProfile,
+} from '../shared/siteProfiles';
+import { syncDynamicSiteScripts } from './dynamicScripts';
 import { isQuotaSyncTab } from './quotaSync';
 import { handleChatRequest } from './chatDispatch';
 import { handleTabAction } from './tabActions';
@@ -127,6 +132,7 @@ async function connect(): Promise<void> {
     if (msg.type === 'profiles_sync' && Array.isArray(msg.profiles)) {
       const nextProfiles = msg.profiles as WebAiSiteProfile[];
       setCachedSiteProfiles(nextProfiles);
+      void syncDynamicSiteScripts(nextProfiles);
       void saveStoredSiteProfiles(nextProfiles).then(async () => {
         const tabs = await scanWebAiTabs();
         for (const t of tabs) {
@@ -258,6 +264,11 @@ export function initBridge(): void {
 
   chrome.runtime.onInstalled.addListener(() => {
     void connect();
+  });
+
+  void loadStoredSiteProfiles().then((profiles) => {
+    setCachedSiteProfiles(profiles);
+    void syncDynamicSiteScripts(profiles);
   });
 
   void connect();

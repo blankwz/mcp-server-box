@@ -1,5 +1,6 @@
-import { Button, Popconfirm, Tooltip } from 'antd';
+import { Button, Popconfirm, Popover, Space, Tag, Tooltip } from 'antd';
 import {
+  CloseOutlined,
   DeleteOutlined,
   PlusOutlined,
   SafetyCertificateOutlined,
@@ -8,6 +9,7 @@ import {
 } from '@ant-design/icons';
 import { StatusChip } from '../../components/ui';
 import type { ExtTabInfo, GeminiWebStatus } from './GeminiWebModals';
+import type { AsyncQueueTaskItem } from './useGeminiWebChatTransport';
 import botStyles from '../bots/BotChatroomWorkspace.module.css';
 import pageStyles from '../GeminiWebPage.module.css';
 
@@ -17,6 +19,9 @@ interface GeminiWebChatHeaderProps {
   isExtMode: boolean;
   asyncQueueMode: boolean;
   pendingAsyncCount: number;
+  asyncQueueItems: AsyncQueueTaskItem[];
+  onCancelAsyncItem: (id: string) => void;
+  onClearAsyncItems: () => void;
   status: GeminiWebStatus | null;
   activeExtTab: ExtTabInfo | null;
   actionBusy: boolean;
@@ -34,6 +39,9 @@ export function GeminiWebChatHeader({
   isExtMode,
   asyncQueueMode,
   pendingAsyncCount,
+  asyncQueueItems,
+  onCancelAsyncItem,
+  onClearAsyncItems,
   status,
   activeExtTab,
   actionBusy,
@@ -56,10 +64,106 @@ export function GeminiWebChatHeader({
                 : 'Chrome 插件 · 同步流式'
               : 'Go 边车协议'}
           </span>
-          {pendingAsyncCount > 0 && (
-            <Tooltip title={`当前有 ${pendingAsyncCount} 条消息正在异步队列中依次触发网页发送`}>
-              <span className={pageStyles.queueBadge}>排队中 {pendingAsyncCount}</span>
-            </Tooltip>
+          {(pendingAsyncCount > 0 || asyncQueueItems.length > 0) && (
+            <Popover
+              trigger="click"
+              placement="bottomLeft"
+              title={
+                <div className="mb-row-between" style={{ gap: 12 }}>
+                  <span>异步发送队列 ({asyncQueueItems.length})</span>
+                  {asyncQueueItems.some((i) => i.status !== 'queued' && i.status !== 'sending') && (
+                    <Button size="small" type="link" onClick={onClearAsyncItems}>
+                      清理已完成
+                    </Button>
+                  )}
+                </div>
+              }
+              content={
+                <div style={{ width: 320, maxHeight: 260, overflowY: 'auto' }}>
+                  {asyncQueueItems.length === 0 ? (
+                    <div className="mb-muted">当前无排队任务</div>
+                  ) : (
+                    <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                      {asyncQueueItems.map((item) => (
+                        <div
+                          key={item.id}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            padding: '4px 6px',
+                            borderRadius: 6,
+                            border: '1px solid var(--ant-color-border-secondary, #eee)',
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div
+                              style={{
+                                fontSize: 12,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={item.promptPreview}
+                            >
+                              {item.promptPreview}
+                            </div>
+                            <div style={{ fontSize: 11, opacity: 0.7 }}>
+                              {item.targetLabel} · {item.createdAt}
+                            </div>
+                          </div>
+                          <Space size={4}>
+                            <Tag
+                              color={
+                                item.status === 'sent'
+                                  ? 'success'
+                                  : item.status === 'sending'
+                                    ? 'processing'
+                                    : item.status === 'error'
+                                      ? 'error'
+                                      : item.status === 'cancelled'
+                                        ? 'default'
+                                        : 'warning'
+                              }
+                              style={{ margin: 0 }}
+                            >
+                              {item.status === 'queued'
+                                ? '排队中'
+                                : item.status === 'sending'
+                                  ? '触发中'
+                                  : item.status === 'sent'
+                                    ? '已触发'
+                                    : item.status === 'cancelled'
+                                      ? '已取消'
+                                      : '失败'}
+                            </Tag>
+                            {item.status === 'queued' && (
+                              <Tooltip title="取消此排队任务">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<CloseOutlined />}
+                                  onClick={() => onCancelAsyncItem(item.id)}
+                                />
+                              </Tooltip>
+                            )}
+                          </Space>
+                        </div>
+                      ))}
+                    </Space>
+                  )}
+                </div>
+              }
+            >
+              <Tooltip title="点击查看异步发送队列明细并可取消未执行项">
+                <span className={pageStyles.queueBadge} style={{ cursor: 'pointer' }}>
+                  {pendingAsyncCount > 0
+                    ? `排队中 ${pendingAsyncCount}`
+                    : `队列记录 ${asyncQueueItems.length}`}
+                </span>
+              </Tooltip>
+            </Popover>
           )}
           {status?.last_error && !status.reachable && (
             <StatusChip tone="danger">异常</StatusChip>

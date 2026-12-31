@@ -15,6 +15,16 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 pub const EXTENSION_WS_PATH: &str = "/ws/gemini-web-ext";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtChatAttachment {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExtTabInfo {
     pub tab_id: i64,
     #[serde(default)]
@@ -114,6 +124,28 @@ impl GeminiWebExtHub {
             new_chat,
             timeout_secs,
             false,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn chat_with_attachments(
+        &self,
+        prompt: &str,
+        system_prompt: Option<&str>,
+        requested_model: Option<&str>,
+        new_chat: bool,
+        timeout_secs: u64,
+        attachments: &[ExtChatAttachment],
+    ) -> Result<GeminiWebChatResult> {
+        self.chat_with_mode(
+            prompt,
+            system_prompt,
+            requested_model,
+            new_chat,
+            timeout_secs,
+            false,
+            attachments,
         )
         .await
     }
@@ -121,6 +153,7 @@ impl GeminiWebExtHub {
     /// Fire-and-forget async dispatch: enqueues the prompt on the target tab,
     /// triggers browser input/click submission, and returns immediately once
     /// submission is confirmed without blocking on the full model response.
+    #[allow(dead_code)]
     pub async fn chat_fire_and_forget(
         &self,
         prompt: &str,
@@ -128,8 +161,36 @@ impl GeminiWebExtHub {
         requested_model: Option<&str>,
         new_chat: bool,
     ) -> Result<GeminiWebChatResult> {
-        self.chat_with_mode(prompt, system_prompt, requested_model, new_chat, 30, true)
-            .await
+        self.chat_with_mode(
+            prompt,
+            system_prompt,
+            requested_model,
+            new_chat,
+            30,
+            true,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn chat_fire_and_forget_with_attachments(
+        &self,
+        prompt: &str,
+        system_prompt: Option<&str>,
+        requested_model: Option<&str>,
+        new_chat: bool,
+        attachments: &[ExtChatAttachment],
+    ) -> Result<GeminiWebChatResult> {
+        self.chat_with_mode(
+            prompt,
+            system_prompt,
+            requested_model,
+            new_chat,
+            30,
+            true,
+            attachments,
+        )
+        .await
     }
 
     async fn chat_with_mode(
@@ -140,6 +201,7 @@ impl GeminiWebExtHub {
         new_chat: bool,
         timeout_secs: u64,
         fire_and_forget: bool,
+        attachments: &[ExtChatAttachment],
     ) -> Result<GeminiWebChatResult> {
         let prompt_trimmed = prompt.trim();
         if prompt_trimmed.is_empty() {
@@ -206,6 +268,7 @@ impl GeminiWebExtHub {
             "new_chat": new_chat,
             "timeout_secs": clamped_timeout,
             "fire_and_forget": fire_and_forget,
+            "attachments": attachments,
         });
 
         if conn_tx.send(payload.to_string()).is_err() {
@@ -230,6 +293,7 @@ impl GeminiWebExtHub {
     }
 
     /// Dispatch a chat request with a live delta channel for true SSE streaming.
+    #[allow(dead_code)]
     pub async fn chat_stream(
         &self,
         prompt: &str,
@@ -237,6 +301,30 @@ impl GeminiWebExtHub {
         requested_model: Option<&str>,
         new_chat: bool,
         timeout_secs: u64,
+    ) -> Result<(
+        String,
+        mpsc::UnboundedReceiver<String>,
+        oneshot::Receiver<Result<GeminiWebChatResult>>,
+    )> {
+        self.chat_stream_with_attachments(
+            prompt,
+            system_prompt,
+            requested_model,
+            new_chat,
+            timeout_secs,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn chat_stream_with_attachments(
+        &self,
+        prompt: &str,
+        system_prompt: Option<&str>,
+        requested_model: Option<&str>,
+        new_chat: bool,
+        timeout_secs: u64,
+        attachments: &[ExtChatAttachment],
     ) -> Result<(
         String,
         mpsc::UnboundedReceiver<String>,
@@ -304,6 +392,7 @@ impl GeminiWebExtHub {
             "system_prompt": system_prompt.unwrap_or(""),
             "new_chat": new_chat,
             "timeout_secs": clamped_timeout,
+            "attachments": attachments,
         });
         if conn_tx.send(payload.to_string()).is_err() {
             let mut guard = self.inner.lock().await;

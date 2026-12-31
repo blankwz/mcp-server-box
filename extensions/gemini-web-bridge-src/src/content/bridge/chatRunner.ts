@@ -74,12 +74,76 @@ export function clickStopButton(): boolean {
   return false;
 }
 
+export interface ExtChatAttachment {
+  name: string;
+  mime_type: string;
+  data_base64: string;
+}
+
+function base64ToFile(att: ExtChatAttachment): File | null {
+  try {
+    const raw = (att.data_base64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+    if (!raw) return null;
+    const bin = atob(raw);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const mime = (att.mime_type || 'application/octet-stream').trim();
+    const name = (att.name || 'attachment.bin').trim();
+    return new File([bytes], name, { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+async function injectAttachments(
+  input: HTMLElement,
+  attachments: ExtChatAttachment[]
+): Promise<boolean> {
+  if (!attachments || attachments.length === 0) return false;
+  const files = attachments
+    .slice(0, 4)
+    .map(base64ToFile)
+    .filter((f): f is File => f !== null);
+  if (files.length === 0) return false;
+
+  const dt = new DataTransfer();
+  for (const f of files) {
+    dt.items.add(f);
+  }
+  input.focus();
+  try {
+    const pasteEvt = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    input.dispatchEvent(pasteEvt);
+  } catch {
+    // Fallback to synthetic drop event
+    try {
+      const dropEvt = new DragEvent('drop', {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: dt,
+      });
+      input.dispatchEvent(dropEvt);
+    } catch {
+      return false;
+    }
+  }
+  await sleep(550);
+  return true;
+}
+
 export async function runChat(
   prompt: string,
   requestId: string,
   newChat: boolean,
   timeoutSecs?: number,
-  fireAndForget?: boolean
+  fireAndForget?: boolean,
+  attachments?: ExtChatAttachment[]
 ): Promise<{
   ok: boolean;
   content?: string;
@@ -112,6 +176,9 @@ export async function runChat(
     let expectedCid = extractConversationId(window.location.href);
     const promptHead = normalizePromptHead(prompt);
 
+    if (attachments && attachments.length > 0) {
+      await injectAttachments(input, attachments);
+    }
     await setPromptText(input, prompt);
     let sendBtn: HTMLButtonElement | null = null;
     for (let i = 0; i < 5; i++) {

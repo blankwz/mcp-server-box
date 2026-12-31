@@ -1,6 +1,6 @@
 //! OpenAI-compatible Server-Sent Events (SSE) streaming adapter for Chrome Extension Bridge.
 
-use crate::gemini_web_ext::GeminiWebExtHub;
+use crate::gemini_web_ext::{ExtChatAttachment, GeminiWebExtHub};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -19,13 +19,34 @@ impl GeminiWebExtHub {
         new_chat: bool,
         timeout_secs: u64,
     ) -> Response {
+        self.stream_openai_sse_response_with_attachments(
+            prompt,
+            system_prompt,
+            requested_model,
+            new_chat,
+            timeout_secs,
+            &[],
+        )
+        .await
+    }
+
+    pub async fn stream_openai_sse_response_with_attachments(
+        self: &Arc<Self>,
+        prompt: &str,
+        system_prompt: Option<&str>,
+        requested_model: Option<&str>,
+        new_chat: bool,
+        timeout_secs: u64,
+        attachments: &[ExtChatAttachment],
+    ) -> Response {
         let (req_id, mut delta_rx, done_rx) = match self
-            .chat_stream(
+            .chat_stream_with_attachments(
                 prompt,
                 system_prompt,
                 requested_model,
                 new_chat,
                 timeout_secs,
+                attachments,
             )
             .await
         {

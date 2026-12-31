@@ -436,6 +436,8 @@ pub(super) struct GeminiWebChatReq {
     stream: bool,
     #[serde(default)]
     async_mode: bool,
+    #[serde(default)]
+    attachments: Vec<crate::gemini_web_ext::ExtChatAttachment>,
 }
 
 pub(super) async fn gemini_web_chat_api(
@@ -444,15 +446,30 @@ pub(super) async fn gemini_web_chat_api(
 ) -> Response {
     let cfg = state.config.read().await.gemini_web.clone();
     if cfg.is_extension_mode() {
+        if req.attachments.len() > 4 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "单次最多附带 4 个附件" })),
+            )
+                .into_response();
+        }
+        if req.attachments.iter().any(|a| a.data_base64.len() > 7_500_000) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "单个附件体积不能超过 5MB" })),
+            )
+                .into_response();
+        }
         let new_chat = req.new_chat.unwrap_or(!cfg.continue_session);
         if req.async_mode {
             return match state
                 .gemini_web_ext
-                .chat_fire_and_forget(
+                .chat_fire_and_forget_with_attachments(
                     &req.prompt,
                     req.system_prompt.as_deref(),
                     req.model.as_deref(),
                     new_chat,
+                    &req.attachments,
                 )
                 .await
             {
@@ -474,23 +491,25 @@ pub(super) async fn gemini_web_chat_api(
         if req.stream {
             return state
                 .gemini_web_ext
-                .stream_openai_sse_response(
+                .stream_openai_sse_response_with_attachments(
                     &req.prompt,
                     req.system_prompt.as_deref(),
                     req.model.as_deref(),
                     new_chat,
                     cfg.timeout_secs,
+                    &req.attachments,
                 )
                 .await;
         }
         return match state
             .gemini_web_ext
-            .chat(
+            .chat_with_attachments(
                 &req.prompt,
                 req.system_prompt.as_deref(),
                 req.model.as_deref(),
                 new_chat,
                 cfg.timeout_secs,
+                &req.attachments,
             )
             .await
         {

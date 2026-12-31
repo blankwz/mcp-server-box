@@ -77,6 +77,211 @@ export function createBlankProfile(index: number): WebAiSiteProfile {
       response_format: 'markdown_dom',
       model_filter_regex: '',
     },
-    notes: '自定义站点配方；启用前请确认 Chrome 扩展 manifest 已包含该域名权限。',
+    notes: '自定义站点配方；启用前请确认 Chrome 扩展已获该域名权限（扩展将自动动态注册脚本）。',
   };
+}
+
+export const PRESET_SITE_TEMPLATES: WebAiSiteProfile[] = [
+  {
+    id: 'chatgpt',
+    name: 'ChatGPT Web',
+    enabled: false,
+    host_patterns: ['chatgpt.com', 'chat.openai.com'],
+    ignore_path_regex: '^/(auth|gpts|settings)',
+    conversation_id_regex: '/c/([a-zA-Z0-9_-]+)',
+    selectors: {
+      input: ['#prompt-textarea', 'div[contenteditable="true"][id="prompt-textarea"]', 'textarea'],
+      send_button: ['button[data-testid="send-button"]', 'button[aria-label*="Send" i]'],
+      stop_button: ['button[data-testid="stop-button"]', 'button[aria-label*="Stop" i]'],
+      user_query: ['[data-message-author-role="user"]'],
+      model_response: ['[data-message-author-role="assistant"] .markdown', '[data-message-author-role="assistant"]'],
+      model_label: ['button[data-testid="model-switcher-dropdown-button"]'],
+      model_switcher: ['button[data-testid="model-switcher-dropdown-button"]'],
+      model_menu_items: ['[role="menuitem"]'],
+      new_chat_button: ['a[href="/"]', 'button[aria-label*="New chat" i]'],
+      sidebar_toggle: ['button[aria-label*="sidebar" i]'],
+      sidebar_links: ['nav a[href*="/c/"]'],
+      sidebar_title: ['div', 'span'],
+      forbidden_ancestors: ['footer', '[data-testid="profile-button"]'],
+    },
+    behavior: {
+      input_mode: 'contenteditable',
+      submit_fallback_enter: true,
+      stable_ms: 1500,
+      poll_interval_ms: 400,
+      click_verify_hit: true,
+      response_format: 'markdown_dom',
+      model_filter_regex: '',
+    },
+    notes: 'ChatGPT 预设模板（默认停用）。启用后请在扩展弹窗或站点页授予权限并使用「探测 DOM」校准。',
+  },
+  {
+    id: 'claude',
+    name: 'Claude Web',
+    enabled: false,
+    host_patterns: ['claude.ai'],
+    ignore_path_regex: '^/(login|settings)',
+    conversation_id_regex: '/chat/([a-zA-Z0-9_-]+)',
+    selectors: {
+      input: ['div.ProseMirror[contenteditable="true"]', '[contenteditable="true"]'],
+      send_button: ['button[aria-label*="Send" i]', 'button[type="submit"]'],
+      stop_button: ['button[aria-label*="Stop" i]'],
+      user_query: ['[data-testid="user-message"]'],
+      model_response: ['.font-claude-message', '[data-testid="assistant-message"]'],
+      model_label: ['button[data-testid="model-selector-dropdown"]'],
+      model_switcher: ['button[data-testid="model-selector-dropdown"]'],
+      model_menu_items: ['[role="menuitem"]', '[role="option"]'],
+      new_chat_button: ['a[href="/new"]', 'button[aria-label*="New chat" i]'],
+      sidebar_toggle: ['button[aria-label*="sidebar" i]'],
+      sidebar_links: ['nav a[href*="/chat/"]'],
+      sidebar_title: ['span', 'div'],
+      forbidden_ancestors: ['footer'],
+    },
+    behavior: {
+      input_mode: 'contenteditable',
+      submit_fallback_enter: true,
+      stable_ms: 1500,
+      poll_interval_ms: 400,
+      click_verify_hit: true,
+      response_format: 'markdown_dom',
+      model_filter_regex: '',
+    },
+    notes: 'Claude 预设模板（默认停用）。启用后可使用「探测 DOM」一键核验选择器命中情况。',
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek Chat',
+    enabled: false,
+    host_patterns: ['chat.deepseek.com'],
+    ignore_path_regex: '^/(sign_in|login)',
+    conversation_id_regex: '/a/chat/s/([a-zA-Z0-9_-]+)',
+    selectors: {
+      input: ['textarea#chat-input', 'textarea'],
+      send_button: ['div[role="button"][aria-disabled="false"]:has(svg)', 'button[type="submit"]'],
+      stop_button: ['button[aria-label*="Stop" i]', 'button[aria-label*="停止"]'],
+      user_query: ['.fbb737a4', '[data-role="user"]'],
+      model_response: ['.ds-markdown', '.markdown-body'],
+      model_label: [],
+      model_switcher: [],
+      model_menu_items: [],
+      new_chat_button: ['a[href="/"]', 'div[role="button"][aria-label*="新对话"]'],
+      sidebar_toggle: [],
+      sidebar_links: ['a[href*="/a/chat/s/"]'],
+      sidebar_title: ['div', 'span'],
+      forbidden_ancestors: ['footer'],
+    },
+    behavior: {
+      input_mode: 'textarea',
+      submit_fallback_enter: true,
+      stable_ms: 1400,
+      poll_interval_ms: 400,
+      click_verify_hit: true,
+      response_format: 'markdown_dom',
+      model_filter_regex: '',
+    },
+    notes: 'DeepSeek 预设模板（默认停用）。',
+  },
+  {
+    id: 'kimi',
+    name: 'Kimi Web',
+    enabled: false,
+    host_patterns: ['www.kimi.com', 'kimi.moonshot.cn'],
+    ignore_path_regex: '^/(login|settings)',
+    conversation_id_regex: '/chat/([a-zA-Z0-9_-]+)',
+    selectors: {
+      input: ['div.chat-input-editor[contenteditable="true"]', '[contenteditable="true"]', 'textarea'],
+      send_button: ['button.send-button', 'button[type="submit"]'],
+      stop_button: ['button[aria-label*="停止"]', 'button[aria-label*="Stop" i]'],
+      user_query: ['.segment-user', '[data-role="user"]'],
+      model_response: ['.markdown', '.segment-assistant'],
+      model_label: [],
+      model_switcher: [],
+      model_menu_items: [],
+      new_chat_button: ['button[aria-label*="新建"]', 'a[href="/"]'],
+      sidebar_toggle: [],
+      sidebar_links: ['a[href*="/chat/"]'],
+      sidebar_title: ['span', 'div'],
+      forbidden_ancestors: ['footer'],
+    },
+    behavior: {
+      input_mode: 'contenteditable',
+      submit_fallback_enter: true,
+      stable_ms: 1400,
+      poll_interval_ms: 400,
+      click_verify_hit: true,
+      response_format: 'markdown_dom',
+      model_filter_regex: '',
+    },
+    notes: 'Kimi 预设模板（默认停用）。',
+  },
+  {
+    id: 'doubao',
+    name: '豆包 Web',
+    enabled: false,
+    host_patterns: ['www.doubao.com'],
+    ignore_path_regex: '^/(login|settings)',
+    conversation_id_regex: '/chat/([a-zA-Z0-9_-]+)',
+    selectors: {
+      input: ['textarea[data-testid="chat_input_input"]', 'textarea', '[contenteditable="true"]'],
+      send_button: ['button[data-testid="chat_input_send_button"]', 'button[type="submit"]'],
+      stop_button: ['button[data-testid="chat_input_local_break_button"]', 'button[aria-label*="停止"]'],
+      user_query: ['[data-testid="send_message"]'],
+      model_response: ['[data-testid="receive_message"] .markdown', '[data-testid="receive_message"]'],
+      model_label: [],
+      model_switcher: [],
+      model_menu_items: [],
+      new_chat_button: ['[data-testid="create_conversation_button"]'],
+      sidebar_toggle: [],
+      sidebar_links: ['a[href*="/chat/"]'],
+      sidebar_title: ['span', 'div'],
+      forbidden_ancestors: ['footer'],
+    },
+    behavior: {
+      input_mode: 'textarea',
+      submit_fallback_enter: true,
+      stable_ms: 1400,
+      poll_interval_ms: 400,
+      click_verify_hit: true,
+      response_format: 'markdown_dom',
+      model_filter_regex: '',
+    },
+    notes: '豆包 Web 预设模板（默认停用）。',
+  },
+];
+
+export function buildAiRepairPrompt(
+  profile: WebAiSiteProfile,
+  probeReport: SelectorProbeReport | null
+): string {
+  const host = (profile.host_patterns && profile.host_patterns[0]) || 'example.com';
+  const failedKeys: string[] = [];
+  const matchedSummary: string[] = [];
+  if (probeReport) {
+    for (const [k, entry] of Object.entries(probeReport)) {
+      if (entry.matched === 0) {
+        failedKeys.push(k);
+      } else {
+        matchedSummary.push(`- ${k}: matched=${entry.matched} (${entry.winning_selector || 'fallback'})`);
+      }
+    }
+  }
+  return [
+    `请根据 web-ai-bridge-adapter 技能规范，帮我修复 mcp-server-box 的 Web AI 逆向桥接站点配方。`,
+    ``,
+    `目标站点：${profile.name} (id: ${profile.id}, host: https://${host})`,
+    probeReport
+      ? `DOM 实时探测未命中项（需优先修复）：${failedKeys.length > 0 ? failedKeys.join(', ') : '无（全部已命中）'}`
+      : `提示：尚未运行实时 DOM 探测，请结合目标网页当前 DOM 结构全面核对选择器。`,
+    ...(matchedSummary.length > 0 ? [`已命中项：\n${matchedSummary.join('\n')}`] : []),
+    ``,
+    `当前站点配方 JSON：`,
+    '```json',
+    JSON.stringify(profile, null, 2),
+    '```',
+    ``,
+    `要求：`,
+    `1. 保持 JSON 结构与字段名完全兼容 WebAiSiteProfile。`,
+    `2. 优先使用稳定的语义属性（aria-label / data-testid / role / custom-element），避免脆弱哈希类名。`,
+    `3. 直接输出更新后的完整单站点 JSON，方便我粘贴回控制台保存并热推送到 Chrome 扩展。`,
+  ].join('\n');
 }

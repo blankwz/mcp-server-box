@@ -22,6 +22,7 @@ import { apiFetch } from '../../api';
 import type { ExtTabInfo } from './geminiWebTypes';
 import {
   createBlankProfile,
+  PRESET_SITE_TEMPLATES,
   type SelectorProbeReport,
   type WebAiSiteProfile,
 } from './profileTemplates';
@@ -247,6 +248,32 @@ export function GeminiWebProfilesModal({
                 新增站点
               </Button>
             </Tooltip>
+            <Select
+              size="small"
+              style={{ width: 138 }}
+              value={null}
+              placeholder="从预设模板添加"
+              options={PRESET_SITE_TEMPLATES.map((tpl) => ({
+                value: tpl.id,
+                label: tpl.name,
+              }))}
+              onSelect={(tplId) => {
+                const tpl = PRESET_SITE_TEMPLATES.find((t) => t.id === tplId);
+                if (!tpl) return;
+                const existing = profiles.find((p) => p.id === tpl.id);
+                if (existing) {
+                  setActiveId(existing.id);
+                  setViewMode('visual');
+                  message.info(`已切换到现有站点配方「${existing.name}」`);
+                  return;
+                }
+                const clone: WebAiSiteProfile = JSON.parse(JSON.stringify(tpl));
+                syncProfilesState([...profiles, clone]);
+                setActiveId(clone.id);
+                setViewMode('visual');
+                message.success(`已添加预设模板「${clone.name}」（默认停用，启用并保存后热推送生效）`);
+              }}
+            />
             {extTabs.length > 0 && (
               <>
                 <Select

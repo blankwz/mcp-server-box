@@ -72,7 +72,8 @@ export function initGeminiBridgeContent(): void {
         msg.request_id || '',
         Boolean(msg.new_chat),
         msg.timeout_secs,
-        Boolean(msg.fire_and_forget)
+        Boolean(msg.fire_and_forget),
+        Array.isArray(msg.attachments) ? msg.attachments : undefined
       ).then(sendResponse);
       return true;
     }

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { message } from 'antd';
 import { ADMIN_UNAUTHORIZED_EVENT, apiFetch, getAdminToken, setAdminToken } from '../../api';
@@ -12,6 +12,22 @@ import {
 } from './geminiWebUtils';
 import type { ExtTabInfo, GeminiWebStatus } from './geminiWebTypes';
 
+export interface ExtChatAttachment {
+  name: string;
+  mime_type: string;
+  data_base64: string;
+}
+
+export interface AsyncQueueTaskItem {
+  id: string;
+  promptPreview: string;
+  targetLabel: string;
+  tabId: number | null;
+  status: 'queued' | 'sending' | 'sent' | 'error' | 'cancelled';
+  createdAt: string;
+  error?: string;
+}
+
 interface UseGeminiWebChatTransportParams {
   isExtMode: boolean;
   status: GeminiWebStatus | null;
@@ -23,10 +39,14 @@ interface UseGeminiWebChatTransportParams {
   chatThinking: string;
   chatNewTabSession: boolean;
   asyncQueueMode: boolean;
+  autoPullAsync: boolean;
   autoMcpEnabled: boolean;
   autoMcpName: string;
   draft: string;
   setDraft: (v: string) => void;
+  attachments: ExtChatAttachment[];
+  onClearAttachments: () => void;
+  onPullWebMessages: () => Promise<void>;
   setChatBusy: (v: boolean) => void;
   activeThread: ChatThread | null;
   setThreads: Dispatch<SetStateAction<ChatThread[]>>;
@@ -65,10 +85,14 @@ export function useGeminiWebChatTransport({
   chatThinking,
   chatNewTabSession,
   asyncQueueMode,
+  autoPullAsync,
   autoMcpEnabled,
   autoMcpName,
   draft,
   setDraft,
+  attachments,
+  onClearAttachments,
+  onPullWebMessages,
   setChatBusy,
   activeThread,
   setThreads,
@@ -88,7 +112,72 @@ export function useGeminiWebChatTransport({
   activeWebSessionIdRef,
 }: UseGeminiWebChatTransportParams) {
   const [pendingAsyncCount, setPendingAsyncCount] = useState<number>(0);
+  const [asyncQueueItems, setAsyncQueueItems] = useState<AsyncQueueTaskItem[]>([]);
   const asyncQueueChainRef = useRef<Promise<void>>(Promise.resolve());
+  const cancelledAsyncIdsRef = useRef<Set<string>>(new Set());
+  const autoPullTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (autoPullTimerRef.current != null) {
+        window.clearTimeout(autoPullTimerRef.current);
+        autoPullTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const cancelAsyncQueueItem = useCallback((id: string) => {
+    cancelledAsyncIdsRef.current.add(id);
+    setAsyncQueueItems((prev) =>
+      prev.map((item) =>
+        item.id === id && item.status === 'queued' ? { ...item, status: 'cancelled' } : item
+      )
+    );
+  }, []);
+
+  const clearAsyncQueueItems = useCallback(() => {
+    setAsyncQueueItems((prev) => prev.filter((item) => item.status === 'queued' || item.status === 'sending'));
+  }, []);
+
+  const scheduleAutoPullAfterAsync = useCallback(
+    (tabId: number, sessionId: string) => {
+      if (autoPullTimerRef.current != null) {
+        window.clearTimeout(autoPullTimerRef.current);
+        autoPullTimerRef.current = null;
+      }
+      let attempt = 0;
+      const delays = [5000, 6000, 8000, 10000, 10000, 12000, 12000, 15000];
+      const pollOnce = async () => {
+        autoPullTimerRef.current = null;
+        if (
+          activeExtTabIdRef.current !== tabId ||
+          activeWebSessionIdRef.current !== sessionId
+        ) {
+          return;
+        }
+        try {
+          const st = await apiFetch<GeminiWebStatus>('/api/admin/gemini-web/status');
+          const liveTab = (st.extension_tabs || []).find((t) => t.tab_id === tabId);
+          if (liveTab && !liveTab.busy && (liveTab.queue_depth || 0) === 0) {
+            await onPullWebMessages();
+            return;
+          }
+        } catch {
+          // Ignore transient poll error
+        }
+        attempt += 1;
+        if (attempt < delays.length) {
+          autoPullTimerRef.current = window.setTimeout(() => {
+            void pollOnce();
+          }, delays[attempt]);
+        }
+      };
+      autoPullTimerRef.current = window.setTimeout(() => {
+        void pollOnce();
+      }, delays[0]);
+    },
+    [activeExtTabIdRef, activeWebSessionIdRef, onPullWebMessages]
+  );
 
   const handleAbortChat = useCallback(async () => {
     if (abortRef.current) {
@@ -166,14 +255,38 @@ export function useGeminiWebChatTransport({
       } else if (threadId) {
         updateThreadMessages(threadId, (prev) => [...prev, userMessageObj], rawPrompt);
       }
+      const outgoingAttachments = isExtMode ? [...attachments] : [];
       if (!overridePrompt) setDraft('');
+      if (outgoingAttachments.length > 0) onClearAttachments();
 
       // Async queue mode (Chrome extension): enqueue trigger click & return immediately
       if (isExtMode && asyncQueueMode) {
         const sentTabId = activeExtTab?.tab_id ?? null;
         const sentSessionId = activeWebSessionId;
+        const taskId = `aq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        setAsyncQueueItems((prev) =>
+          [
+            {
+              id: taskId,
+              promptPreview: rawPrompt.slice(0, 48),
+              targetLabel,
+              tabId: sentTabId,
+              status: 'queued' as const,
+              createdAt: formatClock(),
+            },
+            ...prev,
+          ].slice(0, 20)
+        );
         setPendingAsyncCount((c) => c + 1);
         const runQueuedSend = async () => {
+          if (cancelledAsyncIdsRef.current.has(taskId)) {
+            cancelledAsyncIdsRef.current.delete(taskId);
+            setPendingAsyncCount((c) => Math.max(0, c - 1));
+            return;
+          }
+          setAsyncQueueItems((prev) =>
+            prev.map((item) => (item.id === taskId ? { ...item, status: 'sending' } : item))
+          );
           try {
             await apiFetch<{ ok: boolean; queued_async?: boolean; model?: string }>(
               '/api/admin/gemini-web/chat',
@@ -185,13 +298,19 @@ export function useGeminiWebChatTransport({
                   new_chat: chatNewTabSession,
                   stream: false,
                   async_mode: true,
+                  attachments: outgoingAttachments,
                 }),
               }
+            );
+            setAsyncQueueItems((prev) =>
+              prev.map((item) => (item.id === taskId ? { ...item, status: 'sent' } : item))
             );
             const sameContext =
               activeExtTabIdRef.current === sentTabId &&
               activeWebSessionIdRef.current === sentSessionId;
-            const noteText = `已按队列触发网页发送（异步，${targetLabel}）。网页端正在后台生成，随时可点右上角「同步消息」拉取回复`;
+            const noteText = autoPullAsync
+              ? `已按队列触发网页发送（异步，${targetLabel}）。网页端生成完成后将自动静默回填回复，也可随时点右上角「同步消息」`
+              : `已按队列触发网页发送（异步，${targetLabel}）。网页端正在后台生成，随时可点右上角「同步消息」拉取回复`;
             if (sameContext) {
               appendSystemNote(noteText);
             } else {
@@ -202,9 +321,17 @@ export function useGeminiWebChatTransport({
               window.setTimeout(() => {
                 void handleRefreshWebSessionsForTab(sentTabId, true, false);
               }, 3000);
+              if (autoPullAsync) {
+                scheduleAutoPullAfterAsync(sentTabId, sentSessionId);
+              }
             }
           } catch (e: unknown) {
             const errText = e instanceof Error ? e.message : '异步队列发送失败';
+            setAsyncQueueItems((prev) =>
+              prev.map((item) =>
+                item.id === taskId ? { ...item, status: 'error', error: errText } : item
+              )
+            );
             if (
               activeExtTabIdRef.current === sentTabId &&
               activeWebSessionIdRef.current === sentSessionId
@@ -258,6 +385,7 @@ export function useGeminiWebChatTransport({
               model: effectiveModel,
               new_chat: chatNewTabSession,
               stream: true,
+              attachments: outgoingAttachments,
             }),
           });
 
@@ -446,7 +574,11 @@ export function useGeminiWebChatTransport({
       setActiveWebSessionTitle,
       updateThreadMessages,
       setDraft,
+      attachments,
+      onClearAttachments,
       asyncQueueMode,
+      autoPullAsync,
+      scheduleAutoPullAfterAsync,
       activeWebSessionId,
       chatNewTabSession,
       activeExtTabIdRef,
@@ -464,6 +596,9 @@ export function useGeminiWebChatTransport({
 
   return {
     pendingAsyncCount,
+    asyncQueueItems,
+    cancelAsyncQueueItem,
+    clearAsyncQueueItems,
     handleSendChat,
     handleAbortChat,
   };
