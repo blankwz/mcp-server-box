@@ -45,6 +45,13 @@ function isGenerating(): boolean {
   return stopSelectors.some((sel) => Boolean(document.querySelector(sel)));
 }
 
+function cleanModelTitle(raw: string): string {
+  return String(raw || '')
+    .replace(/\b(keyboard_arrow_down|arrow_drop_down|expand_more|check|done)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function detectModelLabel(): string {
   const selectors = [
     '[data-test-id="bard-mode-menu-button"]',
@@ -55,7 +62,7 @@ function detectModelLabel(): string {
   const blocked = /^(menu|main menu|google apps|account|settings|菜单|主菜单|账号|设置)$/i;
   for (const sel of selectors) {
     const el = document.querySelector(sel);
-    const txt = (el && el.textContent ? el.textContent : '').replace(/\s+/g, ' ').trim();
+    const txt = cleanModelTitle(el && el.textContent ? el.textContent : '');
     if (txt && txt.length <= 48 && !blocked.test(txt)) {
       return txt;
     }
@@ -608,7 +615,7 @@ function collectModelMenuItems(): Array<{ label: string; fullText: string; el: H
     '.cdk-overlay-container [role="listbox"] [role="option"]',
   ];
   const nonModelPattern =
-    /(上传|云端|文件|图片|照片|导入|相机|画布|工具|麦克风|设置|删除|重命名|固定|分享|导出|新对话|帮助|反馈|upload|drive|file|photo|image|import|camera|canvas|tools|mic|settings|delete|rename|pin|share|export|new chat|help|feedback)/i;
+    /(上传|云端|文件|图片|照片|导入|相机|画布|工具|麦克风|设置|删除|重命名|固定|分享|导出|新对话|帮助|反馈|升级|订阅|了解更多|管理|upload|drive|file|photo|image|import|camera|canvas|tools|mic|settings|delete|rename|pin|share|export|new chat|help|feedback|upgrade|subscribe|learn more|manage)/i;
   const seen = new Set<string>();
   const items: Array<{ label: string; fullText: string; el: HTMLElement }> = [];
   for (const sel of menuSelectors) {
@@ -620,7 +627,7 @@ function collectModelMenuItems(): Array<{ label: string; fullText: string; el: H
         el.querySelector(
           '.title-and-description .gds-label-l, .mode-title, [data-test-id="mode-title"], .gds-label-l, span'
         ) || el;
-      const raw = (titleEl.textContent || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const raw = cleanModelTitle(titleEl.textContent || el.textContent || '');
       const firstLine = raw.split(/\n/)[0].trim().slice(0, 48);
       if (!firstLine || firstLine.length < 2) continue;
       if (nonModelPattern.test(firstLine) || nonModelPattern.test(el.getAttribute('aria-label') || '')) {

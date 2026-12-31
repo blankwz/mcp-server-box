@@ -107,7 +107,8 @@ const QUICK_PROMPTS = [
   '返回一段合法 JSON：{"status":"ok","engine":"gemini-web"}',
 ];
 
-const FALLBACK_WEB_MODELS = ['Fast', 'Thinking', 'Pro'];
+const FALLBACK_WEB_MODELS_EN = ['Fast', 'Thinking', 'Pro'];
+const FALLBACK_WEB_MODELS_ZH = ['快速', '思考', 'Pro'];
 
 function formatClock(date = new Date()): string {
   return date.toLocaleTimeString('zh-CN', { hour12: false });
@@ -1318,16 +1319,34 @@ export function GeminiWebPage() {
   }, [catalog?.models, defaultModelInput]);
 
   const extWebModelOptions = useMemo(() => {
-    const set = new Set<string>();
-    if (activeExtTab?.model && activeExtTab.model !== 'gemini-web') {
-      set.add(activeExtTab.model);
+    const cur = (activeExtTab?.model || '').trim();
+    if (extWebModels.length > 0) {
+      const seen = new Set<string>();
+      const list: string[] = [];
+      for (const m of extWebModels) {
+        const clean = m.trim();
+        if (!clean || seen.has(clean.toLowerCase())) continue;
+        seen.add(clean.toLowerCase());
+        list.push(clean);
+      }
+      return list.map((m) => ({ value: m, label: m }));
     }
-    for (const m of extWebModels) set.add(m);
-    if (extWebModels.length === 0) {
-      for (const f of FALLBACK_WEB_MODELS) set.add(f);
-    }
-    return Array.from(set).map((m) => ({ value: m, label: m }));
+    const useZh = /[\u4e00-\u9fff]/.test(cur);
+    const base = useZh ? FALLBACK_WEB_MODELS_ZH : FALLBACK_WEB_MODELS_EN;
+    return base.map((m) => ({ value: m, label: m }));
   }, [activeExtTab?.model, extWebModels]);
+
+  const activeExtModelSelectValue = useMemo(() => {
+    const cur = (activeExtTab?.model || '').trim();
+    if (!cur || cur === 'gemini-web') return undefined;
+    const lower = cur.toLowerCase();
+    const exact = extWebModelOptions.find((o) => o.value.toLowerCase() === lower);
+    if (exact) return exact.value;
+    const partial = extWebModelOptions.find(
+      (o) => lower.includes(o.value.toLowerCase()) || o.value.toLowerCase().includes(lower)
+    );
+    return partial ? partial.value : undefined;
+  }, [activeExtTab?.model, extWebModelOptions]);
 
   return (
     <div className="mb-stack-12">
@@ -1663,8 +1682,8 @@ export function GeminiWebPage() {
                         variant="borderless"
                         loading={extModelBusy}
                         disabled={!activeExtTab || chatBusy}
-                        value={activeExtTab?.model || undefined}
-                        placeholder="远程切换网页模型"
+                        value={activeExtModelSelectValue}
+                        placeholder={activeExtTab?.model || '远程切换网页模型'}
                         options={extWebModelOptions}
                         onChange={(val) => void handleSwitchExtWebModel(val)}
                       />
