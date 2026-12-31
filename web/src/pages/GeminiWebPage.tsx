@@ -223,6 +223,7 @@ export function GeminiWebPage() {
   const [activeWebSessionTitle, setActiveWebSessionTitle] = useState<string>('新会话');
   const [webSessionMessages, setWebSessionMessages] = useState<ChatMessageItem[]>([]);
   const lastSyncedTabRef = useRef<number | null>(null);
+  const sessionReqSeqRef = useRef<number>(0);
   const [threads, setThreads] = useState<ChatThread[]>(() => {
     const stored = loadStoredThreads();
     return stored.length > 0 ? stored : [makeThread('sidecar', '默认会话')];
@@ -483,6 +484,7 @@ export function GeminiWebPage() {
             setActiveWebSessionTitle(matched.title);
           }
           if (loadCurrentMessagesIfEmpty) {
+            const seq = ++sessionReqSeqRef.current;
             const msgRes = await apiFetch<{
               ok: boolean;
               data?: {
@@ -490,7 +492,11 @@ export function GeminiWebPage() {
                 messages?: Array<{ role?: string; content?: string }>;
               };
             }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/messages`).catch(() => null);
-            if (msgRes?.data?.messages && msgRes.data.messages.length > 0) {
+            if (
+              seq === sessionReqSeqRef.current &&
+              msgRes?.data?.messages &&
+              msgRes.data.messages.length > 0
+            ) {
               setWebSessionMessages(mapDomMessagesToItems(msgRes.data.messages, target.model));
             }
           }
@@ -554,12 +560,13 @@ export function GeminiWebPage() {
     if (matched?.title) {
       setActiveWebSessionTitle(matched.title);
     }
+    const seq = ++sessionReqSeqRef.current;
     void apiFetch<{
       ok: boolean;
       data?: { messages?: Array<{ role?: string; content?: string }> };
     }>(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/messages`)
       .then((res) => {
-        if (res.data?.messages) {
+        if (seq === sessionReqSeqRef.current && res.data?.messages) {
           setWebSessionMessages(mapDomMessagesToItems(res.data.messages, activeExtTab.model));
         }
       })
@@ -581,6 +588,7 @@ export function GeminiWebPage() {
       message.warning('请先连接至少 1 个 Chrome Gemini 标签页');
       return;
     }
+    const seq = ++sessionReqSeqRef.current;
     setWebSessionsLoading(true);
     try {
       const res = await apiFetch<{
@@ -595,6 +603,7 @@ export function GeminiWebPage() {
         method: 'POST',
         body: JSON.stringify({ url: sess.url }),
       });
+      if (seq !== sessionReqSeqRef.current) return;
       const mapped = mapDomMessagesToItems(res.data?.messages || [], target.model);
       setActiveWebSessionId(res.data?.cid || sess.id);
       setActiveWebSessionTitle(sess.title);
@@ -604,14 +613,19 @@ export function GeminiWebPage() {
       );
       void load(true);
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '切换 Chrome 网页会话失败');
+      if (seq === sessionReqSeqRef.current) {
+        message.error(e instanceof Error ? e.message : '切换 Chrome 网页会话失败');
+      }
     } finally {
-      setWebSessionsLoading(false);
+      if (seq === sessionReqSeqRef.current) {
+        setWebSessionsLoading(false);
+      }
     }
   };
 
   const handleCreateNewThread = async () => {
     if (isExtMode) {
+      sessionReqSeqRef.current += 1;
       setActiveWebSessionId('');
       setActiveWebSessionTitle('新会话');
       setWebSessions((prev) => prev.map((item) => ({ ...item, active: false })));
@@ -1780,7 +1794,9 @@ export function GeminiWebPage() {
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={
                     status?.reachable
-                      ? '输入消息，按 Enter 发送（Shift+Enter 换行）…'
+                      ? autoMcpEnabled && autoMcpName.trim()
+                        ? `输入消息（自动注入 @${autoMcpName.trim().replace(/^@+/, '')}），按 Enter 发送（Shift+Enter 换行）…`
+                        : '输入消息，按 Enter 发送（Shift+Enter 换行）…'
                       : '请先在右上角完成配对或启动边车…'
                   }
                   autoSize={{ minRows: 2, maxRows: 5 }}

@@ -202,9 +202,15 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
   const navUrl = String(msg.url || '');
 
   const tabs = await scanGeminiTabs();
-  const target = tabs.find((t) => tab_id && t.tab_id === tab_id) || tabs[0];
+  const target =
+    tab_id != null ? tabs.find((t) => t.tab_id === tab_id) : tabs[0];
   if (!target) {
-    sendJson({ type: 'action_result', request_id, ok: false, error: '未找到目标 Gemini 标签页' });
+    sendJson({
+      type: 'action_result',
+      request_id,
+      ok: false,
+      error: tab_id != null ? `未找到目标 Chrome 标签页 #${tab_id}（可能已关闭）` : '未找到目标 Gemini 标签页',
+    });
     return;
   }
   if (action === 'navigate') {
@@ -261,17 +267,25 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
           const updated = await chrome.tabs.get(target.tab_id);
           if (updated.status === 'complete') break;
         }
-        for (let attempt = 0; attempt < 6; attempt++) {
-          await new Promise((r) => setTimeout(r, 600));
+        let navRes: Record<string, unknown> | null = null;
+        let emptyOkCount = 0;
+        for (let attempt = 0; attempt < 8; attempt++) {
+          await new Promise((r) => setTimeout(r, 550));
           try {
-            res = await chrome.tabs.sendMessage(target.tab_id, { type: 'read_messages' });
-            if (res && res.ok && Array.isArray(res.messages) && res.messages.length > 0) {
-              break;
+            const polled = await chrome.tabs.sendMessage(target.tab_id, { type: 'read_messages' });
+            if (polled && polled.ok) {
+              navRes = polled;
+              if (Array.isArray(polled.messages) && polled.messages.length > 0) {
+                break;
+              }
+              emptyOkCount += 1;
+              if (emptyOkCount >= 3) break;
             }
           } catch {
             // Content script may still be initializing
           }
         }
+        res = navRes || { ok: true, cid: '', url: navUrl, title: '', messages: [] };
       }
       sendJson({
         type: 'action_result',

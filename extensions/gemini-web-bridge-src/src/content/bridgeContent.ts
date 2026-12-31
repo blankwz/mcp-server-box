@@ -1,6 +1,7 @@
 // mcp-server-box Gemini Web Bridge — Content Script (isolated world on gemini.google.com)
 
 let isBusy = false;
+let stopRequested = false;
 
 function findInputEl(): HTMLElement | null {
   const selectors = [
@@ -402,16 +403,25 @@ async function setPromptText(el: HTMLElement, text: string): Promise<void> {
 
 async function clickNewChatIfRequested(newChat: boolean): Promise<void> {
   if (!newChat) return;
+  // Already on a fresh empty conversation
+  if (!extractConversationId(window.location.href) && getResponseNodes().length === 0) {
+    return;
+  }
   const selectors = [
+    '[data-test-id="new-chat-button"]',
     'a[aria-label*="New chat" i]',
     'button[aria-label*="New chat" i]',
     'a[aria-label*="新对话"]',
     'button[aria-label*="新对话"]',
-    '[data-test-id="new-chat-button"]',
   ];
   for (const sel of selectors) {
     const btn = document.querySelector<HTMLElement>(sel);
-    if (btn) {
+    if (
+      btn &&
+      !isInsideForbiddenFooter(btn) &&
+      btn.getAttribute('aria-disabled') !== 'true' &&
+      !(btn as HTMLButtonElement).disabled
+    ) {
       const ok = await simulatePixelClick(btn, { scroll: false, verifyHit: true });
       if (!ok) btn.click();
       for (let i = 0; i < 10; i++) {
@@ -440,6 +450,7 @@ async function runChat(
     return { ok: false, error: '当前标签页正在执行另一条对话，请稍候或打开新标签页' };
   }
   isBusy = true;
+  stopRequested = false;
   try {
     await clickNewChatIfRequested(newChat);
     const input = findInputEl();
@@ -517,6 +528,19 @@ async function runChat(
       const generating = isGenerating();
       if (generating) sawProgress = true;
 
+      if (stopRequested && !generating) {
+        if (lastText.length > 0) {
+          return {
+            ok: true,
+            content: lastText,
+            model: detectModelLabel(),
+            url: window.location.href,
+            cid: extractConversationId(window.location.href),
+          };
+        }
+        return { ok: false, error: '已手动中止本次生成' };
+      }
+
       let currentText = '';
       if (nodes.length > beforeCount) {
         currentText = extractNodeText(nodes[nodes.length - 1]);
@@ -581,6 +605,7 @@ async function runChat(
 }
 
 function clickStopButton(): boolean {
+  stopRequested = true;
   const stopSelectors = [
     'button[aria-label*="Stop generating" i]',
     'button[aria-label*="Stop response" i]',
