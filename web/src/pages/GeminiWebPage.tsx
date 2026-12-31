@@ -858,6 +858,13 @@ export function GeminiWebPage() {
       });
       const tip = action === 'stop' ? `已中止标签页 #${tabId} 生成` : `已让标签页 #${tabId} 新开对话`;
       message.success(tip);
+      if (action === 'new-chat' && tabId === activeExtTab?.tab_id) {
+        sessionReqSeqRef.current += 1;
+        setActiveWebSessionId('');
+        setActiveWebSessionTitle('新会话');
+        setWebSessions((prev) => prev.map((item) => ({ ...item, active: false })));
+        setWebSessionMessages([]);
+      }
       appendSystemNote(tip);
       await load(true);
     } catch (e: unknown) {

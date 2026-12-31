@@ -2,6 +2,33 @@
 
 let isBusy = false;
 let stopRequested = false;
+let uiActionQueue: Promise<unknown> = Promise.resolve();
+
+function withUiLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = uiActionQueue.then(fn, fn);
+  uiActionQueue = next.catch(() => {});
+  return next;
+}
+
+function dismissCdkOverlay(): void {
+  const target = (document.activeElement as HTMLElement) || document.body || document;
+  const esc = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    code: 'Escape',
+    keyCode: 27,
+    which: 27,
+    bubbles: true,
+    cancelable: true,
+  });
+  target.dispatchEvent(esc);
+  document.dispatchEvent(esc);
+  const backdrop = document.querySelector<HTMLElement>(
+    '.cdk-overlay-backdrop.cdk-overlay-backdrop-showing'
+  );
+  if (backdrop) {
+    backdrop.click();
+  }
+}
 
 function findInputEl(): HTMLElement | null {
   const selectors = [
@@ -89,16 +116,16 @@ function getUserQueryNodes(): Element[] {
   return [];
 }
 
+function extractCleanQueryText(el: Element): string {
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone
+    .querySelectorAll('.cdk-visually-hidden, .sr-only, [aria-hidden="true"]')
+    .forEach((n) => n.remove());
+  return (clone.innerText || clone.textContent || '').trim();
+}
+
 function getUserQueryTexts(): string[] {
-  return getUserQueryNodes()
-    .map((el) => {
-      const clone = el.cloneNode(true) as HTMLElement;
-      clone
-        .querySelectorAll('.cdk-visually-hidden, .sr-only, [aria-hidden="true"]')
-        .forEach((n) => n.remove());
-      return (clone.innerText || clone.textContent || '').trim();
-    })
-    .filter(Boolean);
+  return getUserQueryNodes().map(extractCleanQueryText).filter(Boolean);
 }
 
 function promptMatchesQuery(promptHead: string, lastUserHead: string): boolean {
@@ -150,7 +177,10 @@ function domToMarkdown(node: Node | null): string {
     tag === 'svg' ||
     tag === 'style' ||
     tag === 'script' ||
+    tag === 'model-thoughts' ||
     el.getAttribute('aria-hidden') === 'true' ||
+    el.classList.contains('cdk-visually-hidden') ||
+    el.classList.contains('sr-only') ||
     el.classList.contains('code-block-decoration') ||
     el.classList.contains('buttons')
   ) {
@@ -707,9 +737,7 @@ async function listWebModels() {
     items = collectModelMenuItems();
     if (items.length > 0) break;
   }
-  document.dispatchEvent(
-    new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
-  );
+  dismissCdkOverlay();
   await sleep(100);
   return {
     ok: true,
@@ -744,9 +772,7 @@ async function switchWebModel(targetName: string) {
       (i) => i.label.toLowerCase().includes(want) || i.fullText.toLowerCase().includes(want)
     );
   if (!match) {
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
-    );
+    dismissCdkOverlay();
     return {
       ok: false,
       error: `未在网页模型菜单中找到「${targetName}」`,
@@ -945,7 +971,7 @@ function readCurrentSessionMessages(): {
     if (tag === 'user-query') {
       const qEl =
         node.querySelector('.query-text, .user-query-text') || node;
-      const txt = ((qEl as HTMLElement).innerText || qEl.textContent || '').trim();
+      const txt = extractCleanQueryText(qEl);
       if (txt) {
         messages.push({ role: 'user', content: txt });
       }
@@ -1071,19 +1097,19 @@ export function initGeminiBridgeContent(): void {
       return false;
     }
     if (msg.type === 'new_chat') {
-      void clickNewChatIfRequested(true).then(() => sendResponse({ ok: true }));
+      void withUiLock(() => clickNewChatIfRequested(true)).then(() => sendResponse({ ok: true }));
       return true;
     }
     if (msg.type === 'list_models') {
-      void listWebModels().then(sendResponse);
+      void withUiLock(() => listWebModels()).then(sendResponse);
       return true;
     }
     if (msg.type === 'switch_model') {
-      void switchWebModel(msg.model || '').then(sendResponse);
+      void withUiLock(() => switchWebModel(msg.model || '')).then(sendResponse);
       return true;
     }
     if (msg.type === 'list_sessions') {
-      void listWebSessions().then(sendResponse);
+      void withUiLock(() => listWebSessions()).then(sendResponse);
       return true;
     }
     if (msg.type === 'read_messages') {
@@ -1091,7 +1117,7 @@ export function initGeminiBridgeContent(): void {
       return false;
     }
     if (msg.type === 'open_session') {
-      void openWebSession(msg.url || '').then(sendResponse);
+      void withUiLock(() => openWebSession(msg.url || '')).then(sendResponse);
       return true;
     }
     return false;
