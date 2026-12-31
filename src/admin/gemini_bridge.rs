@@ -883,6 +883,24 @@ pub(super) async fn gemini_web_ext_tab_open_session_api(
     }
 }
 
+pub(super) async fn gemini_web_ext_tab_reload_api(
+    State(state): State<Arc<AppState>>,
+    Path(tab_id): Path<i64>,
+) -> Response {
+    match state
+        .gemini_web_ext
+        .tab_action_data(tab_id, "reload", None)
+        .await
+    {
+        Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub(super) async fn gemini_web_ext_download_zip_api() -> Response {
     match crate::gemini_web_ext::build_extension_zip_bytes() {
         Ok(bytes) => Response::builder()

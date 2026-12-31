@@ -209,6 +209,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             post(gemini_web_ext_tab_open_session_api),
         )
         .route(
+            "/api/admin/gemini-web/extension/tabs/{tab_id}/reload",
+            post(gemini_web_ext_tab_reload_api),
+        )
+        .route(
             "/api/admin/gemini-web/extension/download",
             get(gemini_web_ext_download_zip_api),
         )

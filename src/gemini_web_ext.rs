@@ -434,7 +434,7 @@ impl GeminiWebExtHub {
         self.tab_action_data(tab_id, action, None).await.map(|_| ())
     }
 
-    /// Send a remote control action (`"stop"`, `"new_chat"`, `"list_models"`, `"switch_model"`, `"navigate"`, `"list_sessions"`, `"read_messages"`, `"open_session"`) and return structured data.
+    /// Send a remote control action (`"stop"`, `"new_chat"`, `"list_models"`, `"switch_model"`, `"navigate"`, `"list_sessions"`, `"read_messages"`, `"open_session"`, `"reload"`) and return structured data.
     pub async fn tab_action_data(
         &self,
         tab_id: i64,
@@ -451,6 +451,7 @@ impl GeminiWebExtHub {
                 | "list_sessions"
                 | "read_messages"
                 | "open_session"
+                | "reload"
         ) {
             bail!("不支持的标签页操作: {action}");
         }

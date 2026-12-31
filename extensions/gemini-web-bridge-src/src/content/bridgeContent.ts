@@ -655,14 +655,19 @@ function clickStopButton(): boolean {
 function findModelSwitcherButton(): HTMLElement | null {
   const selectors = [
     '[data-test-id="bard-mode-menu-button"]',
+    '[data-test-id*="model-picker" i]',
     'button.gds-mode-switch-button',
     'bard-mode-switcher button',
+    'button[aria-label*="Select model" i]',
+    'button[aria-label*="选择模型"]',
     'button.logo-pill-btn',
   ];
-  const forbidden = /(上传|添加|文件|云端|工具|麦克风|upload|attach|add|drive|tools|mic)/i;
+  const forbidden =
+    /(上传|添加|文件|云端|工具|麦克风|设置|账号|菜单|upload|attach|add|drive|tools|mic|settings|account|menu)/i;
   for (const sel of selectors) {
     const nodes = Array.from(document.querySelectorAll<HTMLElement>(sel));
     for (const el of nodes) {
+      if (isInsideForbiddenFooter(el)) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
       const hint = `${el.getAttribute('aria-label') || ''} ${el.textContent || ''}`.trim();
@@ -671,6 +676,20 @@ function findModelSwitcherButton(): HTMLElement | null {
     }
   }
   return null;
+}
+
+function isModelOptionLocked(el: HTMLElement): boolean {
+  if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') {
+    return true;
+  }
+  const icons = Array.from(el.querySelectorAll('mat-icon, [fonticon], .google-symbols, .material-icons'));
+  for (const ic of icons) {
+    const t = `${ic.getAttribute('fonticon') || ''} ${ic.textContent || ''}`.trim().toLowerCase();
+    if (t === 'lock' || t === 'lock_outline' || t === 'locked') {
+      return true;
+    }
+  }
+  return false;
 }
 
 function collectModelMenuItems(): Array<{ label: string; fullText: string; el: HTMLElement }> {
@@ -691,6 +710,7 @@ function collectModelMenuItems(): Array<{ label: string; fullText: string; el: H
     for (const el of nodes) {
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
+      if (isModelOptionLocked(el)) continue;
       const titleEl =
         el.querySelector(
           '.title-and-description .gds-label-l, .mode-title, [data-test-id="mode-title"], .gds-label-l, span'
@@ -718,15 +738,16 @@ async function listWebModels() {
       error: '当前标签页正在生成回复，暂不操作网页模型菜单',
       models: [] as string[],
       current: detectModelLabel(),
+      switcher_found: false,
     };
   }
   const switcher = findModelSwitcherButton();
   if (!switcher) {
     return {
-      ok: false,
-      error: '未找到 Gemini 网页端模型切换按钮',
+      ok: true,
       models: [] as string[],
       current: detectModelLabel(),
+      switcher_found: false,
     };
   }
   const opened = await simulatePixelClick(switcher, { scroll: false, verifyHit: true });
@@ -743,6 +764,7 @@ async function listWebModels() {
     ok: true,
     models: items.map((i) => i.label),
     current: detectModelLabel(),
+    switcher_found: true,
   };
 }
 
@@ -994,9 +1016,7 @@ function readCurrentSessionMessages(): {
 }
 
 async function openWebSession(targetUrl: string) {
-  if (isBusy) {
-    return { ok: false, error: '当前标签页正在生成回复，请等待完成后再切换会话' };
-  }
+  // Allow switching sessions even while an older runChat() is waiting; runChat()'s URL lock will abort cleanly without cross-session bleed.
   const targetCid = extractConversationId(targetUrl);
   if (!targetCid) {
     return { ok: false, error: '无效的 Gemini 会话地址' };

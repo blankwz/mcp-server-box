@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Popconfirm, Segmented, Select, Switch, Tooltip, message } from 'antd';
+import { Button, Input, Modal, Popconfirm, Segmented, Select, Switch, Tooltip, message } from 'antd';
 import {
   ApiOutlined,
   AppstoreOutlined,
@@ -29,6 +29,22 @@ import {
   type WebSidebarSessionItem,
 } from './geminiWeb/GeminiWebSidebar';
 import {
+  applyAutoMcpPrefix,
+  AUTO_MCP_ENABLED_KEY,
+  AUTO_MCP_NAME_KEY,
+  formatClock,
+  isNeedReloadTabError,
+  loadStoredThreads,
+  makeThread,
+  mapDomMessagesToItems,
+  MAX_MSGS_PER_THREAD,
+  MAX_THREADS,
+  QUICK_PROMPTS,
+  saveStoredThreads,
+  type ChatMessageItem,
+  type ChatThread,
+} from './geminiWeb/geminiWebUtils';
+import {
   formatAccountUsage,
   GeminiWebConnectionModal,
   GeminiWebModelsModal,
@@ -46,113 +62,6 @@ interface BridgeAccountsResponse {
   total: number;
   available: number;
   accounts: BridgeAccountItem[];
-}
-
-interface ChatMessageItem {
-  id: string;
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  reasoning?: string | null;
-  model?: string;
-  finishReason?: string;
-  latencyMs?: number;
-  targetLabel?: string;
-  streaming?: boolean;
-  time: string;
-}
-
-interface ChatThread {
-  id: string;
-  mode: 'extension' | 'sidecar';
-  title: string;
-  updatedAt: string;
-  chatUrl?: string;
-  messages: ChatMessageItem[];
-}
-
-function mapDomMessagesToItems(
-  raw: Array<{ role?: string; content?: string }>,
-  modelLabel?: string
-): ChatMessageItem[] {
-  const now = formatClock();
-  return raw
-    .filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0)
-    .map((m, idx) => ({
-      id: `dom_${Date.now()}_${idx}`,
-      role: m.role === 'user' ? 'user' : 'assistant',
-      content: m.content || '',
-      model: m.role === 'user' ? undefined : modelLabel || 'gemini-web',
-      time: now,
-    }));
-}
-
-const THREADS_STORAGE_KEY = 'mcpbox.gemini_web.threads.v2';
-const AUTO_MCP_ENABLED_KEY = 'mcpbox.gemini_web.auto_mcp_enabled';
-const AUTO_MCP_NAME_KEY = 'mcpbox.gemini_web.auto_mcp_name';
-const MAX_THREADS = 30;
-const MAX_MSGS_PER_THREAD = 60;
-
-function applyAutoMcpPrefix(rawPrompt: string, enabled: boolean, mcpName: string): string {
-  const cleanName = mcpName.trim().replace(/^@+/, '');
-  if (!enabled || !cleanName) return rawPrompt;
-  const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const alreadyPrefixed = new RegExp(`^@${escaped}(?:\\s|$)`, 'i');
-  if (alreadyPrefixed.test(rawPrompt)) return rawPrompt;
-  return `@${cleanName} ${rawPrompt}`;
-}
-
-const QUICK_PROMPTS = [
-  '用一句话验证当前模型连通性与身份',
-  '列出 3 个提升 Rust 异步性能的关键技巧（带示例代码）',
-  '返回一段合法 JSON：{"status":"ok","engine":"gemini-web"}',
-];
-
-const FALLBACK_WEB_MODELS_EN = ['Fast', 'Thinking', 'Pro'];
-const FALLBACK_WEB_MODELS_ZH = ['快速', '思考', 'Pro'];
-
-function formatClock(date = new Date()): string {
-  return date.toLocaleTimeString('zh-CN', { hour12: false });
-}
-
-function makeThread(mode: 'extension' | 'sidecar', title = '新会话'): ChatThread {
-  return {
-    id: `th_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    mode,
-    title,
-    updatedAt: formatClock(),
-    messages: [],
-  };
-}
-
-function loadStoredThreads(): ChatThread[] {
-  try {
-    const raw = localStorage.getItem(THREADS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as ChatThread[];
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((t) => t && typeof t.id === 'string' && Array.isArray(t.messages))
-      .slice(0, MAX_THREADS)
-      .map((t) => ({
-        ...t,
-        mode: t.mode === 'sidecar' ? 'sidecar' : 'extension',
-        messages: t.messages.slice(-MAX_MSGS_PER_THREAD).map((m) => ({ ...m, streaming: false })),
-      }));
-  } catch {
-    return [];
-  }
-}
-
-function saveStoredThreads(threads: ChatThread[]): void {
-  try {
-    const trimmed = threads.slice(0, MAX_THREADS).map((t) => ({
-      ...t,
-      messages: t.messages.slice(-MAX_MSGS_PER_THREAD).map((m) => ({ ...m, streaming: false })),
-    }));
-    localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(trimmed));
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 export function GeminiWebPage() {
@@ -224,6 +133,7 @@ export function GeminiWebPage() {
   const [webSessionMessages, setWebSessionMessages] = useState<ChatMessageItem[]>([]);
   const lastSyncedTabRef = useRef<number | null>(null);
   const sessionReqSeqRef = useRef<number>(0);
+  const reloadModalOpenRef = useRef<boolean>(false);
   const [threads, setThreads] = useState<ChatThread[]>(() => {
     const stored = loadStoredThreads();
     return stored.length > 0 ? stored : [makeThread('sidecar', '默认会话')];
@@ -457,6 +367,40 @@ export function GeminiWebPage() {
     [isExtMode, activeThread?.id, updateThreadMessages]
   );
 
+  const promptReloadGeminiTab = useCallback(
+    (errText: string, retryFn?: () => Promise<void>): boolean => {
+      if (!isExtMode || !activeExtTab || !isNeedReloadTabError(errText)) return false;
+      if (reloadModalOpenRef.current) return true;
+      reloadModalOpenRef.current = true;
+      const tabId = activeExtTab.tab_id;
+      Modal.confirm({
+        title: '需要刷新 Gemini Web',
+        content: `Chrome 标签页 #${tabId} 需要重新注入扩展脚本才能继续操作，是否立即自动刷新该页面？`,
+        okText: '立即刷新',
+        cancelText: '稍后再说',
+        onCancel: () => {
+          reloadModalOpenRef.current = false;
+        },
+        onOk: async () => {
+          try {
+            await apiFetch(`/api/admin/gemini-web/extension/tabs/${tabId}/reload`, {
+              method: 'POST',
+            });
+            message.success(`已自动刷新 Chrome 标签页 #${tabId}`);
+            await load(true);
+            if (retryFn) await retryFn();
+          } catch (e: unknown) {
+            message.error(e instanceof Error ? e.message : '自动刷新 Gemini 网页失败');
+          } finally {
+            reloadModalOpenRef.current = false;
+          }
+        },
+      });
+      return true;
+    },
+    [isExtMode, activeExtTab, load]
+  );
+
   const handleRefreshWebSessions = useCallback(
     async (silent = false, loadCurrentMessagesIfEmpty = false) => {
       const target = activeExtTab;
@@ -505,14 +449,15 @@ export function GeminiWebPage() {
           message.success(`已同步 Chrome 左侧真实会话 ${list.length} 条`);
         }
       } catch (e: unknown) {
-        if (!silent) {
-          message.error(e instanceof Error ? e.message : '同步 Chrome 真实会话列表失败');
+        const errText = e instanceof Error ? e.message : '同步 Chrome 真实会话列表失败';
+        if (!promptReloadGeminiTab(errText, () => handleRefreshWebSessions(silent, loadCurrentMessagesIfEmpty))) {
+          if (!silent) message.error(errText);
         }
       } finally {
         setWebSessionsLoading(false);
       }
     },
-    [activeExtTab]
+    [activeExtTab, promptReloadGeminiTab]
   );
 
   // Auto-sync real Web sidebar sessions & models when active Chrome tab connects or changes
@@ -588,6 +533,12 @@ export function GeminiWebPage() {
       message.warning('请先连接至少 1 个 Chrome Gemini 标签页');
       return;
     }
+    // Allow switching sessions while waiting for an ongoing reply: abort current mcpbox wait cleanly first
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+      setChatBusy(false);
+    }
     const seq = ++sessionReqSeqRef.current;
     setWebSessionsLoading(true);
     try {
@@ -614,7 +565,10 @@ export function GeminiWebPage() {
       void load(true);
     } catch (e: unknown) {
       if (seq === sessionReqSeqRef.current) {
-        message.error(e instanceof Error ? e.message : '切换 Chrome 网页会话失败');
+        const errText = e instanceof Error ? e.message : '切换 Chrome 网页会话失败';
+        if (!promptReloadGeminiTab(errText, () => handleSelectWebSession(sess))) {
+          message.error(errText);
+        }
       }
     } finally {
       if (seq === sessionReqSeqRef.current) {
@@ -677,10 +631,14 @@ export function GeminiWebPage() {
         setExtWebModels(list);
         message.success(`已读取网页端 ${list.length} 个可选模型`);
       } else {
-        message.info('未能读取到网页端模型菜单，已保留常用模型预设');
+        setExtWebModels([]);
+        message.info('当前网页模式或账号等级未提供模型切换菜单（如任务模式/自动模型）');
       }
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '读取网页模型列表失败');
+      const errText = e instanceof Error ? e.message : '读取网页模型列表失败';
+      if (!promptReloadGeminiTab(errText, handleRefreshExtModels)) {
+        message.error(errText);
+      }
     } finally {
       setExtModelBusy(false);
     }
@@ -1239,7 +1197,9 @@ export function GeminiWebPage() {
         );
         if (streamErr) {
           appendSystemNote(`调用异常：${streamErr}`);
-          message.error(streamErr);
+          if (!promptReloadGeminiTab(streamErr)) {
+            message.error(streamErr);
+          }
         }
         void load(true);
         void handleRefreshWebSessions(true, false);
@@ -1254,7 +1214,9 @@ export function GeminiWebPage() {
         if (!isAbort) {
           const errText = e instanceof Error ? e.message : '流式调用失败';
           appendSystemNote(`调用失败：${errText}`);
-          message.error(errText);
+          if (!promptReloadGeminiTab(errText)) {
+            message.error(errText);
+          }
         }
       } finally {
         if (abortRef.current === controller) abortRef.current = null;
@@ -1347,22 +1309,16 @@ export function GeminiWebPage() {
   }, [catalog?.models, defaultModelInput]);
 
   const extWebModelOptions = useMemo(() => {
-    const cur = (activeExtTab?.model || '').trim();
-    if (extWebModels.length > 0) {
-      const seen = new Set<string>();
-      const list: string[] = [];
-      for (const m of extWebModels) {
-        const clean = m.trim();
-        if (!clean || seen.has(clean.toLowerCase())) continue;
-        seen.add(clean.toLowerCase());
-        list.push(clean);
-      }
-      return list.map((m) => ({ value: m, label: m }));
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const m of extWebModels) {
+      const clean = m.trim();
+      if (!clean || seen.has(clean.toLowerCase())) continue;
+      seen.add(clean.toLowerCase());
+      list.push(clean);
     }
-    const useZh = /[\u4e00-\u9fff]/.test(cur);
-    const base = useZh ? FALLBACK_WEB_MODELS_ZH : FALLBACK_WEB_MODELS_EN;
-    return base.map((m) => ({ value: m, label: m }));
-  }, [activeExtTab?.model, extWebModels]);
+    return list.map((m) => ({ value: m, label: m }));
+  }, [extWebModels]);
 
   const activeExtModelSelectValue = useMemo(() => {
     const cur = (activeExtTab?.model || '').trim();
@@ -1709,9 +1665,15 @@ export function GeminiWebPage() {
                         size="small"
                         variant="borderless"
                         loading={extModelBusy}
-                        disabled={!activeExtTab || chatBusy}
+                        disabled={!activeExtTab || chatBusy || extWebModelOptions.length === 0}
                         value={activeExtModelSelectValue}
-                        placeholder={activeExtTab?.model || '远程切换网页模型'}
+                        placeholder={
+                          extWebModelOptions.length === 0
+                            ? activeExtTab?.model && activeExtTab.model !== 'gemini-web'
+                              ? `${activeExtTab.model}（当前模式不可切）`
+                              : '当前模式无模型菜单'
+                            : activeExtTab?.model || '远程切换网页模型'
+                        }
                         options={extWebModelOptions}
                         onChange={(val) => void handleSwitchExtWebModel(val)}
                       />

@@ -171,7 +171,7 @@ export function GeminiWebSidebar({
                   <button
                     key={sess.id}
                     type="button"
-                    disabled={chatBusy || webSessionsLoading}
+                    disabled={webSessionsLoading}
                     className={`${botStyles.channelItem} ${
                       active ? botStyles.channelItemActive : ''
                     }`}

@@ -213,6 +213,34 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
     });
     return;
   }
+  if (action === 'reload') {
+    try {
+      await chrome.tabs.reload(target.tab_id);
+      for (let i = 0; i < 25; i++) {
+        await new Promise((r) => setTimeout(r, 320));
+        const updated = await chrome.tabs.get(target.tab_id);
+        if (updated.status === 'complete') break;
+      }
+      await new Promise((r) => setTimeout(r, 600));
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: true,
+        error: '',
+        data: { reloaded: true, tab_id: target.tab_id },
+      });
+    } catch (e) {
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: false,
+        error: friendlyTabError(e),
+      });
+    } finally {
+      await pushTabsUpdate();
+    }
+    return;
+  }
   if (action === 'navigate') {
     if (!navUrl.startsWith('https://gemini.google.com/')) {
       sendJson({
