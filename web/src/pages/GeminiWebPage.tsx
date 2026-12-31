@@ -146,6 +146,13 @@ export function GeminiWebPage() {
   const feedRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
   const syncFromStatus = useCallback((data: GeminiWebStatus) => {
     setPortInput(data.port || 18007);
     setExternalUrlInput(data.external_url || '');
@@ -841,7 +848,10 @@ export function GeminiWebPage() {
       appendSystemNote(tip);
       await load(true);
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '执行标签页控制失败');
+      const errText = e instanceof Error ? e.message : '执行标签页控制失败';
+      if (!promptReloadGeminiTab(errText, () => handleExtTabAction(tabId, action))) {
+        message.error(errText);
+      }
     } finally {
       setActionBusy(false);
     }

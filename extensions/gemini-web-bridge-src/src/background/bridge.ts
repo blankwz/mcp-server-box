@@ -308,10 +308,15 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
       if (res && res.need_tab_navigate) {
         await chrome.tabs.update(target.tab_id, { url: navUrl });
         // Wait for tab load complete (up to 6s) then poll until DOM messages render
+        let sawLoading = false;
         for (let i = 0; i < 20; i++) {
           await new Promise((r) => setTimeout(r, 300));
           const updated = await chrome.tabs.get(target.tab_id);
-          if (updated.status === 'complete') break;
+          if (updated.status === 'loading') {
+            sawLoading = true;
+          } else if (updated.status === 'complete' && (sawLoading || i >= 3)) {
+            break;
+          }
         }
         let navRes: Record<string, unknown> | null = null;
         let emptyOkCount = 0;
@@ -413,15 +418,18 @@ async function handleChatRequest(msg: Record<string, unknown>): Promise<void> {
   const timeout_secs = Number(msg.timeout_secs) || 180;
 
   const tabs = await scanGeminiTabs();
-  let target = tabs.find((t) => tab_id && t.tab_id === tab_id);
-  if (!target) {
+  let target = tab_id != null ? tabs.find((t) => t.tab_id === tab_id) : undefined;
+  if (tab_id == null) {
     target = tabs.find((t) => !t.busy) || tabs[0];
   }
   if (!target) {
     sendJson({
       type: 'chat_error',
       request_id,
-      error: 'Chrome 中没有打开且已登录的 gemini.google.com 标签页',
+      error:
+        tab_id != null
+          ? `指定的 Chrome 标签页 #${tab_id} 已关闭，请重新选择标签页或切换为自动调度`
+          : 'Chrome 中没有打开且已登录的 gemini.google.com 标签页',
     });
     return;
   }

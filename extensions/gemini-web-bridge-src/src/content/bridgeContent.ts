@@ -416,8 +416,10 @@ async function setPromptText(el: HTMLElement, text: string): Promise<void> {
   if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
     (el as HTMLTextAreaElement | HTMLInputElement).value = text;
     el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
     return;
   }
+  el.classList.remove('ql-blank');
   el.innerHTML = '';
   const lines = String(text).split(/\r?\n/);
   for (const line of lines) {
@@ -430,6 +432,7 @@ async function setPromptText(el: HTMLElement, text: string): Promise<void> {
     el.appendChild(p);
   }
   el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+  el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 async function clickNewChatIfRequested(newChat: boolean): Promise<void> {
@@ -650,8 +653,11 @@ function clickStopButton(): boolean {
   for (const sel of stopSelectors) {
     const btn = document.querySelector<HTMLElement>(sel);
     if (btn) {
-      btn.click();
-      return true;
+      const rect = btn.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        btn.click();
+        return true;
+      }
     }
   }
   return false;
