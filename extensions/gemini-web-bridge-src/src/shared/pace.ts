@@ -257,6 +257,53 @@ function getExpiredSegmentText(kind: PaceWindowKind, locale: Locale): string {
   return '每周限额已重置（待刷新）';
 }
 
+export interface WindowResetDisplay {
+  text: string;
+  expired: boolean;
+}
+
+function stripWindowResetPrefix(text: string): string {
+  return text
+    .replace(
+      /^(?:当前窗口重置|每周限额重置|当前重置|每日重置|每周重置|5\s*h\s*重置|5\s*小时重置|5\s*h\s*窗口|每周限额|重置时间|下次重置|5h\s+reset|weekly\s+reset|daily\s+reset|current\s+reset|next\s+reset|resets?)\s*[:：]?\s*/i,
+      ''
+    )
+    .trim();
+}
+
+/**
+ * 提取单个滚动窗口（5h / daily / weekly）的精简重置倒计时文案，供双圆环各自独立展示。
+ */
+export function getWindowResetDisplay(
+  rawResetInfo: string | undefined,
+  kind: PaceWindowKind,
+  referenceMs: number | null | undefined,
+  formatSegment: (segment: string) => string,
+  nowMs = Date.now(),
+  locale: Locale = 'zh'
+): WindowResetDisplay | null {
+  if (!rawResetInfo) return null;
+  const segment = extractResetSegment(rawResetInfo, kind);
+  if (!segment) return null;
+
+  if (referenceMs && referenceMs > 0) {
+    const state = inspectResetWindow(segment, kind, referenceMs, nowMs);
+    if (state?.expired) {
+      return {
+        text: locale === 'en' ? 'Window reset' : '已重置 · 待刷新',
+        expired: true,
+      };
+    }
+  }
+
+  const formatted = formatSegment(segment);
+  const cleaned = stripWindowResetPrefix(formatted);
+  return {
+    text: cleaned || formatted,
+    expired: false,
+  };
+}
+
 /**
  * 格式化展示重置时间文案：若某个滚动窗口已过重置时间点，替换其静态倒计时为「窗口已重置（待刷新）」，
  * 避免过期快照继续展示「5h 重置：10 分后」等误导性文案。

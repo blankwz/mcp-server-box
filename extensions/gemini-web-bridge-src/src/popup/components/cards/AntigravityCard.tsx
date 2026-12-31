@@ -3,10 +3,11 @@ import { localizeMetricText, useLocale, type Locale } from '../../../shared/i18n
 import {
   computeUsagePace,
   formatResetInfoWithExpiry,
+  getWindowResetDisplay,
   inspectResetWindow,
 } from '../../../shared/pace';
 import { CardShell } from './CardShell';
-import { UsageBar } from './UsageBar';
+import { QuotaRingGrid, type QuotaRingTileProps } from './UsageBar';
 import type { PlatformCardProps } from './types';
 
 function formatAntigravityReset(raw: string, locale: Locale): string {
@@ -63,8 +64,10 @@ export function AntigravityCard(props: PlatformCardProps) {
   const { planMeta, record } = props;
   const locale = useLocale();
   const isEn = locale === 'en';
-  const primaryText = localizeMetricText(record.metrics.primaryText, locale) || planMeta.defaultSummary;
-  const secondaryText = localizeMetricText(record.metrics.secondaryText, locale) || planMeta.defaultSecondary;
+  const primaryText =
+    localizeMetricText(record.metrics.primaryText, locale) || planMeta.defaultSummary;
+  const secondaryText =
+    localizeMetricText(record.metrics.secondaryText, locale) || planMeta.defaultSecondary;
   const extraBars =
     record.metrics.extraBars && record.metrics.extraBars.length > 0
       ? record.metrics.extraBars
@@ -74,33 +77,133 @@ export function AntigravityCard(props: PlatformCardProps) {
     typeof record.metrics.secondaryPercent === 'number';
   const hasGroupedBars = hasGeminiBars || extraBars.length > 0;
   const nowMs = Date.now();
-  const gemini5hWindow = inspectResetWindow(record.metrics.resetInfo, '5h', record.updatedAt, nowMs);
-  const geminiWeeklyWindow = inspectResetWindow(
-    record.metrics.resetInfo,
-    'weekly',
-    record.updatedAt,
-    nowMs
-  );
-  const geminiResetDisplay = record.metrics.resetInfo
-    ? formatResetInfoWithExpiry(
+  const formatSegment = (seg: string) => formatAntigravityReset(seg, locale);
+
+  // 构建 Gemini 模型分组双环数据
+  const geminiRings: QuotaRingTileProps[] = [];
+  if (typeof record.metrics.percent === 'number') {
+    const win5h = inspectResetWindow(record.metrics.resetInfo, '5h', record.updatedAt, nowMs);
+    const rst5h = getWindowResetDisplay(
+      record.metrics.resetInfo,
+      '5h',
+      record.updatedAt,
+      formatSegment,
+      nowMs,
+      locale
+    );
+    geminiRings.push({
+      title: isEn ? '5h Window' : '5h 窗口',
+      percent: record.metrics.percent,
+      pace: computeUsagePace(
+        record.metrics.percent,
         record.metrics.resetInfo,
-        ['5h', 'weekly'],
+        '5h',
         record.updatedAt,
-        (seg) => formatAntigravityReset(seg, locale),
-        nowMs,
-        locale
-      )
-    : null;
-  const claudeResetDisplay = record.metrics.secondaryResetInfo
-    ? formatResetInfoWithExpiry(
+        nowMs
+      ),
+      paceExpired: Boolean(win5h?.expired),
+      resetText: rst5h?.text ?? null,
+      resetExpired: Boolean(rst5h?.expired),
+    });
+  }
+  if (typeof record.metrics.secondaryPercent === 'number') {
+    const winWeekly = inspectResetWindow(
+      record.metrics.resetInfo,
+      'weekly',
+      record.updatedAt,
+      nowMs
+    );
+    const rstWeekly = getWindowResetDisplay(
+      record.metrics.resetInfo,
+      'weekly',
+      record.updatedAt,
+      formatSegment,
+      nowMs,
+      locale
+    );
+    geminiRings.push({
+      title: isEn ? 'Weekly Limit' : '每周限额',
+      percent: record.metrics.secondaryPercent,
+      pace: computeUsagePace(
+        record.metrics.secondaryPercent,
+        record.metrics.resetInfo,
+        'weekly',
+        record.updatedAt,
+        nowMs
+      ),
+      paceExpired: Boolean(winWeekly?.expired),
+      resetText: rstWeekly?.text ?? null,
+      resetExpired: Boolean(rstWeekly?.expired),
+    });
+  }
+
+  // 构建 Claude / GPT 模型分组双环数据
+  const claudeRings: QuotaRingTileProps[] = extraBars.map((bar) => {
+    const clean = stripGroupPrefix(bar.label);
+    const kind = /每周|weekly/i.test(clean) ? 'weekly' : '5h';
+    const barWindow = inspectResetWindow(
+      record.metrics.secondaryResetInfo,
+      kind,
+      record.updatedAt,
+      nowMs
+    );
+    const barReset = getWindowResetDisplay(
+      record.metrics.secondaryResetInfo,
+      kind,
+      record.updatedAt,
+      formatSegment,
+      nowMs,
+      locale
+    );
+    return {
+      title:
+        kind === 'weekly'
+          ? isEn
+            ? 'Weekly Limit'
+            : '每周限额'
+          : isEn
+            ? '5h Window'
+            : '5h 窗口',
+      percent: bar.percent,
+      pace: computeUsagePace(
+        bar.percent,
         record.metrics.secondaryResetInfo,
-        ['5h', 'weekly'],
+        kind,
         record.updatedAt,
-        (seg) => formatAntigravityReset(seg, locale),
-        nowMs,
-        locale
-      )
-    : null;
+        nowMs
+      ),
+      paceExpired: Boolean(barWindow?.expired),
+      resetText: barReset?.text ?? null,
+      resetExpired: Boolean(barReset?.expired),
+    };
+  });
+
+  // 兜底：若存在非标 resetInfo 未被任一圆环解析消费，则保留底部单行展示
+  const geminiHasInlineReset = geminiRings.some((r) => Boolean(r.resetText));
+  const geminiFallbackReset =
+    !geminiHasInlineReset && record.metrics.resetInfo
+      ? formatResetInfoWithExpiry(
+          record.metrics.resetInfo,
+          ['5h', 'weekly'],
+          record.updatedAt,
+          formatSegment,
+          nowMs,
+          locale
+        )
+      : null;
+
+  const claudeHasInlineReset = claudeRings.some((r) => Boolean(r.resetText));
+  const claudeFallbackReset =
+    !claudeHasInlineReset && record.metrics.secondaryResetInfo
+      ? formatResetInfoWithExpiry(
+          record.metrics.secondaryResetInfo,
+          ['5h', 'weekly'],
+          record.updatedAt,
+          formatSegment,
+          nowMs,
+          locale
+        )
+      : null;
 
   return (
     <CardShell
@@ -111,112 +214,84 @@ export function AntigravityCard(props: PlatformCardProps) {
       {/* 未同步 / 兜底 / 纯手动文本时展示摘要文案 */}
       {!hasGroupedBars && (
         <div>
-          <p className="text-[13px] font-medium text-slate-800 dark:text-slate-100">
+          <p className="text-[13px] font-medium text-[#1d1d1f] dark:text-[#f5f5f7]">
             {primaryText}
           </p>
           {secondaryText && (
-            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <p className="mt-0.5 text-[11px] text-[#6e6e73] dark:text-[#8e8e93]">
               {secondaryText}
             </p>
           )}
         </div>
       )}
 
-      {/* Gemini 自有模型分组：标题 + 进度条 + 对应重置倒计时 */}
-      {hasGeminiBars && (
-        <div className="space-y-1.5">
-          <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-            {isEn ? 'Gemini Models' : 'Gemini 模型'}
-          </p>
-          {typeof record.metrics.percent === 'number' && (
-            <UsageBar
-              label={isEn ? '5h Window Used' : '5 小时窗口已用'}
-              percent={record.metrics.percent}
-              pace={computeUsagePace(
-                record.metrics.percent,
-                record.metrics.resetInfo,
-                '5h',
-                record.updatedAt,
-                nowMs
-              )}
-              paceExpired={Boolean(gemini5hWindow?.expired)}
-            />
-          )}
-          {typeof record.metrics.secondaryPercent === 'number' && (
-            <UsageBar
-              label={isEn ? 'Weekly Limit Used' : '每周限额已用'}
-              percent={record.metrics.secondaryPercent}
-              pace={computeUsagePace(
-                record.metrics.secondaryPercent,
-                record.metrics.resetInfo,
-                'weekly',
-                record.updatedAt,
-                nowMs
-              )}
-              paceExpired={Boolean(geminiWeeklyWindow?.expired)}
-            />
-          )}
-          {geminiResetDisplay && (
+      {/* Gemini 自有模型分组：标题 + 精密双环仪表 */}
+      {geminiRings.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-500 dark:bg-sky-400" />
+              <p className="text-[11.5px] font-semibold tracking-[-0.01em] text-[#1d1d1f] dark:text-[#f5f5f7]">
+                {isEn ? 'Gemini Models' : 'Gemini 模型'}
+              </p>
+            </div>
+            <span className="text-[10px] font-medium text-[#8e8e93] dark:text-[#636366]">
+              {geminiRings.length === 2
+                ? isEn
+                  ? '5h · Weekly'
+                  : '5h + 每周'
+                : geminiRings[0].title}
+            </span>
+          </div>
+          <QuotaRingGrid items={geminiRings} />
+          {geminiFallbackReset && (
             <p
-              className={`pt-0.5 text-[11px] font-medium ${
-                geminiResetDisplay.hasExpired
+              className={`text-[11px] font-medium ${
+                geminiFallbackReset.hasExpired
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-indigo-600 dark:text-indigo-400'
               }`}
             >
-              {geminiResetDisplay.text}
+              {geminiFallbackReset.text}
             </p>
           )}
         </div>
       )}
 
-      {/* Claude / GPT 第三方模型分组：标题 + 进度条 + 对应重置倒计时 */}
-      {extraBars.length > 0 && (
+      {/* Claude / GPT 第三方模型分组：标题 + 精密双环仪表 */}
+      {claudeRings.length > 0 && (
         <div
-          className={`space-y-1.5 ${hasGeminiBars ? 'border-t border-slate-100 pt-2.5 dark:border-slate-800/80' : ''}`}
+          className={`space-y-2 ${
+            geminiRings.length > 0
+              ? 'border-t border-black/[0.05] pt-2.5 dark:border-white/[0.07]'
+              : ''
+          }`}
         >
-          <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-            {isEn ? 'Claude / GPT Models' : 'Claude / GPT 模型'}
-          </p>
-          {extraBars.map((bar) => {
-            const clean = stripGroupPrefix(bar.label);
-            const kind = /每周|weekly/i.test(clean) ? 'weekly' : '5h';
-            const displayBarLabel = isEn
-              ? kind === 'weekly'
-                ? 'Weekly Limit Used'
-                : '5h Window Used'
-              : clean;
-            const barWindow = inspectResetWindow(
-              record.metrics.secondaryResetInfo,
-              kind,
-              record.updatedAt,
-              nowMs
-            );
-            return (
-              <UsageBar
-                key={bar.label}
-                label={displayBarLabel}
-                percent={bar.percent}
-                pace={computeUsagePace(
-                  bar.percent,
-                  record.metrics.secondaryResetInfo,
-                  kind,
-                  record.updatedAt,
-                  nowMs
-                )}
-                paceExpired={Boolean(barWindow?.expired)}
-              />
-            );
-          })}
-          {claudeResetDisplay && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-violet-500 dark:bg-violet-400" />
+              <p className="text-[11.5px] font-semibold tracking-[-0.01em] text-[#1d1d1f] dark:text-[#f5f5f7]">
+                {isEn ? 'Claude / GPT Models' : 'Claude / GPT 模型'}
+              </p>
+            </div>
+            <span className="text-[10px] font-medium text-[#8e8e93] dark:text-[#636366]">
+              {claudeRings.length === 2
+                ? isEn
+                  ? '5h · Weekly'
+                  : '5h + 每周'
+                : claudeRings[0].title}
+            </span>
+          </div>
+          <QuotaRingGrid items={claudeRings} />
+          {claudeFallbackReset && (
             <p
-              className={`pt-0.5 text-[11px] font-medium ${
-                claudeResetDisplay.hasExpired
+              className={`text-[11px] font-medium ${
+                claudeFallbackReset.hasExpired
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-indigo-600 dark:text-indigo-400'
               }`}
             >
-              {claudeResetDisplay.text}
+              {claudeFallbackReset.text}
             </p>
           )}
         </div>
