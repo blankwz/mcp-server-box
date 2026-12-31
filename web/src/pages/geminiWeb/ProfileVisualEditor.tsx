@@ -9,8 +9,9 @@ import {
   Switch,
   Tag,
   Tooltip,
+  message,
 } from 'antd';
-import { DeleteOutlined } from '@ant-design/icons';
+import { CopyOutlined, DeleteOutlined } from '@ant-design/icons';
 import {
   SELECTOR_LABELS,
   type SelectorProbeReport,
@@ -89,20 +90,39 @@ export function ProfileVisualEditor({
                 }
               />
             </Space>
-            {profiles.length > 1 && activeProfile.id !== 'gemini' && (
-              <Popconfirm
-                title={`确认删除站点配方「${activeProfile.name}」？`}
-                okText="删除"
-                cancelText="取消"
-                onConfirm={() => onDeleteProfile(activeProfile.id)}
-              >
-                <Tooltip title="删除此自定义站点配方">
-                  <Button size="small" danger icon={<DeleteOutlined />}>
-                    删除
-                  </Button>
-                </Tooltip>
-              </Popconfirm>
-            )}
+            <Space size={6}>
+              <Tooltip title="复制当前站点配方的完整 JSON，便于分享或交给 AI 调试修复">
+                <Button
+                  size="small"
+                  icon={<CopyOutlined />}
+                  onClick={async () => {
+                    const text = JSON.stringify(activeProfile, null, 2);
+                    try {
+                      await navigator.clipboard.writeText(text);
+                      message.success(`已复制站点「${activeProfile.name}」的 JSON 配置`);
+                    } catch {
+                      message.error('复制失败，请切换到 JSON 源码模式手动复制');
+                    }
+                  }}
+                >
+                  复制 JSON
+                </Button>
+              </Tooltip>
+              {profiles.length > 1 && activeProfile.id !== 'gemini' && (
+                <Popconfirm
+                  title={`确认删除站点配方「${activeProfile.name}」？`}
+                  okText="删除"
+                  cancelText="取消"
+                  onConfirm={() => onDeleteProfile(activeProfile.id)}
+                >
+                  <Tooltip title="删除此自定义站点配方">
+                    <Button size="small" danger icon={<DeleteOutlined />}>
+                      删除
+                    </Button>
+                  </Tooltip>
+                </Popconfirm>
+              )}
+            </Space>
           </div>
 
           <div className="mb-row-wrap">

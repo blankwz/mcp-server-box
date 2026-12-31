@@ -5,20 +5,10 @@
 //! tabs, and dispatches chat prompts directly through the user's real browser session.
 
 use crate::gemini_web::{GeminiWebCatalog, GeminiWebChatResult, GeminiWebModel};
-use crate::state::AppState;
 use anyhow::{anyhow, bail, Result};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
-use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Mutex};
 
@@ -328,146 +318,6 @@ impl GeminiWebExtHub {
         guard.pending.remove(req_id);
     }
 
-    /// Build a true OpenAI SSE `Response` backed by live `chat_delta` chunks from the Chrome extension.
-    pub async fn stream_openai_sse_response(
-        self: &Arc<Self>,
-        prompt: &str,
-        system_prompt: Option<&str>,
-        requested_model: Option<&str>,
-        new_chat: bool,
-        timeout_secs: u64,
-    ) -> Response {
-        let (req_id, mut delta_rx, done_rx) = match self
-            .chat_stream(
-                prompt,
-                system_prompt,
-                requested_model,
-                new_chat,
-                timeout_secs,
-            )
-            .await
-        {
-            Ok(tuple) => tuple,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({ "error": { "message": e.to_string() } })),
-                )
-                    .into_response();
-            }
-        };
-        let (out_tx, out_rx) = mpsc::unbounded_channel::<Result<String, std::io::Error>>();
-        let model_label = requested_model
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("gemini-web-ext")
-            .to_string();
-        let id = format!("chatcmpl-ext-{}", uuid::Uuid::new_v4().simple());
-        let wait_dur = Duration::from_secs(timeout_secs.clamp(15, 600));
-        let hub = Arc::clone(self);
-
-        tokio::spawn(async move {
-            let mut accumulated = String::new();
-            let mut delta_closed = false;
-            let mut done_fut = Box::pin(tokio::time::timeout(wait_dur, done_rx));
-            loop {
-                tokio::select! {
-                    maybe_delta = delta_rx.recv(), if !delta_closed => {
-                        match maybe_delta {
-                            Some(delta) => {
-                                accumulated.push_str(&delta);
-                                let chunk = json!({
-                                    "id": id,
-                                    "object": "chat.completion.chunk",
-                                    "model": model_label,
-                                    "choices": [{
-                                        "index": 0,
-                                        "delta": { "content": delta },
-                                        "finish_reason": Value::Null
-                                    }]
-                                });
-                                if out_tx.send(Ok(format!("data: {chunk}\n\n"))).is_err() {
-                                    hub.cancel_pending(&req_id).await;
-                                    break;
-                                }
-                            }
-                            None => {
-                                delta_closed = true;
-                            }
-                        }
-                    }
-                    finished = &mut done_fut => {
-                        match finished {
-                            Ok(Ok(Ok(res))) => {
-                                let mut replace_content: Option<&str> = None;
-                                if !res.content.is_empty() && res.content != accumulated {
-                                    if let Some(tail) = res.content.strip_prefix(&accumulated) {
-                                        if !tail.is_empty() {
-                                            let chunk = json!({
-                                                "id": id,
-                                                "object": "chat.completion.chunk",
-                                                "model": res.model,
-                                                "choices": [{
-                                                    "index": 0,
-                                                    "delta": { "content": tail },
-                                                    "finish_reason": Value::Null
-                                                }]
-                                            });
-                                            let _ = out_tx.send(Ok(format!("data: {chunk}\n\n")));
-                                        }
-                                    } else {
-                                        replace_content = Some(res.content.as_str());
-                                    }
-                                }
-                                let mut end_chunk = json!({
-                                    "id": id,
-                                    "object": "chat.completion.chunk",
-                                    "model": res.model,
-                                    "choices": [{
-                                        "index": 0,
-                                        "delta": {},
-                                        "finish_reason": "stop"
-                                    }]
-                                });
-                                if let Some(full) = replace_content {
-                                    if let Some(obj) = end_chunk.as_object_mut() {
-                                        obj.insert("replace_content".to_string(), json!(full));
-                                    }
-                                }
-                                let _ = out_tx.send(Ok(format!("data: {end_chunk}\n\ndata: [DONE]\n\n")));
-                            }
-                            Ok(Ok(Err(e))) => {
-                                let err_chunk = json!({ "error": { "message": e.to_string() } });
-                                let _ = out_tx.send(Ok(format!("data: {err_chunk}\n\ndata: [DONE]\n\n")));
-                            }
-                            Ok(Err(_)) => {
-                                hub.cancel_pending(&req_id).await;
-                                let err_chunk = json!({ "error": { "message": "Chrome 扩展连接已断开" } });
-                                let _ = out_tx.send(Ok(format!("data: {err_chunk}\n\ndata: [DONE]\n\n")));
-                            }
-                            Err(_) => {
-                                hub.cancel_pending(&req_id).await;
-                                let err_chunk = json!({ "error": { "message": "Chrome 扩展流式响应超时" } });
-                                let _ = out_tx.send(Ok(format!("data: {err_chunk}\n\ndata: [DONE]\n\n")));
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-        });
-
-        let stream = futures_util::stream::unfold(out_rx, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
-        });
-        Response::builder()
-            .status(StatusCode::OK)
-            .header("content-type", "text/event-stream; charset=utf-8")
-            .header("cache-control", "no-cache")
-            .body(axum::body::Body::from_stream(stream))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-    }
-
     /// Send a remote control action (`"stop"` or `"new_chat"`) to a connected Chrome Gemini tab.
     pub async fn tab_action(&self, tab_id: i64, action: &str) -> Result<()> {
         self.tab_action_data(tab_id, action, None).await.map(|_| ())
@@ -539,7 +389,7 @@ impl GeminiWebExtHub {
         }
     }
 
-    async fn push_delta(&self, req_id: &str, text: String) {
+    pub(crate) async fn push_delta(&self, req_id: &str, text: String) {
         let guard = self.inner.lock().await;
         if let Some(p) = guard.pending.get(req_id) {
             if let Some(ref dtx) = p.delta_tx {
@@ -548,7 +398,7 @@ impl GeminiWebExtHub {
         }
     }
 
-    async fn resolve_action(&self, req_id: &str, ok: bool, err_msg: String, data: Value) {
+    pub(crate) async fn resolve_action(&self, req_id: &str, ok: bool, err_msg: String, data: Value) {
         let pending = {
             let mut guard = self.inner.lock().await;
             guard.pending_actions.remove(req_id)
@@ -566,7 +416,7 @@ impl GeminiWebExtHub {
         }
     }
 
-    async fn register(
+    pub(crate) async fn register(
         &self,
         conn_id: String,
         tx: mpsc::UnboundedSender<String>,
@@ -583,7 +433,7 @@ impl GeminiWebExtHub {
         );
     }
 
-    async fn update_tabs(&self, conn_id: &str, mut tabs: Vec<ExtTabInfo>) {
+    pub(crate) async fn update_tabs(&self, conn_id: &str, mut tabs: Vec<ExtTabInfo>) {
         for t in &mut tabs {
             t.connection_id = conn_id.to_string();
         }
@@ -593,7 +443,7 @@ impl GeminiWebExtHub {
         }
     }
 
-    async fn unregister(&self, conn_id: &str) {
+    pub(crate) async fn unregister(&self, conn_id: &str) {
         let (failed_chats, failed_actions) = {
             let mut guard = self.inner.lock().await;
             guard.connections.remove(conn_id);
@@ -674,7 +524,7 @@ impl GeminiWebExtHub {
         }
     }
 
-    async fn resolve_done(&self, req_id: &str, content: String, model: String) {
+    pub(crate) async fn resolve_done(&self, req_id: &str, content: String, model: String) {
         let pending = {
             let mut guard = self.inner.lock().await;
             guard.pending.remove(req_id)
@@ -697,7 +547,7 @@ impl GeminiWebExtHub {
         }
     }
 
-    async fn resolve_error(&self, req_id: &str, err_msg: String) {
+    pub(crate) async fn resolve_error(&self, req_id: &str, err_msg: String) {
         let pending = {
             let mut guard = self.inner.lock().await;
             guard.pending.remove(req_id)
@@ -749,246 +599,14 @@ pub fn build_catalog_from_tabs(tabs: &[ExtTabInfo]) -> GeminiWebCatalog {
     }
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() || ab.is_empty() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-pub async fn ensure_extension_token(state: &Arc<AppState>) -> String {
-    let existing = state
-        .config
-        .read()
-        .await
-        .gemini_web
-        .extension_token
-        .trim()
-        .to_string();
-    if !existing.is_empty() {
-        return existing;
-    }
-    let generated = format!("gwext_{}", uuid::Uuid::new_v4().simple());
-    {
-        let mut cfg = state.config.write().await;
-        if cfg.gemini_web.extension_token.trim().is_empty() {
-            cfg.gemini_web.extension_token = generated.clone();
-        } else {
-            return cfg.gemini_web.extension_token.trim().to_string();
-        }
-    }
-    let _ = state.persist_config().await;
-    generated
-}
-
-pub async fn rotate_extension_token(state: &Arc<AppState>) -> Result<String> {
-    let generated = format!("gwext_{}", uuid::Uuid::new_v4().simple());
-    {
-        let mut cfg = state.config.write().await;
-        cfg.gemini_web.extension_token = generated.clone();
-    }
-    state.persist_config().await?;
-    state.gemini_web_ext.disconnect_all().await;
-    Ok(generated)
-}
-
-fn is_allowed_ws_origin(origin: Option<&str>) -> bool {
-    let Some(raw) = origin else {
-        return true;
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("chrome-extension://") || lower.starts_with("moz-extension://")
-}
-
-#[derive(Deserialize)]
-struct ExtWsQuery {
-    #[serde(default)]
-    token: String,
-}
-
-pub fn ws_router(state: Arc<AppState>) -> Router {
-    Router::new()
-        .route(EXTENSION_WS_PATH, get(ws_handler))
-        .with_state(state)
-}
-
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Query(query): Query<ExtWsQuery>,
-    State(state): State<Arc<AppState>>,
-) -> Response {
-    if !peer.ip().is_loopback() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "仅允许本机环回连接 Chrome 扩展桥接" })),
-        )
-            .into_response();
-    }
-    let origin = headers
-        .get(axum::http::header::ORIGIN)
-        .and_then(|v| v.to_str().ok());
-    if !is_allowed_ws_origin(origin) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "拒绝非浏览器扩展来源的 WebSocket 连接" })),
-        )
-            .into_response();
-    }
-    let expected = ensure_extension_token(&state).await;
-    if !constant_time_eq(query.token.trim(), &expected) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Chrome 扩展配对 Token 无效" })),
-        )
-            .into_response();
-    }
-    ws.on_upgrade(move |socket| handle_ext_socket(socket, state))
-}
-
-async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
-    let conn_id = format!("conn_{}", uuid::Uuid::new_v4().simple());
-    let (mut ws_tx, mut ws_rx) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let tx_pong = tx.clone();
-    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-
-    state
-        .gemini_web_ext
-        .register(conn_id.clone(), tx, Some(shutdown_tx))
-        .await;
-
-    let writer = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if ws_tx.send(Message::Text(msg.into())).await.is_err() {
-                break;
-            }
-        }
-    });
-
-    loop {
-        let frame_opt = tokio::select! {
-            _ = &mut shutdown_rx => None,
-            next = ws_rx.next() => next,
-        };
-        let Some(Ok(frame)) = frame_opt else {
-            break;
-        };
-        match frame {
-            Message::Text(txt) => {
-                if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-                    let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
-                    match kind {
-                        "ping" => {
-                            let _ = tx_pong.send(json!({ "type": "pong" }).to_string());
-                        }
-                        "hello" | "tabs_update" => {
-                            let tabs: Vec<ExtTabInfo> = val
-                                .get("tabs")
-                                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                                .unwrap_or_default();
-                            state.gemini_web_ext.update_tabs(&conn_id, tabs).await;
-                            if kind == "hello" {
-                                let profiles =
-                                    crate::web_ai_profiles::load_profiles(&state.config_path);
-                                let sync_msg = json!({
-                                    "type": "profiles_sync",
-                                    "profiles": profiles,
-                                })
-                                .to_string();
-                                let _ = tx_pong.send(sync_msg);
-                            }
-                        }
-                        "chat_delta" => {
-                            let req_id =
-                                val.get("request_id").and_then(Value::as_str).unwrap_or("");
-                            let text = val
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            if !req_id.is_empty() && !text.is_empty() {
-                                state.gemini_web_ext.push_delta(req_id, text).await;
-                            }
-                        }
-                        "action_result" => {
-                            let req_id =
-                                val.get("request_id").and_then(Value::as_str).unwrap_or("");
-                            let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                            let err_msg = val
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let data = val.get("data").cloned().unwrap_or_else(|| json!({}));
-                            if !req_id.is_empty() {
-                                state
-                                    .gemini_web_ext
-                                    .resolve_action(req_id, ok, err_msg, data)
-                                    .await;
-                            }
-                        }
-                        "chat_done" => {
-                            let req_id =
-                                val.get("request_id").and_then(Value::as_str).unwrap_or("");
-                            let content = val
-                                .get("content")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let model = val
-                                .get("model")
-                                .and_then(Value::as_str)
-                                .unwrap_or("gemini-web-ext")
-                                .to_string();
-                            if !req_id.is_empty() {
-                                state
-                                    .gemini_web_ext
-                                    .resolve_done(req_id, content, model)
-                                    .await;
-                            }
-                        }
-                        "chat_error" => {
-                            let req_id =
-                                val.get("request_id").and_then(Value::as_str).unwrap_or("");
-                            let err_msg = val
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Chrome 扩展返回未知错误")
-                                .to_string();
-                            if !req_id.is_empty() {
-                                state.gemini_web_ext.resolve_error(req_id, err_msg).await;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Message::Close(_) => break,
-            _ => {}
-        }
-    }
-
-    writer.abort();
-    state.gemini_web_ext.unregister(&conn_id).await;
-}
-
 pub use crate::gemini_web_ext_assets::build_extension_zip_bytes;
+pub use crate::gemini_web_ext_ws::{ensure_extension_token, rotate_extension_token, ws_router};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gemini_web_ext_ws::constant_time_eq;
+    use std::sync::Arc;
 
     #[test]
     fn test_constant_time_eq_and_catalog_builder() {
@@ -1014,19 +632,6 @@ mod tests {
         assert_eq!(cat.models[0].id, "gemini-web-ext");
         assert_eq!(cat.models[1].id, "gemini-ext-tab-42");
         assert!(cat.models[1].display_name.contains("2.5 Pro"));
-    }
-
-    #[test]
-    fn test_ws_origin_guard() {
-        assert!(is_allowed_ws_origin(None));
-        assert!(is_allowed_ws_origin(Some("")));
-        assert!(is_allowed_ws_origin(Some(
-            "chrome-extension://abcdef123456"
-        )));
-        assert!(is_allowed_ws_origin(Some("MOZ-EXTENSION://uuid-1234")));
-        assert!(!is_allowed_ws_origin(Some("https://evil.example.com")));
-        assert!(!is_allowed_ws_origin(Some("http://127.0.0.1:8080")));
-        assert!(!is_allowed_ws_origin(Some("null")));
     }
 
     #[tokio::test]

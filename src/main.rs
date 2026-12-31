@@ -22,6 +22,8 @@ mod gemini_api;
 mod gemini_web;
 mod gemini_web_ext;
 mod gemini_web_ext_assets;
+mod gemini_web_ext_sse;
+mod gemini_web_ext_ws;
 mod web_ai_profiles;
 mod hot_reload;
 mod inflight;

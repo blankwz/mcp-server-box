@@ -257,6 +257,7 @@ export function GeminiWebSidebar({
                             #{tab.tab_id} {tab.title || 'Gemini'}
                           </span>
                           <span className={botStyles.channelMeta}>
+                            {tab.site_id && tab.site_id !== 'gemini' ? `[${tab.site_id}] ` : ''}
                             {tab.model || 'gemini-web'} · {tabSessions.length} 会话
                           </span>
                         </div>

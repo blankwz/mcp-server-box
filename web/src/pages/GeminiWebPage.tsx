@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, message } from 'antd';
 import { apiFetch } from '../api';
-import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import { PageHeader } from '../components/ui';
 import { GeminiWebGuideModal } from './geminiWeb/GeminiWebGuideModal';
 import {
@@ -25,34 +24,19 @@ import {
   GeminiWebConnectionModal,
   GeminiWebModelsModal,
   GeminiWebSettingsModal,
-  type BridgeAccountItem,
-  type BridgeGemItem,
-  type GeminiWebCatalog,
-  type GeminiWebStatus,
 } from './geminiWeb/GeminiWebModals';
 import { GeminiWebProfilesModal } from './geminiWeb/GeminiWebProfilesModal';
 import { GeminiWebChatHeader } from './geminiWeb/GeminiWebChatHeader';
 import { GeminiWebMessageFeed } from './geminiWeb/GeminiWebMessageFeed';
 import { GeminiWebComposer } from './geminiWeb/GeminiWebComposer';
 import { GeminiWebTopActions } from './geminiWeb/GeminiWebTopActions';
+import { useGeminiWebConfig } from './geminiWeb/useGeminiWebConfig';
 import { useGeminiWebSidecarActions } from './geminiWeb/useGeminiWebSidecarActions';
 import { useGeminiWebExtSessions } from './geminiWeb/useGeminiWebExtSessions';
 import { useGeminiWebChatTransport } from './geminiWeb/useGeminiWebChatTransport';
 import botStyles from './bots/BotChatroomWorkspace.module.css';
 
-interface BridgeAccountsResponse {
-  version?: string;
-  total: number;
-  available: number;
-  accounts: BridgeAccountItem[];
-}
-
 export function GeminiWebPage() {
-  const [status, setStatus] = useState<GeminiWebStatus | null>(null);
-  const [catalog, setCatalog] = useState<GeminiWebCatalog | null>(null);
-  const [accounts, setAccounts] = useState<BridgeAccountItem[]>([]);
-  const [gems, setGems] = useState<BridgeGemItem[]>([]);
-
   // Modal visibility
   const [connModalOpen, setConnModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -64,27 +48,12 @@ export function GeminiWebPage() {
   >('compare');
 
   // Busy states
-  const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [accountBusy, setAccountBusy] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
   const [extModelBusy, setExtModelBusy] = useState(false);
   const [extWebModels, setExtWebModels] = useState<string[]>([]);
-
-  // Config form state (inside Settings Modal)
-  const [portInput, setPortInput] = useState<number>(18007);
-  const [externalUrlInput, setExternalUrlInput] = useState('');
-  const [binPathInput, setBinPathInput] = useState('');
-  const [defaultModelInput, setDefaultModelInput] = useState('');
-  const [defaultThinkingInput, setDefaultThinkingInput] = useState('');
-  const [contextLimitInput, setContextLimitInput] = useState<number | null>(null);
-  const [continueSessionInput, setContinueSessionInput] = useState(true);
-  const [autoStartInput, setAutoStartInput] = useState(false);
-  const [cdpAddressInput, setCdpAddressInput] = useState('127.0.0.1:9222');
-  const [timeoutInput, setTimeoutInput] = useState<number>(180);
-  const [cookieInput, setCookieInput] = useState('');
 
   // Models modal filter
   const [modelSearch, setModelSearch] = useState('');
@@ -96,6 +65,50 @@ export function GeminiWebPage() {
   const [chatModel, setChatModel] = useState<string>('');
   const [chatThinking, setChatThinking] = useState<string>('');
   const [chatNewTabSession, setChatNewTabSession] = useState<boolean>(false);
+
+  const {
+    status,
+    catalog,
+    accounts,
+    gems,
+    loading,
+    saving,
+    isDirty,
+    syncFromStatus,
+    load,
+    portInput,
+    setPortInput,
+    externalUrlInput,
+    setExternalUrlInput,
+    binPathInput,
+    setBinPathInput,
+    defaultModelInput,
+    setDefaultModelInput,
+    defaultThinkingInput,
+    setDefaultThinkingInput,
+    contextLimitInput,
+    setContextLimitInput,
+    continueSessionInput,
+    setContinueSessionInput,
+    autoStartInput,
+    setAutoStartInput,
+    cdpAddressInput,
+    setCdpAddressInput,
+    timeoutInput,
+    setTimeoutInput,
+    cookieInput,
+    setCookieInput,
+    handleSwitchBackendMode,
+    handleDoctor,
+    handleRotateExtensionToken,
+    handleSaveConfig,
+  } = useGeminiWebConfig({
+    setActionBusy,
+    setChatNewTabSession,
+    setSelectedExtTabId,
+    setSelectedAccountId,
+    setChatModel,
+  });
   const [autoMcpEnabled, setAutoMcpEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(AUTO_MCP_ENABLED_KEY);
@@ -146,94 +159,6 @@ export function GeminiWebPage() {
       abortRef.current = null;
     };
   }, []);
-
-  const syncFromStatus = useCallback((data: GeminiWebStatus) => {
-    setPortInput(data.port || 18007);
-    setExternalUrlInput(data.external_url || '');
-    setBinPathInput(data.configured_bin_path || '');
-    setDefaultModelInput(data.default_model || '');
-    setDefaultThinkingInput(data.default_thinking_level || '');
-    setContextLimitInput(data.context_limit ?? null);
-    setContinueSessionInput(data.continue_session);
-    setChatNewTabSession(!data.continue_session);
-    setAutoStartInput(data.auto_start);
-    setCdpAddressInput(data.cdp_address || '127.0.0.1:9222');
-    setTimeoutInput(data.timeout_secs || 180);
-  }, []);
-
-  const isDirty = useMemo(() => {
-    if (!status) return false;
-    return (
-      portInput !== (status.port || 18007) ||
-      externalUrlInput.trim() !== (status.external_url || '') ||
-      binPathInput.trim() !== (status.configured_bin_path || '') ||
-      defaultModelInput.trim() !== (status.default_model || '') ||
-      defaultThinkingInput.trim() !== (status.default_thinking_level || '') ||
-      (contextLimitInput ?? null) !== (status.context_limit ?? null) ||
-      continueSessionInput !== status.continue_session ||
-      autoStartInput !== status.auto_start ||
-      cdpAddressInput.trim() !== (status.cdp_address || '127.0.0.1:9222') ||
-      timeoutInput !== (status.timeout_secs || 180)
-    );
-  }, [
-    status,
-    portInput,
-    externalUrlInput,
-    binPathInput,
-    defaultModelInput,
-    defaultThinkingInput,
-    contextLimitInput,
-    continueSessionInput,
-    autoStartInput,
-    cdpAddressInput,
-    timeoutInput,
-  ]);
-
-  const load = useCallback(
-    async (silent = false) => {
-      if (!silent) setLoading(true);
-      try {
-        const data = await apiFetch<GeminiWebStatus>('/api/admin/gemini-web/status');
-        setStatus(data);
-        if (!silent) syncFromStatus(data);
-
-        if (data.reachable || data.running) {
-          const isExt = data.backend_mode !== 'sidecar';
-          const [cat, accRes, gemRes] = await Promise.all([
-            data.reachable
-              ? apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models').catch(() => null)
-              : Promise.resolve(null),
-            !isExt
-              ? apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null)
-              : Promise.resolve(null),
-            !isExt
-              ? apiFetch<{ items?: BridgeGemItem[] }>('/api/admin/gemini-web/gems').catch(() => null)
-              : Promise.resolve(null),
-          ]);
-          setCatalog(cat);
-          setAccounts(accRes?.accounts || []);
-          setGems(gemRes?.items || []);
-        } else {
-          setCatalog(null);
-          setAccounts([]);
-          setGems([]);
-        }
-      } catch (e: unknown) {
-        if (!silent) {
-          message.error(e instanceof Error ? e.message : '加载 Gemini Web 桥接状态失败');
-        }
-      } finally {
-        if (!silent) setLoading(false);
-      }
-    },
-    [syncFromStatus]
-  );
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  useVisibilityPolling(() => load(true), 15_000, !isDirty);
 
   const backendMode: 'extension' | 'sidecar' =
     status?.backend_mode === 'sidecar' ? 'sidecar' : 'extension';
@@ -516,95 +441,6 @@ export function GeminiWebPage() {
 
   const handleDeleteThread = (threadId: string) => {
     setThreads((prev) => prev.filter((t) => t.id !== threadId));
-  };
-
-  const handleSwitchBackendMode = async (nextMode: 'extension' | 'sidecar') => {
-    setActionBusy(true);
-    try {
-      await apiFetch('/api/admin/gemini-web/config', {
-        method: 'PUT',
-        body: JSON.stringify({ backend_mode: nextMode }),
-      });
-      message.success(
-        nextMode === 'extension' ? '已切换为 Chrome 插件直控模式' : '已切换为内置 Go 边车模式'
-      );
-      setSelectedExtTabId(null);
-      setSelectedAccountId('');
-      setChatModel('');
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '切换运行模式失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleDoctor = async () => {
-    setActionBusy(true);
-    try {
-      const res = await apiFetch<{
-        ok: boolean;
-        drift_detected?: boolean;
-        live_models?: number;
-        unavailable_models?: number;
-        error?: string;
-      }>('/api/admin/gemini-web/doctor');
-      if (res.ok) {
-        message.success(
-          `核验通过：在线 ${res.live_models ?? 0} 个可用模型${
-            res.drift_detected ? '（已刷新缓存）' : ''
-          }`
-        );
-      } else {
-        message.error(`核验失败：${res.error || '未知错误'}`);
-      }
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '核验失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleRotateExtensionToken = async () => {
-    setActionBusy(true);
-    try {
-      await apiFetch('/api/admin/gemini-web/extension/rotate-token', { method: 'POST' });
-      message.success('已重新生成 Chrome 扩展配对 Token，请在浏览器扩展弹窗中更新');
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '重置配对 Token 失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleSaveConfig = async () => {
-    setSaving(true);
-    try {
-      await apiFetch('/api/admin/gemini-web/config', {
-        method: 'PUT',
-        body: JSON.stringify({
-          port: portInput,
-          external_url: externalUrlInput.trim(),
-          bin_path: binPathInput.trim(),
-          default_model: defaultModelInput.trim(),
-          default_thinking_level: defaultThinkingInput.trim(),
-          context_limit: contextLimitInput ?? undefined,
-          clear_context_limit: contextLimitInput == null,
-          continue_session: continueSessionInput,
-          auto_start: autoStartInput,
-          cdp_address: cdpAddressInput.trim(),
-          timeout_secs: timeoutInput,
-        }),
-      });
-      message.success('Gemini Web 配置已保存');
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '保存配置失败');
-    } finally {
-      setSaving(false);
-    }
   };
 
   const filteredModels = useMemo(() => {
