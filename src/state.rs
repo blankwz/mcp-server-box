@@ -127,6 +127,11 @@ impl AppState {
         );
         let active_bind = config.server.bind.clone();
         let plugins = Arc::new(PluginManager::new(&config_path));
+        // Keep builtin:magpie-gateway in plugins.json strictly aligned with persisted config.magpie.enabled
+        plugins.sync_builtin_enabled_sync(
+            crate::plugins::BUILTIN_MAGPIE_GATEWAY,
+            config.magpie.enabled,
+        );
         let tool_pins = Arc::new(ToolPinManager::new(&config_path));
         let transfer = Arc::new(TransferManager::new(&config_path));
         let port_previews = Arc::new(PortPreviewManager::new(&config_path));

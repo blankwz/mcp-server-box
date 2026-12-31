@@ -384,6 +384,13 @@ pub async fn reload_now(state: &Arc<AppState>, source: &str) -> HotReloadOutcome
     if magpie_changed {
         let mut cache = state.magpie_models_cache.lock().await;
         *cache = None;
+        let _ = state
+            .plugins
+            .set_enabled(
+                crate::plugins::BUILTIN_MAGPIE_GATEWAY,
+                new_cfg.magpie.enabled,
+            )
+            .await;
     }
     if upstreams_changed {
         let upstreams = new_cfg.upstreams.clone();

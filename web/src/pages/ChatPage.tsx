@@ -33,6 +33,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
+import { toggleMagpieGateway } from '../utils/magpiePlugins';
 import { useNavigation } from '../utils/navigation';
 import { useResponsive } from '../utils/responsive';
 import type { BotBlueprintItem } from './bots/botFactoryTypes';
@@ -228,14 +229,8 @@ export function ChatPage() {
   const handleQuickEnableMagpie = async () => {
     setEnablingMagpie(true);
     try {
-      await apiFetch('/api/admin/magpie/config', {
-        method: 'PUT',
-        body: JSON.stringify({
-          enabled: true,
-          base_url: magpieBaseUrl || 'http://127.0.0.1:3425',
-        }),
-      });
-      message.success('已统一启用 Magpie 网关并同步至插件中心');
+      await toggleMagpieGateway(true);
+      message.success('已统一启用 Magpie 网关并持久化同步至插件中心');
       await loadProviders();
     } catch (e: any) {
       message.error(`启用失败：${e.message}`);

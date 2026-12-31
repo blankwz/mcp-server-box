@@ -45,6 +45,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { apiFetch } from '../api';
+import { MagpieRequiredBanner } from '../components/MagpieRequiredBanner';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
 import {
   CodeBlock,
@@ -657,11 +658,10 @@ export function OpsToolboxPage() {
       )}
 
       {overview && !overview.magpie_enabled && (
-        <Alert
-          type="info"
-          showIcon
-          message="未启用本地 Magpie 网关"
-          description="AI 提示词分析与 AI 生成脚本需要启用「Magpie 网关」插件；纯手工填写的审批脚本仍可正常审批并执行。"
+        <MagpieRequiredBanner
+          featureName="AI 提示词分析与 AI 生成脚本"
+          description="AI 提示词分析与 AI 生成脚本需要开启「Magpie 网关」；纯手工填写的审批脚本仍可正常审批并执行。点击右侧按钮可一键开启并持久化。"
+          onEnabled={loadOverview}
         />
       )}
 

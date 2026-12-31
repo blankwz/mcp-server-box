@@ -180,7 +180,15 @@ pub(super) async fn toggle_plugin_enabled_api(
                     let mut cfg = state.config.write().await;
                     cfg.magpie.enabled = plugin.enabled;
                 }
-                let _ = state.persist_config().await;
+                if let Err(e) = state.persist_config().await {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": format!("持久化 Magpie 开关失败: {}", e) })),
+                    )
+                        .into_response();
+                }
+                let mut cache = state.magpie_models_cache.lock().await;
+                *cache = None;
             }
             Json(json!({ "saved": true, "plugin": plugin })).into_response()
         }

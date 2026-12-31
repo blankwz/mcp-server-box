@@ -20,6 +20,7 @@ import { LoadedPlugin, ServerStatus } from '../../api';
 import { renderPluginIcon } from '../../utils/pluginIcons';
 import { NavParams, PageKey } from '../../utils/navigation';
 import { readFoldPref, writeFoldPref } from '../../utils/magpieUx';
+import { isMagpieDependentPlugin } from '../../utils/magpiePlugins';
 import { prefetchPage } from '../../utils/pagePrefetch';
 import { ServiceStatusPanel } from './ServiceStatusPanel';
 import styles from './shell.module.css';
@@ -271,12 +272,18 @@ export function SideNav({
           ).map((p) => {
             const label = p.page?.titles?.zh || p.page?.title || p.name;
             const active = page === 'plugin' && (params.id === p.id || params.id === p.spec);
+            const mgTag = isMagpieDependentPlugin(p) ? (
+              <Tooltip title="该插件完全依赖 Magpie 网关">
+                <span className={styles.mgBadge}>&lt;MG&gt;</span>
+              </Tooltip>
+            ) : undefined;
             return renderItem(
               `plugin:${p.id}`,
               label,
               renderPluginIcon(p.icon, p.kind),
               active,
-              () => onNavigate('plugin', { id: p.id })
+              () => onNavigate('plugin', { id: p.id }),
+              mgTag
             );
           })}
 

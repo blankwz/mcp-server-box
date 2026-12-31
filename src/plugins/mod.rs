@@ -388,6 +388,31 @@ impl PluginManager {
         mgr
     }
 
+    /// Reconcile a built-in plugin's persisted `off` flag in `plugins.json` with an authoritative
+    /// config flag during synchronous startup (before Tokio runtime serves requests).
+    pub fn sync_builtin_enabled_sync(&self, spec: &str, enabled: bool) {
+        if let Ok(mut pf) = self.state.try_write() {
+            let mut changed = false;
+            if let Some(entry) = pf.plugins.iter_mut().find(|p| p.spec == spec) {
+                if entry.off == enabled {
+                    entry.off = !enabled;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = Self::write_file_sync(&self.file_path, &pf);
+                let empty_tokens = HashMap::new();
+                let (loaded, tmap) = self.resolve_all_sync(&pf, &empty_tokens);
+                if let Ok(mut l) = self.loaded.try_write() {
+                    *l = loaded;
+                }
+                if let Ok(mut t) = self.token_map.try_write() {
+                    *t = tmap;
+                }
+            }
+        }
+    }
+
     fn write_file_sync(path: &Path, pf: &PluginsFile) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

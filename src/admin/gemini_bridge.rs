@@ -72,13 +72,11 @@ pub(super) async fn gemini_api_update_config_api(
 }
 
 pub(super) async fn gemini_api_install_api(State(state): State<Arc<AppState>>) -> Response {
-    match crate::gemini_api::install_latest_binary(&state).await {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+    let res = crate::gemini_api::install_latest_binary_with_logs(&state).await;
+    if res.ok {
+        Json(res).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(res)).into_response()
     }
 }
 

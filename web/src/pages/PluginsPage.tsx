@@ -25,6 +25,7 @@ import {
   StatusDot,
 } from '../components/ui';
 import { readFoldPref, writeFoldPref } from '../utils/magpieUx';
+import { isMagpieDependentPlugin } from '../utils/magpiePlugins';
 import { prefetchPluginPage } from '../utils/pagePrefetch';
 import { renderPluginIcon } from '../utils/pluginIcons';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
@@ -257,6 +258,11 @@ export function PluginsPage() {
                                 <StatusChip tone={p.builtin ? 'accent' : 'neutral'}>
                                   {sourceLabel}
                                 </StatusChip>
+                                {isMagpieDependentPlugin(p) && (
+                                  <Tooltip title="该插件完全依赖 Magpie 网关">
+                                    <StatusChip tone="warning">&lt;MG&gt;</StatusChip>
+                                  </Tooltip>
+                                )}
                                 {hasPage && <StatusChip tone="neutral">有页面</StatusChip>}
                               </div>
                               <span className={styles.pluginSpec} title={p.spec}>
@@ -429,6 +435,11 @@ export function PluginsPage() {
                                         <StatusChip tone={p.builtin ? 'accent' : 'neutral'}>
                                           {sourceLabel}
                                         </StatusChip>
+                                        {isMagpieDependentPlugin(p) && (
+                                          <Tooltip title="该插件完全依赖 Magpie 网关">
+                                            <StatusChip tone="warning">&lt;MG&gt;</StatusChip>
+                                          </Tooltip>
+                                        )}
                                         {hasPage && <StatusChip tone="neutral">有页面</StatusChip>}
                                       </div>
                                       <span className={styles.pluginSpec} title={p.spec}>

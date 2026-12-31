@@ -540,6 +540,7 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             "/api/admin/magpie/config",
             get(get_magpie_config_api).put(update_magpie_config_api),
         )
+        .route("/api/admin/magpie/toggle", post(toggle_magpie_enabled_api))
         .route("/api/admin/magpie/test", post(test_magpie_connection_api))
         .route("/api/admin/sessions", get(list_sessions_api))
         .route(

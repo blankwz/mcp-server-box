@@ -107,13 +107,71 @@ pub(super) async fn update_magpie_config_api(
         )
             .into_response();
     }
-    let _ = state
+    if let Err(e) = state
         .plugins
         .set_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY, req.enabled)
-        .await;
+        .await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("同步 Magpie 插件状态失败: {}", e) })),
+        )
+            .into_response();
+    }
+    {
+        let mut cache = state.magpie_models_cache.lock().await;
+        *cache = None;
+    }
+    let effective_enabled = state.is_magpie_enabled().await;
     Json(json!({
         "saved": true,
+        "enabled": effective_enabled,
         "has_api_key": has_api_key,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct ToggleMagpieReq {
+    enabled: bool,
+}
+
+pub(super) async fn toggle_magpie_enabled_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ToggleMagpieReq>,
+) -> impl IntoResponse {
+    let base_url = {
+        let mut cfg = state.config.write().await;
+        cfg.magpie.enabled = req.enabled;
+        cfg.magpie.base_url.clone()
+    };
+    if let Err(e) = state.persist_config().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("持久化 Magpie 开关失败: {}", e) })),
+        )
+            .into_response();
+    }
+    if let Err(e) = state
+        .plugins
+        .set_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY, req.enabled)
+        .await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("同步 Magpie 插件开关失败: {}", e) })),
+        )
+            .into_response();
+    }
+    {
+        let mut cache = state.magpie_models_cache.lock().await;
+        *cache = None;
+    }
+    let effective_enabled = state.is_magpie_enabled().await;
+    Json(json!({
+        "saved": true,
+        "enabled": effective_enabled,
+        "base_url": base_url,
     }))
     .into_response()
 }

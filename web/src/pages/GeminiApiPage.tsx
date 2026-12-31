@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Input, InputNumber, Popconfirm, Switch, message } from 'antd';
+import { Alert, Button, Input, InputNumber, Modal, Popconfirm, Space, Switch, message } from 'antd';
 import {
   CloudDownloadOutlined,
   CopyOutlined,
@@ -9,7 +9,7 @@ import {
   SaveOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { apiFetch } from '../api';
+import { apiFetch, getAdminToken } from '../api';
 import {
   Banner,
   CodeBlock,
@@ -83,6 +83,28 @@ export function GeminiApiPage() {
   const [status, setStatus] = useState<GeminiApiStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [installState, setInstallState] = useState<'idle' | 'running' | 'success' | 'error'>('idle');
+  const [installLogs, setInstallLogs] = useState<string[]>([]);
+  const [installMeta, setInstallMeta] = useState<{
+    releaseApiUrl: string;
+    downloadUrl: string;
+    tagName: string;
+    assetName: string;
+    binPath: string;
+    fileSizeBytes: number;
+    version: string | null;
+    error: string | null;
+  }>({
+    releaseApiUrl: 'https://api.github.com/repos/google-gemini/gemini-api-cli/releases/latest',
+    downloadUrl: '',
+    tagName: '',
+    assetName: '',
+    binPath: '',
+    fileSizeBytes: 0,
+    version: null,
+    error: null,
+  });
   const [saving, setSaving] = useState(false);
   const [skillBusy, setSkillBusy] = useState(false);
   const [skillOutput, setSkillOutput] = useState<string>('');
@@ -124,19 +146,80 @@ export function GeminiApiPage() {
   }, [load]);
 
   const handleInstall = async () => {
+    const nowTs = () => new Date().toTimeString().slice(0, 8);
+    const defaultReleaseApi = 'https://api.github.com/repos/google-gemini/gemini-api-cli/releases/latest';
+    setInstallModalOpen(true);
     setInstalling(true);
+    setInstallState('running');
+    setInstallMeta({
+      releaseApiUrl: defaultReleaseApi,
+      downloadUrl: '',
+      tagName: '',
+      assetName: '',
+      binPath: status?.install_dir || '',
+      fileSizeBytes: 0,
+      version: null,
+      error: null,
+    });
+    setInstallLogs([
+      `[${nowTs()}] 正在请求后端启动安装流程...`,
+      `[${nowTs()}] 下载来源：Google 官方 GitHub Releases (google-gemini/gemini-api-cli)`,
+      `[${nowTs()}] 元数据接口：${defaultReleaseApi}`,
+      `[${nowTs()}] 目标目录：${status?.install_dir || '<config_dir>/bin'}`,
+      `[${nowTs()}] 等待后端完成下载、解压与 --version 冒烟验证（可能需要 10~60 秒）...`,
+    ]);
+
     try {
-      const res = await apiFetch<{
-        ok: boolean;
-        tag_name: string;
-        asset_name: string;
-        bin_path: string;
-        version: string | null;
-      }>('/api/admin/gemini-api/install', { method: 'POST' });
-      message.success(`安装成功：${res.tag_name}（${res.asset_name}）`);
-      await load();
+      const token = getAdminToken();
+      const resp = await fetch('/api/admin/gemini-api/install', {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      const data = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        tag_name?: string;
+        asset_name?: string;
+        bin_path?: string;
+        version?: string | null;
+        release_api_url?: string;
+        download_url?: string;
+        file_size_bytes?: number;
+        logs?: string[];
+        error?: string;
+      } | null;
+
+      if (data?.logs && data.logs.length > 0) {
+        setInstallLogs(data.logs);
+      }
+      setInstallMeta({
+        releaseApiUrl: data?.release_api_url || defaultReleaseApi,
+        downloadUrl: data?.download_url || '',
+        tagName: data?.tag_name || '',
+        assetName: data?.asset_name || '',
+        binPath: data?.bin_path || status?.install_dir || '',
+        fileSizeBytes: data?.file_size_bytes || 0,
+        version: data?.version ?? null,
+        error: data?.error || (!resp.ok ? `HTTP ${resp.status}` : null),
+      });
+
+      if (resp.ok && data?.ok) {
+        setInstallState('success');
+        message.success(`安装成功：${data.tag_name || ''}（${data.asset_name || ''}）`);
+        await load();
+      } else {
+        const errMsg = data?.error || `安装失败（HTTP ${resp.status}）`;
+        setInstallState('error');
+        if (!data?.logs?.length) {
+          setInstallLogs((prev) => [...prev, `[${nowTs()}] 错误：${errMsg}`]);
+        }
+        message.error(errMsg);
+      }
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '一键安装失败');
+      const errMsg = e instanceof Error ? e.message : '一键安装失败';
+      setInstallState('error');
+      setInstallMeta((prev) => ({ ...prev, error: errMsg }));
+      setInstallLogs((prev) => [...prev, `[${nowTs()}] 网络或请求异常：${errMsg}`]);
+      message.error(errMsg);
     } finally {
       setInstalling(false);
     }
@@ -455,6 +538,99 @@ export function GeminiApiPage() {
         onSave={() => void handleSaveConfig(false)}
         onDiscard={handleDiscard}
       />
+
+      <Modal
+        title={status?.installed ? '更新官方 gemini-api CLI' : '一键安装官方 gemini-api CLI'}
+        open={installModalOpen}
+        onCancel={() => {
+          if (!installing) setInstallModalOpen(false);
+        }}
+        closable={!installing}
+        maskClosable={!installing}
+        width={680}
+        footer={
+          <Space>
+            <Button
+              size="small"
+              icon={<CopyOutlined />}
+              onClick={() => {
+                void navigator.clipboard?.writeText(installLogs.join('\n'));
+                message.success('已复制安装日志');
+              }}
+            >
+              复制日志
+            </Button>
+            {installState === 'error' && (
+              <Button
+                size="small"
+                type="primary"
+                icon={<CloudDownloadOutlined />}
+                loading={installing}
+                onClick={() => void handleInstall()}
+              >
+                重试安装
+              </Button>
+            )}
+            <Button
+              size="small"
+              type={installState === 'success' ? 'primary' : 'default'}
+              disabled={installing}
+              onClick={() => setInstallModalOpen(false)}
+            >
+              {installing ? '安装中...' : '关闭'}
+            </Button>
+          </Space>
+        }
+      >
+        <div className="mb-stack-12">
+          <Alert
+            type={
+              installState === 'success'
+                ? 'success'
+                : installState === 'error'
+                  ? 'error'
+                  : 'info'
+            }
+            showIcon
+            message={
+              installState === 'running'
+                ? '正在从 Google 官方 GitHub Releases 下载并安装 gemini-api 单文件 CLI...'
+                : installState === 'success'
+                  ? `安装完成：${installMeta.tagName || '最新版'}（${installMeta.assetName || 'gemini-api'}）`
+                  : `安装未完成：${installMeta.error || '请查看下方日志排查网络或代理'}`
+            }
+            description={
+              <div className="mb-stack-4 mb-text-xs">
+                <div>
+                  执行内容：查询官方最新版本元数据 → 校验官方下载域名白名单 → 下载并安全解压单文件二进制 → 执行{' '}
+                  <code className="mb-mono">gemini-api --version</code> 冒烟验证并写入配置。
+                </div>
+                <div>
+                  官方源：<code className="mb-mono">{installMeta.releaseApiUrl}</code>
+                </div>
+                {installMeta.downloadUrl && (
+                  <div>
+                    实际下载地址：<code className="mb-mono">{installMeta.downloadUrl}</code>
+                    {installMeta.fileSizeBytes > 0
+                      ? ` (${(installMeta.fileSizeBytes / 1048576).toFixed(2)} MB)`
+                      : ''}
+                  </div>
+                )}
+                {installMeta.binPath && (
+                  <div>
+                    落盘路径：<code className="mb-mono">{installMeta.binPath}</code>
+                  </div>
+                )}
+              </div>
+            }
+          />
+
+          <div className="mb-stack-4">
+            <span className="mb-text-xs mb-muted">安装日志</span>
+            <CodeBlock code={installLogs.join('\n') || '等待输出...'} language="text" />
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

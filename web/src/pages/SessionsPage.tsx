@@ -39,6 +39,7 @@ import {
   UnorderedListOutlined,
 } from '@ant-design/icons';
 import { WorkspaceItem, apiFetch, getAdminToken } from '../api';
+import { MagpieRequiredBanner } from '../components/MagpieRequiredBanner';
 import {
   CopyText,
   EmptyState,
@@ -258,12 +259,23 @@ export function SessionsPage() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detail, setDetail] = useState<McpSessionDetail | null>(null);
+  const [magpieEnabled, setMagpieEnabled] = useState<boolean | null>(null);
+
+  const loadMagpieState = useCallback(async () => {
+    try {
+      const cfg = await apiFetch<{ enabled: boolean }>('/api/admin/magpie/config');
+      setMagpieEnabled(Boolean(cfg.enabled));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     apiFetch<WorkspaceItem[]>('/api/admin/workspaces')
       .then((list) => setWorkspaces((list || []).map((w) => w.name).sort()))
       .catch(() => {});
-  }, []);
+    void loadMagpieState();
+  }, [loadMagpieState]);
 
   const loadSessions = useCallback(async () => {
     setSessionsLoading(true);
@@ -830,6 +842,18 @@ export function SessionsPage() {
         description="仅统计通过本 MCP 连接与经 Magpie 调度的多模型会话；Token 与缓存命中率严格对齐 Magpie 互斥分桶口径"
         extra={globalToolbar}
       />
+
+      {magpieEnabled === false && (
+        <MagpieRequiredBanner
+          featureName="多模型编排会话与用量统计"
+          description="「会话与用量」统计经 Magpie 网关调度的多模型请求、Token 与缓存命中率。当前 Magpie 网关未开启，点击右侧按钮可一键开启并持久化。"
+          onEnabled={async () => {
+            await loadMagpieState();
+            await loadSessions();
+            await loadUsage();
+          }}
+        />
+      )}
 
       <div className={wbStyles.telemetryStrip}>
         <MetricRow>

@@ -9,6 +9,7 @@ import {
   SaveOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { MagpieRequiredBanner } from '../../components/MagpieRequiredBanner';
 import { Banner, Section, StatusChip } from '../../components/ui';
 import styles from './workspaces.module.css';
 
@@ -184,6 +185,15 @@ export function ProjectVisionCard({ workspaceName }: ProjectVisionCardProps) {
           )
         }
       >
+        {data && !data.magpie_enabled && (
+          <div className="mb-mb-8">
+            <MagpieRequiredBanner
+              compact
+              featureName="AI 愿景提炼"
+              onEnabled={loadVision}
+            />
+          </div>
+        )}
         {!data?.exists ? (
           <div className="mb-stack-8">
             <Banner tone="info">

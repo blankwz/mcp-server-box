@@ -72,6 +72,12 @@ pub struct GeminiApiInstallResult {
     pub asset_name: String,
     pub bin_path: String,
     pub version: Option<String>,
+    pub release_api_url: String,
+    pub download_url: String,
+    pub file_size_bytes: u64,
+    pub logs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -399,80 +405,294 @@ async fn extract_binary_from_tar_gz(
 }
 
 /// One-click download & install latest `gemini-api` binary from official GitHub Releases
-/// into `<config_dir>/bin/gemini-api(.exe)` with Zip-Slip/Tar-Slip protection and smoke verification.
-pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiApiInstallResult> {
-    let client = reqwest::Client::builder()
+/// into `<config_dir>/bin/gemini-api(.exe)` with Zip-Slip/Tar-Slip protection, step-by-step logs,
+/// and smoke verification.
+pub async fn install_latest_binary_with_logs(state: &Arc<AppState>) -> GeminiApiInstallResult {
+    let mut logs: Vec<String> = Vec::new();
+    let push_log = |logs: &mut Vec<String>, msg: String| {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        logs.push(format!("[{}] {}", ts, msg));
+    };
+
+    let install_dir = default_install_dir(&state.config_path);
+    let dest_bin = install_dir.join(binary_filename());
+    let mut tag_name = String::new();
+    let mut asset_name = String::new();
+    let mut download_url = String::new();
+    let mut file_size_bytes: u64 = 0;
+
+    let fail = |logs: &mut Vec<String>,
+                err: String,
+                tag_name: String,
+                asset_name: String,
+                download_url: String,
+                file_size_bytes: u64,
+                dest_bin: &Path| {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        logs.push(format!("[{}] 错误：{}", ts, err));
+        GeminiApiInstallResult {
+            ok: false,
+            tag_name,
+            asset_name,
+            bin_path: dest_bin.to_string_lossy().to_string(),
+            version: None,
+            release_api_url: GEMINI_API_RELEASES_API.to_string(),
+            download_url,
+            file_size_bytes,
+            logs: logs.clone(),
+            error: Some(err),
+        }
+    };
+
+    push_log(
+        &mut logs,
+        format!(
+            "开始安装 Google 官方 gemini-api CLI（目标平台：{}/{}）",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+    );
+    push_log(
+        &mut logs,
+        format!("1/5 请求最新版本元数据：{}", GEMINI_API_RELEASES_API),
+    );
+
+    let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .user_agent(format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")))
-        .build()?;
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return fail(
+                &mut logs,
+                format!("初始化 HTTP 客户端失败：{}", e),
+                tag_name,
+                asset_name,
+                download_url,
+                file_size_bytes,
+                &dest_bin,
+            );
+        }
+    };
 
-    let release: GithubRelease = client
+    let release_resp = match client
         .get(GEMINI_API_RELEASES_API)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .context("请求 GitHub Releases 失败（请检查本机网络或代理）")?
-        .error_for_status()
-        .context("GitHub Releases API 返回错误状态")?
-        .json()
-        .await
-        .context("解析 GitHub Releases 元数据失败")?;
-
-    let asset = select_release_asset(&release.assets).ok_or_else(|| {
-        anyhow!(
-            "在 {} 中未找到匹配当前系统架构的预编译包（可用资源: {} 个）",
-            release.tag_name,
-            release.assets.len()
-        )
-    })?;
-
-    if !asset
-        .browser_download_url
-        .starts_with(GEMINI_API_DOWNLOAD_PREFIX)
     {
-        bail!(
-            "下载链接不在官方发布域白名单内: {}",
-            asset.browser_download_url
+        Ok(r) => match r.error_for_status() {
+            Ok(ok_r) => ok_r,
+            Err(e) => {
+                return fail(
+                    &mut logs,
+                    format!("GitHub Releases API 返回错误状态：{}", e),
+                    tag_name,
+                    asset_name,
+                    download_url,
+                    file_size_bytes,
+                    &dest_bin,
+                );
+            }
+        },
+        Err(e) => {
+            return fail(
+                &mut logs,
+                format!("请求 GitHub Releases 失败（请检查本机网络或代理）：{}", e),
+                tag_name,
+                asset_name,
+                download_url,
+                file_size_bytes,
+                &dest_bin,
+            );
+        }
+    };
+
+    let release: GithubRelease = match release_resp.json().await {
+        Ok(r) => r,
+        Err(e) => {
+            return fail(
+                &mut logs,
+                format!("解析 GitHub Releases 元数据失败：{}", e),
+                tag_name,
+                asset_name,
+                download_url,
+                file_size_bytes,
+                &dest_bin,
+            );
+        }
+    };
+
+    tag_name = release.tag_name.clone();
+    push_log(
+        &mut logs,
+        format!(
+            "已获取最新版本：{}（共 {} 个发布包资源）",
+            tag_name,
+            release.assets.len()
+        ),
+    );
+
+    let asset = match select_release_asset(&release.assets) {
+        Some(a) => a,
+        None => {
+            return fail(
+                &mut logs,
+                format!(
+                    "在 {} 中未找到匹配当前系统架构的预编译包（可用资源: {} 个）",
+                    release.tag_name,
+                    release.assets.len()
+                ),
+                tag_name,
+                asset_name,
+                download_url,
+                file_size_bytes,
+                &dest_bin,
+            );
+        }
+    };
+
+    asset_name = asset.name.clone();
+    download_url = asset.browser_download_url.clone();
+    push_log(
+        &mut logs,
+        format!("2/5 匹配到预编译包：{}，校验官方下载域白名单", asset_name),
+    );
+
+    if !download_url.starts_with(GEMINI_API_DOWNLOAD_PREFIX) {
+        return fail(
+            &mut logs,
+            format!("下载链接不在官方发布域白名单内: {}", download_url),
+            tag_name,
+            asset_name,
+            download_url,
+            file_size_bytes,
+            &dest_bin,
         );
     }
 
-    let resp = client
-        .get(&asset.browser_download_url)
-        .send()
-        .await
-        .context("下载 gemini-api 发布包失败")?
-        .error_for_status()
-        .context("下载发布包返回错误状态")?;
+    push_log(&mut logs, format!("3/5 开始下载：{}", download_url));
+
+    let resp = match client.get(&download_url).send().await {
+        Ok(r) => match r.error_for_status() {
+            Ok(ok_r) => ok_r,
+            Err(e) => {
+                return fail(
+                    &mut logs,
+                    format!("下载发布包返回错误状态：{}", e),
+                    tag_name,
+                    asset_name,
+                    download_url,
+                    file_size_bytes,
+                    &dest_bin,
+                );
+            }
+        },
+        Err(e) => {
+            return fail(
+                &mut logs,
+                format!("下载 gemini-api 发布包失败：{}", e),
+                tag_name,
+                asset_name,
+                download_url,
+                file_size_bytes,
+                &dest_bin,
+            );
+        }
+    };
+
     if let Some(len) = resp.content_length() {
         if len as usize > MAX_DOWNLOAD_BYTES {
-            bail!(
-                "发布包体积异常过大（{} bytes > {} bytes 上限）",
-                len,
-                MAX_DOWNLOAD_BYTES
+            return fail(
+                &mut logs,
+                format!(
+                    "发布包体积异常过大（{} bytes > {} bytes 上限）",
+                    len, MAX_DOWNLOAD_BYTES
+                ),
+                tag_name,
+                asset_name,
+                download_url,
+                file_size_bytes,
+                &dest_bin,
             );
         }
     }
-    let bytes = resp.bytes().await?;
+
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(e) => {
+            return fail(
+                &mut logs,
+                format!("读取下载数据流失败：{}", e),
+                tag_name,
+                asset_name,
+                download_url,
+                file_size_bytes,
+                &dest_bin,
+            );
+        }
+    };
+
+    file_size_bytes = bytes.len() as u64;
     if bytes.len() > MAX_DOWNLOAD_BYTES {
-        bail!("发布包体积超出上限（{} bytes）", bytes.len());
+        return fail(
+            &mut logs,
+            format!("发布包体积超出上限（{} bytes）", bytes.len()),
+            tag_name,
+            asset_name,
+            download_url,
+            file_size_bytes,
+            &dest_bin,
+        );
     }
 
-    let install_dir = default_install_dir(&state.config_path);
-    std::fs::create_dir_all(&install_dir)?;
-    let dest_bin = install_dir.join(binary_filename());
+    push_log(
+        &mut logs,
+        format!(
+            "下载完成（{:.2} MB），4/5 正在解压并写入：{}",
+            file_size_bytes as f64 / (1024.0 * 1024.0),
+            dest_bin.display()
+        ),
+    );
+
+    if let Err(e) = std::fs::create_dir_all(&install_dir) {
+        return fail(
+            &mut logs,
+            format!("创建安装目录失败：{}", e),
+            tag_name,
+            asset_name,
+            download_url,
+            file_size_bytes,
+            &dest_bin,
+        );
+    }
 
     let asset_lower = asset.name.to_ascii_lowercase();
-    if asset_lower.ends_with(".zip") {
-        extract_binary_from_zip(&bytes, &dest_bin)?;
+    let extract_res: Result<()> = if asset_lower.ends_with(".zip") {
+        extract_binary_from_zip(&bytes, &dest_bin)
     } else if asset_lower.ends_with(".tar.gz") || asset_lower.ends_with(".tgz") {
-        extract_binary_from_tar_gz(&bytes, &install_dir, &dest_bin).await?;
+        extract_binary_from_tar_gz(&bytes, &install_dir, &dest_bin).await
     } else {
         let tmp = dest_bin.with_extension("download.tmp");
-        std::fs::write(&tmp, &bytes)?;
-        if dest_bin.exists() {
-            let _ = std::fs::remove_file(&dest_bin);
-        }
-        std::fs::rename(&tmp, &dest_bin)?;
+        std::fs::write(&tmp, &bytes).map_err(anyhow::Error::from).and_then(|_| {
+            if dest_bin.exists() {
+                let _ = std::fs::remove_file(&dest_bin);
+            }
+            std::fs::rename(&tmp, &dest_bin).map_err(anyhow::Error::from)
+        })
+    };
+
+    if let Err(e) = extract_res {
+        return fail(
+            &mut logs,
+            format!("解压或写入二进制失败：{}", e),
+            tag_name,
+            asset_name,
+            download_url,
+            file_size_bytes,
+            &dest_bin,
+        );
     }
 
     #[cfg(unix)]
@@ -481,22 +701,39 @@ pub async fn install_latest_binary(state: &Arc<AppState>) -> Result<GeminiApiIns
         let _ = std::fs::set_permissions(&dest_bin, std::fs::Permissions::from_mode(0o755));
     }
 
+    push_log(&mut logs, "5/5 执行 `gemini-api --version` 冒烟验证并写入配置".to_string());
     let version = probe_version(&dest_bin).await;
+    push_log(
+        &mut logs,
+        format!(
+            "版本验证完成：{}",
+            version.as_deref().unwrap_or("已落盘（未返回版本号）")
+        ),
+    );
 
     // Persist discovered binary path in config so it is immediately active
     {
         let mut cfg = state.config.write().await;
         cfg.gemini_api.bin_path = dest_bin.to_string_lossy().to_string();
     }
-    let _ = state.persist_config().await;
+    if let Err(e) = state.persist_config().await {
+        push_log(&mut logs, format!("警告：写入 config.toml 失败：{}", e));
+    } else {
+        push_log(&mut logs, "安装完成，已自动持久化 bin_path 至 config.toml".to_string());
+    }
 
-    Ok(GeminiApiInstallResult {
+    GeminiApiInstallResult {
         ok: true,
-        tag_name: release.tag_name,
-        asset_name: asset.name.clone(),
+        tag_name,
+        asset_name,
         bin_path: dest_bin.to_string_lossy().to_string(),
         version,
-    })
+        release_api_url: GEMINI_API_RELEASES_API.to_string(),
+        download_url,
+        file_size_bytes,
+        logs,
+        error: None,
+    }
 }
 
 fn looks_like_unsafe_host_path(val: &str) -> bool {

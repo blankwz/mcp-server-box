@@ -17,6 +17,7 @@ import { LoadedPlugin, apiFetch } from '../api';
 import { EmptyState, ErrorBoundary, ListSkeleton, StatusChip, StatusDot } from '../components/ui';
 import { useNavigation } from '../utils/navigation';
 import { renderPluginIcon } from '../utils/pluginIcons';
+import { isMagpieDependentPlugin } from '../utils/magpiePlugins';
 import { ExternalPluginWorkbench } from './plugins/ExternalPluginWorkbench';
 import { MagpieSandboxFrame, type MagpieSandboxFrameProps } from './plugins/MagpieSandboxFrame';
 import styles from './plugins/plugins.module.css';
@@ -206,6 +207,11 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
                 <span className={styles.contextTitle}>{plugin.name}</span>
                 <StatusDot status="ok" />
                 <StatusChip tone="accent">{badgeLabel}</StatusChip>
+                {isMagpieDependentPlugin(plugin) && (
+                  <Tooltip title="该插件完全依赖 Magpie 网关">
+                    <StatusChip tone="warning">&lt;MG&gt;</StatusChip>
+                  </Tooltip>
+                )}
                 <StatusChip tone="neutral">v{plugin.version}</StatusChip>
               </div>
               {extraText && <span className={styles.contextSub}>{extraText}</span>}

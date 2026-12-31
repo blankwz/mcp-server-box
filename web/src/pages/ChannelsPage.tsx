@@ -39,6 +39,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { DiscoverPluginItem, LoadedPlugin, apiFetch } from '../api';
+import { MagpieRequiredBanner } from '../components/MagpieRequiredBanner';
 import {
   CopyText,
   EmptyState,
@@ -831,6 +832,14 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
         />
       )}
 
+      {overview && !overview.magpie_enabled && (
+        <MagpieRequiredBanner
+          featureName="渠道 AI 自动回复与摘要"
+          description="自有 IM 渠道的消息收发可独立运行，但「接入 Magpie AI 自动回复」与 AI 摘要需要开启 Magpie 网关。"
+          onEnabled={loadOverview}
+        />
+      )}
+
       <Card size="small">
         <Tabs
           activeKey={activeTab}
@@ -1383,24 +1392,33 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
           )}
 
           {form.auto_reply && form.access_mode !== 'outbound_only' && (
-            <Row gutter={12}>
-              <Col span={10}>
-                <span className="mb-text-xs mb-muted">AI 模型（留空用 Magpie 默认）</span>
-                <Input
-                  placeholder={overview?.magpie_default_model || '默认模型'}
-                  value={form.model}
-                  onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+            <>
+              {overview && !overview.magpie_enabled && (
+                <MagpieRequiredBanner
+                  compact
+                  featureName="AI 自动回复"
+                  onEnabled={loadOverview}
                 />
-              </Col>
-              <Col span={14}>
-                <span className="mb-text-xs mb-muted">渠道人设 / System Prompt（可选）</span>
-                <Input
-                  placeholder="留空使用默认个人 AI 助手提示词"
-                  value={form.system_prompt}
-                  onChange={(e) => setForm((f) => ({ ...f, system_prompt: e.target.value }))}
-                />
-              </Col>
-            </Row>
+              )}
+              <Row gutter={12}>
+                <Col span={10}>
+                  <span className="mb-text-xs mb-muted">AI 模型（留空用 Magpie 默认）</span>
+                  <Input
+                    placeholder={overview?.magpie_default_model || '默认模型'}
+                    value={form.model}
+                    onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+                  />
+                </Col>
+                <Col span={14}>
+                  <span className="mb-text-xs mb-muted">渠道人设 / System Prompt（可选）</span>
+                  <Input
+                    placeholder="留空使用默认个人 AI 助手提示词"
+                    value={form.system_prompt}
+                    onChange={(e) => setForm((f) => ({ ...f, system_prompt: e.target.value }))}
+                  />
+                </Col>
+              </Row>
+            </>
           )}
         </div>
       </Modal>

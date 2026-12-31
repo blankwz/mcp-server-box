@@ -7,6 +7,7 @@ import {
   SaveOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
+import { notifyPluginsChanged, toggleMagpieGateway } from '../../utils/magpiePlugins';
 import { Banner, CopyText, ListSkeleton, Section, StatusChip, StickySaveBar } from '../../components/ui';
 import styles from './settings.module.css';
 import wbStyles from '../plugins/pluginWorkbench.module.css';
@@ -34,6 +35,7 @@ export function MagpieSettingsTab() {
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [toggling, setToggling] = useState(false);
   const [testing, setTesting] = useState(false);
   const [hasApiKey, setHasApiKey] = useState(false);
   const [clearApiKey, setClearApiKey] = useState(false);
@@ -105,6 +107,21 @@ export function MagpieSettingsTab() {
     }
   };
 
+  const handleToggleEnabled = async (checked: boolean) => {
+    setToggling(true);
+    form.setFieldValue('enabled', checked);
+    try {
+      const res = await toggleMagpieGateway(checked);
+      form.setFieldValue('enabled', res.enabled);
+      message.success(res.enabled ? '已开启 Magpie 网关并持久化保存' : '已停用 Magpie 网关并持久化保存');
+    } catch (e: unknown) {
+      form.setFieldValue('enabled', !checked);
+      message.error(`切换失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setToggling(false);
+    }
+  };
+
   const handleSave = async () => {
     const vals = await form.validateFields();
     setSaving(true);
@@ -130,6 +147,7 @@ export function MagpieSettingsTab() {
       setClearApiKey(false);
       setDirty(false);
       form.setFieldValue('api_key', '');
+      notifyPluginsChanged();
       message.success('Magpie 网关配置已保存');
     } catch (e: unknown) {
       message.error(`保存失败：${e instanceof Error ? e.message : '未知错误'}`);
@@ -163,9 +181,20 @@ export function MagpieSettingsTab() {
         actions={watchedBaseUrl ? <CopyText text={watchedBaseUrl} mono /> : undefined}
       >
         <div className={styles.sectionCard}>
-          <Form form={form} layout="vertical" onValuesChange={() => setDirty(true)}>
-            <Form.Item name="enabled" label="启用 Magpie 多模型调度" valuePropName="checked">
-              <Switch />
+          <Form form={form} layout="vertical" onValuesChange={(changed) => {
+            if (!('enabled' in changed) || Object.keys(changed).length > 1) {
+              setDirty(true);
+            }
+          }}>
+            <Form.Item
+              name="enabled"
+              label="启用 Magpie 多模型调度（切换即自动持久化保存）"
+              valuePropName="checked"
+            >
+              <Switch
+                loading={toggling}
+                onChange={(checked) => void handleToggleEnabled(checked)}
+              />
             </Form.Item>
 
             <Form.Item

@@ -17,6 +17,7 @@ import {
   normalizeNavTarget,
   parseHash,
 } from '../../utils/navigation';
+import { PLUGINS_CHANGED_EVENT } from '../../utils/magpiePlugins';
 
 export function useAppController() {
   const [authed, setAuthed] = useState<boolean>(!!getAdminToken());
@@ -209,10 +210,15 @@ export function useAppController() {
         void loadStatus();
       }
     };
+    const onPluginsChanged = () => {
+      void loadPlugins();
+    };
+    window.addEventListener(PLUGINS_CHANGED_EVENT, onPluginsChanged);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
+      window.removeEventListener(PLUGINS_CHANGED_EVENT, onPluginsChanged);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [authed, loadStatus, loadPlugins]);
