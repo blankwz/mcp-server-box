@@ -150,12 +150,31 @@ export function GeminiWebPage() {
   const bridgeAlive = Boolean(status?.reachable || status?.running);
   const bridgePath = status?.bridge_base_path || '/v1/gemini-web';
 
+  const pinnedClientTabRef = useRef<{ clientId: string; tabId: number } | null>(null);
   useEffect(() => {
-    if (isExtMode && selectedExtTabKey != null && status != null) {
-      if (!findExtTabByKey(extTabs, selectedExtTabKey)) {
-        setSelectedExtTabKey(null);
+    if (!isExtMode || selectedExtTabKey == null || status == null) {
+      if (selectedExtTabKey == null) pinnedClientTabRef.current = null;
+      return;
+    }
+    const found = findExtTabByKey(extTabs, selectedExtTabKey);
+    if (found) {
+      if (found.client_id) {
+        pinnedClientTabRef.current = { clientId: found.client_id, tabId: found.tab_id };
+      }
+      return;
+    }
+    // If the browser reconnected with a new conn_id, seamlessly re-bind by persistent (client_id, tab_id)
+    const prev = pinnedClientTabRef.current;
+    if (prev) {
+      const rebound = extTabs.find(
+        (t) => t.client_id === prev.clientId && t.tab_id === prev.tabId
+      );
+      if (rebound) {
+        setSelectedExtTabKey(getExtTabKey(rebound));
+        return;
       }
     }
+    setSelectedExtTabKey(null);
   }, [isExtMode, selectedExtTabKey, extTabs, status]);
 
   const messages = useMemo(

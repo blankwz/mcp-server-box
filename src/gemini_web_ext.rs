@@ -247,7 +247,9 @@ impl GeminiWebExtHub {
             if let Some((ref pref_cid, pref_id)) = preferred_target {
                 for (cid, conn) in &guard.connections {
                     if let Some(ref want_cid) = pref_cid {
-                        if cid != want_cid {
+                        let cid_matches = cid == want_cid
+                            || (!conn.client_id.is_empty() && conn.client_id == *want_cid);
+                        if !cid_matches {
                             continue;
                         }
                     }
@@ -255,6 +257,9 @@ impl GeminiWebExtHub {
                         chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
                     }
+                }
+                if chosen.is_none() {
+                    bail!("指定的目标浏览器标签页 #{pref_id} 已断开或关闭，请重新选择标签页或切换为自动调度");
                 }
             }
             if chosen.is_none() {
@@ -376,7 +381,9 @@ impl GeminiWebExtHub {
             if let Some((ref pref_cid, pref_id)) = preferred_target {
                 for (cid, conn) in &guard.connections {
                     if let Some(ref want_cid) = pref_cid {
-                        if cid != want_cid {
+                        let cid_matches = cid == want_cid
+                            || (!conn.client_id.is_empty() && conn.client_id == *want_cid);
+                        if !cid_matches {
                             continue;
                         }
                     }
@@ -384,6 +391,9 @@ impl GeminiWebExtHub {
                         chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
                     }
+                }
+                if chosen.is_none() {
+                    bail!("指定的目标浏览器标签页 #{pref_id} 已断开或关闭，请重新选择标签页或切换为自动调度");
                 }
             }
             if chosen.is_none() {
@@ -500,7 +510,9 @@ impl GeminiWebExtHub {
             let mut found = None;
             for (cid, conn) in &guard.connections {
                 if let Some(want_cid) = target_cid_filter {
-                    if cid != want_cid {
+                    let cid_matches = cid == want_cid
+                        || (!conn.client_id.is_empty() && conn.client_id == want_cid);
+                    if !cid_matches {
                         continue;
                     }
                 }
@@ -884,6 +896,13 @@ mod tests {
         assert!(sent_to_c2.contains("\"tab_id\":7"));
         assert!(rx1.try_recv().is_err(), "c1 must not receive c2 action");
         act_task.abort();
+
+        // Pinned tab on disconnected/non-existent connection must fail closed, never leak to c1
+        let fail_res = hub
+            .chat("secret", None, Some("gemini-ext-tab-c_missing:7"), false, 15)
+            .await;
+        assert!(fail_res.is_err());
+        assert!(rx1.try_recv().is_err(), "c1 must not receive pinned message for missing conn");
     }
 
     #[tokio::test]
