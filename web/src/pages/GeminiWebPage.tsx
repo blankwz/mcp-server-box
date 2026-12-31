@@ -13,6 +13,11 @@ import {
   type ChatMessageItem,
 } from './geminiWeb/geminiWebUtils';
 import { GeminiWebModalsHost } from './geminiWeb/GeminiWebModalsHost';
+import {
+  buildExtTabQuery,
+  findExtTabByKey,
+  getExtTabKey,
+} from './geminiWeb/geminiWebTypes';
 import { GeminiWebChatHeader } from './geminiWeb/GeminiWebChatHeader';
 import { GeminiWebMessageFeed } from './geminiWeb/GeminiWebMessageFeed';
 import { GeminiWebComposer } from './geminiWeb/GeminiWebComposer';
@@ -48,7 +53,7 @@ export function GeminiWebPage() {
   const [modelFilter, setModelFilter] = useState<'all' | 'thinking' | 'multimodal'>('all');
 
   // Target routing & multi-thread state
-  const [selectedExtTabId, setSelectedExtTabId] = useState<number | null>(null);
+  const [selectedExtTabKey, setSelectedExtTabKey] = useState<string | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [chatModel, setChatModel] = useState<string>('');
   const [chatThinking, setChatThinking] = useState<string>('');
@@ -93,7 +98,7 @@ export function GeminiWebPage() {
   } = useGeminiWebConfig({
     setActionBusy,
     setChatNewTabSession,
-    setSelectedExtTabId,
+    setSelectedExtTabKey,
     setSelectedAccountId,
     setChatModel,
   });
@@ -118,10 +123,10 @@ export function GeminiWebPage() {
     handleDeleteThread,
   } = useGeminiWebLocalState();
   const [draft, setDraft] = useState<string>('');
-  const [webSessionsByTab, setWebSessionsByTab] = useState<Record<number, WebSidebarSessionItem[]>>(
+  const [webSessionsByTab, setWebSessionsByTab] = useState<Record<string, WebSidebarSessionItem[]>>(
     {}
   );
-  const [loadingTabId, setLoadingTabId] = useState<number | null>(null);
+  const [loadingTabKey, setLoadingTabKey] = useState<string | null>(null);
   const [activeWebSessionId, setActiveWebSessionId] = useState<string>('');
   const [activeWebSessionTitle, setActiveWebSessionTitle] = useState<string>('新会话');
   const [webSessionMessages, setWebSessionMessages] = useState<ChatMessageItem[]>([]);
@@ -146,12 +151,12 @@ export function GeminiWebPage() {
   const bridgePath = status?.bridge_base_path || '/v1/gemini-web';
 
   useEffect(() => {
-    if (isExtMode && selectedExtTabId != null && status != null) {
-      if (!extTabs.some((t) => t.tab_id === selectedExtTabId)) {
-        setSelectedExtTabId(null);
+    if (isExtMode && selectedExtTabKey != null && status != null) {
+      if (!findExtTabByKey(extTabs, selectedExtTabKey)) {
+        setSelectedExtTabKey(null);
       }
     }
-  }, [isExtMode, selectedExtTabId, extTabs, status]);
+  }, [isExtMode, selectedExtTabKey, extTabs, status]);
 
   const messages = useMemo(
     () => (isExtMode ? webSessionMessages : activeThread?.messages || []),
@@ -166,23 +171,28 @@ export function GeminiWebPage() {
 
   const activeExtTab = useMemo(
     () =>
-      selectedExtTabId != null
-        ? extTabs.find((t) => t.tab_id === selectedExtTabId) || null
+      selectedExtTabKey != null
+        ? findExtTabByKey(extTabs, selectedExtTabKey)
         : extTabs[0] || null,
-    [extTabs, selectedExtTabId]
+    [extTabs, selectedExtTabKey]
+  );
+
+  const activeExtTabKey = useMemo(
+    () => (activeExtTab ? getExtTabKey(activeExtTab) : null),
+    [activeExtTab]
   );
 
   const webSessions = useMemo(
-    () => (activeExtTab ? webSessionsByTab[activeExtTab.tab_id] || [] : []),
-    [activeExtTab, webSessionsByTab]
+    () => (activeExtTabKey ? webSessionsByTab[activeExtTabKey] || [] : []),
+    [activeExtTabKey, webSessionsByTab]
   );
-  const webSessionsLoading = loadingTabId !== null;
+  const webSessionsLoading = loadingTabKey !== null;
 
-  const activeExtTabIdRef = useRef<number | null>(null);
+  const activeExtTabKeyRef = useRef<string | null>(null);
   const activeWebSessionIdRef = useRef<string>('');
   useEffect(() => {
-    activeExtTabIdRef.current = activeExtTab?.tab_id ?? null;
-  }, [activeExtTab?.tab_id]);
+    activeExtTabKeyRef.current = activeExtTabKey;
+  }, [activeExtTabKey]);
   useEffect(() => {
     activeWebSessionIdRef.current = activeWebSessionId;
   }, [activeWebSessionId]);
@@ -236,9 +246,12 @@ export function GeminiWebPage() {
         },
         onOk: async () => {
           try {
-            await apiFetch(`/api/admin/gemini-web/extension/tabs/${tabId}/reload`, {
-              method: 'POST',
-            });
+            await apiFetch(
+              `/api/admin/gemini-web/extension/tabs/${tabId}/reload${buildExtTabQuery(activeExtTab)}`,
+              {
+                method: 'POST',
+              }
+            );
             message.success(`已自动刷新 Chrome 标签页 #${tabId}`);
             await load(true);
             if (retryFn) await retryFn();
@@ -268,8 +281,8 @@ export function GeminiWebPage() {
     status,
     extTabs,
     activeExtTab,
-    selectedExtTabId,
-    setSelectedExtTabId,
+    selectedExtTabKey,
+    setSelectedExtTabKey,
     chatBusy,
     setChatBusy,
     setActionBusy,
@@ -278,7 +291,7 @@ export function GeminiWebPage() {
     webSessions,
     webSessionsLoading,
     setWebSessionsByTab,
-    setLoadingTabId,
+    setLoadingTabKey,
     activeWebSessionId,
     setActiveWebSessionId,
     setActiveWebSessionTitle,
@@ -328,7 +341,7 @@ export function GeminiWebPage() {
     status,
     activeExtTab,
     extTabs,
-    selectedExtTabId,
+    selectedExtTabKey,
     selectedAccountId,
     chatModel,
     chatThinking,
@@ -357,7 +370,7 @@ export function GeminiWebPage() {
     handleRefreshWebSessions,
     handleRefreshWebSessionsForTab,
     abortRef,
-    activeExtTabIdRef,
+    activeExtTabKeyRef,
     activeWebSessionIdRef,
   });
 
@@ -387,7 +400,7 @@ export function GeminiWebPage() {
 
   const currentHeaderSubline = isExtMode
     ? activeExtTab
-      ? `Chrome 标签页 #${activeExtTab.tab_id} · ${activeExtTab.model || 'gemini-web'} · ${activeExtTab.title || 'Gemini'}`
+      ? `${activeExtTab.browser_label ? `${activeExtTab.browser_label} · ` : ''}标签页 #${activeExtTab.tab_id} · ${activeExtTab.model || 'gemini-web'} · ${activeExtTab.title || 'Gemini'}`
       : '等待 Chrome 插件连接并打开受支持的 Web AI 网页'
     : selectedAccountId
       ? `定向账号：${selectedAccountId} · 模型：${chatModel || status?.default_model || 'gemini-auto'}`
@@ -468,13 +481,13 @@ export function GeminiWebPage() {
           actionBusy={actionBusy}
           chatBusy={chatBusy}
           webSessionsByTab={webSessionsByTab}
-          loadingTabId={loadingTabId}
+          loadingTabKey={loadingTabKey}
           activeWebSessionId={activeWebSessionId}
-          onRefreshWebSessionsForTab={(tabId) =>
-            void handleRefreshWebSessionsForTab(tabId, false, false)
+          onRefreshWebSessionsForTab={(tabKey) =>
+            void handleRefreshWebSessionsForTab(tabKey, false, false)
           }
-          onSelectWebSessionForTab={(tabId, sess) =>
-            void handleSelectWebSessionForTab(tabId, sess)
+          onSelectWebSessionForTab={(tabKey, sess) =>
+            void handleSelectWebSessionForTab(tabKey, sess)
           }
           sidecarThreads={modeThreads.map((t) => ({
             id: t.id,
@@ -489,9 +502,9 @@ export function GeminiWebPage() {
           onCreateNewThread={() => void handleCreateNewThread()}
           onStartSidecar={() => void handleStart()}
           extTabs={extTabs}
-          selectedExtTabId={selectedExtTabId}
-          activeExtTabId={activeExtTab?.tab_id ?? null}
-          onSelectExtTab={setSelectedExtTabId}
+          selectedExtTabKey={selectedExtTabKey}
+          activeExtTabKey={activeExtTabKey}
+          onSelectExtTab={setSelectedExtTabKey}
           accounts={accounts}
           selectedAccountId={selectedAccountId}
           onSelectAccount={setSelectedAccountId}
@@ -518,8 +531,8 @@ export function GeminiWebPage() {
             actionBusy={actionBusy}
             messageCount={messages.length}
             onPullWebMessages={() => void handlePullWebMessages()}
-            onResetWebChat={(tabId) => void handleExtTabAction(tabId, 'new-chat')}
-            onStopWebChat={(tabId) => void handleExtTabAction(tabId, 'stop')}
+            onResetWebChat={(tabKey) => void handleExtTabAction(tabKey, 'new-chat')}
+            onStopWebChat={(tabKey) => void handleExtTabAction(tabKey, 'stop')}
             onDoctor={() => void handleDoctor()}
             onClearMessages={() => {
               if (isExtMode) {
@@ -634,8 +647,8 @@ export function GeminiWebPage() {
         onChangeModelSearch={setModelSearch}
         onChangeModelFilter={setModelFilter}
         onRotateExtensionToken={() => void handleRotateExtensionToken()}
-        onExtTabAction={(tabId, act) => void handleExtTabAction(tabId, act)}
-        onSelectExtTab={setSelectedExtTabId}
+        onExtTabAction={(tabKey, act) => void handleExtTabAction(tabKey, act)}
+        onSelectExtTab={setSelectedExtTabKey}
         onSelectAccount={setSelectedAccountId}
         onSelectChatModel={setChatModel}
         onImportChrome={() => void handleImportChrome()}

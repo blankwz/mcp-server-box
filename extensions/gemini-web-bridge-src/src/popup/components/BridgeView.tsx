@@ -15,7 +15,7 @@ import type { BridgeStatusResponse } from '../../shared/types';
 interface BridgeViewProps {
   status: BridgeStatusResponse | null;
   onRefresh: () => void;
-  onSaveAndConnect: (wsUrl: string, token: string) => Promise<void>;
+  onSaveAndConnect: (wsUrl: string, token: string, browserLabel: string) => Promise<void>;
 }
 
 const DEFAULT_WS_URL = 'ws://127.0.0.1:18787/ws/gemini-web-ext';
@@ -25,6 +25,7 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
   const isEn = locale === 'en';
   const [wsUrl, setWsUrl] = useState(status?.wsUrl || DEFAULT_WS_URL);
   const [token, setToken] = useState(status?.token || '');
+  const [browserLabel, setBrowserLabel] = useState(status?.browserLabel || '');
   const [showToken, setShowToken] = useState(false);
   const [saving, setSaving] = useState(false);
   const dirtyRef = useRef(false);
@@ -33,14 +34,19 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
     if (status && !dirtyRef.current) {
       setWsUrl(status.wsUrl || DEFAULT_WS_URL);
       setToken(status.token || '');
+      setBrowserLabel(status.browserLabel || '');
     }
-  }, [status?.wsUrl, status?.token]);
+  }, [status?.wsUrl, status?.token, status?.browserLabel]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await onSaveAndConnect(wsUrl.trim() || DEFAULT_WS_URL, token.trim());
+      await onSaveAndConnect(
+        wsUrl.trim() || DEFAULT_WS_URL,
+        token.trim(),
+        browserLabel.trim()
+      );
       dirtyRef.current = false;
     } finally {
       setSaving(false);
@@ -133,6 +139,23 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
               {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
             </button>
           </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="block text-[11px] font-medium text-[#6e6e73] dark:text-[#98989d]">
+            {isEn ? 'Browser Label (for multi-browser isolation)' : '浏览器实例名称（多开浏览器区分用，可留空自动生成）'}
+          </label>
+          <input
+            type="text"
+            maxLength={32}
+            value={browserLabel}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setBrowserLabel(e.target.value);
+            }}
+            placeholder={isEn ? 'e.g. Chrome-Main / Edge-Work' : '如 Chrome-主号 / Edge-工作号'}
+            className="w-full rounded-xl border border-black/[0.1] bg-[#f5f5f7] px-2.5 py-2 text-[11.5px] text-[#1d1d1f] outline-none focus:border-[#0071e3] dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-[#f5f5f7] dark:focus:border-[#2997ff]"
+          />
         </div>
 
         <div className="flex items-center gap-2 pt-0.5">

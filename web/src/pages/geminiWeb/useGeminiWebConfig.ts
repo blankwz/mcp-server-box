@@ -19,7 +19,7 @@ interface BridgeAccountsResponse {
 interface UseGeminiWebConfigParams {
   setActionBusy: (busy: boolean) => void;
   setChatNewTabSession: (val: boolean) => void;
-  setSelectedExtTabId: (id: number | null) => void;
+  setSelectedExtTabKey: (key: string | null) => void;
   setSelectedAccountId: (id: string) => void;
   setChatModel: (model: string) => void;
 }
@@ -27,7 +27,7 @@ interface UseGeminiWebConfigParams {
 export function useGeminiWebConfig({
   setActionBusy,
   setChatNewTabSession,
-  setSelectedExtTabId,
+  setSelectedExtTabKey,
   setSelectedAccountId,
   setChatModel,
 }: UseGeminiWebConfigParams) {
@@ -152,7 +152,7 @@ export function useGeminiWebConfig({
       message.success(
         nextMode === 'extension' ? '已切换为 Chrome 插件直控模式' : '已切换为内置 Go 边车模式'
       );
-      setSelectedExtTabId(null);
+      setSelectedExtTabKey(null);
       setSelectedAccountId('');
       setChatModel('');
       await load();

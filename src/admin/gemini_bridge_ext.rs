@@ -2,11 +2,22 @@
 
 use super::*;
 
+#[derive(Deserialize, Default)]
+pub(super) struct ExtTabConnQuery {
+    #[serde(default)]
+    conn_id: Option<String>,
+}
+
 pub(super) async fn gemini_web_ext_tab_stop_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
 ) -> Response {
-    match state.gemini_web_ext.tab_action(tab_id, "stop").await {
+    match state
+        .gemini_web_ext
+        .tab_action_for_conn(q.conn_id.as_deref(), tab_id, "stop")
+        .await
+    {
         Ok(()) => Json(json!({ "ok": true, "tab_id": tab_id, "action": "stop" })).into_response(),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
@@ -19,8 +30,13 @@ pub(super) async fn gemini_web_ext_tab_stop_api(
 pub(super) async fn gemini_web_ext_tab_new_chat_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
 ) -> Response {
-    match state.gemini_web_ext.tab_action(tab_id, "new_chat").await {
+    match state
+        .gemini_web_ext
+        .tab_action_for_conn(q.conn_id.as_deref(), tab_id, "new_chat")
+        .await
+    {
         Ok(()) => {
             Json(json!({ "ok": true, "tab_id": tab_id, "action": "new_chat" })).into_response()
         }
@@ -35,10 +51,11 @@ pub(super) async fn gemini_web_ext_tab_new_chat_api(
 pub(super) async fn gemini_web_ext_tab_list_models_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
 ) -> Response {
     match state
         .gemini_web_ext
-        .tab_action_data(tab_id, "list_models", None)
+        .tab_action_data_for_conn(q.conn_id.as_deref(), tab_id, "list_models", None)
         .await
     {
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
@@ -58,6 +75,7 @@ pub(super) struct SwitchExtModelReq {
 pub(super) async fn gemini_web_ext_tab_switch_model_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
     Json(req): Json<SwitchExtModelReq>,
 ) -> Response {
     let target = req.model.trim();
@@ -70,7 +88,7 @@ pub(super) async fn gemini_web_ext_tab_switch_model_api(
     }
     match state
         .gemini_web_ext
-        .tab_action_data(tab_id, "switch_model", Some(target))
+        .tab_action_data_for_conn(q.conn_id.as_deref(), tab_id, "switch_model", Some(target))
         .await
     {
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
@@ -113,6 +131,7 @@ fn is_allowed_profile_url(state: &Arc<AppState>, url: &str) -> bool {
 pub(super) async fn gemini_web_ext_tab_navigate_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
     Json(req): Json<NavigateExtTabReq>,
 ) -> Response {
     let target = req.url.trim();
@@ -125,7 +144,7 @@ pub(super) async fn gemini_web_ext_tab_navigate_api(
     }
     match state
         .gemini_web_ext
-        .tab_action_data(tab_id, "navigate", Some(target))
+        .tab_action_data_for_conn(q.conn_id.as_deref(), tab_id, "navigate", Some(target))
         .await
     {
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
@@ -140,10 +159,11 @@ pub(super) async fn gemini_web_ext_tab_navigate_api(
 pub(super) async fn gemini_web_ext_tab_sessions_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
 ) -> Response {
     match state
         .gemini_web_ext
-        .tab_action_data(tab_id, "list_sessions", None)
+        .tab_action_data_for_conn(q.conn_id.as_deref(), tab_id, "list_sessions", None)
         .await
     {
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
@@ -158,10 +178,11 @@ pub(super) async fn gemini_web_ext_tab_sessions_api(
 pub(super) async fn gemini_web_ext_tab_messages_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
 ) -> Response {
     match state
         .gemini_web_ext
-        .tab_action_data(tab_id, "read_messages", None)
+        .tab_action_data_for_conn(q.conn_id.as_deref(), tab_id, "read_messages", None)
         .await
     {
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
@@ -176,6 +197,7 @@ pub(super) async fn gemini_web_ext_tab_messages_api(
 pub(super) async fn gemini_web_ext_tab_open_session_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
     Json(req): Json<NavigateExtTabReq>,
 ) -> Response {
     let target = req.url.trim();
@@ -188,7 +210,7 @@ pub(super) async fn gemini_web_ext_tab_open_session_api(
     }
     match state
         .gemini_web_ext
-        .tab_action_data(tab_id, "open_session", Some(target))
+        .tab_action_data_for_conn(q.conn_id.as_deref(), tab_id, "open_session", Some(target))
         .await
     {
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
@@ -203,10 +225,11 @@ pub(super) async fn gemini_web_ext_tab_open_session_api(
 pub(super) async fn gemini_web_ext_tab_reload_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
 ) -> Response {
     match state
         .gemini_web_ext
-        .tab_action_data(tab_id, "reload", None)
+        .tab_action_data_for_conn(q.conn_id.as_deref(), tab_id, "reload", None)
         .await
     {
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
@@ -221,10 +244,11 @@ pub(super) async fn gemini_web_ext_tab_reload_api(
 pub(super) async fn gemini_web_ext_tab_probe_selectors_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
+    Query(q): Query<ExtTabConnQuery>,
 ) -> Response {
     match state
         .gemini_web_ext
-        .tab_action_data(tab_id, "probe_selectors", None)
+        .tab_action_data_for_conn(q.conn_id.as_deref(), tab_id, "probe_selectors", None)
         .await
     {
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),

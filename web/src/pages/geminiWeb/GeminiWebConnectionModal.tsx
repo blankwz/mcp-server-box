@@ -12,6 +12,7 @@ import { CodeBlock, CopyText, StatusChip } from '../../components/ui';
 import { downloadExtensionZip } from './GeminiWebGuideModal';
 import {
   formatAccountUsage,
+  getExtTabKey,
   type BridgeAccountItem,
   type ExtTabInfo,
   type GeminiWebStatus,
@@ -32,8 +33,8 @@ interface ConnectionModalProps {
   actionBusy: boolean;
   installing: boolean;
   onRotateExtensionToken: () => void;
-  onExtTabAction: (tabId: number, action: 'stop' | 'new-chat') => void;
-  onSelectExtTab: (tabId: number) => void;
+  onExtTabAction: (tabKey: string, action: 'stop' | 'new-chat') => void;
+  onSelectExtTab: (tabKey: string) => void;
   onImportChrome: () => void;
   onImportCdp: () => void;
   onImportCookie: () => void;
@@ -140,15 +141,22 @@ export function GeminiWebConnectionModal({
 
           <Table<ExtTabInfo>
             size="small"
-            rowKey="tab_id"
+            rowKey={(row) => getExtTabKey(row)}
             pagination={false}
             dataSource={extTabs}
             locale={{
               emptyText: status?.extension_connected
-                ? '扩展已连接，请打开或刷新 https://gemini.google.com 标签页'
+                ? '扩展已连接，请打开或刷新受支持的 Web AI 标签页'
                 : '等待 Chrome 扩展连接...',
             }}
             columns={[
+              {
+                title: '浏览器',
+                dataIndex: 'browser_label',
+                key: 'browser_label',
+                width: 112,
+                render: (val: string | undefined) => val || 'Chrome',
+              },
               { title: 'Tab ID', dataIndex: 'tab_id', key: 'tab_id', width: 84 },
               { title: '标签页标题', dataIndex: 'title', key: 'title' },
               { title: '当前网页模型', dataIndex: 'model', key: 'model' },
@@ -164,37 +172,40 @@ export function GeminiWebConnectionModal({
               {
                 title: '操作',
                 key: 'actions',
-                render: (_, row) => (
-                  <div className="mb-row">
-                    <Button
-                      size="small"
-                      type="link"
-                      onClick={() => {
-                        onSelectExtTab(row.tab_id);
-                        onClose();
-                      }}
-                    >
-                      去对话
-                    </Button>
-                    <Button
-                      size="small"
-                      type="link"
-                      disabled={actionBusy}
-                      onClick={() => onExtTabAction(row.tab_id, 'new-chat')}
-                    >
-                      新开对话
-                    </Button>
-                    <Button
-                      size="small"
-                      type="link"
-                      danger
-                      disabled={actionBusy || !row.busy}
-                      onClick={() => onExtTabAction(row.tab_id, 'stop')}
-                    >
-                      中止
-                    </Button>
-                  </div>
-                ),
+                render: (_, row) => {
+                  const rowKey = getExtTabKey(row);
+                  return (
+                    <div className="mb-row">
+                      <Button
+                        size="small"
+                        type="link"
+                        onClick={() => {
+                          onSelectExtTab(rowKey);
+                          onClose();
+                        }}
+                      >
+                        去对话
+                      </Button>
+                      <Button
+                        size="small"
+                        type="link"
+                        disabled={actionBusy}
+                        onClick={() => onExtTabAction(rowKey, 'new-chat')}
+                      >
+                        新开对话
+                      </Button>
+                      <Button
+                        size="small"
+                        type="link"
+                        danger
+                        disabled={actionBusy || !row.busy}
+                        onClick={() => onExtTabAction(rowKey, 'stop')}
+                      >
+                        中止
+                      </Button>
+                    </div>
+                  );
+                },
               },
             ]}
           />

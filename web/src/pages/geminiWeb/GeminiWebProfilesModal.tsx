@@ -19,7 +19,12 @@ import {
   UndoOutlined,
 } from '@ant-design/icons';
 import { apiFetch } from '../../api';
-import type { ExtTabInfo } from './geminiWebTypes';
+import {
+  buildExtTabQuery,
+  findExtTabByKey,
+  getExtTabKey,
+  type ExtTabInfo,
+} from './geminiWebTypes';
 import {
   createBlankProfile,
   PRESET_SITE_TEMPLATES,
@@ -49,7 +54,7 @@ export function GeminiWebProfilesModal({
   const [jsonText, setJsonText] = useState('');
   const [filePath, setFilePath] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
-  const [probeTabId, setProbeTabId] = useState<number | null>(null);
+  const [probeTabKey, setProbeTabKey] = useState<string | null>(null);
   const [probeReport, setProbeReport] = useState<SelectorProbeReport | null>(null);
 
   const syncProfilesState = useCallback((list: WebAiSiteProfile[]) => {
@@ -80,10 +85,12 @@ export function GeminiWebProfilesModal({
     if (open) {
       void loadProfiles();
       setProbeReport(null);
-      setProbeTabId((prev) =>
-        prev != null && extTabs.some((t) => t.tab_id === prev)
+      setProbeTabKey((prev) =>
+        prev != null && findExtTabByKey(extTabs, prev)
           ? prev
-          : extTabs[0]?.tab_id ?? null
+          : extTabs[0]
+            ? getExtTabKey(extTabs[0])
+            : null
       );
     }
   }, [open, loadProfiles, extTabs]);
@@ -116,8 +123,8 @@ export function GeminiWebProfilesModal({
   };
 
   const handleProbeSelectors = async () => {
-    const targetId = probeTabId ?? extTabs[0]?.tab_id;
-    if (targetId == null) {
+    const target = findExtTabByKey(extTabs, probeTabKey) || extTabs[0] || null;
+    if (!target) {
       message.warning('当前没有已连接的 Chrome 标签页可供体检');
       return;
     }
@@ -126,14 +133,14 @@ export function GeminiWebProfilesModal({
       const res = await apiFetch<{
         ok: boolean;
         data?: { report?: SelectorProbeReport; profile_id?: string };
-      }>(`/api/admin/gemini-web/extension/tabs/${targetId}/probe-selectors`);
+      }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/probe-selectors${buildExtTabQuery(target)}`);
       const report = res.data?.report || null;
       setProbeReport(report);
       if (report) {
         const entries = Object.values(report);
         const hits = entries.filter((e) => e.matched > 0).length;
         message.success(
-          `标签页 #${targetId} 体检完成：${hits}/${entries.length} 组选择器命中`
+          `标签页 #${target.tab_id} 体检完成：${hits}/${entries.length} 组选择器命中`
         );
       } else {
         message.info('扩展未返回选择器体检报告（请确认已刷新 Chrome 扩展到最新版本）');
@@ -280,12 +287,12 @@ export function GeminiWebProfilesModal({
                 <Select
                   size="small"
                   className={pageStyles.selectProbeWidth}
-                  value={probeTabId ?? extTabs[0]?.tab_id}
+                  value={probeTabKey ?? (extTabs[0] ? getExtTabKey(extTabs[0]) : undefined)}
                   options={extTabs.map((t) => ({
-                    value: t.tab_id,
-                    label: `#${t.tab_id} ${(t.title || 'Web AI').slice(0, 14)}`,
+                    value: getExtTabKey(t),
+                    label: `${t.browser_label ? `[${t.browser_label}] ` : ''}#${t.tab_id} ${(t.title || 'Web AI').slice(0, 12)}`,
                   }))}
-                  onChange={setProbeTabId}
+                  onChange={setProbeTabKey}
                 />
                 <Tooltip title="向选中的 Chrome 标签页实时发送 DOM 探针，检测每组选择器的实际命中数">
                   <Button

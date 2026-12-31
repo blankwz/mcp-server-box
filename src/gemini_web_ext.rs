@@ -38,9 +38,28 @@ pub struct ExtTabInfo {
     #[serde(default)]
     pub connection_id: String,
     #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub browser_label: String,
+    #[serde(default)]
     pub site_id: String,
     #[serde(default)]
     pub queue_depth: usize,
+}
+
+pub fn parse_ext_tab_target(requested_model: Option<&str>) -> Option<(Option<String>, i64)> {
+    let raw = requested_model?.trim().strip_prefix("gemini-ext-tab-")?;
+    if let Some((conn_part, tab_part)) = raw.rsplit_once(':') {
+        let tid = tab_part.parse::<i64>().ok()?;
+        let cid = conn_part.trim();
+        let conn = if cid.is_empty() {
+            None
+        } else {
+            Some(cid.to_string())
+        };
+        return Some((conn, tid));
+    }
+    raw.parse::<i64>().ok().map(|tid| (None, tid))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,6 +73,8 @@ pub struct GeminiWebExtStatus {
 struct ExtConnection {
     tx: mpsc::UnboundedSender<String>,
     shutdown_tx: Option<oneshot::Sender<()>>,
+    client_id: String,
+    browser_label: String,
     tabs: Vec<ExtTabInfo>,
 }
 
@@ -95,7 +116,12 @@ impl GeminiWebExtHub {
         for conn in guard.connections.values() {
             tabs.extend(conn.tabs.iter().cloned());
         }
-        tabs.sort_by_key(|t| t.tab_id);
+        tabs.sort_by(|a, b| {
+            a.browser_label
+                .cmp(&b.browser_label)
+                .then_with(|| a.connection_id.cmp(&b.connection_id))
+                .then_with(|| a.tab_id.cmp(&b.tab_id))
+        });
         GeminiWebExtStatus {
             connected: !guard.connections.is_empty(),
             connection_count: guard.connections.len(),
@@ -208,9 +234,7 @@ impl GeminiWebExtHub {
             bail!("prompt 不能为空");
         }
 
-        let preferred_tab_id = requested_model
-            .and_then(|m| m.trim().strip_prefix("gemini-ext-tab-"))
-            .and_then(|s| s.parse::<i64>().ok());
+        let preferred_target = parse_ext_tab_target(requested_model);
 
         let req_id = format!("ext_{}", uuid::Uuid::new_v4().simple());
         let (tx, rx) = oneshot::channel();
@@ -220,8 +244,13 @@ impl GeminiWebExtHub {
             let mut guard = self.inner.lock().await;
             let mut chosen: Option<(String, mpsc::UnboundedSender<String>, i64)> = None;
 
-            if let Some(pref_id) = preferred_tab_id {
+            if let Some((ref pref_cid, pref_id)) = preferred_target {
                 for (cid, conn) in &guard.connections {
+                    if let Some(ref want_cid) = pref_cid {
+                        if cid != want_cid {
+                            continue;
+                        }
+                    }
                     if let Some(tab) = conn.tabs.iter().find(|t| t.tab_id == pref_id) {
                         chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
@@ -334,9 +363,7 @@ impl GeminiWebExtHub {
         if prompt_trimmed.is_empty() {
             bail!("prompt 不能为空");
         }
-        let preferred_tab_id = requested_model
-            .and_then(|m| m.trim().strip_prefix("gemini-ext-tab-"))
-            .and_then(|s| s.parse::<i64>().ok());
+        let preferred_target = parse_ext_tab_target(requested_model);
 
         let req_id = format!("ext_{}", uuid::Uuid::new_v4().simple());
         let (tx, rx) = oneshot::channel();
@@ -346,8 +373,13 @@ impl GeminiWebExtHub {
         let (conn_tx, target_tab_id) = {
             let mut guard = self.inner.lock().await;
             let mut chosen: Option<(String, mpsc::UnboundedSender<String>, i64)> = None;
-            if let Some(pref_id) = preferred_tab_id {
+            if let Some((ref pref_cid, pref_id)) = preferred_target {
                 for (cid, conn) in &guard.connections {
+                    if let Some(ref want_cid) = pref_cid {
+                        if cid != want_cid {
+                            continue;
+                        }
+                    }
                     if let Some(tab) = conn.tabs.iter().find(|t| t.tab_id == pref_id) {
                         chosen = Some((cid.clone(), conn.tx.clone(), tab.tab_id));
                         break;
@@ -408,13 +440,39 @@ impl GeminiWebExtHub {
     }
 
     /// Send a remote control action (`"stop"` or `"new_chat"`) to a connected Chrome Gemini tab.
+    #[allow(dead_code)]
     pub async fn tab_action(&self, tab_id: i64, action: &str) -> Result<()> {
-        self.tab_action_data(tab_id, action, None).await.map(|_| ())
+        self.tab_action_data_for_conn(None, tab_id, action, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn tab_action_for_conn(
+        &self,
+        conn_id: Option<&str>,
+        tab_id: i64,
+        action: &str,
+    ) -> Result<()> {
+        self.tab_action_data_for_conn(conn_id, tab_id, action, None)
+            .await
+            .map(|_| ())
     }
 
     /// Send a remote control action (`"stop"`, `"new_chat"`, `"list_models"`, `"switch_model"`, `"navigate"`, `"list_sessions"`, `"read_messages"`, `"open_session"`, `"reload"`) and return structured data.
+    #[allow(dead_code)]
     pub async fn tab_action_data(
         &self,
+        tab_id: i64,
+        action: &str,
+        model: Option<&str>,
+    ) -> Result<Value> {
+        self.tab_action_data_for_conn(None, tab_id, action, model)
+            .await
+    }
+
+    pub async fn tab_action_data_for_conn(
+        &self,
+        target_conn_id: Option<&str>,
         tab_id: i64,
         action: &str,
         model: Option<&str>,
@@ -434,12 +492,18 @@ impl GeminiWebExtHub {
         ) {
             bail!("不支持的标签页操作: {action}");
         }
+        let target_cid_filter = target_conn_id.map(str::trim).filter(|s| !s.is_empty());
         let req_id = format!("act_{}", uuid::Uuid::new_v4().simple());
         let (tx, rx) = oneshot::channel();
         let conn_tx = {
             let mut guard = self.inner.lock().await;
             let mut found = None;
             for (cid, conn) in &guard.connections {
+                if let Some(want_cid) = target_cid_filter {
+                    if cid != want_cid {
+                        continue;
+                    }
+                }
                 if conn.tabs.iter().any(|t| t.tab_id == tab_id) {
                     found = Some((cid.clone(), conn.tx.clone()));
                     break;
@@ -517,17 +581,42 @@ impl GeminiWebExtHub {
             ExtConnection {
                 tx,
                 shutdown_tx,
+                client_id: String::new(),
+                browser_label: String::new(),
                 tabs: Vec::new(),
             },
         );
     }
 
-    pub(crate) async fn update_tabs(&self, conn_id: &str, mut tabs: Vec<ExtTabInfo>) {
-        for t in &mut tabs {
-            t.connection_id = conn_id.to_string();
-        }
+    pub(crate) async fn update_tabs(
+        &self,
+        conn_id: &str,
+        mut tabs: Vec<ExtTabInfo>,
+        client_id: Option<String>,
+        browser_label: Option<String>,
+    ) {
         let mut guard = self.inner.lock().await;
         if let Some(conn) = guard.connections.get_mut(conn_id) {
+            if let Some(cid) = client_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                conn.client_id = cid;
+            }
+            if let Some(lbl) = browser_label
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                conn.browser_label = lbl;
+            }
+            let eff_client_id = conn.client_id.clone();
+            let eff_browser_label = if conn.browser_label.is_empty() {
+                conn_id.chars().take(10).collect()
+            } else {
+                conn.browser_label.clone()
+            };
+            for t in &mut tabs {
+                t.connection_id = conn_id.to_string();
+                t.client_id = eff_client_id.clone();
+                t.browser_label = eff_browser_label.clone();
+            }
             conn.tabs = tabs;
         }
     }
@@ -660,6 +749,12 @@ pub fn build_catalog_from_tabs(tabs: &[ExtTabInfo]) -> GeminiWebCatalog {
         max_tokens: None,
         available_account_count: Some(tabs.len() as u64),
     }];
+    let distinct_conns: std::collections::HashSet<&str> = tabs
+        .iter()
+        .map(|t| t.connection_id.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let multi_browser = distinct_conns.len() > 1;
     for tab in tabs {
         let label = if tab.model.trim().is_empty() {
             "gemini-web"
@@ -671,9 +766,19 @@ pub fn build_catalog_from_tabs(tabs: &[ExtTabInfo]) -> GeminiWebCatalog {
         } else {
             tab.title.trim()
         };
+        let model_id = if !tab.connection_id.trim().is_empty() {
+            format!("gemini-ext-tab-{}:{}", tab.connection_id.trim(), tab.tab_id)
+        } else {
+            format!("gemini-ext-tab-{}", tab.tab_id)
+        };
+        let browser_prefix = if multi_browser && !tab.browser_label.trim().is_empty() {
+            format!("[{}] ", tab.browser_label.trim())
+        } else {
+            String::new()
+        };
         models.push(GeminiWebModel {
-            id: format!("gemini-ext-tab-{}", tab.tab_id),
-            display_name: format!("#{} {} ({})", tab.tab_id, title, label),
+            id: model_id,
+            display_name: format!("{}#{} {} ({})", browser_prefix, tab.tab_id, title, label),
             thinking_levels: vec![],
             input_modalities: vec!["text".to_string()],
             context_window: None,
@@ -713,14 +818,72 @@ mod tests {
             model: "2.5 Pro".to_string(),
             busy: false,
             connection_id: "c1".to_string(),
+            client_id: "br_1".to_string(),
+            browser_label: "Chrome-1".to_string(),
             site_id: "gemini".to_string(),
             queue_depth: 0,
         }];
         let cat = build_catalog_from_tabs(&tabs);
         assert_eq!(cat.models.len(), 2);
         assert_eq!(cat.models[0].id, "gemini-web-ext");
-        assert_eq!(cat.models[1].id, "gemini-ext-tab-42");
+        assert_eq!(cat.models[1].id, "gemini-ext-tab-c1:42");
         assert!(cat.models[1].display_name.contains("2.5 Pro"));
+        assert_eq!(
+            parse_ext_tab_target(Some("gemini-ext-tab-c1:42")),
+            Some((Some("c1".to_string()), 42))
+        );
+        assert_eq!(parse_ext_tab_target(Some("gemini-ext-tab-42")), Some((None, 42)));
+    }
+
+    #[tokio::test]
+    async fn test_multi_browser_same_tab_id_routing() {
+        let hub = Arc::new(GeminiWebExtHub::new());
+        let (tx1, mut rx1) = mpsc::unbounded_channel::<String>();
+        let (tx2, mut rx2) = mpsc::unbounded_channel::<String>();
+        hub.register("c1".to_string(), tx1, None).await;
+        hub.register("c2".to_string(), tx2, None).await;
+        let make_tab = || {
+            vec![ExtTabInfo {
+                tab_id: 7,
+                url: "https://gemini.google.com/app".to_string(),
+                title: "Gemini".to_string(),
+                model: "2.5 Pro".to_string(),
+                busy: false,
+                connection_id: String::new(),
+                client_id: String::new(),
+                browser_label: String::new(),
+                site_id: "gemini".to_string(),
+                queue_depth: 0,
+            }]
+        };
+        hub.update_tabs(
+            "c1",
+            make_tab(),
+            Some("br_a".to_string()),
+            Some("Chrome-A".to_string()),
+        )
+        .await;
+        hub.update_tabs(
+            "c2",
+            make_tab(),
+            Some("br_b".to_string()),
+            Some("Edge-B".to_string()),
+        )
+        .await;
+
+        let hub_clone = Arc::clone(&hub);
+        let act_task = tokio::spawn(async move {
+            hub_clone
+                .tab_action_data_for_conn(Some("c2"), 7, "read_messages", None)
+                .await
+        });
+        let sent_to_c2 = tokio::time::timeout(Duration::from_secs(1), rx2.recv())
+            .await
+            .expect("action should route strictly to c2")
+            .expect("message present");
+        assert!(sent_to_c2.contains("\"tab_id\":7"));
+        assert!(rx1.try_recv().is_err(), "c1 must not receive c2 action");
+        act_task.abort();
     }
 
     #[tokio::test]
@@ -737,9 +900,13 @@ mod tests {
                 model: "2.5 Pro".to_string(),
                 busy: false,
                 connection_id: String::new(),
+                client_id: String::new(),
+                browser_label: String::new(),
                 site_id: "gemini".to_string(),
                 queue_depth: 0,
             }],
+            None,
+            None,
         )
         .await;
 

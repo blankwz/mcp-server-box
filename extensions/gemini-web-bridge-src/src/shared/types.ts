@@ -147,6 +147,8 @@ export interface BridgeStatusResponse {
   lastError: string;
   wsUrl: string;
   token: string;
+  clientId?: string;
+  browserLabel?: string;
   tabs: BridgeTabInfo[];
 }
 
@@ -158,7 +160,7 @@ export type RuntimeMessage =
   | { type: 'PASSIVE_PARSE_RESULT'; payload: ParsedSiteResult }
   | { type: 'EXTRACT_PAGE_DATA'; benefitId: SyncableBenefitId }
   | { type: 'popup_status' }
-  | { type: 'popup_save_and_connect'; wsUrl: string; token: string }
+  | { type: 'popup_save_and_connect'; wsUrl: string; token: string; browserLabel?: string }
   | { type: 'content_delta'; request_id: string; text: string };
 
 export interface RuntimeResponse {

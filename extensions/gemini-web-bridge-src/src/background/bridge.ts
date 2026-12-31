@@ -26,11 +26,43 @@ let wsState: 'disconnected' | 'connecting' | 'connected' = 'disconnected';
 let lastError = '';
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-async function getConfig(): Promise<{ wsUrl: string; token: string }> {
-  const data = await chrome.storage.local.get(['wsUrl', 'token']);
+function detectDefaultBrowserLabel(clientId: string): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const family = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /OPR\//i.test(ua)
+      ? 'Opera'
+      : /Vivaldi/i.test(ua)
+        ? 'Vivaldi'
+        : /Brave/i.test(ua)
+          ? 'Brave'
+          : 'Chrome';
+  const suffix = clientId.replace(/^br_/, '').slice(0, 4) || '0000';
+  return `${family}-${suffix}`;
+}
+
+async function getConfig(): Promise<{
+  wsUrl: string;
+  token: string;
+  clientId: string;
+  browserLabel: string;
+}> {
+  const data = await chrome.storage.local.get(['wsUrl', 'token', 'clientId', 'browserLabel']);
+  let clientId = String(data.clientId || '').trim();
+  if (!clientId) {
+    clientId = `br_${Math.random().toString(36).slice(2, 10)}`;
+    try {
+      await chrome.storage.local.set({ clientId });
+    } catch {
+      // ignore storage error
+    }
+  }
+  const customLabel = String(data.browserLabel || '').trim();
   return {
-    wsUrl: (String(data.wsUrl || DEFAULT_WS_URL)).trim(),
-    token: (String(data.token || '')).trim(),
+    wsUrl: String(data.wsUrl || DEFAULT_WS_URL).trim(),
+    token: String(data.token || '').trim(),
+    clientId,
+    browserLabel: customLabel || detectDefaultBrowserLabel(clientId),
   };
 }
 
@@ -60,8 +92,13 @@ function sendJson(obj: Record<string, unknown>): void {
 }
 
 async function pushTabsUpdate(): Promise<void> {
-  const tabs = await scanWebAiTabs();
-  sendJson({ type: 'tabs_update', tabs });
+  const [tabs, cfg] = await Promise.all([scanWebAiTabs(), getConfig()]);
+  sendJson({
+    type: 'tabs_update',
+    client_id: cfg.clientId,
+    browser_label: cfg.browserLabel,
+    tabs,
+  });
 }
 
 function scheduleReconnect(): void {
@@ -76,7 +113,7 @@ async function connect(): Promise<void> {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
-  const { wsUrl, token } = await getConfig();
+  const { wsUrl, token, clientId, browserLabel } = await getConfig();
   if (!token) {
     wsState = 'disconnected';
     lastError = '请先填入 mcp-server-box 的插件配对 Token';
@@ -114,7 +151,13 @@ async function connect(): Promise<void> {
         return '2.0.0';
       }
     })();
-    sendJson({ type: 'hello', version, tabs });
+    sendJson({
+      type: 'hello',
+      version,
+      client_id: clientId,
+      browser_label: browserLabel,
+      tabs,
+    });
   };
 
   socket.onmessage = async (event) => {
@@ -182,6 +225,8 @@ export function initBridge(): void {
           lastError,
           wsUrl: cfg.wsUrl,
           token: cfg.token,
+          clientId: cfg.clientId,
+          browserLabel: cfg.browserLabel,
           tabs,
         });
       })();
@@ -191,8 +236,9 @@ export function initBridge(): void {
     if (msg.type === 'popup_save_and_connect') {
       (async () => {
         await chrome.storage.local.set({
-          wsUrl: (String(msg.wsUrl || DEFAULT_WS_URL)).trim(),
-          token: (String(msg.token || '')).trim(),
+          wsUrl: String(msg.wsUrl || DEFAULT_WS_URL).trim(),
+          token: String(msg.token || '').trim(),
+          browserLabel: String(msg.browserLabel || '').trim(),
         });
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);

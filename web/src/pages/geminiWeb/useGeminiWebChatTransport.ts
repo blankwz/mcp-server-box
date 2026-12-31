@@ -10,7 +10,14 @@ import {
   type ChatMessageItem,
   type ChatThread,
 } from './geminiWebUtils';
-import type { ExtTabInfo, GeminiWebStatus } from './geminiWebTypes';
+import {
+  buildExtTabModelId,
+  buildExtTabQuery,
+  findExtTabByKey,
+  getExtTabKey,
+  type ExtTabInfo,
+  type GeminiWebStatus,
+} from './geminiWebTypes';
 
 export interface ExtChatAttachment {
   name: string;
@@ -33,7 +40,7 @@ interface UseGeminiWebChatTransportParams {
   status: GeminiWebStatus | null;
   activeExtTab: ExtTabInfo | null;
   extTabs: ExtTabInfo[];
-  selectedExtTabId: number | null;
+  selectedExtTabKey: string | null;
   selectedAccountId: string;
   chatModel: string;
   chatThinking: string;
@@ -65,12 +72,12 @@ interface UseGeminiWebChatTransportParams {
   load: (silent?: boolean) => Promise<void>;
   handleRefreshWebSessions: (silent?: boolean, loadCurrentMessagesIfEmpty?: boolean) => Promise<void>;
   handleRefreshWebSessionsForTab: (
-    tabId: number,
+    tabKey: string,
     silent?: boolean,
     loadCurrentMessagesIfEmpty?: boolean
   ) => Promise<void>;
   abortRef: MutableRefObject<AbortController | null>;
-  activeExtTabIdRef: MutableRefObject<number | null>;
+  activeExtTabKeyRef: MutableRefObject<string | null>;
   activeWebSessionIdRef: MutableRefObject<string>;
 }
 
@@ -79,7 +86,7 @@ export function useGeminiWebChatTransport({
   status,
   activeExtTab,
   extTabs,
-  selectedExtTabId,
+  selectedExtTabKey,
   selectedAccountId,
   chatModel,
   chatThinking,
@@ -108,7 +115,7 @@ export function useGeminiWebChatTransport({
   handleRefreshWebSessions,
   handleRefreshWebSessionsForTab,
   abortRef,
-  activeExtTabIdRef,
+  activeExtTabKeyRef,
   activeWebSessionIdRef,
 }: UseGeminiWebChatTransportParams) {
   const [pendingAsyncCount, setPendingAsyncCount] = useState<number>(0);
@@ -140,7 +147,7 @@ export function useGeminiWebChatTransport({
   }, []);
 
   const scheduleAutoPullAfterAsync = useCallback(
-    (tabId: number, sessionId: string) => {
+    (tabKey: string, sessionId: string) => {
       if (autoPullTimerRef.current != null) {
         window.clearTimeout(autoPullTimerRef.current);
         autoPullTimerRef.current = null;
@@ -150,14 +157,14 @@ export function useGeminiWebChatTransport({
       const pollOnce = async () => {
         autoPullTimerRef.current = null;
         if (
-          activeExtTabIdRef.current !== tabId ||
+          activeExtTabKeyRef.current !== tabKey ||
           activeWebSessionIdRef.current !== sessionId
         ) {
           return;
         }
         try {
           const st = await apiFetch<GeminiWebStatus>('/api/admin/gemini-web/status');
-          const liveTab = (st.extension_tabs || []).find((t) => t.tab_id === tabId);
+          const liveTab = findExtTabByKey(st.extension_tabs || [], tabKey);
           if (liveTab && !liveTab.busy && (liveTab.queue_depth || 0) === 0) {
             await onPullWebMessages();
             return;
@@ -176,7 +183,7 @@ export function useGeminiWebChatTransport({
         void pollOnce();
       }, delays[0]);
     },
-    [activeExtTabIdRef, activeWebSessionIdRef, onPullWebMessages]
+    [activeExtTabKeyRef, activeWebSessionIdRef, onPullWebMessages]
   );
 
   const handleAbortChat = useCallback(async () => {
@@ -188,9 +195,12 @@ export function useGeminiWebChatTransport({
       const targetTab = activeExtTab || extTabs.find((t) => t.busy) || extTabs[0];
       if (targetTab) {
         try {
-          await apiFetch(`/api/admin/gemini-web/extension/tabs/${targetTab.tab_id}/stop`, {
-            method: 'POST',
-          });
+          await apiFetch(
+            `/api/admin/gemini-web/extension/tabs/${targetTab.tab_id}/stop${buildExtTabQuery(targetTab)}`,
+            {
+              method: 'POST',
+            }
+          );
         } catch {
           // Best-effort remote stop
         }
@@ -225,9 +235,10 @@ export function useGeminiWebChatTransport({
         threadId = fresh.id;
       }
 
+      const pinnedTab = selectedExtTabKey ? findExtTabByKey(extTabs, selectedExtTabKey) : null;
       const effectiveModel = isExtMode
-        ? selectedExtTabId != null
-          ? `gemini-ext-tab-${selectedExtTabId}`
+        ? pinnedTab
+          ? buildExtTabModelId(pinnedTab)
           : 'gemini-web-ext'
         : chatModel.trim() || undefined;
 
@@ -261,6 +272,7 @@ export function useGeminiWebChatTransport({
 
       // Async queue mode (Chrome extension): enqueue trigger click & return immediately
       if (isExtMode && asyncQueueMode) {
+        const sentTabKey = activeExtTab ? getExtTabKey(activeExtTab) : null;
         const sentTabId = activeExtTab?.tab_id ?? null;
         const sentSessionId = activeWebSessionId;
         const taskId = `aq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -306,7 +318,7 @@ export function useGeminiWebChatTransport({
               prev.map((item) => (item.id === taskId ? { ...item, status: 'sent' } : item))
             );
             const sameContext =
-              activeExtTabIdRef.current === sentTabId &&
+              activeExtTabKeyRef.current === sentTabKey &&
               activeWebSessionIdRef.current === sentSessionId;
             const noteText = autoPullAsync
               ? `已按队列触发网页发送（异步，${targetLabel}）。网页端生成完成后将自动静默回填回复，也可随时点右上角「同步消息」`
@@ -317,12 +329,12 @@ export function useGeminiWebChatTransport({
               message.info(`异步队列已触发发送（${targetLabel}）`);
             }
             void load(true);
-            if (sentTabId != null) {
+            if (sentTabKey != null) {
               window.setTimeout(() => {
-                void handleRefreshWebSessionsForTab(sentTabId, true, false);
+                void handleRefreshWebSessionsForTab(sentTabKey, true, false);
               }, 3000);
               if (autoPullAsync) {
-                scheduleAutoPullAfterAsync(sentTabId, sentSessionId);
+                scheduleAutoPullAfterAsync(sentTabKey, sentSessionId);
               }
             }
           } catch (e: unknown) {
@@ -333,7 +345,7 @@ export function useGeminiWebChatTransport({
               )
             );
             if (
-              activeExtTabIdRef.current === sentTabId &&
+              activeExtTabKeyRef.current === sentTabKey &&
               activeWebSessionIdRef.current === sentSessionId
             ) {
               appendSystemNote(`异步发送失败：${errText}`);
@@ -565,7 +577,8 @@ export function useGeminiWebChatTransport({
       activeThread?.id,
       setThreads,
       setActiveThreadId,
-      selectedExtTabId,
+      selectedExtTabKey,
+      extTabs,
       chatModel,
       activeExtTab,
       selectedAccountId,
@@ -581,7 +594,7 @@ export function useGeminiWebChatTransport({
       scheduleAutoPullAfterAsync,
       activeWebSessionId,
       chatNewTabSession,
-      activeExtTabIdRef,
+      activeExtTabKeyRef,
       activeWebSessionIdRef,
       appendSystemNote,
       load,

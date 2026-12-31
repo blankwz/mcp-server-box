@@ -8,7 +8,7 @@ import {
   SyncOutlined,
 } from '@ant-design/icons';
 import { StatusChip } from '../../components/ui';
-import type { ExtTabInfo, GeminiWebStatus } from './GeminiWebModals';
+import { getExtTabKey, type ExtTabInfo, type GeminiWebStatus } from './geminiWebTypes';
 import type { AsyncQueueTaskItem } from './useGeminiWebChatTransport';
 import botStyles from '../bots/BotChatroomWorkspace.module.css';
 import pageStyles from '../GeminiWebPage.module.css';
@@ -27,8 +27,8 @@ interface GeminiWebChatHeaderProps {
   actionBusy: boolean;
   messageCount: number;
   onPullWebMessages: () => void;
-  onResetWebChat: (tabId: number) => void;
-  onStopWebChat: (tabId: number) => void;
+  onResetWebChat: (tabKey: string) => void;
+  onStopWebChat: (tabKey: string) => void;
   onDoctor: () => void;
   onClearMessages: () => void;
 }
@@ -176,7 +176,7 @@ export function GeminiWebChatHeader({
                 size="small"
                 icon={<PlusOutlined />}
                 loading={actionBusy}
-                onClick={() => onResetWebChat(activeExtTab.tab_id)}
+                onClick={() => onResetWebChat(getExtTabKey(activeExtTab))}
               >
                 重置网页对话
               </Button>
@@ -188,7 +188,7 @@ export function GeminiWebChatHeader({
                 icon={<StopOutlined />}
                 loading={actionBusy}
                 disabled={!activeExtTab.busy}
-                onClick={() => onStopWebChat(activeExtTab.tab_id)}
+                onClick={() => onStopWebChat(getExtTabKey(activeExtTab))}
               >
                 中止
               </Button>

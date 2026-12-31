@@ -165,7 +165,18 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
                                 .get("tabs")
                                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                                 .unwrap_or_default();
-                            state.gemini_web_ext.update_tabs(&conn_id, tabs).await;
+                            let client_id = val
+                                .get("client_id")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            let browser_label = val
+                                .get("browser_label")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            state
+                                .gemini_web_ext
+                                .update_tabs(&conn_id, tabs, client_id, browser_label)
+                                .await;
                             if kind == "hello" {
                                 let profiles =
                                     crate::web_ai_profiles::load_profiles(&state.config_path);

@@ -64,8 +64,8 @@ interface GeminiWebModalsHostProps {
   onChangeModelSearch: (val: string) => void;
   onChangeModelFilter: (val: 'all' | 'thinking' | 'multimodal') => void;
   onRotateExtensionToken: () => void;
-  onExtTabAction: (tabId: number, act: 'stop' | 'new-chat') => void;
-  onSelectExtTab: (tabId: number | null) => void;
+  onExtTabAction: (tabKey: string, act: 'stop' | 'new-chat') => void;
+  onSelectExtTab: (tabKey: string | null) => void;
   onSelectAccount: (id: string) => void;
   onSelectChatModel: (id: string) => void;
   onImportChrome: () => void;
@@ -180,8 +180,8 @@ export function GeminiWebModalsHost(props: GeminiWebModalsHostProps) {
         }}
         onPickModelForChat={(id) => {
           if (props.isExtMode && id.startsWith('gemini-ext-tab-')) {
-            const parsed = Number(id.replace('gemini-ext-tab-', ''));
-            if (Number.isFinite(parsed)) props.onSelectExtTab(parsed);
+            const raw = id.replace('gemini-ext-tab-', '').trim();
+            if (raw) props.onSelectExtTab(raw);
           } else {
             props.onSelectChatModel(id);
           }

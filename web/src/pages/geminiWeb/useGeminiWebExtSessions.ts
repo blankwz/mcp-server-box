@@ -10,7 +10,13 @@ import {
   type ChatMessageItem,
   type ChatThread,
 } from './geminiWebUtils';
-import type { ExtTabInfo, GeminiWebStatus } from './geminiWebTypes';
+import {
+  buildExtTabQuery,
+  findExtTabByKey,
+  getExtTabKey,
+  type ExtTabInfo,
+  type GeminiWebStatus,
+} from './geminiWebTypes';
 import type { WebSidebarSessionItem } from './GeminiWebSidebar';
 
 interface UseGeminiWebExtSessionsParams {
@@ -18,8 +24,8 @@ interface UseGeminiWebExtSessionsParams {
   status: GeminiWebStatus | null;
   extTabs: ExtTabInfo[];
   activeExtTab: ExtTabInfo | null;
-  selectedExtTabId: number | null;
-  setSelectedExtTabId: (id: number | null) => void;
+  selectedExtTabKey: string | null;
+  setSelectedExtTabKey: (key: string | null) => void;
   chatBusy: boolean;
   setChatBusy: (v: boolean) => void;
   setActionBusy: (v: boolean) => void;
@@ -27,8 +33,8 @@ interface UseGeminiWebExtSessionsParams {
   setExtWebModels: (models: string[]) => void;
   webSessions: WebSidebarSessionItem[];
   webSessionsLoading: boolean;
-  setWebSessionsByTab: Dispatch<SetStateAction<Record<number, WebSidebarSessionItem[]>>>;
-  setLoadingTabId: Dispatch<SetStateAction<number | null>>;
+  setWebSessionsByTab: Dispatch<SetStateAction<Record<string, WebSidebarSessionItem[]>>>;
+  setLoadingTabKey: Dispatch<SetStateAction<string | null>>;
   activeWebSessionId: string;
   setActiveWebSessionId: (id: string) => void;
   setActiveWebSessionTitle: (title: string) => void;
@@ -47,8 +53,8 @@ export function useGeminiWebExtSessions({
   status,
   extTabs,
   activeExtTab,
-  selectedExtTabId,
-  setSelectedExtTabId,
+  selectedExtTabKey,
+  setSelectedExtTabKey,
   chatBusy,
   setChatBusy,
   setActionBusy,
@@ -57,7 +63,7 @@ export function useGeminiWebExtSessions({
   webSessions,
   webSessionsLoading,
   setWebSessionsByTab,
-  setLoadingTabId,
+  setLoadingTabKey,
   activeWebSessionId,
   setActiveWebSessionId,
   setActiveWebSessionTitle,
@@ -70,17 +76,19 @@ export function useGeminiWebExtSessions({
   abortRef,
   sessionReqSeqRef,
 }: UseGeminiWebExtSessionsParams) {
-  const lastSyncedTabRef = useRef<number | null>(null);
+  const lastSyncedTabRef = useRef<string | null>(null);
   const lastObservedTabUrlRef = useRef<string>('');
 
   const handleRefreshWebSessionsForTab = useCallback(
-    async (tabId: number, silent = false, loadCurrentMessagesIfEmpty = false) => {
-      const target = extTabs.find((t) => t.tab_id === tabId) || activeExtTab;
+    async (tabKey: string, silent = false, loadCurrentMessagesIfEmpty = false) => {
+      const target = findExtTabByKey(extTabs, tabKey) || activeExtTab;
       if (!target) {
         if (!silent) message.warning('请先连接至少 1 个 Chrome 标签页');
         return;
       }
-      setLoadingTabId(target.tab_id);
+      const targetKey = getExtTabKey(target);
+      const q = buildExtTabQuery(target);
+      setLoadingTabKey(targetKey);
       try {
         const res = await apiFetch<{
           ok: boolean;
@@ -89,11 +97,11 @@ export function useGeminiWebExtSessions({
             current_cid?: string;
             current_url?: string;
           };
-        }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/sessions`);
+        }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/sessions${q}`);
         const list = res.data?.sessions || [];
-        setWebSessionsByTab((prev) => ({ ...prev, [target.tab_id]: list }));
+        setWebSessionsByTab((prev) => ({ ...prev, [targetKey]: list }));
         const curCid = res.data?.current_cid || '';
-        const isTargetActive = activeExtTab?.tab_id === target.tab_id;
+        const isTargetActive = activeExtTab != null && getExtTabKey(activeExtTab) === targetKey;
         if (isTargetActive && curCid) {
           const matched = list.find((s) => s.id === curCid);
           setActiveWebSessionId(curCid);
@@ -108,7 +116,7 @@ export function useGeminiWebExtSessions({
                 cid?: string;
                 messages?: Array<{ role?: string; content?: string }>;
               };
-            }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/messages`).catch(() => null);
+            }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/messages${q}`).catch(() => null);
             if (
               seq === sessionReqSeqRef.current &&
               msgRes?.data?.messages &&
@@ -125,19 +133,19 @@ export function useGeminiWebExtSessions({
         const errText = e instanceof Error ? e.message : '同步 Chrome 真实会话列表失败';
         if (
           !promptReloadGeminiTab(errText, () =>
-            handleRefreshWebSessionsForTab(target.tab_id, silent, loadCurrentMessagesIfEmpty)
+            handleRefreshWebSessionsForTab(targetKey, silent, loadCurrentMessagesIfEmpty)
           )
         ) {
           if (!silent) message.error(errText);
         }
       } finally {
-        setLoadingTabId((prev) => (prev === target.tab_id ? null : prev));
+        setLoadingTabKey((prev) => (prev === targetKey ? null : prev));
       }
     },
     [
       extTabs,
       activeExtTab,
-      setLoadingTabId,
+      setLoadingTabKey,
       setWebSessionsByTab,
       setActiveWebSessionId,
       setActiveWebSessionTitle,
@@ -154,7 +162,7 @@ export function useGeminiWebExtSessions({
         return;
       }
       await handleRefreshWebSessionsForTab(
-        activeExtTab.tab_id,
+        getExtTabKey(activeExtTab),
         silent,
         loadCurrentMessagesIfEmpty
       );
@@ -178,7 +186,7 @@ export function useGeminiWebExtSessions({
           title?: string;
           messages?: Array<{ role?: string; content?: string }>;
         };
-      }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/messages`);
+      }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/messages${buildExtTabQuery(target)}`);
       if (seq !== sessionReqSeqRef.current) return;
       const mapped = mapDomMessagesToItems(res.data?.messages || [], target.model);
       setWebSessionMessages(mapped);
@@ -208,11 +216,12 @@ export function useGeminiWebExtSessions({
       }
       return;
     }
-    if (lastSyncedTabRef.current !== activeExtTab.tab_id) {
-      lastSyncedTabRef.current = activeExtTab.tab_id;
+    const activeKey = getExtTabKey(activeExtTab);
+    if (lastSyncedTabRef.current !== activeKey) {
+      lastSyncedTabRef.current = activeKey;
       void handleRefreshWebSessions(true, true);
       void apiFetch<{ ok: boolean; data?: { models?: string[] } }>(
-        `/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/models`
+        `/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/models${buildExtTabQuery(activeExtTab)}`
       )
         .then((res) => {
           if (res.data?.models && res.data.models.length > 0) {
@@ -246,7 +255,7 @@ export function useGeminiWebExtSessions({
     void apiFetch<{
       ok: boolean;
       data?: { messages?: Array<{ role?: string; content?: string }> };
-    }>(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/messages`)
+    }>(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/messages${buildExtTabQuery(activeExtTab)}`)
       .then((res) => {
         if (seq === sessionReqSeqRef.current && res.data?.messages) {
           setWebSessionMessages(mapDomMessagesToItems(res.data.messages, activeExtTab.model));
@@ -269,15 +278,17 @@ export function useGeminiWebExtSessions({
   ]);
 
   const handleSelectWebSessionForTab = useCallback(
-    async (tabId: number, sess: WebSidebarSessionItem) => {
-      const target = extTabs.find((t) => t.tab_id === tabId) || activeExtTab;
+    async (tabKey: string, sess: WebSidebarSessionItem) => {
+      const target = findExtTabByKey(extTabs, tabKey) || activeExtTab;
       if (!target) {
         message.warning('请先连接至少 1 个 Chrome 标签页');
         return;
       }
-      if (extTabs.length > 1 && selectedExtTabId !== target.tab_id) {
-        setSelectedExtTabId(target.tab_id);
-        lastSyncedTabRef.current = target.tab_id;
+      const targetKey = getExtTabKey(target);
+      const q = buildExtTabQuery(target);
+      if (extTabs.length > 1 && selectedExtTabKey !== targetKey) {
+        setSelectedExtTabKey(targetKey);
+        lastSyncedTabRef.current = targetKey;
       }
       if (abortRef.current) {
         abortRef.current.abort();
@@ -285,7 +296,7 @@ export function useGeminiWebExtSessions({
         setChatBusy(false);
       }
       const seq = ++sessionReqSeqRef.current;
-      setLoadingTabId(target.tab_id);
+      setLoadingTabKey(targetKey);
       try {
         const res = await apiFetch<{
           ok: boolean;
@@ -295,7 +306,7 @@ export function useGeminiWebExtSessions({
             title?: string;
             messages?: Array<{ role?: string; content?: string }>;
           };
-        }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/open-session`, {
+        }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/open-session${q}`, {
           method: 'POST',
           body: JSON.stringify({ url: sess.url }),
         });
@@ -308,7 +319,7 @@ export function useGeminiWebExtSessions({
         setWebSessionMessages(mapped);
         setWebSessionsByTab((prev) => ({
           ...prev,
-          [target.tab_id]: (prev[target.tab_id] || []).map((item) => ({
+          [targetKey]: (prev[targetKey] || []).map((item) => ({
             ...item,
             active: item.id === nextCid,
           })),
@@ -318,26 +329,26 @@ export function useGeminiWebExtSessions({
         if (seq === sessionReqSeqRef.current) {
           const errText = e instanceof Error ? e.message : '切换 Chrome 网页会话失败';
           if (
-            !promptReloadGeminiTab(errText, () => handleSelectWebSessionForTab(target.tab_id, sess))
+            !promptReloadGeminiTab(errText, () => handleSelectWebSessionForTab(targetKey, sess))
           ) {
             message.error(errText);
           }
         }
       } finally {
         if (seq === sessionReqSeqRef.current) {
-          setLoadingTabId((prev) => (prev === target.tab_id ? null : prev));
+          setLoadingTabKey((prev) => (prev === targetKey ? null : prev));
         }
       }
     },
     [
       extTabs,
       activeExtTab,
-      selectedExtTabId,
-      setSelectedExtTabId,
+      selectedExtTabKey,
+      setSelectedExtTabKey,
       abortRef,
       setChatBusy,
       sessionReqSeqRef,
-      setLoadingTabId,
+      setLoadingTabKey,
       setActiveWebSessionId,
       setActiveWebSessionTitle,
       setWebSessionMessages,
@@ -358,17 +369,21 @@ export function useGeminiWebExtSessions({
       setActiveWebSessionId('');
       setActiveWebSessionTitle('新会话');
       if (activeExtTab) {
+        const activeKey = getExtTabKey(activeExtTab);
         setWebSessionsByTab((prev) => ({
           ...prev,
-          [activeExtTab.tab_id]: (prev[activeExtTab.tab_id] || []).map((item) => ({
+          [activeKey]: (prev[activeKey] || []).map((item) => ({
             ...item,
             active: false,
           })),
         }));
         try {
-          await apiFetch(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/new-chat`, {
-            method: 'POST',
-          });
+          await apiFetch(
+            `/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/new-chat${buildExtTabQuery(activeExtTab)}`,
+            {
+              method: 'POST',
+            }
+          );
           setWebSessionMessages([
             {
               id: `sys_${Date.now()}`,
@@ -418,7 +433,7 @@ export function useGeminiWebExtSessions({
       const res = await apiFetch<{
         ok: boolean;
         data?: { models?: string[]; current?: string };
-      }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/models`);
+      }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/models${buildExtTabQuery(target)}`);
       const list = res.data?.models || [];
       if (list.length > 0) {
         setExtWebModels(list);
@@ -449,7 +464,7 @@ export function useGeminiWebExtSessions({
         const res = await apiFetch<{
           ok: boolean;
           data?: { model?: string; models?: string[] };
-        }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/model`, {
+        }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/model${buildExtTabQuery(target)}`, {
           method: 'POST',
           body: JSON.stringify({ model: targetModelName }),
         });
@@ -473,22 +488,33 @@ export function useGeminiWebExtSessions({
   );
 
   const handleExtTabAction = useCallback(
-    async (tabId: number, action: 'stop' | 'new-chat') => {
+    async (tabKey: string, action: 'stop' | 'new-chat') => {
+      const target = findExtTabByKey(extTabs, tabKey) || activeExtTab;
+      if (!target) {
+        message.warning('未找到目标 Chrome 标签页');
+        return;
+      }
+      const resolvedKey = getExtTabKey(target);
       setActionBusy(true);
       try {
-        await apiFetch(`/api/admin/gemini-web/extension/tabs/${tabId}/${action}`, {
-          method: 'POST',
-        });
+        await apiFetch(
+          `/api/admin/gemini-web/extension/tabs/${target.tab_id}/${action}${buildExtTabQuery(target)}`,
+          {
+            method: 'POST',
+          }
+        );
         const tip =
-          action === 'stop' ? `已中止标签页 #${tabId} 生成` : `已让标签页 #${tabId} 新开对话`;
+          action === 'stop'
+            ? `已中止标签页 #${target.tab_id} 生成`
+            : `已让标签页 #${target.tab_id} 新开对话`;
         message.success(tip);
-        if (action === 'new-chat' && tabId === activeExtTab?.tab_id) {
+        if (action === 'new-chat' && activeExtTab && getExtTabKey(activeExtTab) === resolvedKey) {
           sessionReqSeqRef.current += 1;
           setActiveWebSessionId('');
           setActiveWebSessionTitle('新会话');
           setWebSessionsByTab((prev) => ({
             ...prev,
-            [tabId]: (prev[tabId] || []).map((item) => ({ ...item, active: false })),
+            [resolvedKey]: (prev[resolvedKey] || []).map((item) => ({ ...item, active: false })),
           }));
           setWebSessionMessages([]);
         }
@@ -496,7 +522,7 @@ export function useGeminiWebExtSessions({
         await load(true);
       } catch (e: unknown) {
         const errText = e instanceof Error ? e.message : '执行标签页控制失败';
-        if (!promptReloadGeminiTab(errText, () => handleExtTabAction(tabId, action))) {
+        if (!promptReloadGeminiTab(errText, () => handleExtTabAction(resolvedKey, action))) {
           message.error(errText);
         }
       } finally {
@@ -504,8 +530,9 @@ export function useGeminiWebExtSessions({
       }
     },
     [
+      extTabs,
+      activeExtTab,
       setActionBusy,
-      activeExtTab?.tab_id,
       sessionReqSeqRef,
       setActiveWebSessionId,
       setActiveWebSessionTitle,

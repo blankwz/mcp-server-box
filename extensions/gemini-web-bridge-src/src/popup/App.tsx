@@ -233,11 +233,11 @@ export function App() {
     }
   };
 
-  const handleSaveBridge = async (wsUrl: string, token: string) => {
+  const handleSaveBridge = async (wsUrl: string, token: string, browserLabel: string) => {
     if (!hasExtensionRuntime) return;
     await new Promise<void>((resolve) => {
       chrome.runtime.sendMessage(
-        { type: 'popup_save_and_connect', wsUrl, token },
+        { type: 'popup_save_and_connect', wsUrl, token, browserLabel },
         () => {
           window.setTimeout(() => {
             refreshBridgeStatus();

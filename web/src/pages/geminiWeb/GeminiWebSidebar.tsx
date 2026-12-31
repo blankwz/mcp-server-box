@@ -9,12 +9,13 @@ import {
   SyncOutlined,
 } from '@ant-design/icons';
 import { StatusDot } from '../../components/ui';
-import type {
-  BridgeAccountItem,
-  BridgeGemItem,
-  ExtTabInfo,
-  GeminiWebStatus,
-} from './GeminiWebModals';
+import {
+  getExtTabKey,
+  type BridgeAccountItem,
+  type BridgeGemItem,
+  type ExtTabInfo,
+  type GeminiWebStatus,
+} from './geminiWebTypes';
 import botStyles from '../bots/BotChatroomWorkspace.module.css';
 import pageStyles from '../GeminiWebPage.module.css';
 
@@ -37,12 +38,12 @@ interface GeminiWebSidebarProps {
   status: GeminiWebStatus | null;
   actionBusy: boolean;
   chatBusy: boolean;
-  // Extension mode: sessions grouped by Chrome tab_id
-  webSessionsByTab: Record<number, WebSidebarSessionItem[]>;
-  loadingTabId: number | null;
+  // Extension mode: sessions grouped by unique (connection_id:tab_id) key
+  webSessionsByTab: Record<string, WebSidebarSessionItem[]>;
+  loadingTabKey: string | null;
   activeWebSessionId: string;
-  onRefreshWebSessionsForTab: (tabId: number) => void;
-  onSelectWebSessionForTab: (tabId: number, session: WebSidebarSessionItem) => void;
+  onRefreshWebSessionsForTab: (tabKey: string) => void;
+  onSelectWebSessionForTab: (tabKey: string, session: WebSidebarSessionItem) => void;
   // Local threads (Sidecar mode)
   sidecarThreads: LocalChatThreadSummary[];
   activeThreadId: string;
@@ -54,9 +55,9 @@ interface GeminiWebSidebarProps {
   onStartSidecar: () => void;
   // Target tabs (Extension mode)
   extTabs: ExtTabInfo[];
-  selectedExtTabId: number | null;
-  activeExtTabId: number | null;
-  onSelectExtTab: (tabId: number | null) => void;
+  selectedExtTabKey: string | null;
+  activeExtTabKey: string | null;
+  onSelectExtTab: (tabKey: string | null) => void;
   // Target accounts & gems (Sidecar mode)
   accounts: BridgeAccountItem[];
   selectedAccountId: string;
@@ -72,7 +73,7 @@ export function GeminiWebSidebar({
   actionBusy,
   chatBusy,
   webSessionsByTab,
-  loadingTabId,
+  loadingTabKey,
   activeWebSessionId,
   onRefreshWebSessionsForTab,
   onSelectWebSessionForTab,
@@ -84,8 +85,8 @@ export function GeminiWebSidebar({
   onCreateNewThread,
   onStartSidecar,
   extTabs,
-  selectedExtTabId,
-  activeExtTabId,
+  selectedExtTabKey,
+  activeExtTabKey,
   onSelectExtTab,
   accounts,
   selectedAccountId,
@@ -94,7 +95,9 @@ export function GeminiWebSidebar({
   chatModel,
   onSelectGem,
 }: GeminiWebSidebarProps) {
-  const [expandedTabs, setExpandedTabs] = useState<Record<number, boolean>>({});
+  const [expandedTabs, setExpandedTabs] = useState<Record<string, boolean>>({});
+  const multiBrowser =
+    new Set(extTabs.map((t) => (t.connection_id || '').trim()).filter(Boolean)).size > 1;
 
   // Default: expand the active tab (and if only 1 tab exists, keep it expanded unless user explicitly collapsed it)
   useEffect(() => {
@@ -103,23 +106,24 @@ export function GeminiWebSidebar({
       let changed = false;
       const next = { ...prev };
       for (const tab of extTabs) {
-        if (next[tab.tab_id] === undefined) {
-          next[tab.tab_id] = extTabs.length === 1 || tab.tab_id === activeExtTabId;
+        const key = getExtTabKey(tab);
+        if (next[key] === undefined) {
+          next[key] = extTabs.length === 1 || key === activeExtTabKey;
           changed = true;
         }
       }
       return changed ? next : prev;
     });
-  }, [extTabs, activeExtTabId]);
+  }, [extTabs, activeExtTabKey]);
 
-  const toggleTabGroup = (tabId: number) => {
-    const willExpand = !expandedTabs[tabId];
-    setExpandedTabs((prev) => ({ ...prev, [tabId]: willExpand }));
+  const toggleTabGroup = (tabKey: string) => {
+    const willExpand = !expandedTabs[tabKey];
+    setExpandedTabs((prev) => ({ ...prev, [tabKey]: willExpand }));
     if (extTabs.length > 1) {
-      onSelectExtTab(tabId);
+      onSelectExtTab(tabKey);
     }
-    if (willExpand && !webSessionsByTab[tabId]) {
-      onRefreshWebSessionsForTab(tabId);
+    if (willExpand && !webSessionsByTab[tabKey]) {
+      onRefreshWebSessionsForTab(tabKey);
     }
   };
 
@@ -169,7 +173,7 @@ export function GeminiWebSidebar({
             type="primary"
             icon={<PlusOutlined />}
             loading={actionBusy}
-            disabled={loadingTabId !== null}
+            disabled={loadingTabKey !== null}
             onClick={onCreateNewThread}
           >
             新建会话
@@ -211,7 +215,7 @@ export function GeminiWebSidebar({
                     <button
                       type="button"
                       className={`${botStyles.channelItem} ${
-                        selectedExtTabId === null ? botStyles.channelItemActive : ''
+                        selectedExtTabKey === null ? botStyles.channelItemActive : ''
                       }`}
                       onClick={() => onSelectExtTab(null)}
                     >
@@ -226,26 +230,29 @@ export function GeminiWebSidebar({
                 )}
 
                 {extTabs.map((tab) => {
+                  const tabKey = getExtTabKey(tab);
                   const isTabActive =
                     extTabs.length === 1
                       ? true
-                      : selectedExtTabId === tab.tab_id ||
-                        (selectedExtTabId === null && activeExtTabId === tab.tab_id);
-                  const isExpanded = Boolean(expandedTabs[tab.tab_id]);
-                  const tabSessions = webSessionsByTab[tab.tab_id] || [];
-                  const isTabLoading = loadingTabId === tab.tab_id;
+                      : selectedExtTabKey === tabKey ||
+                        (selectedExtTabKey === null && activeExtTabKey === tabKey);
+                  const isExpanded = Boolean(expandedTabs[tabKey]);
+                  const tabSessions = webSessionsByTab[tabKey] || [];
+                  const isTabLoading = loadingTabKey === tabKey;
                   const queueDepth = tab.queue_depth || 0;
+                  const browserPrefix =
+                    multiBrowser && tab.browser_label ? `[${tab.browser_label}] ` : '';
 
                   return (
                     <div
-                      key={tab.tab_id}
+                      key={tabKey}
                       className={`${pageStyles.tabGroupCard} ${
                         isTabActive ? pageStyles.tabGroupCardActive : ''
                       }`}
                     >
                       <div
                         className={pageStyles.tabGroupHeader}
-                        onClick={() => toggleTabGroup(tab.tab_id)}
+                        onClick={() => toggleTabGroup(tabKey)}
                       >
                         <Tooltip title={isExpanded ? '收起该标签页下的会话列表' : '展开该标签页下的会话列表'}>
                           <span className={pageStyles.tabGroupToggle}>
@@ -253,8 +260,11 @@ export function GeminiWebSidebar({
                           </span>
                         </Tooltip>
                         <div className={botStyles.channelMain}>
-                          <span className={botStyles.channelName} title={tab.title || 'Gemini'}>
-                            #{tab.tab_id} {tab.title || 'Gemini'}
+                          <span
+                            className={botStyles.channelName}
+                            title={`${browserPrefix}#${tab.tab_id} ${tab.title || 'Gemini'}`}
+                          >
+                            {browserPrefix}#{tab.tab_id} {tab.title || 'Gemini'}
                           </span>
                           <span className={botStyles.channelMeta}>
                             {tab.site_id && tab.site_id !== 'gemini' ? `[${tab.site_id}] ` : ''}
@@ -285,8 +295,8 @@ export function GeminiWebSidebar({
                               disabled={!status?.reachable || (chatBusy && !isTabActive)}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setExpandedTabs((prev) => ({ ...prev, [tab.tab_id]: true }));
-                                onRefreshWebSessionsForTab(tab.tab_id);
+                                setExpandedTabs((prev) => ({ ...prev, [tabKey]: true }));
+                                onRefreshWebSessionsForTab(tabKey);
                               }}
                             />
                           </Tooltip>
@@ -310,13 +320,13 @@ export function GeminiWebSidebar({
                                   : sess.active);
                               return (
                                 <button
-                                  key={`${tab.tab_id}_${sess.id}`}
+                                  key={`${tabKey}_${sess.id}`}
                                   type="button"
-                                  disabled={loadingTabId !== null}
+                                  disabled={loadingTabKey !== null}
                                   className={`${botStyles.channelItem} ${
                                     isCurrentSession ? botStyles.channelItemActive : ''
                                   }`}
-                                  onClick={() => onSelectWebSessionForTab(tab.tab_id, sess)}
+                                  onClick={() => onSelectWebSessionForTab(tabKey, sess)}
                                 >
                                   <div className={botStyles.channelMain}>
                                     <span className={botStyles.channelName} title={sess.title}>

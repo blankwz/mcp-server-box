@@ -33,8 +33,37 @@ export interface ExtTabInfo {
   title: string;
   model: string;
   busy: boolean;
+  connection_id?: string;
+  client_id?: string;
+  browser_label?: string;
   site_id?: string;
   queue_depth?: number;
+}
+
+export function getExtTabKey(tab: Pick<ExtTabInfo, 'tab_id' | 'connection_id'>): string {
+  const cid = (tab.connection_id || '').trim();
+  return cid ? `${cid}:${tab.tab_id}` : String(tab.tab_id);
+}
+
+export function buildExtTabQuery(tab?: Pick<ExtTabInfo, 'connection_id'> | null): string {
+  const cid = (tab?.connection_id || '').trim();
+  return cid ? `?conn_id=${encodeURIComponent(cid)}` : '';
+}
+
+export function buildExtTabModelId(tab: Pick<ExtTabInfo, 'tab_id' | 'connection_id'>): string {
+  const cid = (tab.connection_id || '').trim();
+  return cid ? `gemini-ext-tab-${cid}:${tab.tab_id}` : `gemini-ext-tab-${tab.tab_id}`;
+}
+
+export function findExtTabByKey(tabs: ExtTabInfo[], key: string | null | undefined): ExtTabInfo | null {
+  if (!key) return null;
+  const exact = tabs.find((t) => getExtTabKey(t) === key);
+  if (exact) return exact;
+  const num = Number(key);
+  if (Number.isFinite(num)) {
+    return tabs.find((t) => t.tab_id === num) || null;
+  }
+  return null;
 }
 
 export interface GeminiWebStatus {
