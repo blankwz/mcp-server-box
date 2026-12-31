@@ -461,6 +461,7 @@ export function initBridge(): void {
     return undefined;
   });
 
+  let tabUpdateTimer: ReturnType<typeof setTimeout> | null = null;
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (
       (changeInfo.status === 'complete' || Boolean(changeInfo.url)) &&
@@ -469,7 +470,11 @@ export function initBridge(): void {
       !isQuotaSyncTab(tabId) &&
       !isGeminiUsageUrl(tab.url)
     ) {
-      void pushTabsUpdate();
+      if (tabUpdateTimer) clearTimeout(tabUpdateTimer);
+      tabUpdateTimer = setTimeout(() => {
+        tabUpdateTimer = null;
+        void pushTabsUpdate();
+      }, 250);
     }
   });
 

@@ -90,8 +90,26 @@ function getUserQueryNodes(): Element[] {
 
 function getUserQueryTexts(): string[] {
   return getUserQueryNodes()
-    .map((el) => ((el as HTMLElement).innerText || el.textContent || '').trim())
+    .map((el) => {
+      const clone = el.cloneNode(true) as HTMLElement;
+      clone
+        .querySelectorAll('.cdk-visually-hidden, .sr-only, [aria-hidden="true"]')
+        .forEach((n) => n.remove());
+      return (clone.innerText || clone.textContent || '').trim();
+    })
     .filter(Boolean);
+}
+
+function promptMatchesQuery(promptHead: string, lastUserHead: string): boolean {
+  if (!promptHead || !lastUserHead) return true;
+  const probe = promptHead.slice(0, 12);
+  const qProbe = lastUserHead.slice(0, 12);
+  return (
+    lastUserHead.includes(probe) ||
+    promptHead.includes(qProbe) ||
+    lastUserHead.startsWith(probe) ||
+    promptHead.startsWith(qProbe)
+  );
 }
 
 function normalizePromptHead(text: string): string {
@@ -474,11 +492,7 @@ async function runChat(
         }
       } else if (currentCid) {
         // Started on fresh /app without CID; a CID just appeared — verify the last user query matches our prompt
-        const queryMatches =
-          !promptHead ||
-          (lastUserHead.length > 0 &&
-            (lastUserHead.startsWith(promptHead.slice(0, 12)) ||
-              promptHead.startsWith(lastUserHead.slice(0, 12))));
+        const queryMatches = promptMatchesQuery(promptHead, lastUserHead);
         if (userQueries.length > 0 && !queryMatches) {
           return { ok: false, error: sessionSwitchErr };
         }
@@ -495,8 +509,7 @@ async function runChat(
         promptHead &&
         userQueries.length > beforeUserCount &&
         lastUserHead &&
-        !lastUserHead.startsWith(promptHead.slice(0, 12)) &&
-        !promptHead.startsWith(lastUserHead.slice(0, 12))
+        !promptMatchesQuery(promptHead, lastUserHead)
       ) {
         return { ok: false, error: sessionSwitchErr };
       }
@@ -644,6 +657,14 @@ function collectModelMenuItems(): Array<{ label: string; fullText: string; el: H
 }
 
 async function listWebModels() {
+  if (isBusy) {
+    return {
+      ok: false,
+      error: '当前标签页正在生成回复，暂不操作网页模型菜单',
+      models: [] as string[],
+      current: detectModelLabel(),
+    };
+  }
   const switcher = findModelSwitcherButton();
   if (!switcher) {
     return {
@@ -673,6 +694,9 @@ async function listWebModels() {
 }
 
 async function switchWebModel(targetName: string) {
+  if (isBusy) {
+    return { ok: false, error: '当前标签页正在生成回复，请等待完成后再切换模型' };
+  }
   const want = String(targetName || '').trim().toLowerCase();
   if (!want) {
     return { ok: false, error: '目标模型名称不能为空' };
@@ -747,6 +771,7 @@ function scrapeSidebarSessions(): WebSessionItem[] {
   const seen = new Set<string>();
   const sessions: WebSessionItem[] = [];
   for (const a of links) {
+    if (isInsideForbiddenFooter(a)) continue;
     const rawHref = a.getAttribute('href') || '';
     const cid = extractConversationId(rawHref);
     if (!cid || seen.has(cid)) continue;
@@ -857,7 +882,7 @@ async function listWebSessions() {
   let sessions = scrapeSidebarSessions();
   let toggled = false;
   let toggleBtn: HTMLElement | null = null;
-  if (sessions.length === 0) {
+  if (sessions.length === 0 && !isBusy) {
     toggleBtn = findSidebarToggleButton();
     if (toggleBtn) {
       await simulatePixelClick(toggleBtn, { scroll: false, verifyHit: true });
@@ -918,6 +943,9 @@ function readCurrentSessionMessages(): {
 }
 
 async function openWebSession(targetUrl: string) {
+  if (isBusy) {
+    return { ok: false, error: '当前标签页正在生成回复，请等待完成后再切换会话' };
+  }
   const targetCid = extractConversationId(targetUrl);
   if (!targetCid) {
     return { ok: false, error: '无效的 Gemini 会话地址' };

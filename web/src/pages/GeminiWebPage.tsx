@@ -533,12 +533,19 @@ export function GeminiWebPage() {
     }
   }, [isExtMode, activeExtTab, status?.reachable, handleRefreshWebSessions]);
 
-  // Two-way auto-sync: if user manually switches conversation inside Chrome while idle, sync sidebar highlight & messages
+  // Two-way auto-sync: only react when Chrome tab URL genuinely changes to another /app/<cid>
   const activeExtTabUrl = activeExtTab?.url || '';
+  const lastObservedTabUrlRef = useRef<string>('');
   useEffect(() => {
-    if (!isExtMode || !activeExtTab || !status?.reachable || chatBusy || webSessionsLoading) {
+    if (!isExtMode || !activeExtTab || !status?.reachable) {
+      lastObservedTabUrlRef.current = '';
       return;
     }
+    if (!activeExtTabUrl || activeExtTabUrl === lastObservedTabUrlRef.current) {
+      return;
+    }
+    lastObservedTabUrlRef.current = activeExtTabUrl;
+    if (chatBusy || webSessionsLoading) return;
     const m = activeExtTabUrl.match(/\/(?:u\/\d+\/)?app\/([a-zA-Z0-9_-]+)/);
     const urlCid = m ? m[1] : '';
     if (!urlCid || urlCid === activeWebSessionId) return;
