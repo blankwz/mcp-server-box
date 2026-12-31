@@ -1,17 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Modal, Popconfirm, Segmented, Select, Switch, Tooltip, message } from 'antd';
+import { Button, Input, Modal, Segmented, Select, Switch, Tooltip, message } from 'antd';
 import {
-  ApiOutlined,
   AppstoreOutlined,
   BookOutlined,
   ChromeOutlined,
-  CopyOutlined,
-  DeleteOutlined,
+  CodeOutlined,
   LinkOutlined,
-  PlayCircleOutlined,
-  PlusOutlined,
   ReloadOutlined,
-  SafetyCertificateOutlined,
   SendOutlined,
   SettingOutlined,
   StopOutlined,
@@ -19,10 +14,8 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { ADMIN_UNAUTHORIZED_EVENT, apiFetch, getAdminToken, setAdminToken } from '../api';
-import { copyTextToClipboard } from '../utils/clipboard';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
-import { PageHeader, StatusChip } from '../components/ui';
-import { ChatMarkdown } from './chat/ChatMarkdown';
+import { PageHeader } from '../components/ui';
 import { GeminiWebGuideModal } from './geminiWeb/GeminiWebGuideModal';
 import {
   GeminiWebSidebar,
@@ -30,6 +23,7 @@ import {
 } from './geminiWeb/GeminiWebSidebar';
 import {
   applyAutoMcpPrefix,
+  ASYNC_MODE_KEY,
   AUTO_MCP_ENABLED_KEY,
   AUTO_MCP_NAME_KEY,
   formatClock,
@@ -55,6 +49,9 @@ import {
   type GeminiWebCatalog,
   type GeminiWebStatus,
 } from './geminiWeb/GeminiWebModals';
+import { GeminiWebProfilesModal } from './geminiWeb/GeminiWebProfilesModal';
+import { GeminiWebChatHeader } from './geminiWeb/GeminiWebChatHeader';
+import { GeminiWebMessageFeed } from './geminiWeb/GeminiWebMessageFeed';
 import botStyles from './bots/BotChatroomWorkspace.module.css';
 
 interface BridgeAccountsResponse {
@@ -75,6 +72,7 @@ export function GeminiWebPage() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [modelsModalOpen, setModelsModalOpen] = useState(false);
   const [guideModalOpen, setGuideModalOpen] = useState(false);
+  const [profilesModalOpen, setProfilesModalOpen] = useState(false);
   const [guideDefaultTab, setGuideDefaultTab] = useState<'compare' | 'extension' | 'sidecar' | 'upstream'>('compare');
 
   // Busy states
@@ -126,8 +124,17 @@ export function GeminiWebPage() {
     }
   });
   const [draft, setDraft] = useState<string>('');
-  const [webSessions, setWebSessions] = useState<WebSidebarSessionItem[]>([]);
-  const [webSessionsLoading, setWebSessionsLoading] = useState(false);
+  const [asyncQueueMode, setAsyncQueueMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ASYNC_MODE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [pendingAsyncCount, setPendingAsyncCount] = useState<number>(0);
+  const asyncQueueChainRef = useRef<Promise<void>>(Promise.resolve());
+  const [webSessionsByTab, setWebSessionsByTab] = useState<Record<number, WebSidebarSessionItem[]>>({});
+  const [loadingTabId, setLoadingTabId] = useState<number | null>(null);
   const [activeWebSessionId, setActiveWebSessionId] = useState<string>('');
   const [activeWebSessionTitle, setActiveWebSessionTitle] = useState<string>('新会话');
   const [webSessionMessages, setWebSessionMessages] = useState<ChatMessageItem[]>([]);
@@ -277,6 +284,14 @@ export function GeminiWebPage() {
     }
   }, [autoMcpName]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(ASYNC_MODE_KEY, String(asyncQueueMode));
+    } catch {
+      // ignore
+    }
+  }, [asyncQueueMode]);
+
   // Persist threads
   useEffect(() => {
     saveStoredThreads(threads);
@@ -343,6 +358,20 @@ export function GeminiWebPage() {
         : extTabs[0] || null,
     [extTabs, selectedExtTabId]
   );
+
+  const webSessions = useMemo(
+    () => (activeExtTab ? webSessionsByTab[activeExtTab.tab_id] || [] : []),
+    [activeExtTab, webSessionsByTab]
+  );
+  const webSessionsLoading = loadingTabId !== null;
+  const activeExtTabIdRef = useRef<number | null>(null);
+  const activeWebSessionIdRef = useRef<string>('');
+  useEffect(() => {
+    activeExtTabIdRef.current = activeExtTab?.tab_id ?? null;
+  }, [activeExtTab?.tab_id]);
+  useEffect(() => {
+    activeWebSessionIdRef.current = activeWebSessionId;
+  }, [activeWebSessionId]);
 
   const appendSystemNote = useCallback(
     (text: string, threadId = activeThread?.id) => {
@@ -411,14 +440,14 @@ export function GeminiWebPage() {
     [isExtMode, activeExtTab, load]
   );
 
-  const handleRefreshWebSessions = useCallback(
-    async (silent = false, loadCurrentMessagesIfEmpty = false) => {
-      const target = activeExtTab;
+  const handleRefreshWebSessionsForTab = useCallback(
+    async (tabId: number, silent = false, loadCurrentMessagesIfEmpty = false) => {
+      const target = extTabs.find((t) => t.tab_id === tabId) || activeExtTab;
       if (!target) {
-        if (!silent) message.warning('请先连接至少 1 个 Chrome Gemini 标签页');
+        if (!silent) message.warning('请先连接至少 1 个 Chrome 标签页');
         return;
       }
-      setWebSessionsLoading(true);
+      setLoadingTabId(target.tab_id);
       try {
         const res = await apiFetch<{
           ok: boolean;
@@ -429,9 +458,10 @@ export function GeminiWebPage() {
           };
         }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/sessions`);
         const list = res.data?.sessions || [];
-        setWebSessions(list);
+        setWebSessionsByTab((prev) => ({ ...prev, [target.tab_id]: list }));
         const curCid = res.data?.current_cid || '';
-        if (curCid) {
+        const isTargetActive = activeExtTab?.tab_id === target.tab_id;
+        if (isTargetActive && curCid) {
           const matched = list.find((s) => s.id === curCid);
           setActiveWebSessionId(curCid);
           if (matched?.title) {
@@ -456,19 +486,70 @@ export function GeminiWebPage() {
           }
         }
         if (!silent) {
-          message.success(`已同步 Chrome 左侧真实会话 ${list.length} 条`);
+          message.success(`已同步标签页 #${target.tab_id} 真实会话 ${list.length} 条`);
         }
       } catch (e: unknown) {
         const errText = e instanceof Error ? e.message : '同步 Chrome 真实会话列表失败';
-        if (!promptReloadGeminiTab(errText, () => handleRefreshWebSessions(silent, loadCurrentMessagesIfEmpty))) {
+        if (
+          !promptReloadGeminiTab(errText, () =>
+            handleRefreshWebSessionsForTab(target.tab_id, silent, loadCurrentMessagesIfEmpty)
+          )
+        ) {
           if (!silent) message.error(errText);
         }
       } finally {
-        setWebSessionsLoading(false);
+        setLoadingTabId((prev) => (prev === target.tab_id ? null : prev));
       }
     },
-    [activeExtTab, promptReloadGeminiTab]
+    [extTabs, activeExtTab, promptReloadGeminiTab]
   );
+
+  const handleRefreshWebSessions = useCallback(
+    async (silent = false, loadCurrentMessagesIfEmpty = false) => {
+      if (!activeExtTab) {
+        if (!silent) message.warning('请先连接至少 1 个 Chrome 标签页');
+        return;
+      }
+      await handleRefreshWebSessionsForTab(
+        activeExtTab.tab_id,
+        silent,
+        loadCurrentMessagesIfEmpty
+      );
+    },
+    [activeExtTab, handleRefreshWebSessionsForTab]
+  );
+
+  const handlePullWebMessages = useCallback(async () => {
+    const target = activeExtTab;
+    if (!target) {
+      message.warning('请先连接至少 1 个 Chrome 标签页');
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const seq = ++sessionReqSeqRef.current;
+      const res = await apiFetch<{
+        ok: boolean;
+        data?: {
+          cid?: string;
+          title?: string;
+          messages?: Array<{ role?: string; content?: string }>;
+        };
+      }>(`/api/admin/gemini-web/extension/tabs/${target.tab_id}/messages`);
+      if (seq !== sessionReqSeqRef.current) return;
+      const mapped = mapDomMessagesToItems(res.data?.messages || [], target.model);
+      setWebSessionMessages(mapped);
+      if (res.data?.cid) setActiveWebSessionId(res.data.cid);
+      message.success(`已从标签页 #${target.tab_id} 同步 ${mapped.length} 条网页消息`);
+    } catch (e: unknown) {
+      const errText = e instanceof Error ? e.message : '拉取网页消息失败';
+      if (!promptReloadGeminiTab(errText, handlePullWebMessages)) {
+        message.error(errText);
+      }
+    } finally {
+      setActionBusy(false);
+    }
+  }, [activeExtTab, promptReloadGeminiTab]);
 
   // Auto-sync real Web sidebar sessions & models when active Chrome tab connects or changes
   useEffect(() => {
@@ -537,11 +618,15 @@ export function GeminiWebPage() {
     webSessions,
   ]);
 
-  const handleSelectWebSession = async (sess: WebSidebarSessionItem) => {
-    const target = activeExtTab;
+  const handleSelectWebSessionForTab = async (tabId: number, sess: WebSidebarSessionItem) => {
+    const target = extTabs.find((t) => t.tab_id === tabId) || activeExtTab;
     if (!target) {
-      message.warning('请先连接至少 1 个 Chrome Gemini 标签页');
+      message.warning('请先连接至少 1 个 Chrome 标签页');
       return;
+    }
+    if (extTabs.length > 1 && selectedExtTabId !== target.tab_id) {
+      setSelectedExtTabId(target.tab_id);
+      lastSyncedTabRef.current = target.tab_id;
     }
     // Allow switching sessions while waiting for an ongoing reply: abort current mcpbox wait cleanly first
     if (abortRef.current) {
@@ -550,7 +635,7 @@ export function GeminiWebPage() {
       setChatBusy(false);
     }
     const seq = ++sessionReqSeqRef.current;
-    setWebSessionsLoading(true);
+    setLoadingTabId(target.tab_id);
     try {
       const res = await apiFetch<{
         ok: boolean;
@@ -566,24 +651,29 @@ export function GeminiWebPage() {
       });
       if (seq !== sessionReqSeqRef.current) return;
       const mapped = mapDomMessagesToItems(res.data?.messages || [], target.model);
-      setActiveWebSessionId(res.data?.cid || sess.id);
+      const nextCid = res.data?.cid || sess.id;
+      setActiveWebSessionId(nextCid);
       setActiveWebSessionTitle(sess.title);
       lastObservedTabUrlRef.current = res.data?.url || sess.url;
       setWebSessionMessages(mapped);
-      setWebSessions((prev) =>
-        prev.map((item) => ({ ...item, active: item.id === (res.data?.cid || sess.id) }))
-      );
+      setWebSessionsByTab((prev) => ({
+        ...prev,
+        [target.tab_id]: (prev[target.tab_id] || []).map((item) => ({
+          ...item,
+          active: item.id === nextCid,
+        })),
+      }));
       void load(true);
     } catch (e: unknown) {
       if (seq === sessionReqSeqRef.current) {
         const errText = e instanceof Error ? e.message : '切换 Chrome 网页会话失败';
-        if (!promptReloadGeminiTab(errText, () => handleSelectWebSession(sess))) {
+        if (!promptReloadGeminiTab(errText, () => handleSelectWebSessionForTab(target.tab_id, sess))) {
           message.error(errText);
         }
       }
     } finally {
       if (seq === sessionReqSeqRef.current) {
-        setWebSessionsLoading(false);
+        setLoadingTabId((prev) => (prev === target.tab_id ? null : prev));
       }
     }
   };
@@ -598,8 +688,14 @@ export function GeminiWebPage() {
       sessionReqSeqRef.current += 1;
       setActiveWebSessionId('');
       setActiveWebSessionTitle('新会话');
-      setWebSessions((prev) => prev.map((item) => ({ ...item, active: false })));
       if (activeExtTab) {
+        setWebSessionsByTab((prev) => ({
+          ...prev,
+          [activeExtTab.tab_id]: (prev[activeExtTab.tab_id] || []).map((item) => ({
+            ...item,
+            active: false,
+          })),
+        }));
         try {
           await apiFetch(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/new-chat`, {
             method: 'POST',
@@ -842,7 +938,10 @@ export function GeminiWebPage() {
         sessionReqSeqRef.current += 1;
         setActiveWebSessionId('');
         setActiveWebSessionTitle('新会话');
-        setWebSessions((prev) => prev.map((item) => ({ ...item, active: false })));
+        setWebSessionsByTab((prev) => ({
+          ...prev,
+          [tabId]: (prev[tabId] || []).map((item) => ({ ...item, active: false })),
+        }));
         setWebSessionMessages([]);
       }
       appendSystemNote(tip);
@@ -1091,6 +1190,62 @@ export function GeminiWebPage() {
       updateThreadMessages(threadId, (prev) => [...prev, userMessageObj], rawPrompt);
     }
     if (!overridePrompt) setDraft('');
+
+    // Async queue mode (Chrome extension): enqueue trigger click & return immediately without blocking UI
+    if (isExtMode && asyncQueueMode) {
+      const sentTabId = activeExtTab?.tab_id ?? null;
+      const sentSessionId = activeWebSessionId;
+      setPendingAsyncCount((c) => c + 1);
+      const runQueuedSend = async () => {
+        try {
+          await apiFetch<{
+            ok: boolean;
+            queued_async?: boolean;
+            model?: string;
+          }>('/api/admin/gemini-web/chat', {
+            method: 'POST',
+            body: JSON.stringify({
+              prompt: promptToSend,
+              model: effectiveModel,
+              new_chat: chatNewTabSession,
+              stream: false,
+              async_mode: true,
+            }),
+          });
+          const sameContext =
+            activeExtTabIdRef.current === sentTabId &&
+            activeWebSessionIdRef.current === sentSessionId;
+          const noteText = `已按队列触发网页发送（异步，${targetLabel}）。网页端正在后台生成，随时可点右上角「同步消息」拉取回复`;
+          if (sameContext) {
+            appendSystemNote(noteText);
+          } else {
+            message.info(`异步队列已触发发送（${targetLabel}）`);
+          }
+          void load(true);
+          if (sentTabId != null) {
+            window.setTimeout(() => {
+              void handleRefreshWebSessionsForTab(sentTabId, true, false);
+            }, 3000);
+          }
+        } catch (e: unknown) {
+          const errText = e instanceof Error ? e.message : '异步队列发送失败';
+          if (
+            activeExtTabIdRef.current === sentTabId &&
+            activeWebSessionIdRef.current === sentSessionId
+          ) {
+            appendSystemNote(`异步发送失败：${errText}`);
+          }
+          if (!promptReloadGeminiTab(errText)) {
+            message.error(errText);
+          }
+        } finally {
+          setPendingAsyncCount((c) => Math.max(0, c - 1));
+        }
+      };
+      asyncQueueChainRef.current = asyncQueueChainRef.current.then(runQueuedSend, runQueuedSend);
+      return;
+    }
+
     setChatBusy(true);
 
     const t0 = performance.now();
@@ -1364,51 +1519,80 @@ export function GeminiWebPage() {
         description="默认使用 Chrome 插件直控（零风控、自动保留 Markdown），右侧可切换 Go 边车模式；左侧管理多会话与目标通道。"
         actions={
           <>
-            <Segmented
-              size="small"
-              disabled={actionBusy}
-              value={backendMode}
-              options={[
-                { label: 'Chrome 插件', value: 'extension' },
-                { label: 'Go 边车', value: 'sidecar' },
-              ]}
-              onChange={(val) => void handleSwitchBackendMode(val as 'extension' | 'sidecar')}
-            />
-            <Button
-              size="small"
-              icon={<BookOutlined />}
-              onClick={() => {
-                setGuideDefaultTab(isExtMode ? 'compare' : 'sidecar');
-                setGuideModalOpen(true);
-              }}
-            >
-              使用指南
-            </Button>
-            <Button
-              size="small"
-              type={status?.reachable ? 'default' : 'primary'}
-              icon={isExtMode ? <ChromeOutlined /> : <LinkOutlined />}
-              onClick={() => setConnModalOpen(true)}
-            >
-              {isExtMode ? `配对与标签页 (${extTabs.length})` : `账号与引擎 (${accounts.length})`}
-            </Button>
-            {!isExtMode && (
+            <Tooltip title="Chrome 插件：直控已登录的浏览器标签页（零风控）；Go 边车：使用 Cookie 协议在后台直连">
+              <span>
+                <Segmented
+                  size="small"
+                  disabled={actionBusy}
+                  value={backendMode}
+                  options={[
+                    { label: 'Chrome 插件', value: 'extension' },
+                    { label: 'Go 边车', value: 'sidecar' },
+                  ]}
+                  onChange={(val) => void handleSwitchBackendMode(val as 'extension' | 'sidecar')}
+                />
+              </span>
+            </Tooltip>
+            <Tooltip title="查看插件配对步骤、两种运行模式对比与常见问题排查">
               <Button
                 size="small"
-                icon={<AppstoreOutlined />}
-                onClick={() => setModelsModalOpen(true)}
+                icon={<BookOutlined />}
+                onClick={() => {
+                  setGuideDefaultTab(isExtMode ? 'compare' : 'sidecar');
+                  setGuideModalOpen(true);
+                }}
               >
-                模型 ({catalog?.models.length ?? status?.available_models ?? 0})
+                使用指南
               </Button>
+            </Tooltip>
+            {isExtMode && (
+              <Tooltip title="配置化管理 Web AI 网页 DOM 选择器与模拟点击规则，保存后热推送至扩展无需重装">
+                <Button
+                  size="small"
+                  icon={<CodeOutlined />}
+                  onClick={() => setProfilesModalOpen(true)}
+                >
+                  站点配方
+                </Button>
+              </Tooltip>
             )}
-            <Button
-              size="small"
-              icon={<SettingOutlined />}
-              onClick={() => setSettingsModalOpen(true)}
+            <Tooltip
+              title={
+                isExtMode
+                  ? '查看配对 Token、导出内置 Chrome 扩展及管理在线标签页'
+                  : '管理 Go 边车进程与导入/核验 Google Cookie 账号'
+              }
             >
-              {isDirty ? '设置 *' : '设置'}
-            </Button>
-            <Tooltip title="刷新状态">
+              <Button
+                size="small"
+                type={status?.reachable ? 'default' : 'primary'}
+                icon={isExtMode ? <ChromeOutlined /> : <LinkOutlined />}
+                onClick={() => setConnModalOpen(true)}
+              >
+                {isExtMode ? `配对与标签页 (${extTabs.length})` : `账号与引擎 (${accounts.length})`}
+              </Button>
+            </Tooltip>
+            {!isExtMode && (
+              <Tooltip title="查看并筛选当前 Go 边车返回的可用模型列表">
+                <Button
+                  size="small"
+                  icon={<AppstoreOutlined />}
+                  onClick={() => setModelsModalOpen(true)}
+                >
+                  模型 ({catalog?.models.length ?? status?.available_models ?? 0})
+                </Button>
+              </Tooltip>
+            )}
+            <Tooltip title="配置端口、超时时间、默认模型、连续会话与扩展配对参数">
+              <Button
+                size="small"
+                icon={<SettingOutlined />}
+                onClick={() => setSettingsModalOpen(true)}
+              >
+                {isDirty ? '设置 *' : '设置'}
+              </Button>
+            </Tooltip>
+            <Tooltip title="重新拉取插件/边车连接状态、在线标签页与模型列表">
               <Button
                 size="small"
                 icon={<ReloadOutlined />}
@@ -1421,17 +1605,17 @@ export function GeminiWebPage() {
       />
 
       <div className={botStyles.shell}>
-        {/* Left Sidebar: Real Web Sessions (Extension) or Local Threads (Sidecar) */}
+        {/* Left Sidebar: Tab-grouped Real Web Sessions (Extension) or Local Threads (Sidecar) */}
         <GeminiWebSidebar
           isExtMode={isExtMode}
           status={status}
           actionBusy={actionBusy}
           chatBusy={chatBusy}
-          webSessions={webSessions}
-          webSessionsLoading={webSessionsLoading}
+          webSessionsByTab={webSessionsByTab}
+          loadingTabId={loadingTabId}
           activeWebSessionId={activeWebSessionId}
-          onRefreshWebSessions={() => void handleRefreshWebSessions(false, false)}
-          onSelectWebSession={(sess) => void handleSelectWebSession(sess)}
+          onRefreshWebSessionsForTab={(tabId) => void handleRefreshWebSessionsForTab(tabId, false, false)}
+          onSelectWebSessionForTab={(tabId, sess) => void handleSelectWebSessionForTab(tabId, sess)}
           sidecarThreads={modeThreads.map((t) => ({
             id: t.id,
             title: t.title,
@@ -1446,6 +1630,7 @@ export function GeminiWebPage() {
           onStartSidecar={() => void handleStart()}
           extTabs={extTabs}
           selectedExtTabId={selectedExtTabId}
+          activeExtTabId={activeExtTab?.tab_id ?? null}
           onSelectExtTab={setSelectedExtTabId}
           accounts={accounts}
           selectedAccountId={selectedAccountId}
@@ -1460,224 +1645,44 @@ export function GeminiWebPage() {
 
         {/* Right Main Chatroom Pane */}
         <section className={botStyles.chatCard}>
-          <header className={botStyles.chatHeader}>
-            <div className={botStyles.chatHeaderLeft}>
-              <div className={botStyles.chatTitle}>
-                <span>{currentHeaderTitle}</span>
-                <span className={`${botStyles.softBadge} ${botStyles.softBadgeAccent}`}>
-                  {isExtMode ? 'Chrome 插件 · SSE 流式' : 'Go 边车协议'}
-                </span>
-                {status?.last_error && !status.reachable && (
-                  <StatusChip tone="danger">异常</StatusChip>
-                )}
-              </div>
-              <div className={botStyles.headerSubline} title={currentHeaderSubline}>
-                {currentHeaderSubline}
-              </div>
-            </div>
-
-            <div className={botStyles.chatActions}>
-              {isExtMode && activeExtTab && (
-                <>
-                  <Button
-                    size="small"
-                    icon={<PlusOutlined />}
-                    loading={actionBusy}
-                    onClick={() => void handleExtTabAction(activeExtTab.tab_id, 'new-chat')}
-                  >
-                    重置网页对话
-                  </Button>
-                  <Button
-                    size="small"
-                    danger
-                    icon={<StopOutlined />}
-                    loading={actionBusy}
-                    disabled={!activeExtTab.busy}
-                    onClick={() => void handleExtTabAction(activeExtTab.tab_id, 'stop')}
-                  >
-                    中止
-                  </Button>
-                </>
-              )}
-              <Button
-                size="small"
-                icon={<SafetyCertificateOutlined />}
-                loading={actionBusy}
-                onClick={() => void handleDoctor()}
-              >
-                核验
-              </Button>
-              <Popconfirm
-                title={`确认清空当前视图中「${currentHeaderTitle}」的消息显示？`}
-                okText="清空"
-                cancelText="取消"
-                disabled={messages.length === 0}
-                onConfirm={() => {
-                  if (isExtMode) {
-                    setWebSessionMessages([]);
-                  } else if (activeThread) {
-                    updateThreadMessages(activeThread.id, () => []);
-                  }
-                }}
-              >
-                <Tooltip title="清空当前会话">
-                  <Button
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    disabled={messages.length === 0}
-                  />
-                </Tooltip>
-              </Popconfirm>
-            </div>
-          </header>
+          <GeminiWebChatHeader
+            title={currentHeaderTitle}
+            subline={currentHeaderSubline}
+            isExtMode={isExtMode}
+            asyncQueueMode={asyncQueueMode}
+            pendingAsyncCount={pendingAsyncCount}
+            status={status}
+            activeExtTab={activeExtTab}
+            actionBusy={actionBusy}
+            messageCount={messages.length}
+            onPullWebMessages={() => void handlePullWebMessages()}
+            onResetWebChat={(tabId) => void handleExtTabAction(tabId, 'new-chat')}
+            onStopWebChat={(tabId) => void handleExtTabAction(tabId, 'stop')}
+            onDoctor={() => void handleDoctor()}
+            onClearMessages={() => {
+              if (isExtMode) {
+                setWebSessionMessages([]);
+              } else if (activeThread) {
+                updateThreadMessages(activeThread.id, () => []);
+              }
+            }}
+          />
 
           {/* Chat Feed */}
-          <div className={botStyles.feed} ref={feedRef}>
-            {messages.length === 0 ? (
-              <div className={botStyles.emptyFeed}>
-                {status?.reachable ? (
-                  <>
-                    已就绪：按 <kbd>Enter</kbd> 直接发送，<kbd>Shift+Enter</kbd> 换行。
-                    <br />
-                    左侧可随时「新建会话」或切换历史会话与目标标签页/账号。
-                  </>
-                ) : (
-                  <div className="mb-stack-12">
-                    <div>
-                      {isExtMode
-                        ? '尚未检测到已连接的 Chrome Gemini 标签页。导出内置扩展填入配对 Token 并打开 gemini.google.com 即可开始对话。'
-                        : 'Go 边车尚未在线或未导入账号。启动本地引擎并导入 Google Cookie 即可使用。'}
-                    </div>
-                    {status?.last_error && <div className="mb-muted">{status.last_error}</div>}
-                    <div className="mb-row-wrap">
-                      {!isExtMode && status?.installed && (
-                        <Button
-                          type="primary"
-                          size="small"
-                          icon={<PlayCircleOutlined />}
-                          loading={actionBusy}
-                          onClick={() => void handleStart()}
-                        >
-                          一键启动边车
-                        </Button>
-                      )}
-                      <Button
-                        type={isExtMode || !status?.installed ? 'primary' : 'default'}
-                        size="small"
-                        icon={isExtMode ? <ChromeOutlined /> : <LinkOutlined />}
-                        onClick={() => setConnModalOpen(true)}
-                      >
-                        {isExtMode ? '打开插件配对向导' : '打开账号与引擎管理'}
-                      </Button>
-                      <Button
-                        size="small"
-                        icon={<BookOutlined />}
-                        onClick={() => {
-                          setGuideDefaultTab(isExtMode ? 'extension' : 'sidecar');
-                          setGuideModalOpen(true);
-                        }}
-                      >
-                        查看使用指南
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              messages.map((msg) => {
-                if (msg.role === 'system') {
-                  return (
-                    <div key={msg.id} className={botStyles.rowSystem}>
-                      <div className={botStyles.bubbleSystem}>
-                        <span>{msg.content}</span>
-                        <span className={botStyles.monoId}>{msg.time}</span>
-                      </div>
-                    </div>
-                  );
-                }
-                if (msg.role === 'user') {
-                  return (
-                    <div key={msg.id} className={botStyles.rowUser}>
-                      <div className={botStyles.bubbleUser}>
-                        <div className={botStyles.bubbleMeta}>
-                          <span>你</span>
-                          {msg.targetLabel && <span>→ {msg.targetLabel}</span>}
-                          <span className={botStyles.monoId}>{msg.time}</span>
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={<CopyOutlined />}
-                            onClick={() => {
-                              void copyTextToClipboard(msg.content).then((ok) => {
-                                if (ok) message.success('已复制消息');
-                                else message.error('复制失败，请手动选中复制');
-                              });
-                            }}
-                          />
-                        </div>
-                        <div className={botStyles.bubbleText}>{msg.content}</div>
-                      </div>
-                    </div>
-                  );
-                }
-                return (
-                  <div key={msg.id} className={botStyles.rowAgent}>
-                    <div className={botStyles.bubbleAgent}>
-                      <div className={botStyles.bubbleMeta}>
-                        <ApiOutlined />
-                        <span>{msg.model || 'Gemini'}</span>
-                        {msg.streaming && (
-                          <span className={`${botStyles.liveBadge} ${botStyles.liveBadgeRunning}`}>
-                            <span className={botStyles.pulseDot} />
-                            生成中
-                          </span>
-                        )}
-                        {msg.latencyMs != null && (
-                          <span className={botStyles.monoId}>{msg.latencyMs}ms</span>
-                        )}
-                        <span className={botStyles.monoId}>{msg.time}</span>
-                        {msg.content && (
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={<CopyOutlined />}
-                            onClick={() => {
-                              void copyTextToClipboard(msg.content).then((ok) => {
-                                if (ok) message.success('已复制回复');
-                                else message.error('复制失败，请手动选中复制');
-                              });
-                            }}
-                          />
-                        )}
-                      </div>
-                      {msg.reasoning && (
-                        <details className={botStyles.needsYouCard}>
-                          <summary className={botStyles.channelMeta}>
-                            思考过程（{msg.reasoning.length} 字）
-                          </summary>
-                          <div className={botStyles.bubbleText}>{msg.reasoning}</div>
-                        </details>
-                      )}
-                      {msg.content ? (
-                        <ChatMarkdown content={msg.content} />
-                      ) : msg.streaming ? (
-                        <div className={botStyles.channelMeta}>等待 Gemini 吐出首字…</div>
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-            {chatBusy && !isExtMode && (
-              <div className={botStyles.rowSystem}>
-                <div className={botStyles.bubbleSystem}>
-                  <span className={botStyles.pulseDot} />
-                  <span>Gemini 边车正在生成回复…</span>
-                </div>
-              </div>
-            )}
-          </div>
+          <GeminiWebMessageFeed
+            feedRef={feedRef}
+            messages={messages}
+            status={status}
+            isExtMode={isExtMode}
+            actionBusy={actionBusy}
+            chatBusy={chatBusy}
+            onStartSidecar={() => void handleStart()}
+            onOpenConnModal={() => setConnModalOpen(true)}
+            onOpenGuide={() => {
+              setGuideDefaultTab(isExtMode ? 'extension' : 'sidecar');
+              setGuideModalOpen(true);
+            }}
+          />
 
           {/* Bottom Composer */}
           <div className={botStyles.composer}>
@@ -1753,13 +1758,26 @@ export function GeminiWebPage() {
                   )}
                 </div>
                 {isExtMode && (
-                  <Switch
-                    size="small"
-                    checked={chatNewTabSession}
-                    onChange={setChatNewTabSession}
-                    checkedChildren="每次新开对话"
-                    unCheckedChildren="续接当前对话"
-                  />
+                  <div className="mb-row">
+                    <Tooltip title="同步模式：发送后实时等待并流式展示网页回复；异步队列：按队列触发网页发送后立即返回，不阻塞当前页面操作或会话切换">
+                      <Switch
+                        size="small"
+                        checked={asyncQueueMode}
+                        onChange={setAsyncQueueMode}
+                        checkedChildren="异步队列"
+                        unCheckedChildren="同步实时"
+                      />
+                    </Tooltip>
+                    <Tooltip title="开启后每次发送都会先让网页端点击「新对话」；关闭则继续在当前网页会话中追问">
+                      <Switch
+                        size="small"
+                        checked={chatNewTabSession}
+                        onChange={setChatNewTabSession}
+                        checkedChildren="每次新开对话"
+                        unCheckedChildren="续接当前对话"
+                      />
+                    </Tooltip>
+                  </div>
                 )}
               </div>
 
@@ -1800,33 +1818,47 @@ export function GeminiWebPage() {
                       !e.shiftKey &&
                       !e.nativeEvent.isComposing &&
                       status?.reachable &&
-                      !chatBusy
+                      (!chatBusy || (isExtMode && asyncQueueMode))
                     ) {
                       e.preventDefault();
                       void handleSendChat();
                     }
                   }}
                 />
-                {chatBusy ? (
-                  <Button
-                    danger
-                    type="primary"
-                    size="middle"
-                    icon={<StopOutlined />}
-                    onClick={() => void handleAbortChat()}
-                  >
-                    中止
-                  </Button>
+                {chatBusy && !(isExtMode && asyncQueueMode) ? (
+                  <Tooltip title="中止当前流式等待并向 Chrome 标签页发送停止指令">
+                    <Button
+                      danger
+                      type="primary"
+                      size="middle"
+                      icon={<StopOutlined />}
+                      onClick={() => void handleAbortChat()}
+                    >
+                      中止
+                    </Button>
+                  </Tooltip>
                 ) : (
-                  <Button
-                    type="primary"
-                    size="middle"
-                    icon={<SendOutlined />}
-                    disabled={!status?.reachable}
-                    onClick={() => void handleSendChat()}
+                  <Tooltip
+                    title={
+                      isExtMode && asyncQueueMode
+                        ? '异步入队：立即排队触发网页发送，不阻塞当前界面（Enter 发送，Shift+Enter 换行）'
+                        : '同步发送：实时等待并流式接收网页端回复（Enter 发送，Shift+Enter 换行）'
+                    }
                   >
-                    发送
-                  </Button>
+                    <Button
+                      type="primary"
+                      size="middle"
+                      icon={<SendOutlined />}
+                      disabled={!status?.reachable}
+                      onClick={() => void handleSendChat()}
+                    >
+                      {isExtMode && asyncQueueMode
+                        ? pendingAsyncCount > 0
+                          ? `入队 (${pendingAsyncCount})`
+                          : '入队发送'
+                        : '发送'}
+                    </Button>
+                  </Tooltip>
                 )}
               </div>
             </div>
@@ -1835,6 +1867,11 @@ export function GeminiWebPage() {
       </div>
 
       {/* Modals */}
+      <GeminiWebProfilesModal
+        open={profilesModalOpen}
+        onClose={() => setProfilesModalOpen(false)}
+      />
+
       <GeminiWebGuideModal
         open={guideModalOpen}
         onClose={() => setGuideModalOpen(false)}

@@ -2,6 +2,13 @@
 // Bridges logged-in gemini.google.com tabs to local mcp-server-box via loopback WebSocket.
 
 import type { BridgeTabInfo } from '../shared/types';
+import {
+  DEFAULT_GEMINI_PROFILE,
+  loadStoredSiteProfiles,
+  matchSiteProfile,
+  saveStoredSiteProfiles,
+  type WebAiSiteProfile,
+} from '../shared/siteProfiles';
 import { isQuotaSyncTab } from './quotaSync';
 
 const DEFAULT_WS_URL = 'ws://127.0.0.1:18787/ws/gemini-web-ext';
@@ -12,6 +19,38 @@ let wsState: 'disconnected' | 'connecting' | 'connected' = 'disconnected';
 let lastError = '';
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let activeTabs = new Map<number, BridgeTabInfo>();
+let cachedSiteProfiles: WebAiSiteProfile[] = [DEFAULT_GEMINI_PROFILE];
+const tabQueues = new Map<number, Promise<unknown>>();
+const tabQueueDepths = new Map<number, number>();
+
+function getTabQueueDepth(tabId: number): number {
+  return tabQueueDepths.get(tabId) || 0;
+}
+
+function enqueueTabOp<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
+  const prevDepth = tabQueueDepths.get(tabId) || 0;
+  tabQueueDepths.set(tabId, prevDepth + 1);
+  const prev = tabQueues.get(tabId) || Promise.resolve();
+  const run = prev.then(fn, fn);
+  const settled = run.finally(() => {
+    const nextDepth = Math.max(0, (tabQueueDepths.get(tabId) || 1) - 1);
+    if (nextDepth === 0) {
+      tabQueueDepths.delete(tabId);
+    } else {
+      tabQueueDepths.set(tabId, nextDepth);
+    }
+    if (tabQueues.get(tabId) === settled) {
+      tabQueues.delete(tabId);
+    }
+  });
+  tabQueues.set(tabId, settled);
+  return run;
+}
+
+async function ensureProfilesLoaded(): Promise<WebAiSiteProfile[]> {
+  cachedSiteProfiles = await loadStoredSiteProfiles();
+  return cachedSiteProfiles;
+}
 
 async function getConfig(): Promise<{ wsUrl: string; token: string }> {
   const data = await chrome.storage.local.get(['wsUrl', 'token']);
@@ -51,15 +90,26 @@ function isGeminiUsageUrl(url?: string): boolean {
 }
 
 async function scanGeminiTabs(): Promise<BridgeTabInfo[]> {
-  const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
+  const profiles = await ensureProfilesLoaded();
+  const urlPatterns = new Set<string>(['https://gemini.google.com/*']);
+  for (const p of profiles) {
+    if (!p.enabled) continue;
+    for (const h of p.host_patterns || []) {
+      const clean = String(h || '').trim().toLowerCase();
+      if (clean) urlPatterns.add(`https://${clean}/*`);
+    }
+  }
+  const tabs = await chrome.tabs.query({ url: Array.from(urlPatterns) });
   const next = new Map<number, BridgeTabInfo>();
   for (const tab of tabs) {
     if (!tab.id) continue;
-    // Skip temporary quota-sync background tabs and /usage pages (including /u/N/usage)
+    // Skip temporary quota-sync background tabs and ignored paths (e.g. /usage)
     if (isQuotaSyncTab(tab.id)) continue;
     if (isGeminiUsageUrl(tab.url)) continue;
+    const matchedProfile = matchSiteProfile(tab.url || '', profiles);
+    if (!matchedProfile) continue;
 
-    let model = 'gemini-web';
+    let model = matchedProfile.id === 'gemini' ? 'gemini-web' : matchedProfile.id;
     let busy = false;
     try {
       const info = await chrome.tabs.sendMessage(tab.id, { type: 'probe' });
@@ -73,9 +123,11 @@ async function scanGeminiTabs(): Promise<BridgeTabInfo[]> {
     next.set(tab.id, {
       tab_id: tab.id,
       url: tab.url || '',
-      title: tab.title || 'Gemini',
+      title: tab.title || matchedProfile.name || 'Web AI',
       model,
       busy,
+      site_id: matchedProfile.id,
+      queue_depth: getTabQueueDepth(tab.id),
     });
   }
   activeTabs = next;
@@ -158,6 +210,20 @@ async function connect(): Promise<void> {
       sendJson({ type: 'pong' });
       return;
     }
+    if (msg.type === 'profiles_sync' && Array.isArray(msg.profiles)) {
+      const nextProfiles = msg.profiles as WebAiSiteProfile[];
+      cachedSiteProfiles = nextProfiles;
+      void saveStoredSiteProfiles(nextProfiles).then(async () => {
+        const tabs = await scanGeminiTabs();
+        for (const t of tabs) {
+          void chrome.tabs
+            .sendMessage(t.tab_id, { type: 'profiles_updated', profiles: nextProfiles })
+            .catch(() => {});
+        }
+        sendJson({ type: 'tabs_update', tabs });
+      });
+      return;
+    }
     if (msg.type === 'chat_request') {
       void handleChatRequest(msg);
       return;
@@ -213,6 +279,45 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
     });
     return;
   }
+  if (action === 'stop') {
+    // Stop bypasses per-tab queue so the user can abort an active generation immediately
+    try {
+      const res = await chrome.tabs.sendMessage(target.tab_id, { type: 'stop_chat' });
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: Boolean(res && res.ok),
+        error: (res && res.error) || '',
+        data: {},
+      });
+    } catch (e) {
+      sendJson({
+        type: 'action_result',
+        request_id,
+        ok: false,
+        error: friendlyTabError(e),
+      });
+    } finally {
+      await pushTabsUpdate();
+    }
+    return;
+  }
+
+  await enqueueTabOp(target.tab_id, async () => {
+    await executeQueuedTabAction(target, request_id, action, model, navUrl);
+  });
+}
+
+async function executeQueuedTabAction(
+  target: BridgeTabInfo,
+  request_id: string,
+  action: string,
+  model: string,
+  navUrl: string
+): Promise<void> {
+  const isAllowedTargetUrl = (u: string) =>
+    u.startsWith('https://gemini.google.com/') ||
+    Boolean(matchSiteProfile(u, cachedSiteProfiles));
   if (action === 'reload') {
     try {
       await chrome.tabs.reload(target.tab_id);
@@ -260,12 +365,12 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
     return;
   }
   if (action === 'navigate') {
-    if (!navUrl.startsWith('https://gemini.google.com/')) {
+    if (!isAllowedTargetUrl(navUrl)) {
       sendJson({
         type: 'action_result',
         request_id,
         ok: false,
-        error: '仅允许跳转到 https://gemini.google.com/ 会话地址',
+        error: '仅允许跳转到已启用 Web AI 站点配方中的会话地址',
       });
       return;
     }
@@ -291,12 +396,12 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
     return;
   }
   if (action === 'open_session') {
-    if (!navUrl.startsWith('https://gemini.google.com/')) {
+    if (!isAllowedTargetUrl(navUrl)) {
       sendJson({
         type: 'action_result',
         request_id,
         ok: false,
-        error: '仅允许打开 https://gemini.google.com/ 会话地址',
+        error: '仅允许打开已启用 Web AI 站点配方中的会话地址',
       });
       return;
     }
@@ -415,6 +520,7 @@ async function handleChatRequest(msg: Record<string, unknown>): Promise<void> {
   const prompt = String(msg.prompt || '');
   const system_prompt = String(msg.system_prompt || '');
   const new_chat = Boolean(msg.new_chat);
+  const fire_and_forget = Boolean(msg.fire_and_forget);
   const timeout_secs = Number(msg.timeout_secs) || 180;
 
   const tabs = await scanGeminiTabs();
@@ -429,50 +535,58 @@ async function handleChatRequest(msg: Record<string, unknown>): Promise<void> {
       error:
         tab_id != null
           ? `指定的 Chrome 标签页 #${tab_id} 已关闭，请重新选择标签页或切换为自动调度`
-          : 'Chrome 中没有打开且已登录的 gemini.google.com 标签页',
+          : 'Chrome 中没有打开且已登录的受支持 Web AI 标签页',
     });
     return;
   }
 
-  target.busy = true;
-  sendJson({ type: 'tabs_update', tabs });
-
+  const targetTab = target;
   const combinedPrompt = system_prompt
     ? `[System Instruction]\n${system_prompt}\n\n[User]\n${prompt}`
     : prompt;
 
-  try {
-    const res = await chrome.tabs.sendMessage(target.tab_id, {
-      type: 'run_chat',
-      request_id,
-      prompt: combinedPrompt,
-      new_chat,
-      timeout_secs,
-    });
-    if (res && res.ok) {
-      sendJson({
-        type: 'chat_done',
+  await enqueueTabOp(targetTab.tab_id, async () => {
+    const liveTab = activeTabs.get(targetTab.tab_id) || targetTab;
+    liveTab.busy = true;
+    liveTab.queue_depth = getTabQueueDepth(targetTab.tab_id);
+    activeTabs.set(targetTab.tab_id, liveTab);
+    sendJson({ type: 'tabs_update', tabs: Array.from(activeTabs.values()) });
+
+    try {
+      const res = await chrome.tabs.sendMessage(targetTab.tab_id, {
+        type: 'run_chat',
         request_id,
-        content: res.content || '',
-        model: res.model || target.model || 'gemini-web',
-        tab_id: target.tab_id,
+        prompt: combinedPrompt,
+        new_chat,
+        fire_and_forget,
+        timeout_secs,
       });
-    } else {
+      if (res && res.ok) {
+        sendJson({
+          type: 'chat_done',
+          request_id,
+          content: res.content || '',
+          model: res.model || liveTab.model || 'gemini-web',
+          tab_id: targetTab.tab_id,
+          queued_async: Boolean(res.queued_async),
+        });
+      } else {
+        sendJson({
+          type: 'chat_error',
+          request_id,
+          error: (res && res.error) || '页面执行对话失败',
+        });
+      }
+    } catch (e) {
       sendJson({
         type: 'chat_error',
         request_id,
-        error: (res && res.error) || '页面执行对话失败',
+        error: friendlyTabError(e),
       });
+    } finally {
+      await pushTabsUpdate();
     }
-  } catch (e) {
-    sendJson({
-      type: 'chat_error',
-      request_id,
-      error: friendlyTabError(e),
-    });
-  } finally {
-    await pushTabsUpdate();
-  }
+  });
 }
 
 export function initBridge(): void {

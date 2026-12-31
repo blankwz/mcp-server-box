@@ -23,6 +23,7 @@ export interface ChatThread {
 export const THREADS_STORAGE_KEY = 'mcpbox.gemini_web.threads.v2';
 export const AUTO_MCP_ENABLED_KEY = 'mcpbox.gemini_web.auto_mcp_enabled';
 export const AUTO_MCP_NAME_KEY = 'mcpbox.gemini_web.auto_mcp_name';
+export const ASYNC_MODE_KEY = 'mcpbox.gemini_web.async_queue_mode';
 export const MAX_THREADS = 30;
 export const MAX_MSGS_PER_THREAD = 60;
 

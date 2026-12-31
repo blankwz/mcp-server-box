@@ -62,6 +62,8 @@ export interface ExtTabInfo {
   title: string;
   model: string;
   busy: boolean;
+  site_id?: string;
+  queue_depth?: number;
 }
 
 export interface GeminiWebStatus {

@@ -37,6 +37,10 @@ pub struct ExtTabInfo {
     pub busy: bool,
     #[serde(default)]
     pub connection_id: String,
+    #[serde(default)]
+    pub site_id: String,
+    #[serde(default)]
+    pub queue_depth: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +117,40 @@ impl GeminiWebExtHub {
         new_chat: bool,
         timeout_secs: u64,
     ) -> Result<GeminiWebChatResult> {
+        self.chat_with_mode(
+            prompt,
+            system_prompt,
+            requested_model,
+            new_chat,
+            timeout_secs,
+            false,
+        )
+        .await
+    }
+
+    /// Fire-and-forget async dispatch: enqueues the prompt on the target tab,
+    /// triggers browser input/click submission, and returns immediately once
+    /// submission is confirmed without blocking on the full model response.
+    pub async fn chat_fire_and_forget(
+        &self,
+        prompt: &str,
+        system_prompt: Option<&str>,
+        requested_model: Option<&str>,
+        new_chat: bool,
+    ) -> Result<GeminiWebChatResult> {
+        self.chat_with_mode(prompt, system_prompt, requested_model, new_chat, 30, true)
+            .await
+    }
+
+    async fn chat_with_mode(
+        &self,
+        prompt: &str,
+        system_prompt: Option<&str>,
+        requested_model: Option<&str>,
+        new_chat: bool,
+        timeout_secs: u64,
+        fire_and_forget: bool,
+    ) -> Result<GeminiWebChatResult> {
         let prompt_trimmed = prompt.trim();
         if prompt_trimmed.is_empty() {
             bail!("prompt 不能为空");
@@ -177,6 +215,7 @@ impl GeminiWebExtHub {
             "system_prompt": system_prompt.unwrap_or(""),
             "new_chat": new_chat,
             "timeout_secs": clamped_timeout,
+            "fire_and_forget": fire_and_forget,
         });
 
         if conn_tx.send(payload.to_string()).is_err() {
@@ -591,6 +630,25 @@ impl GeminiWebExtHub {
         }
     }
 
+    pub async fn broadcast_profiles(
+        &self,
+        profiles: &[crate::web_ai_profiles::WebAiSiteProfile],
+    ) -> usize {
+        let payload = json!({
+            "type": "profiles_sync",
+            "profiles": profiles,
+        })
+        .to_string();
+        let guard = self.inner.lock().await;
+        let mut sent = 0usize;
+        for conn in guard.connections.values() {
+            if conn.tx.send(payload.clone()).is_ok() {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
     pub async fn disconnect_all(&self) {
         let (conns, failed_chats, failed_actions) = {
             let mut guard = self.inner.lock().await;
@@ -840,6 +898,16 @@ async fn handle_ext_socket(socket: WebSocket, state: Arc<AppState>) {
                                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                                 .unwrap_or_default();
                             state.gemini_web_ext.update_tabs(&conn_id, tabs).await;
+                            if kind == "hello" {
+                                let profiles =
+                                    crate::web_ai_profiles::load_profiles(&state.config_path);
+                                let sync_msg = json!({
+                                    "type": "profiles_sync",
+                                    "profiles": profiles,
+                                })
+                                .to_string();
+                                let _ = tx_pong.send(sync_msg);
+                            }
                         }
                         "chat_delta" => {
                             let req_id =
@@ -966,6 +1034,8 @@ mod tests {
             model: "2.5 Pro".to_string(),
             busy: false,
             connection_id: "c1".to_string(),
+            site_id: "gemini".to_string(),
+            queue_depth: 0,
         }];
         let cat = build_catalog_from_tabs(&tabs);
         assert_eq!(cat.models.len(), 2);
@@ -1001,6 +1071,8 @@ mod tests {
                 model: "2.5 Pro".to_string(),
                 busy: false,
                 connection_id: String::new(),
+                site_id: "gemini".to_string(),
+                queue_depth: 0,
             }],
         )
         .await;

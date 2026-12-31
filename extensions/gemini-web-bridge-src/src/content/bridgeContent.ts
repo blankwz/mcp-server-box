@@ -1,9 +1,26 @@
-// mcp-server-box Gemini Web Bridge — Content Script (isolated world on gemini.google.com)
+// mcp-server-box Web AI Bridge — Content Script (isolated world, profile-driven)
 
+import {
+  DEFAULT_GEMINI_PROFILE,
+  loadStoredSiteProfiles,
+  matchSiteProfile,
+  type WebAiSiteProfile,
+} from '../shared/siteProfiles';
+
+let activeProfile: WebAiSiteProfile = DEFAULT_GEMINI_PROFILE;
 let isBusy = false;
 let stopRequested = false;
 let sessionSwitchedAbort = false;
 let uiActionQueue: Promise<unknown> = Promise.resolve();
+
+function getSel(key: keyof WebAiSiteProfile['selectors'], fallback: string[]): string[] {
+  const list = activeProfile?.selectors?.[key];
+  return Array.isArray(list) && list.length > 0 ? list : fallback;
+}
+
+function getBehavior() {
+  return activeProfile?.behavior || DEFAULT_GEMINI_PROFILE.behavior;
+}
 
 function withUiLock<T>(fn: () => Promise<T>): Promise<T> {
   const next = uiActionQueue.then(fn, fn);
@@ -32,13 +49,7 @@ function dismissCdkOverlay(): void {
 }
 
 function findInputEl(): HTMLElement | null {
-  const selectors = [
-    'rich-textarea .ql-editor[contenteditable="true"]',
-    'div.ql-editor[contenteditable="true"]',
-    'rich-textarea [contenteditable="true"]',
-    '[role="textbox"][contenteditable="true"]',
-    'textarea[aria-label*="prompt" i]',
-  ];
+  const selectors = getSel('input', DEFAULT_GEMINI_PROFILE.selectors.input);
   for (const sel of selectors) {
     const el = document.querySelector<HTMLElement>(sel);
     if (el) return el;
@@ -47,13 +58,7 @@ function findInputEl(): HTMLElement | null {
 }
 
 function findSendButton(): HTMLButtonElement | null {
-  const selectors = [
-    'button.send-button',
-    'button[aria-label*="Send message" i]',
-    'button[aria-label*="Send" i]',
-    'button[aria-label*="发送"]',
-    'button[data-test-id="send-button"]',
-  ];
+  const selectors = getSel('send_button', DEFAULT_GEMINI_PROFILE.selectors.send_button);
   for (const sel of selectors) {
     const btn = document.querySelector<HTMLButtonElement>(sel);
     if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
@@ -64,13 +69,7 @@ function findSendButton(): HTMLButtonElement | null {
 }
 
 function isGenerating(): boolean {
-  const stopSelectors = [
-    'button[aria-label*="Stop generating" i]',
-    'button[aria-label*="Stop response" i]',
-    'button[aria-label*="停止"]',
-    'button.stop-button',
-    '.response-streaming',
-  ];
+  const stopSelectors = getSel('stop_button', DEFAULT_GEMINI_PROFILE.selectors.stop_button);
   return stopSelectors.some((sel) => Boolean(document.querySelector(sel)));
 }
 
@@ -82,12 +81,7 @@ function cleanModelTitle(raw: string): string {
 }
 
 function detectModelLabel(): string {
-  const selectors = [
-    '[data-test-id="bard-mode-menu-button"]',
-    'button.gds-mode-switch-button',
-    'bard-mode-switcher button',
-    'button.logo-pill-btn',
-  ];
+  const selectors = getSel('model_label', DEFAULT_GEMINI_PROFILE.selectors.model_label);
   const blocked = /^(menu|main menu|google apps|account|settings|菜单|主菜单|账号|设置)$/i;
   for (const sel of selectors) {
     const el = document.querySelector(sel);
@@ -96,20 +90,22 @@ function detectModelLabel(): string {
       return txt;
     }
   }
-  return 'gemini-web';
+  return activeProfile?.id === 'gemini' ? 'gemini-web' : activeProfile?.id || 'web-ai';
 }
 
 function extractConversationId(url: string): string {
-  const m = String(url || '').match(/\/(?:u\/\d+\/)?app\/([a-zA-Z0-9_-]+)/);
-  return m ? m[1] : '';
+  const pattern = activeProfile?.conversation_id_regex || DEFAULT_GEMINI_PROFILE.conversation_id_regex;
+  try {
+    const m = String(url || '').match(new RegExp(pattern));
+    return m && m[1] ? m[1] : '';
+  } catch {
+    const m = String(url || '').match(/\/(?:u\/\d+\/)?app\/([a-zA-Z0-9_-]+)/);
+    return m ? m[1] : '';
+  }
 }
 
 function getUserQueryNodes(): Element[] {
-  const candidates = [
-    'user-query .query-text',
-    'user-query .user-query-text',
-    'user-query',
-  ];
+  const candidates = getSel('user_query', DEFAULT_GEMINI_PROFILE.selectors.user_query);
   for (const sel of candidates) {
     const list = Array.from(document.querySelectorAll(sel));
     if (list.length > 0) return list;
@@ -149,13 +145,7 @@ function normalizePromptHead(text: string): string {
 }
 
 function getResponseNodes(): Element[] {
-  const candidates = [
-    'model-response .model-response-text',
-    'model-response message-content',
-    'model-response .markdown',
-    'message-content .markdown',
-    'model-response',
-  ];
+  const candidates = getSel('model_response', DEFAULT_GEMINI_PROFILE.selectors.model_response);
   for (const sel of candidates) {
     const list = Array.from(document.querySelectorAll(sel));
     if (list.length > 0) return list;
@@ -278,6 +268,9 @@ function domToMarkdown(node: Node | null): string {
 
 function extractNodeText(node: Element | null): string {
   if (!node) return '';
+  if (getBehavior().response_format === 'inner_text') {
+    return ((node as HTMLElement).innerText || node.textContent || '').trim();
+  }
   try {
     const md = domToMarkdown(node)
       .replace(/\n{3,}/g, '\n\n')
@@ -413,10 +406,25 @@ async function simulatePixelClick(
 
 async function setPromptText(el: HTMLElement, text: string): Promise<void> {
   el.focus();
-  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-    (el as HTMLTextAreaElement | HTMLInputElement).value = text;
+  const mode = getBehavior().input_mode;
+  if (mode === 'textarea' || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+    const nativeSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    if (nativeSetter && el.tagName === 'TEXTAREA') {
+      nativeSetter.call(el, text);
+    } else {
+      (el as HTMLTextAreaElement | HTMLInputElement).value = text;
+    }
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  if (mode === 'contenteditable_text') {
+    el.textContent = text;
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    el.dispatchEvent(new Event('input', { bubbles: true }));
     return;
   }
   el.classList.remove('ql-blank');
@@ -441,13 +449,7 @@ async function clickNewChatIfRequested(newChat: boolean): Promise<void> {
   if (!extractConversationId(window.location.href) && getResponseNodes().length === 0) {
     return;
   }
-  const selectors = [
-    '[data-test-id="new-chat-button"]',
-    'a[aria-label*="New chat" i]',
-    'button[aria-label*="New chat" i]',
-    'a[aria-label*="新对话"]',
-    'button[aria-label*="新对话"]',
-  ];
+  const selectors = getSel('new_chat_button', DEFAULT_GEMINI_PROFILE.selectors.new_chat_button);
   for (const sel of selectors) {
     const btn = document.querySelector<HTMLElement>(sel);
     if (
@@ -456,7 +458,7 @@ async function clickNewChatIfRequested(newChat: boolean): Promise<void> {
       btn.getAttribute('aria-disabled') !== 'true' &&
       !(btn as HTMLButtonElement).disabled
     ) {
-      const ok = await simulatePixelClick(btn, { scroll: false, verifyHit: true });
+      const ok = await simulatePixelClick(btn, { scroll: false, verifyHit: getBehavior().click_verify_hit });
       if (!ok) btn.click();
       for (let i = 0; i < 10; i++) {
         await sleep(150);
@@ -471,13 +473,15 @@ async function runChat(
   prompt: string,
   requestId: string,
   newChat: boolean,
-  timeoutSecs?: number
+  timeoutSecs?: number,
+  fireAndForget?: boolean
 ): Promise<{
   ok: boolean;
   content?: string;
   model?: string;
   url?: string;
   cid?: string;
+  queued_async?: boolean;
   error?: string;
 }> {
   if (isBusy) {
@@ -490,7 +494,7 @@ async function runChat(
     await clickNewChatIfRequested(newChat);
     const input = findInputEl();
     if (!input) {
-      return { ok: false, error: '未找到 Gemini 输入框，请确认页面已完全加载且已登录' };
+      return { ok: false, error: '未找到网页输入框，请确认页面已完全加载且已登录（或更新站点配方）' };
     }
 
     const beforeNodes = getResponseNodes();
@@ -510,22 +514,48 @@ async function runChat(
     if (sendBtn) {
       const clicked = await simulatePixelClick(sendBtn, { scroll: false, verifyHit: false });
       if (!clicked) sendBtn.click();
-    } else {
+    } else if (getBehavior().submit_fallback_enter) {
       input.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true })
       );
     }
 
+    // Fire-and-forget async mode: confirm submission was triggered (up to ~2.4s) then return immediately
+    if (fireAndForget) {
+      for (let i = 0; i < 12; i++) {
+        await sleep(200);
+        const curUserCount = getUserQueryTexts().length;
+        const inputVal =
+          input.tagName === 'TEXTAREA' || input.tagName === 'INPUT'
+            ? (input as HTMLTextAreaElement).value.trim()
+            : (input.textContent || '').trim();
+        if (isGenerating() || curUserCount > beforeUserCount || inputVal.length === 0) {
+          break;
+        }
+      }
+      return {
+        ok: true,
+        content: '',
+        model: detectModelLabel(),
+        url: window.location.href,
+        cid: extractConversationId(window.location.href),
+        queued_async: true,
+      };
+    }
+
+    const behavior = getBehavior();
+    const pollMs = Math.max(150, Math.min(2000, Number(behavior.poll_interval_ms) || 400));
+    const stableThresholdMs = Math.max(400, Math.min(5000, Number(behavior.stable_ms) || 1200));
     const waitMs = Math.min(600, Math.max(15, Number(timeoutSecs) || 180)) * 1000;
     const deadline = Date.now() + waitMs;
     let lastText = '';
     let stableSince = 0;
     let sawProgress = false;
     const sessionSwitchErr =
-      '检测到 Chrome 标签页已切换到其他会话，已中止本次采集以防串话（请在等待回复期间勿切走该标签页会话）';
+      '检测到 Chrome 标签页已切换到其他会话，已中止本次采集以防串话（请在等待回复期间勿切走该标签页会话，或切换为「异步队列」模式）';
 
     while (Date.now() < deadline) {
-      await sleep(400);
+      await sleep(pollMs);
       if (sessionSwitchedAbort) {
         return { ok: false, error: sessionSwitchErr };
       }
@@ -607,7 +637,7 @@ async function runChat(
       }
 
       if (sawProgress && !generating && lastText.length > 0) {
-        if (stableSince > 0 && Date.now() - stableSince >= 1200) {
+        if (stableSince > 0 && Date.now() - stableSince >= stableThresholdMs) {
           const finalCid = extractConversationId(window.location.href);
           if (expectedCid && finalCid !== expectedCid) {
             return { ok: false, error: sessionSwitchErr };
@@ -644,12 +674,7 @@ async function runChat(
 
 function clickStopButton(): boolean {
   stopRequested = true;
-  const stopSelectors = [
-    'button[aria-label*="Stop generating" i]',
-    'button[aria-label*="Stop response" i]',
-    'button[aria-label*="停止"]',
-    'button.stop-button',
-  ];
+  const stopSelectors = getSel('stop_button', DEFAULT_GEMINI_PROFILE.selectors.stop_button);
   for (const sel of stopSelectors) {
     const btn = document.querySelector<HTMLElement>(sel);
     if (btn) {
@@ -664,15 +689,7 @@ function clickStopButton(): boolean {
 }
 
 function findModelSwitcherButton(): HTMLElement | null {
-  const selectors = [
-    '[data-test-id="bard-mode-menu-button"]',
-    '[data-test-id*="model-picker" i]',
-    'button.gds-mode-switch-button',
-    'bard-mode-switcher button',
-    'button[aria-label*="Select model" i]',
-    'button[aria-label*="选择模型"]',
-    'button.logo-pill-btn',
-  ];
+  const selectors = getSel('model_switcher', DEFAULT_GEMINI_PROFILE.selectors.model_switcher);
   const forbidden =
     /(上传|添加|文件|云端|工具|麦克风|设置|账号|菜单|upload|attach|add|drive|tools|mic|settings|account|menu)/i;
   for (const sel of selectors) {
@@ -708,14 +725,7 @@ function isModelOptionLocked(el: HTMLElement): boolean {
 }
 
 function collectModelMenuItems(): Array<{ label: string; fullText: string; el: HTMLElement }> {
-  const menuSelectors = [
-    '.cdk-overlay-container button.bard-mode-list-button',
-    '.cdk-overlay-container [data-test-id^="bard-mode-option"]',
-    'button.bard-mode-list-button',
-    '[data-test-id^="bard-mode-option"]',
-    '.cdk-overlay-container .mat-mdc-menu-panel [role="menuitem"]',
-    '.cdk-overlay-container [role="listbox"] [role="option"]',
-  ];
+  const menuSelectors = getSel('model_menu_items', DEFAULT_GEMINI_PROFILE.selectors.model_menu_items);
   const nonModelPattern =
     /(上传|云端|文件|图片|照片|导入|相机|画布|工具|麦克风|设置|删除|重命名|固定|分享|导出|新对话|帮助|反馈|升级|订阅|了解更多|管理|upload|drive|file|photo|image|import|camera|canvas|tools|mic|settings|delete|rename|pin|share|export|new chat|help|feedback|upgrade|subscribe|learn more|manage)/i;
   const seen = new Set<string>();
@@ -840,14 +850,7 @@ interface WebSessionMessage {
 
 function scrapeSidebarSessions(): WebSessionItem[] {
   const currentCid = extractConversationId(window.location.href);
-  const containerSelectors = [
-    '[data-test-id="conversations-list"] a[href*="/app/"]',
-    'conversations-list a[href*="/app/"]',
-    'bard-sidenav a[href*="/app/"]',
-    'mat-sidenav a[href*="/app/"]',
-    'nav a[href*="/app/"]',
-    'a[href*="/app/"]',
-  ];
+  const containerSelectors = getSel('sidebar_links', DEFAULT_GEMINI_PROFILE.selectors.sidebar_links);
   let links: HTMLAnchorElement[] = [];
   for (const sel of containerSelectors) {
     const found = Array.from(document.querySelectorAll<HTMLAnchorElement>(sel));
@@ -887,19 +890,28 @@ function scrapeSidebarSessions(): WebSessionItem[] {
 }
 
 function isInsideForbiddenFooter(el: Element): boolean {
-  return Boolean(
-    el.closest(
-      'footer, [class*="account" i], [class*="footer" i], [data-test-id*="settings" i], [data-test-id*="account" i], [role="contentinfo"]'
-    )
-  );
+  const list = getSel('forbidden_ancestors', DEFAULT_GEMINI_PROFILE.selectors.forbidden_ancestors);
+  try {
+    return Boolean(el.closest(list.join(', ')));
+  } catch {
+    return Boolean(
+      el.closest(
+        'footer, [class*="account" i], [class*="footer" i], [data-test-id*="settings" i], [data-test-id*="account" i], [role="contentinfo"]'
+      )
+    );
+  }
 }
 
 function isSidebarExpanded(): boolean {
-  const probeLinks = Array.from(
-    document.querySelectorAll<HTMLAnchorElement>(
-      '[data-test-id="conversations-list"] a[href*="/app/"], conversations-list a[href*="/app/"], bard-sidenav a[href*="/app/"]'
-    )
-  );
+  const linkSels = getSel('sidebar_links', DEFAULT_GEMINI_PROFILE.selectors.sidebar_links);
+  const probeLinks: HTMLAnchorElement[] = [];
+  for (const sel of linkSels.slice(0, 3)) {
+    try {
+      probeLinks.push(...Array.from(document.querySelectorAll<HTMLAnchorElement>(sel)));
+    } catch {
+      // ignore invalid selector
+    }
+  }
   for (const a of probeLinks) {
     if (isInsideForbiddenFooter(a)) continue;
     const rect = a.getBoundingClientRect();
@@ -911,13 +923,7 @@ function isSidebarExpanded(): boolean {
 }
 
 function findSessionLinkInSidebar(targetCid: string): HTMLAnchorElement | null {
-  const containerSelectors = [
-    '[data-test-id="conversations-list"] a[href*="/app/"]',
-    'conversations-list a[href*="/app/"]',
-    'bard-sidenav a[href*="/app/"]',
-    'mat-sidenav a[href*="/app/"]',
-    'nav a[href*="/app/"]',
-  ];
+  const containerSelectors = getSel('sidebar_links', DEFAULT_GEMINI_PROFILE.selectors.sidebar_links);
   for (const sel of containerSelectors) {
     const links = Array.from(document.querySelectorAll<HTMLAnchorElement>(sel));
     const match = links.find(
@@ -932,14 +938,7 @@ function findSessionLinkInSidebar(targetCid: string): HTMLAnchorElement | null {
 
 function findSidebarToggleButton(): HTMLElement | null {
   // Strictly target the TOP-LEFT main menu hamburger button; never match bottom-left account/settings cards
-  const selectors = [
-    '[data-test-id="side-nav-menu-button"]',
-    'button.side-nav-menu-button',
-    'button[aria-label*="Main menu" i]',
-    'button[aria-label*="主菜单"]',
-    'button[aria-label*="Navigation menu" i]',
-    'button[aria-label*="导航菜单"]',
-  ];
+  const selectors = getSel('sidebar_toggle', DEFAULT_GEMINI_PROFILE.selectors.sidebar_toggle);
   const forbiddenLabel =
     /(account|profile|settings|upgrade|location|help|账号|账户|设置|升级|位置|帮助|登录)/i;
   for (const sel of selectors) {
@@ -1111,16 +1110,33 @@ async function openWebSession(targetUrl: string) {
 }
 
 export function initGeminiBridgeContent(): void {
-  if (window.location.hostname !== 'gemini.google.com') return;
-  if (/\/usage(?:\/|$)/i.test(window.location.pathname)) return;
+  if (/\/usage(?:\/|$)/i.test(window.location.pathname) && window.location.hostname === 'gemini.google.com') {
+    return;
+  }
+
+  void loadStoredSiteProfiles().then((profiles) => {
+    const matched = matchSiteProfile(window.location.href, profiles);
+    if (matched) {
+      activeProfile = matched;
+    }
+  });
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== 'object') return false;
+    if (msg.type === 'profiles_updated' && Array.isArray(msg.profiles)) {
+      const matched = matchSiteProfile(window.location.href, msg.profiles as WebAiSiteProfile[]);
+      if (matched) {
+        activeProfile = matched;
+      }
+      sendResponse({ ok: true, profile_id: activeProfile?.id || '' });
+      return false;
+    }
     if (msg.type === 'probe') {
       sendResponse({
         model: detectModelLabel(),
         busy: isBusy || isGenerating(),
         ready: Boolean(findInputEl()),
+        site_id: activeProfile?.id || 'gemini',
       });
       return false;
     }
@@ -1129,7 +1145,8 @@ export function initGeminiBridgeContent(): void {
         msg.prompt || '',
         msg.request_id || '',
         Boolean(msg.new_chat),
-        msg.timeout_secs
+        msg.timeout_secs,
+        Boolean(msg.fire_and_forget)
       ).then(sendResponse);
       return true;
     }

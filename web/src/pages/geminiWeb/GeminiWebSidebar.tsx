@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react';
 import { Button, Popconfirm, Tooltip } from 'antd';
 import {
   DeleteOutlined,
+  DownOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  RightOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
 import { StatusDot } from '../../components/ui';
@@ -13,6 +16,7 @@ import type {
   GeminiWebStatus,
 } from './GeminiWebModals';
 import botStyles from '../bots/BotChatroomWorkspace.module.css';
+import pageStyles from '../GeminiWebPage.module.css';
 
 export interface WebSidebarSessionItem {
   id: string;
@@ -33,12 +37,12 @@ interface GeminiWebSidebarProps {
   status: GeminiWebStatus | null;
   actionBusy: boolean;
   chatBusy: boolean;
-  // Extension mode real Web sessions
-  webSessions: WebSidebarSessionItem[];
-  webSessionsLoading: boolean;
+  // Extension mode: sessions grouped by Chrome tab_id
+  webSessionsByTab: Record<number, WebSidebarSessionItem[]>;
+  loadingTabId: number | null;
   activeWebSessionId: string;
-  onRefreshWebSessions: () => void;
-  onSelectWebSession: (session: WebSidebarSessionItem) => void;
+  onRefreshWebSessionsForTab: (tabId: number) => void;
+  onSelectWebSessionForTab: (tabId: number, session: WebSidebarSessionItem) => void;
   // Local threads (Sidecar mode)
   sidecarThreads: LocalChatThreadSummary[];
   activeThreadId: string;
@@ -51,6 +55,7 @@ interface GeminiWebSidebarProps {
   // Target tabs (Extension mode)
   extTabs: ExtTabInfo[];
   selectedExtTabId: number | null;
+  activeExtTabId: number | null;
   onSelectExtTab: (tabId: number | null) => void;
   // Target accounts & gems (Sidecar mode)
   accounts: BridgeAccountItem[];
@@ -66,11 +71,11 @@ export function GeminiWebSidebar({
   status,
   actionBusy,
   chatBusy,
-  webSessions,
-  webSessionsLoading,
+  webSessionsByTab,
+  loadingTabId,
   activeWebSessionId,
-  onRefreshWebSessions,
-  onSelectWebSession,
+  onRefreshWebSessionsForTab,
+  onSelectWebSessionForTab,
   sidecarThreads,
   activeThreadId,
   onSelectSidecarThread,
@@ -80,6 +85,7 @@ export function GeminiWebSidebar({
   onStartSidecar,
   extTabs,
   selectedExtTabId,
+  activeExtTabId,
   onSelectExtTab,
   accounts,
   selectedAccountId,
@@ -88,6 +94,35 @@ export function GeminiWebSidebar({
   chatModel,
   onSelectGem,
 }: GeminiWebSidebarProps) {
+  const [expandedTabs, setExpandedTabs] = useState<Record<number, boolean>>({});
+
+  // Default: expand the active tab (and if only 1 tab exists, keep it expanded unless user explicitly collapsed it)
+  useEffect(() => {
+    if (extTabs.length === 0) return;
+    setExpandedTabs((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const tab of extTabs) {
+        if (next[tab.tab_id] === undefined) {
+          next[tab.tab_id] = extTabs.length === 1 || tab.tab_id === activeExtTabId;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [extTabs, activeExtTabId]);
+
+  const toggleTabGroup = (tabId: number) => {
+    const willExpand = !expandedTabs[tabId];
+    setExpandedTabs((prev) => ({ ...prev, [tabId]: willExpand }));
+    if (extTabs.length > 1) {
+      onSelectExtTab(tabId);
+    }
+    if (willExpand && !webSessionsByTab[tabId]) {
+      onRefreshWebSessionsForTab(tabId);
+    }
+  };
+
   return (
     <aside className={botStyles.sidebar}>
       <div className={botStyles.sidebarHeader}>
@@ -110,29 +145,47 @@ export function GeminiWebSidebar({
                     : '边车未运行'}
             </span>
           </div>
-          <Button size="small" type="link" onClick={onOpenConnModal}>
-            {isExtMode ? '配对' : '管理'}
-          </Button>
+          <Tooltip
+            title={
+              isExtMode
+                ? '打开 Chrome 插件配对 Token 与扩展安装向导'
+                : '打开 Go 边车账号导入与引擎管理窗口'
+            }
+          >
+            <Button size="small" type="link" onClick={onOpenConnModal}>
+              {isExtMode ? '配对' : '管理'}
+            </Button>
+          </Tooltip>
         </div>
-        <Button
-          size="small"
-          type="primary"
-          icon={<PlusOutlined />}
-          loading={actionBusy}
-          disabled={webSessionsLoading}
-          onClick={onCreateNewThread}
+        <Tooltip
+          title={
+            isExtMode
+              ? '在当前选中的 Chrome 标签页中点击「新对话」，开启一段新的空白上下文'
+              : '新建一个本地会话线程'
+          }
         >
-          新建会话
-        </Button>
-        {!isExtMode && !status?.reachable && status?.installed && (
           <Button
             size="small"
-            icon={<PlayCircleOutlined />}
+            type="primary"
+            icon={<PlusOutlined />}
             loading={actionBusy}
-            onClick={onStartSidecar}
+            disabled={loadingTabId !== null}
+            onClick={onCreateNewThread}
           >
-            启动本地边车
+            新建会话
           </Button>
+        </Tooltip>
+        {!isExtMode && !status?.reachable && status?.installed && (
+          <Tooltip title="启动本地 Go 边车进程以通过 Cookie 协议代理请求">
+            <Button
+              size="small"
+              icon={<PlayCircleOutlined />}
+              loading={actionBusy}
+              onClick={onStartSidecar}
+            >
+              启动本地边车
+            </Button>
+          </Tooltip>
         )}
       </div>
 
@@ -141,53 +194,147 @@ export function GeminiWebSidebar({
           <>
             <div className="mb-row-between">
               <span className={botStyles.channelMeta}>
-                Web 真实会话 ({webSessions.length})
+                标签与会话 ({extTabs.length})
               </span>
-              <Tooltip title="从 Chrome 左侧边栏实时同步真实会话列表">
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<SyncOutlined spin={webSessionsLoading} />}
-                  disabled={!status?.reachable || chatBusy}
-                  onClick={onRefreshWebSessions}
-                />
-              </Tooltip>
             </div>
-            {webSessions.length === 0 ? (
+
+            {extTabs.length === 0 ? (
               <div className={botStyles.channelMeta}>
-                {status?.reachable
-                  ? webSessionsLoading
-                    ? '正在从 Chrome 侧边栏读取会话…'
-                    : '暂无已读取的网页会话，点右上刷新同步'
-                  : '连接 Chrome 标签页后自动同步左侧真实会话'}
+                {status?.extension_connected
+                  ? '插件已连接，请在 Chrome 中打开 gemini.google.com 标签页'
+                  : '连接 Chrome 扩展后，此处按标签页分组展示真实网页会话'}
               </div>
             ) : (
-              webSessions.map((sess) => {
-                const active =
-                  activeWebSessionId !== ''
-                    ? sess.id === activeWebSessionId
-                    : sess.active;
-                return (
-                  <button
-                    key={sess.id}
-                    type="button"
-                    disabled={webSessionsLoading}
-                    className={`${botStyles.channelItem} ${
-                      active ? botStyles.channelItemActive : ''
-                    }`}
-                    onClick={() => onSelectWebSession(sess)}
-                  >
-                    <div className={botStyles.channelMain}>
-                      <span className={botStyles.channelName} title={sess.title}>
-                        {sess.title}
-                      </span>
-                      <span className={botStyles.channelMeta}>
-                        {active ? '当前会话' : sess.id.slice(0, 12)}
-                      </span>
+              <>
+                {extTabs.length > 1 && (
+                  <Tooltip title="每次发送自动优先路由到当前空闲的 Chrome 标签页">
+                    <button
+                      type="button"
+                      className={`${botStyles.channelItem} ${
+                        selectedExtTabId === null ? botStyles.channelItemActive : ''
+                      }`}
+                      onClick={() => onSelectExtTab(null)}
+                    >
+                      <div className={botStyles.channelMain}>
+                        <span className={botStyles.channelName}>自动调度（空闲优先）</span>
+                        <span className={botStyles.channelMeta}>
+                          共 {extTabs.length} 个在线标签页，空闲优先分配
+                        </span>
+                      </div>
+                    </button>
+                  </Tooltip>
+                )}
+
+                {extTabs.map((tab) => {
+                  const isTabActive =
+                    extTabs.length === 1
+                      ? true
+                      : selectedExtTabId === tab.tab_id ||
+                        (selectedExtTabId === null && activeExtTabId === tab.tab_id);
+                  const isExpanded = Boolean(expandedTabs[tab.tab_id]);
+                  const tabSessions = webSessionsByTab[tab.tab_id] || [];
+                  const isTabLoading = loadingTabId === tab.tab_id;
+                  const queueDepth = tab.queue_depth || 0;
+
+                  return (
+                    <div
+                      key={tab.tab_id}
+                      className={`${pageStyles.tabGroupCard} ${
+                        isTabActive ? pageStyles.tabGroupCardActive : ''
+                      }`}
+                    >
+                      <div
+                        className={pageStyles.tabGroupHeader}
+                        onClick={() => toggleTabGroup(tab.tab_id)}
+                      >
+                        <Tooltip title={isExpanded ? '收起该标签页下的会话列表' : '展开该标签页下的会话列表'}>
+                          <span className={pageStyles.tabGroupToggle}>
+                            {isExpanded ? <DownOutlined /> : <RightOutlined />}
+                          </span>
+                        </Tooltip>
+                        <div className={botStyles.channelMain}>
+                          <span className={botStyles.channelName} title={tab.title || 'Gemini'}>
+                            #{tab.tab_id} {tab.title || 'Gemini'}
+                          </span>
+                          <span className={botStyles.channelMeta}>
+                            {tab.model || 'gemini-web'} · {tabSessions.length} 会话
+                          </span>
+                        </div>
+                        <div className={botStyles.sidebarBadgeGroup}>
+                          {queueDepth > 0 && (
+                            <Tooltip title={`该标签页当前有 ${queueDepth} 个排队动作待执行`}>
+                              <span className={pageStyles.queueBadge}>队列 {queueDepth}</span>
+                            </Tooltip>
+                          )}
+                          {tab.busy ? (
+                            <span className={`${botStyles.liveBadge} ${botStyles.liveBadgeRunning}`}>
+                              <span className={botStyles.pulseDot} />
+                              生成中
+                            </span>
+                          ) : (
+                            <span className={`${botStyles.softBadge} ${botStyles.softBadgeCyan}`}>
+                              空闲
+                            </span>
+                          )}
+                          <Tooltip title="从该 Chrome 标签页左侧边栏实时同步真实会话列表">
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<SyncOutlined spin={isTabLoading} />}
+                              disabled={!status?.reachable || (chatBusy && !isTabActive)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedTabs((prev) => ({ ...prev, [tab.tab_id]: true }));
+                                onRefreshWebSessionsForTab(tab.tab_id);
+                              }}
+                            />
+                          </Tooltip>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className={pageStyles.tabGroupSessions}>
+                          {tabSessions.length === 0 ? (
+                            <div className={pageStyles.tabGroupEmpty}>
+                              {isTabLoading
+                                ? '正在从 Chrome 侧边栏读取会话…'
+                                : '暂无已读取会话，点击右侧刷新同步'}
+                            </div>
+                          ) : (
+                            tabSessions.map((sess) => {
+                              const isCurrentSession =
+                                isTabActive &&
+                                (activeWebSessionId !== ''
+                                  ? sess.id === activeWebSessionId
+                                  : sess.active);
+                              return (
+                                <button
+                                  key={`${tab.tab_id}_${sess.id}`}
+                                  type="button"
+                                  disabled={loadingTabId !== null}
+                                  className={`${botStyles.channelItem} ${
+                                    isCurrentSession ? botStyles.channelItemActive : ''
+                                  }`}
+                                  onClick={() => onSelectWebSessionForTab(tab.tab_id, sess)}
+                                >
+                                  <div className={botStyles.channelMain}>
+                                    <span className={botStyles.channelName} title={sess.title}>
+                                      {sess.title}
+                                    </span>
+                                    <span className={botStyles.channelMeta}>
+                                      {isCurrentSession ? '当前会话' : sess.id.slice(0, 12)}
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </button>
-                );
-              })
+                  );
+                })}
+              </>
             )}
           </>
         ) : (
@@ -223,78 +370,27 @@ export function GeminiWebSidebar({
                         onDeleteSidecarThread(th.id);
                       }}
                     >
-                      <Button
-                        size="small"
-                        type="text"
-                        danger
-                        icon={<DeleteOutlined />}
-                        onClick={(e) => e.stopPropagation()}
-                      />
+                      <Tooltip title="删除此本地历史会话记录">
+                        <Button
+                          size="small"
+                          type="text"
+                          danger
+                          icon={<DeleteOutlined />}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                      </Tooltip>
                     </Popconfirm>
                   )}
                 </div>
               );
             })}
-          </>
-        )}
 
-        <div className={botStyles.sidebarHeader}>
-          <span className={botStyles.channelMeta}>
-            {isExtMode
-              ? `目标 Chrome 标签页 (${extTabs.length})`
-              : `目标账号与 Gem (${accounts.length})`}
-          </span>
-        </div>
+            <div className={botStyles.sidebarHeader}>
+              <span className={botStyles.channelMeta}>
+                目标账号与 Gem ({accounts.length})
+              </span>
+            </div>
 
-        {isExtMode ? (
-          <>
-            <button
-              type="button"
-              className={`${botStyles.channelItem} ${
-                selectedExtTabId === null ? botStyles.channelItemActive : ''
-              }`}
-              onClick={() => onSelectExtTab(null)}
-            >
-              <div className={botStyles.channelMain}>
-                <span className={botStyles.channelName}>自动调度（空闲优先）</span>
-                <span className={botStyles.channelMeta}>默认选择第一个空闲标签页</span>
-              </div>
-            </button>
-            {extTabs.map((tab) => {
-              const active = selectedExtTabId === tab.tab_id;
-              return (
-                <button
-                  key={tab.tab_id}
-                  type="button"
-                  className={`${botStyles.channelItem} ${
-                    active ? botStyles.channelItemActive : ''
-                  }`}
-                  onClick={() => onSelectExtTab(tab.tab_id)}
-                >
-                  <div className={botStyles.channelMain}>
-                    <span className={botStyles.channelName} title={tab.title || 'Gemini'}>
-                      #{tab.tab_id} {tab.title || 'Gemini'}
-                    </span>
-                    <span className={botStyles.channelMeta}>{tab.model || 'gemini-web'}</span>
-                  </div>
-                  <div className={botStyles.sidebarBadgeGroup}>
-                    {tab.busy ? (
-                      <span className={`${botStyles.liveBadge} ${botStyles.liveBadgeRunning}`}>
-                        <span className={botStyles.pulseDot} />
-                        生成中
-                      </span>
-                    ) : (
-                      <span className={`${botStyles.softBadge} ${botStyles.softBadgeCyan}`}>
-                        空闲
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </>
-        ) : (
-          <>
             <button
               type="button"
               className={`${botStyles.channelItem} ${

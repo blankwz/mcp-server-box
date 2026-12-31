@@ -434,6 +434,8 @@ pub(super) struct GeminiWebChatReq {
     new_chat: Option<bool>,
     #[serde(default)]
     stream: bool,
+    #[serde(default)]
+    async_mode: bool,
 }
 
 pub(super) async fn gemini_web_chat_api(
@@ -443,6 +445,32 @@ pub(super) async fn gemini_web_chat_api(
     let cfg = state.config.read().await.gemini_web.clone();
     if cfg.is_extension_mode() {
         let new_chat = req.new_chat.unwrap_or(!cfg.continue_session);
+        if req.async_mode {
+            return match state
+                .gemini_web_ext
+                .chat_fire_and_forget(
+                    &req.prompt,
+                    req.system_prompt.as_deref(),
+                    req.model.as_deref(),
+                    new_chat,
+                )
+                .await
+            {
+                Ok(res) => Json(json!({
+                    "ok": true,
+                    "queued_async": true,
+                    "model": res.model,
+                    "finish_reason": "queued",
+                    "content": res.content,
+                }))
+                .into_response(),
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response(),
+            };
+        }
         if req.stream {
             return state
                 .gemini_web_ext
@@ -793,16 +821,39 @@ pub(super) struct NavigateExtTabReq {
     url: String,
 }
 
+fn is_allowed_profile_url(state: &Arc<AppState>, url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower_host = host.to_ascii_lowercase();
+    if lower_host == "gemini.google.com" {
+        return true;
+    }
+    let profiles = crate::web_ai_profiles::load_profiles(&state.config_path);
+    profiles.iter().any(|p| {
+        p.enabled
+            && p.host_patterns
+                .iter()
+                .any(|hp| hp.trim().eq_ignore_ascii_case(&lower_host))
+    })
+}
+
 pub(super) async fn gemini_web_ext_tab_navigate_api(
     State(state): State<Arc<AppState>>,
     Path(tab_id): Path<i64>,
     Json(req): Json<NavigateExtTabReq>,
 ) -> Response {
     let target = req.url.trim();
-    if !target.starts_with("https://gemini.google.com/") {
+    if !is_allowed_profile_url(&state, target) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "仅允许跳转到 https://gemini.google.com/ 会话地址" })),
+            Json(json!({ "error": "仅允许跳转到已启用 Web AI 站点配方中的 HTTPS 会话地址" })),
         )
             .into_response();
     }
@@ -862,10 +913,10 @@ pub(super) async fn gemini_web_ext_tab_open_session_api(
     Json(req): Json<NavigateExtTabReq>,
 ) -> Response {
     let target = req.url.trim();
-    if !target.starts_with("https://gemini.google.com/") {
+    if !is_allowed_profile_url(&state, target) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "仅允许打开 https://gemini.google.com/ 会话地址" })),
+            Json(json!({ "error": "仅允许打开已启用 Web AI 站点配方中的 HTTPS 会话地址" })),
         )
             .into_response();
     }
@@ -895,6 +946,68 @@ pub(super) async fn gemini_web_ext_tab_reload_api(
         Ok(data) => Json(json!({ "ok": true, "tab_id": tab_id, "data": data })).into_response(),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn gemini_web_ext_profiles_get_api(
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let profiles = crate::web_ai_profiles::load_profiles(&state.config_path);
+    let path = crate::web_ai_profiles::profiles_file_path(&state.config_path);
+    Json(json!({
+        "ok": true,
+        "profiles": profiles,
+        "file_path": path.to_string_lossy(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct UpdateExtProfilesReq {
+    profiles: Vec<crate::web_ai_profiles::WebAiSiteProfile>,
+}
+
+pub(super) async fn gemini_web_ext_profiles_put_api(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateExtProfilesReq>,
+) -> Response {
+    if let Err(e) = crate::web_ai_profiles::save_profiles(&state.config_path, &req.profiles) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let pushed = state
+        .gemini_web_ext
+        .broadcast_profiles(&req.profiles)
+        .await;
+    Json(json!({
+        "ok": true,
+        "profiles": req.profiles,
+        "pushed_connections": pushed,
+    }))
+    .into_response()
+}
+
+pub(super) async fn gemini_web_ext_profiles_reset_api(
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    match crate::web_ai_profiles::reset_profiles(&state.config_path) {
+        Ok(profiles) => {
+            let pushed = state.gemini_web_ext.broadcast_profiles(&profiles).await;
+            Json(json!({
+                "ok": true,
+                "profiles": profiles,
+                "pushed_connections": pushed,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),

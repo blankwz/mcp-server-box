@@ -217,6 +217,14 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             get(gemini_web_ext_download_zip_api),
         )
         .route(
+            "/api/admin/gemini-web/extension/profiles",
+            get(gemini_web_ext_profiles_get_api).put(gemini_web_ext_profiles_put_api),
+        )
+        .route(
+            "/api/admin/gemini-web/extension/profiles/reset",
+            post(gemini_web_ext_profiles_reset_api),
+        )
+        .route(
             "/api/admin/patrol/cards",
             get(list_patrol_cards_api).post(upsert_patrol_card_api),
         )
