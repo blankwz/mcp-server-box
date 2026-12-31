@@ -2,6 +2,7 @@
 
 let isBusy = false;
 let stopRequested = false;
+let sessionSwitchedAbort = false;
 let uiActionQueue: Promise<unknown> = Promise.resolve();
 
 function withUiLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -481,6 +482,7 @@ async function runChat(
   }
   isBusy = true;
   stopRequested = false;
+  sessionSwitchedAbort = false;
   try {
     await clickNewChatIfRequested(newChat);
     const input = findInputEl();
@@ -521,6 +523,9 @@ async function runChat(
 
     while (Date.now() < deadline) {
       await sleep(400);
+      if (sessionSwitchedAbort) {
+        return { ok: false, error: sessionSwitchErr };
+      }
       const currentCid = extractConversationId(window.location.href);
       const userQueries = getUserQueryTexts();
       const lastUserHead =
@@ -679,7 +684,11 @@ function findModelSwitcherButton(): HTMLElement | null {
 }
 
 function isModelOptionLocked(el: HTMLElement): boolean {
-  if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') {
+  if (
+    el.hasAttribute('disabled') ||
+    el.getAttribute('aria-disabled') === 'true' ||
+    el.classList.contains('disabled')
+  ) {
     return true;
   }
   const icons = Array.from(el.querySelectorAll('mat-icon, [fonticon], .google-symbols, .material-icons'));
@@ -1016,7 +1025,14 @@ function readCurrentSessionMessages(): {
 }
 
 async function openWebSession(targetUrl: string) {
-  // Allow switching sessions even while an older runChat() is waiting; runChat()'s URL lock will abort cleanly without cross-session bleed.
+  // Allow switching sessions even while an older runChat() is waiting; signal immediate abort and wait briefly for isBusy to clear.
+  if (isBusy) {
+    sessionSwitchedAbort = true;
+    for (let i = 0; i < 6; i++) {
+      await sleep(100);
+      if (!isBusy) break;
+    }
+  }
   const targetCid = extractConversationId(targetUrl);
   if (!targetCid) {
     return { ok: false, error: '无效的 Gemini 会话地址' };

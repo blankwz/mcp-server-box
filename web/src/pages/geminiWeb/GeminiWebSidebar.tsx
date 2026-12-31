@@ -119,7 +119,7 @@ export function GeminiWebSidebar({
           type="primary"
           icon={<PlusOutlined />}
           loading={actionBusy}
-          disabled={chatBusy}
+          disabled={webSessionsLoading}
           onClick={onCreateNewThread}
         >
           新建会话

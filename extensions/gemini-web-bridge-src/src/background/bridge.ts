@@ -216,18 +216,36 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
   if (action === 'reload') {
     try {
       await chrome.tabs.reload(target.tab_id);
+      let sawLoading = false;
       for (let i = 0; i < 25; i++) {
-        await new Promise((r) => setTimeout(r, 320));
+        await new Promise((r) => setTimeout(r, 300));
         const updated = await chrome.tabs.get(target.tab_id);
-        if (updated.status === 'complete') break;
+        if (updated.status === 'loading') {
+          sawLoading = true;
+        } else if (updated.status === 'complete' && (sawLoading || i >= 3)) {
+          break;
+        }
       }
-      await new Promise((r) => setTimeout(r, 600));
+      // Actively probe until the newly injected content script responds
+      let scriptReady = false;
+      for (let attempt = 0; attempt < 15; attempt++) {
+        await new Promise((r) => setTimeout(r, 400));
+        try {
+          const info = await chrome.tabs.sendMessage(target.tab_id, { type: 'probe' });
+          if (info && typeof info === 'object') {
+            scriptReady = true;
+            break;
+          }
+        } catch {
+          // Content script still mounting
+        }
+      }
       sendJson({
         type: 'action_result',
         request_id,
         ok: true,
         error: '',
-        data: { reloaded: true, tab_id: target.tab_id },
+        data: { reloaded: true, ready: scriptReady, tab_id: target.tab_id },
       });
     } catch (e) {
       sendJson({

@@ -378,6 +378,9 @@ export function GeminiWebPage() {
         content: `Chrome 标签页 #${tabId} 需要重新注入扩展脚本才能继续操作，是否立即自动刷新该页面？`,
         okText: '立即刷新',
         cancelText: '稍后再说',
+        afterClose: () => {
+          reloadModalOpenRef.current = false;
+        },
         onCancel: () => {
           reloadModalOpenRef.current = false;
         },
@@ -558,6 +561,7 @@ export function GeminiWebPage() {
       const mapped = mapDomMessagesToItems(res.data?.messages || [], target.model);
       setActiveWebSessionId(res.data?.cid || sess.id);
       setActiveWebSessionTitle(sess.title);
+      lastObservedTabUrlRef.current = res.data?.url || sess.url;
       setWebSessionMessages(mapped);
       setWebSessions((prev) =>
         prev.map((item) => ({ ...item, active: item.id === (res.data?.cid || sess.id) }))
@@ -579,6 +583,11 @@ export function GeminiWebPage() {
 
   const handleCreateNewThread = async () => {
     if (isExtMode) {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+        setChatBusy(false);
+      }
       sessionReqSeqRef.current += 1;
       setActiveWebSessionId('');
       setActiveWebSessionTitle('新会话');
@@ -598,7 +607,10 @@ export function GeminiWebPage() {
           ]);
         } catch (e: unknown) {
           setWebSessionMessages([]);
-          message.warning(e instanceof Error ? e.message : '同步网页端新对话失败');
+          const errText = e instanceof Error ? e.message : '同步网页端新对话失败';
+          if (!promptReloadGeminiTab(errText, handleCreateNewThread)) {
+            message.warning(errText);
+          }
         }
       } else {
         setWebSessionMessages([]);
@@ -667,7 +679,10 @@ export function GeminiWebPage() {
       appendSystemNote(`已远程切换网页模型 → ${nextLabel}`);
       await load(true);
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '远程切换网页模型失败');
+      const errText = e instanceof Error ? e.message : '远程切换网页模型失败';
+      if (!promptReloadGeminiTab(errText, () => handleSwitchExtWebModel(targetModelName))) {
+        message.error(errText);
+      }
     } finally {
       setExtModelBusy(false);
     }
