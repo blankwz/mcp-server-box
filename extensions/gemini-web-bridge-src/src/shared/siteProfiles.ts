@@ -10,6 +10,7 @@ export interface WebAiProfileSelectors {
   new_chat_button: string[];
   sidebar_toggle: string[];
   sidebar_links: string[];
+  sidebar_title?: string[];
   forbidden_ancestors: string[];
 }
 
@@ -20,6 +21,7 @@ export interface WebAiProfileBehavior {
   poll_interval_ms: number;
   click_verify_hit: boolean;
   response_format: 'markdown_dom' | 'inner_text' | string;
+  model_filter_regex?: string;
 }
 
 export interface WebAiSiteProfile {
@@ -122,6 +124,12 @@ export const DEFAULT_GEMINI_PROFILE: WebAiSiteProfile = {
       'mat-sidenav a[href*="/app/"]',
       'nav a[href*="/app/"]',
       'aside a[href*="/app/"]',
+    ],
+    sidebar_title: [
+      '.conversation-title',
+      '[data-test-id="conversation-title"]',
+      '.gds-label-l',
+      'span',
     ],
     forbidden_ancestors: [
       'footer',

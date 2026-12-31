@@ -35,6 +35,8 @@ pub struct WebAiProfileSelectors {
     #[serde(default)]
     pub sidebar_links: Vec<String>,
     #[serde(default)]
+    pub sidebar_title: Vec<String>,
+    #[serde(default)]
     pub forbidden_ancestors: Vec<String>,
 }
 
@@ -54,6 +56,9 @@ pub struct WebAiProfileBehavior {
     /// Response extraction format: `markdown_dom` or `inner_text`.
     #[serde(default = "default_response_format")]
     pub response_format: String,
+    /// Optional regex to exclude non-model items from model dropdown menus.
+    #[serde(default)]
+    pub model_filter_regex: String,
 }
 
 fn default_input_mode() -> String {
@@ -85,6 +90,7 @@ impl Default for WebAiProfileBehavior {
             poll_interval_ms: default_poll_interval_ms(),
             click_verify_hit: true,
             response_format: default_response_format(),
+            model_filter_regex: String::new(),
         }
     }
 }
@@ -201,6 +207,12 @@ pub fn default_profiles() -> Vec<WebAiSiteProfile> {
                     "nav a[href*=\"/app/\"]",
                     "aside a[href*=\"/app/\"]",
                 ]),
+                sidebar_title: vec_str(&[
+                    ".conversation-title",
+                    "[data-test-id=\"conversation-title\"]",
+                    ".gds-label-l",
+                    "span",
+                ]),
                 forbidden_ancestors: vec_str(&[
                     "footer",
                     "[role=\"contentinfo\"]",
@@ -222,6 +234,7 @@ pub fn default_profiles() -> Vec<WebAiSiteProfile> {
                 poll_interval_ms: 400,
                 click_verify_hit: true,
                 response_format: "markdown_dom".to_string(),
+                model_filter_regex: String::new(),
             },
             notes: "默认内置 Google Gemini 网页逆向配方；页面改版时可直接更新 selectors 热生效。".to_string(),
         },
@@ -260,6 +273,7 @@ pub fn default_profiles() -> Vec<WebAiSiteProfile> {
                 ]),
                 sidebar_toggle: vec_str(&["button[data-testid=\"open-sidebar-button\"]"]),
                 sidebar_links: vec_str(&["nav a[href^=\"/c/\"]"]),
+                sidebar_title: vec_str(&["div", "span"]),
                 forbidden_ancestors: vec_str(&["footer", "[data-testid=\"profile-button\"]"]),
             },
             behavior: WebAiProfileBehavior {
@@ -269,6 +283,7 @@ pub fn default_profiles() -> Vec<WebAiSiteProfile> {
                 poll_interval_ms: 400,
                 click_verify_hit: true,
                 response_format: "markdown_dom".to_string(),
+                model_filter_regex: String::new(),
             },
             notes: "预置 ChatGPT 模板；启用前请确认 Chrome 扩展 manifest host_permissions 已包含对应域名。".to_string(),
         },
@@ -300,6 +315,7 @@ pub fn default_profiles() -> Vec<WebAiSiteProfile> {
                 new_chat_button: vec_str(&["a[href=\"/new\"]", "button[aria-label*=\"New chat\" i]"]),
                 sidebar_toggle: vec_str(&["button[aria-label*=\"Open sidebar\" i]"]),
                 sidebar_links: vec_str(&["nav a[href^=\"/chat/\"]"]),
+                sidebar_title: vec_str(&["div", "span"]),
                 forbidden_ancestors: vec_str(&["footer"]),
             },
             behavior: WebAiProfileBehavior {
@@ -309,6 +325,7 @@ pub fn default_profiles() -> Vec<WebAiSiteProfile> {
                 poll_interval_ms: 400,
                 click_verify_hit: true,
                 response_format: "markdown_dom".to_string(),
+                model_filter_regex: String::new(),
             },
             notes: "预置 Claude 模板；启用前请确认 Chrome 扩展 manifest host_permissions 已包含 claude.ai。".to_string(),
         },
@@ -334,6 +351,7 @@ pub fn default_profiles() -> Vec<WebAiSiteProfile> {
                 new_chat_button: vec_str(&["[aria-label*=\"New chat\" i]", "[aria-label*=\"开启新对话\"]"]),
                 sidebar_toggle: vec_str(&[]),
                 sidebar_links: vec_str(&["a[href*=\"/a/chat/s/\"]"]),
+                sidebar_title: vec_str(&["div", "span"]),
                 forbidden_ancestors: vec_str(&["footer"]),
             },
             behavior: WebAiProfileBehavior {
@@ -343,6 +361,7 @@ pub fn default_profiles() -> Vec<WebAiSiteProfile> {
                 poll_interval_ms: 400,
                 click_verify_hit: true,
                 response_format: "markdown_dom".to_string(),
+                model_filter_regex: String::new(),
             },
             notes: "预置 DeepSeek 模板；启用前请确认扩展权限及最新页面 DOM 选择器。".to_string(),
         },
@@ -387,6 +406,10 @@ pub fn validate_profiles(profiles: &[WebAiSiteProfile]) -> Result<()> {
         if !p.conversation_id_regex.trim().is_empty() {
             Regex::new(&p.conversation_id_regex)
                 .with_context(|| format!("站点 '{id}' 的 conversation_id_regex 非法"))?;
+        }
+        if !p.behavior.model_filter_regex.trim().is_empty() {
+            Regex::new(&p.behavior.model_filter_regex)
+                .with_context(|| format!("站点 '{id}' 的 model_filter_regex 非法"))?;
         }
         if !matches!(
             p.behavior.input_mode.as_str(),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Modal, Segmented, Select, Switch, Tooltip, message } from 'antd';
+import { Button, Modal, Segmented, Tooltip, message } from 'antd';
 import {
   AppstoreOutlined,
   BookOutlined,
@@ -7,11 +7,7 @@ import {
   CodeOutlined,
   LinkOutlined,
   ReloadOutlined,
-  SendOutlined,
   SettingOutlined,
-  StopOutlined,
-  SyncOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { ADMIN_UNAUTHORIZED_EVENT, apiFetch, getAdminToken, setAdminToken } from '../api';
 import { useVisibilityPolling } from '../utils/useVisibilityPolling';
@@ -33,17 +29,14 @@ import {
   mapDomMessagesToItems,
   MAX_MSGS_PER_THREAD,
   MAX_THREADS,
-  QUICK_PROMPTS,
   saveStoredThreads,
   type ChatMessageItem,
   type ChatThread,
 } from './geminiWeb/geminiWebUtils';
 import {
-  formatAccountUsage,
   GeminiWebConnectionModal,
   GeminiWebModelsModal,
   GeminiWebSettingsModal,
-  THINKING_OPTIONS,
   type BridgeAccountItem,
   type BridgeGemItem,
   type GeminiWebCatalog,
@@ -52,6 +45,8 @@ import {
 import { GeminiWebProfilesModal } from './geminiWeb/GeminiWebProfilesModal';
 import { GeminiWebChatHeader } from './geminiWeb/GeminiWebChatHeader';
 import { GeminiWebMessageFeed } from './geminiWeb/GeminiWebMessageFeed';
+import { GeminiWebComposer } from './geminiWeb/GeminiWebComposer';
+import { useGeminiWebSidecarActions } from './geminiWeb/useGeminiWebSidecarActions';
 import botStyles from './bots/BotChatroomWorkspace.module.css';
 
 interface BridgeAccountsResponse {
@@ -812,79 +807,29 @@ export function GeminiWebPage() {
     }
   };
 
-  const handleInstall = async () => {
-    setInstalling(true);
-    try {
-      const res = await apiFetch<{ ok: boolean; tag_name: string; asset_name: string }>(
-        '/api/admin/gemini-web/install',
-        { method: 'POST' }
-      );
-      message.success(`本地桥接引擎编译完成：${res.asset_name}（${res.tag_name}）`);
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '编译本地桥接引擎失败');
-    } finally {
-      setInstalling(false);
-    }
-  };
-
-  const handleStart = async () => {
-    setActionBusy(true);
-    try {
-      const res = await apiFetch<{ ok: boolean; pid: number }>('/api/admin/gemini-web/start', {
-        method: 'POST',
-      });
-      message.success(`gemini-web-bridge 边车已启动（PID ${res.pid}）`);
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '启动边车失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleStop = async () => {
-    setActionBusy(true);
-    try {
-      await apiFetch('/api/admin/gemini-web/stop', { method: 'POST' });
-      message.success('已停止 gemini-web-bridge 边车');
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '停止边车失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleKeepalive = async (force: boolean) => {
-    setActionBusy(true);
-    try {
-      const res = await apiFetch<{
-        ok: boolean;
-        action: string;
-        usable_models_before: number;
-        usable_models_after: number;
-        stderr: string;
-      }>('/api/admin/gemini-web/keepalive', {
-        method: 'POST',
-        body: JSON.stringify({ force }),
-      });
-      if (res.action === 'healthy') {
-        message.info(`当前已有 ${res.usable_models_after} 个可用模型，无需刷新`);
-      } else if (res.ok) {
-        message.success(
-          `CDP 会话刷新完成（可用模型：${res.usable_models_before} -> ${res.usable_models_after}）`
-        );
-      } else {
-        message.warning(`CDP 刷新返回异常：${res.stderr || '请确认本机 Chrome 已开启远程调试端口'}`);
-      }
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : 'CDP 保活刷新失败');
-    } finally {
-      setActionBusy(false);
-    }
-  };
+  const {
+    handleInstall,
+    handleStart,
+    handleStop,
+    handleKeepalive,
+    handleImportChrome,
+    handleImportCdp,
+    handleImportCookie,
+    handleVerifyAccount,
+    handleFetchAccountUsage,
+    handleToggleAccount,
+    handleDeleteAccount,
+  } = useGeminiWebSidecarActions({
+    cdpAddressInput,
+    cookieInput,
+    selectedAccountId,
+    setInstalling,
+    setActionBusy,
+    setAccountBusy,
+    setCookieInput,
+    setSelectedAccountId,
+    load,
+  });
 
   const handleDoctor = async () => {
     setActionBusy(true);
@@ -953,135 +898,6 @@ export function GeminiWebPage() {
       }
     } finally {
       setActionBusy(false);
-    }
-  };
-
-  const handleImportChrome = async () => {
-    setAccountBusy(true);
-    try {
-      const res = await apiFetch<{ ok: boolean; imported?: string[]; errors?: string[] }>(
-        '/api/admin/gemini-web/accounts/import/chrome',
-        { method: 'POST', body: JSON.stringify({}) }
-      );
-      if (res.imported && res.imported.length > 0) {
-        message.success(`已从本机 Chrome 导入 ${res.imported.length} 个账号`);
-      } else {
-        message.warning(res.errors?.join('；') || '未发现可导入的 Chrome 账号');
-      }
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '从 Chrome 导入账号失败');
-    } finally {
-      setAccountBusy(false);
-    }
-  };
-
-  const handleImportCdp = async () => {
-    setAccountBusy(true);
-    try {
-      const res = await apiFetch<{ ok: boolean; imported?: string[]; errors?: string[] }>(
-        '/api/admin/gemini-web/accounts/import/cdp',
-        { method: 'POST', body: JSON.stringify({ address: cdpAddressInput.trim() || '127.0.0.1:9222' }) }
-      );
-      if (res.imported && res.imported.length > 0) {
-        message.success(`已从 CDP 导入 ${res.imported.length} 个账号`);
-      } else {
-        message.warning(res.errors?.join('；') || 'CDP 导入未发现账号');
-      }
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '从 CDP 导入账号失败');
-    } finally {
-      setAccountBusy(false);
-    }
-  };
-
-  const handleImportCookie = async () => {
-    const raw = cookieInput.trim();
-    if (!raw) {
-      message.warning('请先粘贴 Google Cookie 或 cURL 命令');
-      return;
-    }
-    setAccountBusy(true);
-    try {
-      const res = await apiFetch<{ ok: boolean; id?: string }>(
-        '/api/admin/gemini-web/accounts/import/cookie',
-        { method: 'POST', body: JSON.stringify({ cookies: raw }) }
-      );
-      message.success(`已导入账号：${res.id || '成功'}`);
-      setCookieInput('');
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '导入 Cookie 失败');
-    } finally {
-      setAccountBusy(false);
-    }
-  };
-
-  const handleVerifyAccount = async (id: string) => {
-    setAccountBusy(true);
-    try {
-      await apiFetch(`/api/admin/gemini-web/accounts/${encodeURIComponent(id)}/verify`, {
-        method: 'POST',
-      });
-      message.success(`已触发账号 ${id} 重新核验`);
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '重新核验账号失败');
-    } finally {
-      setAccountBusy(false);
-    }
-  };
-
-  const handleFetchAccountUsage = async (id: string) => {
-    setAccountBusy(true);
-    try {
-      const res = await apiFetch<{ ok?: boolean; usage?: Record<string, unknown> | null; note?: string }>(
-        `/api/admin/gemini-web/accounts/${encodeURIComponent(id)}/usage`,
-        { method: 'POST' }
-      );
-      if (res.usage) {
-        message.success(`账号 ${id} 额度：${formatAccountUsage(res.usage)}`);
-      } else {
-        message.info(res.note || `账号 ${id} 官网未下发限流窗口（免费版账号通常不返回具体配额）`);
-      }
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '查询账号额度失败');
-    } finally {
-      setAccountBusy(false);
-    }
-  };
-
-  const handleToggleAccount = async (id: string, enabled: boolean) => {
-    setAccountBusy(true);
-    try {
-      await apiFetch(`/api/admin/gemini-web/accounts/${encodeURIComponent(id)}/toggle`, {
-        method: 'POST',
-        body: JSON.stringify({ enabled }),
-      });
-      message.success(enabled ? `已启用账号 ${id}` : `已停用账号 ${id}`);
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '切换账号启停状态失败');
-    } finally {
-      setAccountBusy(false);
-    }
-  };
-
-  const handleDeleteAccount = async (id: string) => {
-    setAccountBusy(true);
-    try {
-      await apiFetch(`/api/admin/gemini-web/accounts/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      message.success(`已删除账号 ${id}`);
-      if (selectedAccountId === id) setSelectedAccountId('');
-      await load();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '删除账号失败');
-    } finally {
-      setAccountBusy(false);
     }
   };
 
@@ -1685,184 +1501,35 @@ export function GeminiWebPage() {
           />
 
           {/* Bottom Composer */}
-          <div className={botStyles.composer}>
-            <div className={botStyles.composerBox}>
-              <div className={botStyles.composerTop}>
-                <div className={botStyles.composerControls}>
-                  {isExtMode ? (
-                    <>
-                      <Select
-                        size="small"
-                        variant="borderless"
-                        loading={extModelBusy}
-                        disabled={!activeExtTab || chatBusy || extWebModelOptions.length === 0}
-                        value={activeExtModelSelectValue}
-                        placeholder={
-                          extWebModelOptions.length === 0
-                            ? activeExtTab?.model && activeExtTab.model !== 'gemini-web'
-                              ? `${activeExtTab.model}（当前模式不可切）`
-                              : '当前模式无模型菜单'
-                            : activeExtTab?.model || '远程切换网页模型'
-                        }
-                        options={extWebModelOptions}
-                        onChange={(val) => void handleSwitchExtWebModel(val)}
-                      />
-                      <Tooltip title="从 Chrome 网页端实时读取可选模型菜单">
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<SyncOutlined />}
-                          loading={extModelBusy}
-                          disabled={!activeExtTab || chatBusy}
-                          onClick={() => void handleRefreshExtModels()}
-                        />
-                      </Tooltip>
-                    </>
-                  ) : (
-                    <>
-                      <Select
-                        size="small"
-                        variant="borderless"
-                        value={chatModel}
-                        onChange={setChatModel}
-                        options={modelSelectOptions}
-                      />
-                      <Select
-                        size="small"
-                        variant="borderless"
-                        value={chatThinking}
-                        onChange={setChatThinking}
-                        options={THINKING_OPTIONS}
-                      />
-                    </>
-                  )}
-                  <Tooltip title="开启后发送消息时自动在开头注入 @MCP名称（若已包含则不重复注入）">
-                    <Switch
-                      size="small"
-                      checked={autoMcpEnabled}
-                      onChange={setAutoMcpEnabled}
-                      checkedChildren="自动 @MCP"
-                      unCheckedChildren="不注入 @"
-                    />
-                  </Tooltip>
-                  {autoMcpEnabled && (
-                    <Input
-                      size="small"
-                      prefix="@"
-                      maxLength={32}
-                      className={botStyles.mcpPrefixInput}
-                      value={autoMcpName.replace(/^@+/, '')}
-                      onChange={(e) => setAutoMcpName(e.target.value.replace(/^@+/, ''))}
-                      placeholder="McpHome"
-                    />
-                  )}
-                </div>
-                {isExtMode && (
-                  <div className="mb-row">
-                    <Tooltip title="同步模式：发送后实时等待并流式展示网页回复；异步队列：按队列触发网页发送后立即返回，不阻塞当前页面操作或会话切换">
-                      <Switch
-                        size="small"
-                        checked={asyncQueueMode}
-                        onChange={setAsyncQueueMode}
-                        checkedChildren="异步队列"
-                        unCheckedChildren="同步实时"
-                      />
-                    </Tooltip>
-                    <Tooltip title="开启后每次发送都会先让网页端点击「新对话」；关闭则继续在当前网页会话中追问">
-                      <Switch
-                        size="small"
-                        checked={chatNewTabSession}
-                        onChange={setChatNewTabSession}
-                        checkedChildren="每次新开对话"
-                        unCheckedChildren="续接当前对话"
-                      />
-                    </Tooltip>
-                  </div>
-                )}
-              </div>
-
-              {!draft.trim() && (
-                <div className={botStyles.quickPromptBar}>
-                  <ThunderboltOutlined className="mb-muted" />
-                  {QUICK_PROMPTS.map((qp) => (
-                    <button
-                      key={qp}
-                      type="button"
-                      className={botStyles.quickPromptChip}
-                      disabled={!status?.reachable || chatBusy}
-                      onClick={() => void handleSendChat(qp)}
-                    >
-                      {qp}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className={botStyles.composerInputRow}>
-                <Input.TextArea
-                  variant="borderless"
-                  className={botStyles.composerTextarea}
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder={
-                    status?.reachable
-                      ? autoMcpEnabled && autoMcpName.trim()
-                        ? `输入消息（自动注入 @${autoMcpName.trim().replace(/^@+/, '')}），按 Enter 发送（Shift+Enter 换行）…`
-                        : '输入消息，按 Enter 发送（Shift+Enter 换行）…'
-                      : '请先在右上角完成配对或启动边车…'
-                  }
-                  autoSize={{ minRows: 2, maxRows: 5 }}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === 'Enter' &&
-                      !e.shiftKey &&
-                      !e.nativeEvent.isComposing &&
-                      status?.reachable &&
-                      (!chatBusy || (isExtMode && asyncQueueMode))
-                    ) {
-                      e.preventDefault();
-                      void handleSendChat();
-                    }
-                  }}
-                />
-                {chatBusy && !(isExtMode && asyncQueueMode) ? (
-                  <Tooltip title="中止当前流式等待并向 Chrome 标签页发送停止指令">
-                    <Button
-                      danger
-                      type="primary"
-                      size="middle"
-                      icon={<StopOutlined />}
-                      onClick={() => void handleAbortChat()}
-                    >
-                      中止
-                    </Button>
-                  </Tooltip>
-                ) : (
-                  <Tooltip
-                    title={
-                      isExtMode && asyncQueueMode
-                        ? '异步入队：立即排队触发网页发送，不阻塞当前界面（Enter 发送，Shift+Enter 换行）'
-                        : '同步发送：实时等待并流式接收网页端回复（Enter 发送，Shift+Enter 换行）'
-                    }
-                  >
-                    <Button
-                      type="primary"
-                      size="middle"
-                      icon={<SendOutlined />}
-                      disabled={!status?.reachable}
-                      onClick={() => void handleSendChat()}
-                    >
-                      {isExtMode && asyncQueueMode
-                        ? pendingAsyncCount > 0
-                          ? `入队 (${pendingAsyncCount})`
-                          : '入队发送'
-                        : '发送'}
-                    </Button>
-                  </Tooltip>
-                )}
-              </div>
-            </div>
-          </div>
+          <GeminiWebComposer
+            isExtMode={isExtMode}
+            reachable={Boolean(status?.reachable)}
+            chatBusy={chatBusy}
+            extModelBusy={extModelBusy}
+            activeExtTab={activeExtTab}
+            extWebModelOptions={extWebModelOptions}
+            activeExtModelSelectValue={activeExtModelSelectValue}
+            onSwitchExtWebModel={(val) => void handleSwitchExtWebModel(val)}
+            onRefreshExtModels={() => void handleRefreshExtModels()}
+            chatModel={chatModel}
+            onChangeChatModel={setChatModel}
+            modelSelectOptions={modelSelectOptions}
+            chatThinking={chatThinking}
+            onChangeChatThinking={setChatThinking}
+            autoMcpEnabled={autoMcpEnabled}
+            onChangeAutoMcpEnabled={setAutoMcpEnabled}
+            autoMcpName={autoMcpName}
+            onChangeAutoMcpName={setAutoMcpName}
+            asyncQueueMode={asyncQueueMode}
+            onChangeAsyncQueueMode={setAsyncQueueMode}
+            chatNewTabSession={chatNewTabSession}
+            onChangeChatNewTabSession={setChatNewTabSession}
+            pendingAsyncCount={pendingAsyncCount}
+            draft={draft}
+            onChangeDraft={setDraft}
+            onSendChat={(qp) => void handleSendChat(qp)}
+            onAbortChat={() => void handleAbortChat()}
+          />
         </section>
       </div>
 
