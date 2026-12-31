@@ -17,6 +17,7 @@ import {
   findInputEl,
   getActiveProfile,
   isGenerating,
+  probeActiveSelectors,
   setActiveProfile,
 } from './bridge/profileRuntime';
 import {
@@ -59,6 +60,10 @@ export function initGeminiBridgeContent(): void {
         ready: Boolean(findInputEl()),
         site_id: getActiveProfile()?.id || 'gemini',
       });
+      return false;
+    }
+    if (msg.type === 'probe_selectors') {
+      sendResponse(probeActiveSelectors());
       return false;
     }
     if (msg.type === 'run_chat') {

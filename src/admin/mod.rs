@@ -21,6 +21,7 @@ mod auth;
 mod bots_patrol;
 mod core;
 mod gemini_bridge;
+mod gemini_bridge_ext;
 mod magpie_chat;
 mod nodes_diag;
 mod ops_channels;
@@ -35,6 +36,7 @@ use auth::*;
 use bots_patrol::*;
 use core::*;
 use gemini_bridge::*;
+use gemini_bridge_ext::*;
 use magpie_chat::*;
 use nodes_diag::*;
 use ops_channels::*;
@@ -211,6 +213,10 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/admin/gemini-web/extension/tabs/{tab_id}/reload",
             post(gemini_web_ext_tab_reload_api),
+        )
+        .route(
+            "/api/admin/gemini-web/extension/tabs/{tab_id}/probe-selectors",
+            get(gemini_web_ext_tab_probe_selectors_api),
         )
         .route(
             "/api/admin/gemini-web/extension/download",

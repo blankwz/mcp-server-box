@@ -2,14 +2,16 @@
 // Bridges logged-in gemini.google.com tabs to local mcp-server-box via loopback WebSocket.
 
 import type { BridgeTabInfo } from '../shared/types';
-import {
-  DEFAULT_GEMINI_PROFILE,
-  loadStoredSiteProfiles,
-  matchSiteProfile,
-  saveStoredSiteProfiles,
-  type WebAiSiteProfile,
-} from '../shared/siteProfiles';
+import { saveStoredSiteProfiles, type WebAiSiteProfile } from '../shared/siteProfiles';
 import { isQuotaSyncTab } from './quotaSync';
+import { enqueueTabOp, getTabQueueDepth } from './tabQueue';
+import {
+  getActiveTabsMap,
+  isAllowedTargetUrl,
+  isGeminiUsageUrl,
+  scanWebAiTabs,
+  setCachedSiteProfiles,
+} from './tabScanner';
 
 const DEFAULT_WS_URL = 'ws://127.0.0.1:18787/ws/gemini-web-ext';
 const RECONNECT_ALARM = 'mcpbox-gemini-ext-keepalive';
@@ -18,39 +20,6 @@ let ws: WebSocket | null = null;
 let wsState: 'disconnected' | 'connecting' | 'connected' = 'disconnected';
 let lastError = '';
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let activeTabs = new Map<number, BridgeTabInfo>();
-let cachedSiteProfiles: WebAiSiteProfile[] = [DEFAULT_GEMINI_PROFILE];
-const tabQueues = new Map<number, Promise<unknown>>();
-const tabQueueDepths = new Map<number, number>();
-
-function getTabQueueDepth(tabId: number): number {
-  return tabQueueDepths.get(tabId) || 0;
-}
-
-function enqueueTabOp<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
-  const prevDepth = tabQueueDepths.get(tabId) || 0;
-  tabQueueDepths.set(tabId, prevDepth + 1);
-  const prev = tabQueues.get(tabId) || Promise.resolve();
-  const run = prev.then(fn, fn);
-  const settled = run.finally(() => {
-    const nextDepth = Math.max(0, (tabQueueDepths.get(tabId) || 1) - 1);
-    if (nextDepth === 0) {
-      tabQueueDepths.delete(tabId);
-    } else {
-      tabQueueDepths.set(tabId, nextDepth);
-    }
-    if (tabQueues.get(tabId) === settled) {
-      tabQueues.delete(tabId);
-    }
-  });
-  tabQueues.set(tabId, settled);
-  return run;
-}
-
-async function ensureProfilesLoaded(): Promise<WebAiSiteProfile[]> {
-  cachedSiteProfiles = await loadStoredSiteProfiles();
-  return cachedSiteProfiles;
-}
 
 async function getConfig(): Promise<{ wsUrl: string; token: string }> {
   const data = await chrome.storage.local.get(['wsUrl', 'token']);
@@ -79,61 +48,6 @@ function buildSocketUrl(base: string, token: string): string | null {
   }
 }
 
-function isGeminiUsageUrl(url?: string): boolean {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url);
-    return parsed.hostname === 'gemini.google.com' && /\/usage(?:\/|$)/i.test(parsed.pathname);
-  } catch {
-    return false;
-  }
-}
-
-async function scanGeminiTabs(): Promise<BridgeTabInfo[]> {
-  const profiles = await ensureProfilesLoaded();
-  const urlPatterns = new Set<string>(['https://gemini.google.com/*']);
-  for (const p of profiles) {
-    if (!p.enabled) continue;
-    for (const h of p.host_patterns || []) {
-      const clean = String(h || '').trim().toLowerCase();
-      if (clean) urlPatterns.add(`https://${clean}/*`);
-    }
-  }
-  const tabs = await chrome.tabs.query({ url: Array.from(urlPatterns) });
-  const next = new Map<number, BridgeTabInfo>();
-  for (const tab of tabs) {
-    if (!tab.id) continue;
-    // Skip temporary quota-sync background tabs and ignored paths (e.g. /usage)
-    if (isQuotaSyncTab(tab.id)) continue;
-    if (isGeminiUsageUrl(tab.url)) continue;
-    const matchedProfile = matchSiteProfile(tab.url || '', profiles);
-    if (!matchedProfile) continue;
-
-    let model = matchedProfile.id === 'gemini' ? 'gemini-web' : matchedProfile.id;
-    let busy = false;
-    try {
-      const info = await chrome.tabs.sendMessage(tab.id, { type: 'probe' });
-      if (info && typeof info === 'object') {
-        if (info.model) model = String(info.model);
-        busy = Boolean(info.busy);
-      }
-    } catch {
-      // Content script may still be loading
-    }
-    next.set(tab.id, {
-      tab_id: tab.id,
-      url: tab.url || '',
-      title: tab.title || matchedProfile.name || 'Web AI',
-      model,
-      busy,
-      site_id: matchedProfile.id,
-      queue_depth: getTabQueueDepth(tab.id),
-    });
-  }
-  activeTabs = next;
-  return Array.from(activeTabs.values());
-}
-
 function sendJson(obj: Record<string, unknown>): void {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(obj));
@@ -141,7 +55,7 @@ function sendJson(obj: Record<string, unknown>): void {
 }
 
 async function pushTabsUpdate(): Promise<void> {
-  const tabs = await scanGeminiTabs();
+  const tabs = await scanWebAiTabs();
   sendJson({ type: 'tabs_update', tabs });
 }
 
@@ -186,7 +100,7 @@ async function connect(): Promise<void> {
     if (ws !== socket) return;
     wsState = 'connected';
     lastError = '';
-    const tabs = await scanGeminiTabs();
+    const tabs = await scanWebAiTabs();
     if (ws !== socket) return;
     const version = (() => {
       try {
@@ -212,9 +126,9 @@ async function connect(): Promise<void> {
     }
     if (msg.type === 'profiles_sync' && Array.isArray(msg.profiles)) {
       const nextProfiles = msg.profiles as WebAiSiteProfile[];
-      cachedSiteProfiles = nextProfiles;
+      setCachedSiteProfiles(nextProfiles);
       void saveStoredSiteProfiles(nextProfiles).then(async () => {
-        const tabs = await scanGeminiTabs();
+        const tabs = await scanWebAiTabs();
         for (const t of tabs) {
           void chrome.tabs
             .sendMessage(t.tab_id, { type: 'profiles_updated', profiles: nextProfiles })
@@ -267,7 +181,7 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
   const model = String(msg.model || '');
   const navUrl = String(msg.url || '');
 
-  const tabs = await scanGeminiTabs();
+  const tabs = await scanWebAiTabs();
   const target =
     tab_id != null ? tabs.find((t) => t.tab_id === tab_id) : tabs[0];
   if (!target) {
@@ -315,9 +229,6 @@ async function executeQueuedTabAction(
   model: string,
   navUrl: string
 ): Promise<void> {
-  const isAllowedTargetUrl = (u: string) =>
-    u.startsWith('https://gemini.google.com/') ||
-    Boolean(matchSiteProfile(u, cachedSiteProfiles));
   if (action === 'reload') {
     try {
       await chrome.tabs.reload(target.tab_id);
@@ -478,7 +389,9 @@ async function executeQueuedTabAction(
             ? 'list_sessions'
             : action === 'read_messages'
               ? 'read_messages'
-              : 'new_chat';
+              : action === 'probe_selectors'
+                ? 'probe_selectors'
+                : 'new_chat';
   try {
     const res = await chrome.tabs.sendMessage(target.tab_id, {
       type: msgType,
@@ -500,6 +413,8 @@ async function executeQueuedTabAction(
         url: (res && res.url) || '',
         title: (res && res.title) || '',
         messages: Array.isArray(res && res.messages) ? res.messages : [],
+        profile_id: (res && res.profile_id) || '',
+        report: (res && res.report) || null,
       },
     });
   } catch (e) {
@@ -523,7 +438,7 @@ async function handleChatRequest(msg: Record<string, unknown>): Promise<void> {
   const fire_and_forget = Boolean(msg.fire_and_forget);
   const timeout_secs = Number(msg.timeout_secs) || 180;
 
-  const tabs = await scanGeminiTabs();
+  const tabs = await scanWebAiTabs();
   let target = tab_id != null ? tabs.find((t) => t.tab_id === tab_id) : undefined;
   if (tab_id == null) {
     target = tabs.find((t) => !t.busy) || tabs[0];
@@ -546,11 +461,12 @@ async function handleChatRequest(msg: Record<string, unknown>): Promise<void> {
     : prompt;
 
   await enqueueTabOp(targetTab.tab_id, async () => {
-    const liveTab = activeTabs.get(targetTab.tab_id) || targetTab;
+    const tabsMap = getActiveTabsMap();
+    const liveTab = tabsMap.get(targetTab.tab_id) || targetTab;
     liveTab.busy = true;
     liveTab.queue_depth = getTabQueueDepth(targetTab.tab_id);
-    activeTabs.set(targetTab.tab_id, liveTab);
-    sendJson({ type: 'tabs_update', tabs: Array.from(activeTabs.values()) });
+    tabsMap.set(targetTab.tab_id, liveTab);
+    sendJson({ type: 'tabs_update', tabs: Array.from(tabsMap.values()) });
 
     try {
       const res = await chrome.tabs.sendMessage(targetTab.tab_id, {
@@ -596,7 +512,7 @@ export function initBridge(): void {
     if (msg.type === 'popup_status') {
       (async () => {
         const cfg = await getConfig();
-        const tabs = await scanGeminiTabs();
+        const tabs = await scanWebAiTabs();
         sendResponse({
           state: wsState,
           lastError,
@@ -661,7 +577,7 @@ export function initBridge(): void {
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
-    if (activeTabs.has(tabId)) {
+    if (getActiveTabsMap().has(tabId)) {
       void pushTabsUpdate();
     }
   });

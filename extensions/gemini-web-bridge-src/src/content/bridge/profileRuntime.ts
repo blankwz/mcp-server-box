@@ -110,3 +110,35 @@ export function isInsideForbiddenFooter(el: Element): boolean {
     );
   }
 }
+
+export function probeActiveSelectors(): {
+  ok: boolean;
+  profile_id: string;
+  report: Record<string, { matched: number; winning_selector: string }>;
+} {
+  const selectors = activeProfile?.selectors || DEFAULT_GEMINI_PROFILE.selectors;
+  const report: Record<string, { matched: number; winning_selector: string }> = {};
+  for (const [key, list] of Object.entries(selectors)) {
+    const arr = Array.isArray(list) ? list : [];
+    let matched = 0;
+    let winning = '';
+    for (const sel of arr) {
+      try {
+        const count = document.querySelectorAll(sel).length;
+        if (count > 0) {
+          matched = count;
+          winning = sel;
+          break;
+        }
+      } catch {
+        // ignore invalid selector
+      }
+    }
+    report[key] = { matched, winning_selector: winning };
+  }
+  return {
+    ok: true,
+    profile_id: activeProfile?.id || 'gemini',
+    report,
+  };
+}
