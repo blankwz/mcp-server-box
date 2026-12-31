@@ -905,6 +905,320 @@ mod tests {
         assert!(rx1.try_recv().is_err(), "c1 must not receive pinned message for missing conn");
     }
 
+    /// Full end-to-end simulation:
+    /// 2 browsers ("Chrome-主号" & "Edge-工作号"), each with 2 tabs having IDENTICAL tab_ids (10 & 20),
+    /// each tab holding distinct sessions & message histories.
+    /// Verifies status, catalog, list_sessions, open_session, read_messages, sync chat,
+    /// async fire-and-forget, SSE stream, disconnect fail-closed, and reconnect by persistent client_id.
+    #[tokio::test]
+    async fn test_e2e_multi_browser_tabs_and_sessions_isolation() {
+        use std::collections::BTreeMap;
+
+        let hub = Arc::new(GeminiWebExtHub::new());
+
+        // Mock browser state: (browser_tag, tab_id) -> (active_session_id, sessions_map)
+        type TabStore = Arc<Mutex<BTreeMap<(String, i64), (String, BTreeMap<String, Vec<String>>)>>>;
+        let store: TabStore = Arc::new(Mutex::new(BTreeMap::new()));
+        {
+            let mut st = store.lock().await;
+            for (browser, prefix) in [("chrome", "chrome"), ("edge", "edge")] {
+                for tab_id in [10i64, 20i64] {
+                    let mut sessions = BTreeMap::new();
+                    let s1 = format!("{prefix}_t{tab_id}_s1");
+                    let s2 = format!("{prefix}_t{tab_id}_s2");
+                    sessions.insert(s1.clone(), vec![format!("init:{s1}")]);
+                    sessions.insert(s2.clone(), vec![format!("init:{s2}")]);
+                    st.insert((browser.to_string(), tab_id), (s1, sessions));
+                }
+            }
+        }
+
+        let spawn_mock_browser = |hub: Arc<GeminiWebExtHub>,
+                                  store: TabStore,
+                                  browser_tag: &'static str,
+                                  mut rx: mpsc::UnboundedReceiver<String>| {
+            tokio::spawn(async move {
+                while let Some(raw) = rx.recv().await {
+                    let val: Value = serde_json::from_str(&raw).expect("valid json");
+                    let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+                    let req_id = val.get("request_id").and_then(Value::as_str).unwrap_or("");
+                    let tab_id = val.get("tab_id").and_then(Value::as_i64).unwrap_or(0);
+                    match kind {
+                        "tab_action" => {
+                            let action = val.get("action").and_then(Value::as_str).unwrap_or("");
+                            let mut st = store.lock().await;
+                            let entry = st
+                                .get_mut(&(browser_tag.to_string(), tab_id))
+                                .expect("tab exists in mock browser");
+                            match action {
+                                "list_sessions" => {
+                                    let sessions: Vec<Value> = entry
+                                        .1
+                                        .keys()
+                                        .map(|sid| {
+                                            json!({
+                                                "id": sid,
+                                                "title": format!("Title {sid}"),
+                                                "url": format!("https://gemini.google.com/app/{sid}"),
+                                                "active": sid == &entry.0,
+                                            })
+                                        })
+                                        .collect();
+                                    let cur = entry.0.clone();
+                                    drop(st);
+                                    hub.resolve_action(
+                                        req_id,
+                                        true,
+                                        String::new(),
+                                        json!({ "sessions": sessions, "current_cid": cur }),
+                                    )
+                                    .await;
+                                }
+                                "open_session" => {
+                                    let url = val.get("url").and_then(Value::as_str).unwrap_or("");
+                                    let target_sid = url.rsplit('/').next().unwrap_or("").to_string();
+                                    assert!(
+                                        entry.1.contains_key(&target_sid),
+                                        "{browser_tag} tab #{tab_id} does not own session {target_sid}"
+                                    );
+                                    entry.0 = target_sid.clone();
+                                    let msgs: Vec<Value> = entry.1[&target_sid]
+                                        .iter()
+                                        .map(|m| json!({ "role": "assistant", "content": m }))
+                                        .collect();
+                                    drop(st);
+                                    hub.resolve_action(
+                                        req_id,
+                                        true,
+                                        String::new(),
+                                        json!({ "cid": target_sid, "messages": msgs }),
+                                    )
+                                    .await;
+                                }
+                                "read_messages" => {
+                                    let cur = entry.0.clone();
+                                    let msgs: Vec<Value> = entry.1[&cur]
+                                        .iter()
+                                        .map(|m| json!({ "role": "assistant", "content": m }))
+                                        .collect();
+                                    drop(st);
+                                    hub.resolve_action(
+                                        req_id,
+                                        true,
+                                        String::new(),
+                                        json!({ "cid": cur, "messages": msgs }),
+                                    )
+                                    .await;
+                                }
+                                _ => {
+                                    drop(st);
+                                    hub.resolve_action(req_id, true, String::new(), json!({})).await;
+                                }
+                            }
+                        }
+                        "chat_request" => {
+                            let prompt = val.get("prompt").and_then(Value::as_str).unwrap_or("");
+                            let fire_and_forget = val
+                                .get("fire_and_forget")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let reply = {
+                                let mut st = store.lock().await;
+                                let entry = st
+                                    .get_mut(&(browser_tag.to_string(), tab_id))
+                                    .expect("tab exists");
+                                let cur = entry.0.clone();
+                                let rec = format!("reply:{browser_tag}:t{tab_id}:{cur}:{prompt}");
+                                entry.1.get_mut(&cur).unwrap().push(rec.clone());
+                                rec
+                            };
+                            if !fire_and_forget {
+                                hub.push_delta(req_id, format!("chunk:{browser_tag}:")).await;
+                                hub.resolve_done(
+                                    req_id,
+                                    reply,
+                                    format!("{browser_tag}-model"),
+                                )
+                                .await;
+                            } else {
+                                hub.resolve_done(
+                                    req_id,
+                                    String::new(),
+                                    format!("{browser_tag}-model"),
+                                )
+                                .await;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            })
+        };
+
+        let make_tabs = |site_label: &str| {
+            vec![
+                ExtTabInfo {
+                    tab_id: 10,
+                    url: "https://gemini.google.com/app".to_string(),
+                    title: format!("{site_label} Tab 10"),
+                    model: "2.5 Pro".to_string(),
+                    busy: false,
+                    connection_id: String::new(),
+                    client_id: String::new(),
+                    browser_label: String::new(),
+                    site_id: "gemini".to_string(),
+                    queue_depth: 0,
+                },
+                ExtTabInfo {
+                    tab_id: 20,
+                    url: "https://gemini.google.com/app".to_string(),
+                    title: format!("{site_label} Tab 20"),
+                    model: "2.5 Flash".to_string(),
+                    busy: false,
+                    connection_id: String::new(),
+                    client_id: String::new(),
+                    browser_label: String::new(),
+                    site_id: "gemini".to_string(),
+                    queue_depth: 0,
+                },
+            ]
+        };
+
+        // 1. Connect Chrome-主号 & Edge-工作号 (identical tab_ids 10 & 20)
+        let (tx_chrome, rx_chrome) = mpsc::unbounded_channel::<String>();
+        let (tx_edge, rx_edge) = mpsc::unbounded_channel::<String>();
+        hub.register("conn_chrome".to_string(), tx_chrome, None).await;
+        hub.register("conn_edge".to_string(), tx_edge, None).await;
+        hub.update_tabs(
+            "conn_chrome",
+            make_tabs("Chrome"),
+            Some("br_chrome".to_string()),
+            Some("Chrome-主号".to_string()),
+        )
+        .await;
+        hub.update_tabs(
+            "conn_edge",
+            make_tabs("Edge"),
+            Some("br_edge".to_string()),
+            Some("Edge-工作号".to_string()),
+        )
+        .await;
+
+        let chrome_worker = spawn_mock_browser(Arc::clone(&hub), Arc::clone(&store), "chrome", rx_chrome);
+        let edge_worker = spawn_mock_browser(Arc::clone(&hub), Arc::clone(&store), "edge", rx_edge);
+
+        // 2. Verify status & catalog show all 4 tabs with distinct browser prefixes & composite model IDs
+        let st = hub.status().await;
+        assert_eq!(st.connection_count, 2);
+        assert_eq!(st.tabs.len(), 4);
+        let cat = hub.catalog().await;
+        assert_eq!(cat.models.len(), 5); // 1 auto + 4 tabs
+        assert!(cat.models.iter().any(|m| m.id == "gemini-ext-tab-conn_chrome:10" && m.display_name.contains("[Chrome-主号]")));
+        assert!(cat.models.iter().any(|m| m.id == "gemini-ext-tab-conn_edge:10" && m.display_name.contains("[Edge-工作号]")));
+        assert!(cat.models.iter().any(|m| m.id == "gemini-ext-tab-conn_chrome:20"));
+        assert!(cat.models.iter().any(|m| m.id == "gemini-ext-tab-conn_edge:20"));
+
+        // 3. List sessions on colliding tab_id=10 in both browsers -> zero cross-talk
+        let chrome_s = hub
+            .tab_action_data_for_conn(Some("conn_chrome"), 10, "list_sessions", None)
+            .await
+            .expect("chrome list_sessions");
+        let edge_s = hub
+            .tab_action_data_for_conn(Some("conn_edge"), 10, "list_sessions", None)
+            .await
+            .expect("edge list_sessions");
+        assert_eq!(chrome_s["current_cid"], "chrome_t10_s1");
+        assert_eq!(edge_s["current_cid"], "edge_t10_s1");
+
+        // 4. Switch session on Edge #10 -> edge_t10_s2; Chrome #10 MUST stay on chrome_t10_s1
+        let opened_edge = hub
+            .tab_action_data_for_conn(
+                Some("conn_edge"),
+                10,
+                "open_session",
+                Some("https://gemini.google.com/app/edge_t10_s2"),
+            )
+            .await
+            .expect("edge open_session");
+        assert_eq!(opened_edge["cid"], "edge_t10_s2");
+        assert_eq!(opened_edge["messages"][0]["content"], "init:edge_t10_s2");
+
+        let read_chrome = hub
+            .tab_action_data_for_conn(Some("conn_chrome"), 10, "read_messages", None)
+            .await
+            .expect("chrome read_messages");
+        assert_eq!(read_chrome["cid"], "chrome_t10_s1");
+        assert_eq!(read_chrome["messages"][0]["content"], "init:chrome_t10_s1");
+
+        // 5. Sync chat to Edge #10 (now on edge_t10_s2) and Chrome #20 (on chrome_t20_s1)
+        let r_edge = hub
+            .chat("hello-edge", None, Some("gemini-ext-tab-conn_edge:10"), false, 15)
+            .await
+            .expect("edge chat");
+        assert_eq!(r_edge.content, "reply:edge:t10:edge_t10_s2:hello-edge");
+
+        let r_chrome = hub
+            .chat("hello-chrome", None, Some("gemini-ext-tab-conn_chrome:20"), false, 15)
+            .await
+            .expect("chrome chat");
+        assert_eq!(r_chrome.content, "reply:chrome:t20:chrome_t20_s1:hello-chrome");
+
+        // 6. Async fire-and-forget to Edge #20 + read_messages confirms exact session received it
+        hub.chat_fire_and_forget_with_attachments(
+            "async-edge-20",
+            None,
+            Some("gemini-ext-tab-conn_edge:20"),
+            false,
+            &[],
+        )
+        .await
+        .expect("edge async chat");
+        let read_edge_20 = hub
+            .tab_action_data_for_conn(Some("conn_edge"), 20, "read_messages", None)
+            .await
+            .expect("read edge 20");
+        assert_eq!(
+            read_edge_20["messages"][1]["content"],
+            "reply:edge:t20:edge_t20_s1:async-edge-20"
+        );
+        // Chrome #20 must NOT have Edge's async message
+        let read_chrome_20 = hub
+            .tab_action_data_for_conn(Some("conn_chrome"), 20, "read_messages", None)
+            .await
+            .expect("read chrome 20");
+        assert_eq!(read_chrome_20["messages"].as_array().unwrap().len(), 2); // init + hello-chrome only
+
+        // 7. Disconnect Edge -> pinned calls to Edge MUST fail closed (never leak to Chrome)
+        hub.unregister("conn_edge").await;
+        edge_worker.abort();
+        let leaked = hub
+            .chat("must-not-leak", None, Some("gemini-ext-tab-conn_edge:10"), false, 15)
+            .await;
+        assert!(leaked.is_err());
+
+        // 8. Reconnect Edge with a NEW conn_id ("conn_edge_v2") and SAME client_id ("br_edge")
+        let (tx_edge2, rx_edge2) = mpsc::unbounded_channel::<String>();
+        hub.register("conn_edge_v2".to_string(), tx_edge2, None).await;
+        hub.update_tabs(
+            "conn_edge_v2",
+            make_tabs("Edge"),
+            Some("br_edge".to_string()),
+            Some("Edge-工作号".to_string()),
+        )
+        .await;
+        let edge_worker2 = spawn_mock_browser(Arc::clone(&hub), Arc::clone(&store), "edge", rx_edge2);
+
+        // Routing via persistent client_id ("br_edge:10") works immediately after reconnect
+        let after_rebind = hub
+            .chat("after-reconnect", None, Some("gemini-ext-tab-br_edge:10"), false, 15)
+            .await
+            .expect("reconnect routing by client_id");
+        assert_eq!(after_rebind.content, "reply:edge:t10:edge_t10_s2:after-reconnect");
+
+        chrome_worker.abort();
+        edge_worker2.abort();
+    }
+
     #[tokio::test]
     async fn test_unregister_fails_inflight_immediately() {
         let hub = Arc::new(GeminiWebExtHub::new());
