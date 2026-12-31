@@ -236,6 +236,124 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isSameOrDescendant(target: Element, hit: Element | null): boolean {
+  if (!hit) return false;
+  return hit === target || target.contains(hit) || hit.contains(target);
+}
+
+/**
+ * Pixel-level human click simulation with viewport scrolling, hit-test occlusion
+ * verification (prevents clicking bottom-left account/footer overlays), and full
+ * PointerEvent + MouseEvent coordinates.
+ */
+async function simulatePixelClick(
+  el: HTMLElement,
+  opts: { scroll?: boolean; verifyHit?: boolean } = {}
+): Promise<boolean> {
+  const { scroll = true, verifyHit = true } = opts;
+  if (scroll) {
+    try {
+      el.scrollIntoView({
+        block: 'center',
+        inline: 'nearest',
+        behavior: 'instant' as ScrollBehavior,
+      });
+    } catch {
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
+    await sleep(90);
+  }
+
+  const rect = el.getBoundingClientRect();
+  if (
+    rect.width < 2 ||
+    rect.height < 2 ||
+    rect.bottom < 0 ||
+    rect.top > window.innerHeight ||
+    rect.right < 0 ||
+    rect.left > window.innerWidth
+  ) {
+    return false;
+  }
+
+  const probePoints: Array<[number, number]> = [
+    [rect.left + rect.width * 0.5, rect.top + rect.height * 0.5],
+    [rect.left + Math.min(28, rect.width * 0.3), rect.top + rect.height * 0.5],
+    [rect.left + rect.width * 0.5, rect.top + rect.height * 0.3],
+  ];
+
+  let cx = probePoints[0][0];
+  let cy = probePoints[0][1];
+  let hitEl: Element = el;
+
+  if (verifyHit) {
+    let matched = false;
+    for (const [px, py] of probePoints) {
+      if (px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) continue;
+      const topEl = document.elementFromPoint(px, py);
+      if (isSameOrDescendant(el, topEl)) {
+        cx = px;
+        cy = py;
+        hitEl = topEl || el;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      return false;
+    }
+  }
+
+  const sx = Math.round(window.screenX + cx);
+  const sy = Math.round(window.screenY + cy);
+  const commonMouse: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    clientX: Math.round(cx),
+    clientY: Math.round(cy),
+    screenX: sx,
+    screenY: sy,
+    button: 0,
+    detail: 1,
+  };
+  const commonPointer: PointerEventInit = {
+    ...commonMouse,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    width: 1,
+    height: 1,
+    pressure: 0.5,
+  };
+
+  try {
+    hitEl.dispatchEvent(new PointerEvent('pointerover', { ...commonPointer, pressure: 0 }));
+    hitEl.dispatchEvent(new MouseEvent('mouseover', { ...commonMouse, buttons: 0 }));
+    hitEl.dispatchEvent(
+      new PointerEvent('pointerenter', { ...commonPointer, bubbles: false, pressure: 0 })
+    );
+    hitEl.dispatchEvent(
+      new MouseEvent('mouseenter', { ...commonMouse, bubbles: false, buttons: 0 })
+    );
+    hitEl.dispatchEvent(new PointerEvent('pointerdown', { ...commonPointer, buttons: 1 }));
+    hitEl.dispatchEvent(new MouseEvent('mousedown', { ...commonMouse, buttons: 1 }));
+    if (typeof el.focus === 'function') {
+      el.focus({ preventScroll: true });
+    }
+    await sleep(30);
+    hitEl.dispatchEvent(
+      new PointerEvent('pointerup', { ...commonPointer, buttons: 0, pressure: 0 })
+    );
+    hitEl.dispatchEvent(new MouseEvent('mouseup', { ...commonMouse, buttons: 0 }));
+    hitEl.dispatchEvent(new MouseEvent('click', { ...commonMouse, buttons: 0 }));
+  } catch {
+    el.click();
+  }
+  return true;
+}
+
 async function setPromptText(el: HTMLElement, text: string): Promise<void> {
   el.focus();
   if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
@@ -269,7 +387,8 @@ async function clickNewChatIfRequested(newChat: boolean): Promise<void> {
   for (const sel of selectors) {
     const btn = document.querySelector<HTMLElement>(sel);
     if (btn) {
-      btn.click();
+      const ok = await simulatePixelClick(btn, { scroll: false, verifyHit: true });
+      if (!ok) btn.click();
       for (let i = 0; i < 10; i++) {
         await sleep(150);
         if (getResponseNodes().length === 0) break;
@@ -318,7 +437,8 @@ async function runChat(
       if (sendBtn) break;
     }
     if (sendBtn) {
-      sendBtn.click();
+      const clicked = await simulatePixelClick(sendBtn, { scroll: false, verifyHit: false });
+      if (!clicked) sendBtn.click();
     } else {
       input.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true })
@@ -526,7 +646,8 @@ async function listWebModels() {
       current: detectModelLabel(),
     };
   }
-  switcher.click();
+  const opened = await simulatePixelClick(switcher, { scroll: false, verifyHit: true });
+  if (!opened) switcher.click();
   let items: Array<{ label: string; fullText: string; el: HTMLElement }> = [];
   for (let i = 0; i < 6; i++) {
     await sleep(120);
@@ -553,7 +674,8 @@ async function switchWebModel(targetName: string) {
   if (!switcher) {
     return { ok: false, error: '未找到 Gemini 网页端模型切换按钮' };
   }
-  switcher.click();
+  const opened = await simulatePixelClick(switcher, { scroll: false, verifyHit: true });
+  if (!opened) switcher.click();
   let items: Array<{ label: string; fullText: string; el: HTMLElement }> = [];
   for (let i = 0; i < 6; i++) {
     await sleep(120);
@@ -575,7 +697,8 @@ async function switchWebModel(targetName: string) {
       models: items.map((i) => i.label),
     };
   }
-  match.el.click();
+  const picked = await simulatePixelClick(match.el, { scroll: true, verifyHit: true });
+  if (!picked) match.el.click();
   await sleep(400);
   return {
     ok: true,
@@ -643,19 +766,81 @@ function scrapeSidebarSessions(): WebSessionItem[] {
   return sessions;
 }
 
+function isInsideForbiddenFooter(el: Element): boolean {
+  return Boolean(
+    el.closest(
+      'footer, [class*="account" i], [class*="footer" i], [data-test-id*="settings" i], [data-test-id*="account" i], [role="contentinfo"]'
+    )
+  );
+}
+
+function isSidebarExpanded(): boolean {
+  const probeLinks = Array.from(
+    document.querySelectorAll<HTMLAnchorElement>(
+      '[data-test-id="conversations-list"] a[href*="/app/"], conversations-list a[href*="/app/"], bard-sidenav a[href*="/app/"]'
+    )
+  );
+  for (const a of probeLinks) {
+    if (isInsideForbiddenFooter(a)) continue;
+    const rect = a.getBoundingClientRect();
+    if (rect.width > 40 && rect.height > 12 && rect.right > 60 && rect.left >= -5) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findSessionLinkInSidebar(targetCid: string): HTMLAnchorElement | null {
+  const containerSelectors = [
+    '[data-test-id="conversations-list"] a[href*="/app/"]',
+    'conversations-list a[href*="/app/"]',
+    'bard-sidenav a[href*="/app/"]',
+    'mat-sidenav a[href*="/app/"]',
+    'nav a[href*="/app/"]',
+  ];
+  for (const sel of containerSelectors) {
+    const links = Array.from(document.querySelectorAll<HTMLAnchorElement>(sel));
+    const match = links.find(
+      (a) =>
+        !isInsideForbiddenFooter(a) &&
+        extractConversationId(a.getAttribute('href') || '') === targetCid
+    );
+    if (match) return match;
+  }
+  return null;
+}
+
 function findSidebarToggleButton(): HTMLElement | null {
+  // Strictly target the TOP-LEFT main menu hamburger button; never match bottom-left account/settings cards
   const selectors = [
     '[data-test-id="side-nav-menu-button"]',
+    'button.side-nav-menu-button',
     'button[aria-label*="Main menu" i]',
     'button[aria-label*="主菜单"]',
-    'button[aria-label*="展开"]',
-    'button[aria-label*="侧边栏"]',
+    'button[aria-label*="Navigation menu" i]',
+    'button[aria-label*="导航菜单"]',
   ];
+  const forbiddenLabel =
+    /(account|profile|settings|upgrade|location|help|账号|账户|设置|升级|位置|帮助|登录)/i;
   for (const sel of selectors) {
-    const el = document.querySelector<HTMLElement>(sel);
-    if (el) {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>(sel));
+    for (const el of nodes) {
+      if (isInsideForbiddenFooter(el)) continue;
+      const label = `${el.getAttribute('aria-label') || ''} ${el.textContent || ''}`.trim();
+      if (forbiddenLabel.test(label)) continue;
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) return el;
+      if (
+        rect.width >= 20 &&
+        rect.width <= 88 &&
+        rect.height >= 20 &&
+        rect.height <= 88 &&
+        rect.top >= 0 &&
+        rect.top < 120 &&
+        rect.left >= 0 &&
+        rect.left < 120
+      ) {
+        return el;
+      }
     }
   }
   return null;
@@ -668,7 +853,7 @@ async function listWebSessions() {
   if (sessions.length === 0) {
     toggleBtn = findSidebarToggleButton();
     if (toggleBtn) {
-      toggleBtn.click();
+      await simulatePixelClick(toggleBtn, { scroll: false, verifyHit: true });
       toggled = true;
       for (let i = 0; i < 6; i++) {
         await sleep(150);
@@ -678,7 +863,7 @@ async function listWebSessions() {
     }
   }
   if (toggled && toggleBtn) {
-    toggleBtn.click();
+    await simulatePixelClick(toggleBtn, { scroll: false, verifyHit: true });
     await sleep(120);
   }
   return {
@@ -735,28 +920,25 @@ async function openWebSession(targetUrl: string) {
     return readCurrentSessionMessages();
   }
 
-  let matchLink = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]')).find(
-    (a) => extractConversationId(a.getAttribute('href') || '') === targetCid
-  );
   let toggled = false;
   let toggleBtn: HTMLElement | null = null;
-  if (!matchLink) {
+  if (!isSidebarExpanded()) {
     toggleBtn = findSidebarToggleButton();
     if (toggleBtn) {
-      toggleBtn.click();
+      await simulatePixelClick(toggleBtn, { scroll: false, verifyHit: true });
       toggled = true;
       for (let i = 0; i < 6; i++) {
         await sleep(150);
-        matchLink = Array.from(
-          document.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]')
-        ).find((a) => extractConversationId(a.getAttribute('href') || '') === targetCid);
-        if (matchLink) break;
+        if (isSidebarExpanded()) break;
       }
     }
   }
 
+  const matchLink = findSessionLinkInSidebar(targetCid);
   if (!matchLink) {
-    if (toggled && toggleBtn) toggleBtn.click();
+    if (toggled && toggleBtn) {
+      await simulatePixelClick(toggleBtn, { scroll: false, verifyHit: true });
+    }
     return { ok: false, need_tab_navigate: true, url: targetUrl };
   }
 
@@ -764,16 +946,20 @@ async function openWebSession(targetUrl: string) {
     document.querySelector('user-query, model-response')?.textContent || ''
   ).trim();
 
-  matchLink.click();
+  // Scroll into sidebar center and perform hit-tested pixel-level click
+  const clicked = await simulatePixelClick(matchLink, { scroll: true, verifyHit: true });
   if (toggled && toggleBtn) {
     await sleep(150);
-    toggleBtn.click();
+    await simulatePixelClick(toggleBtn, { scroll: false, verifyHit: true });
+  }
+  if (!clicked) {
+    return { ok: false, need_tab_navigate: true, url: targetUrl };
   }
 
   // Wait for SPA route & new conversation DOM to render (avoid reading stale previous session nodes)
   let urlMatchedAt = 0;
-  for (let i = 0; i < 25; i++) {
-    await sleep(200);
+  for (let i = 0; i < 20; i++) {
+    await sleep(180);
     if (extractConversationId(window.location.href) === targetCid) {
       if (!urlMatchedAt) urlMatchedAt = Date.now();
       const firstNode = document.querySelector('user-query, model-response');
@@ -782,11 +968,17 @@ async function openWebSession(targetUrl: string) {
         await sleep(300);
         break;
       }
-      if (Date.now() - urlMatchedAt >= 1400 && firstNode) {
+      if (Date.now() - urlMatchedAt >= 1500 && firstNode) {
         break;
       }
     }
   }
+
+  // If SPA click didn't switch the URL (e.g. Angular ignored click), fall back to direct tab navigation
+  if (extractConversationId(window.location.href) !== targetCid) {
+    return { ok: false, need_tab_navigate: true, url: targetUrl };
+  }
+
   return readCurrentSessionMessages();
 }
 

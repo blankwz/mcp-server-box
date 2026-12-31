@@ -508,7 +508,7 @@ export function GeminiWebPage() {
     [activeExtTab]
   );
 
-  // Auto-sync real Web sidebar sessions when active Chrome tab connects or changes
+  // Auto-sync real Web sidebar sessions & models when active Chrome tab connects or changes
   useEffect(() => {
     if (!isExtMode || !activeExtTab || !status?.reachable) {
       if (!isExtMode || !status?.reachable) {
@@ -519,8 +519,53 @@ export function GeminiWebPage() {
     if (lastSyncedTabRef.current !== activeExtTab.tab_id) {
       lastSyncedTabRef.current = activeExtTab.tab_id;
       void handleRefreshWebSessions(true, true);
+      // Also auto-load web model menu once silently so dropdown has real models without manual click
+      void apiFetch<{ ok: boolean; data?: { models?: string[] } }>(
+        `/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/models`
+      )
+        .then((res) => {
+          if (res.data?.models && res.data.models.length > 0) {
+            setExtWebModels(res.data.models);
+          }
+        })
+        .catch(() => {});
     }
   }, [isExtMode, activeExtTab, status?.reachable, handleRefreshWebSessions]);
+
+  // Two-way auto-sync: if user manually switches conversation inside Chrome while idle, sync sidebar highlight & messages
+  const activeExtTabUrl = activeExtTab?.url || '';
+  useEffect(() => {
+    if (!isExtMode || !activeExtTab || !status?.reachable || chatBusy || webSessionsLoading) {
+      return;
+    }
+    const m = activeExtTabUrl.match(/\/(?:u\/\d+\/)?app\/([a-zA-Z0-9_-]+)/);
+    const urlCid = m ? m[1] : '';
+    if (!urlCid || urlCid === activeWebSessionId) return;
+    setActiveWebSessionId(urlCid);
+    const matched = webSessions.find((s) => s.id === urlCid);
+    if (matched?.title) {
+      setActiveWebSessionTitle(matched.title);
+    }
+    void apiFetch<{
+      ok: boolean;
+      data?: { messages?: Array<{ role?: string; content?: string }> };
+    }>(`/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/messages`)
+      .then((res) => {
+        if (res.data?.messages) {
+          setWebSessionMessages(mapDomMessagesToItems(res.data.messages, activeExtTab.model));
+        }
+      })
+      .catch(() => {});
+  }, [
+    isExtMode,
+    activeExtTab,
+    activeExtTabUrl,
+    status?.reachable,
+    chatBusy,
+    webSessionsLoading,
+    activeWebSessionId,
+    webSessions,
+  ]);
 
   const handleSelectWebSession = async (sess: WebSidebarSessionItem) => {
     const target = activeExtTab;

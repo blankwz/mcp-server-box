@@ -255,14 +255,23 @@ async function handleTabAction(msg: Record<string, unknown>): Promise<void> {
       });
       if (res && res.need_tab_navigate) {
         await chrome.tabs.update(target.tab_id, { url: navUrl });
-        // Wait for tab load complete (up to 6s) then read rendered messages
+        // Wait for tab load complete (up to 6s) then poll until DOM messages render
         for (let i = 0; i < 20; i++) {
           await new Promise((r) => setTimeout(r, 300));
           const updated = await chrome.tabs.get(target.tab_id);
           if (updated.status === 'complete') break;
         }
-        await new Promise((r) => setTimeout(r, 900));
-        res = await chrome.tabs.sendMessage(target.tab_id, { type: 'read_messages' });
+        for (let attempt = 0; attempt < 6; attempt++) {
+          await new Promise((r) => setTimeout(r, 600));
+          try {
+            res = await chrome.tabs.sendMessage(target.tab_id, { type: 'read_messages' });
+            if (res && res.ok && Array.isArray(res.messages) && res.messages.length > 0) {
+              break;
+            }
+          } catch {
+            // Content script may still be initializing
+          }
+        }
       }
       sendJson({
         type: 'action_result',
@@ -454,7 +463,7 @@ export function initBridge(): void {
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (
-      changeInfo.status === 'complete' &&
+      (changeInfo.status === 'complete' || Boolean(changeInfo.url)) &&
       tab.url &&
       tab.url.startsWith('https://gemini.google.com/') &&
       !isQuotaSyncTab(tabId) &&
