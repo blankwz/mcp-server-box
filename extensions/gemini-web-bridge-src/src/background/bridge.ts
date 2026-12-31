@@ -7,6 +7,7 @@ import { handleChatRequest } from './chatDispatch';
 import { handleTabAction } from './tabActions';
 import {
   getActiveTabsMap,
+  isAllowedTargetUrl,
   isGeminiUsageUrl,
   scanWebAiTabs,
   setCachedSiteProfiles,
@@ -221,7 +222,7 @@ export function initBridge(): void {
     if (
       (changeInfo.status === 'complete' || Boolean(changeInfo.url)) &&
       tab.url &&
-      tab.url.startsWith('https://gemini.google.com/') &&
+      isAllowedTargetUrl(tab.url) &&
       !isQuotaSyncTab(tabId) &&
       !isGeminiUsageUrl(tab.url)
     ) {

@@ -187,8 +187,8 @@ export function BridgeView({ status, onRefresh, onSaveAndConnect }: BridgeViewPr
         {tabs.length === 0 ? (
           <p className="py-2 text-[11.5px] text-[#6e6e73] dark:text-[#98989d]">
             {isEn
-              ? 'No open gemini.google.com chat tabs found. Open Gemini and sign in to enable bridge control.'
-              : '暂未检测到已打开的 gemini.google.com 对话标签页，请先打开并登录。'}
+              ? 'No open supported Web AI chat tabs found. Open Gemini or another enabled Web AI site and sign in.'
+              : '暂未检测到已打开的受支持 Web AI 对话标签页，请先打开并登录。'}
           </p>
         ) : (
           <div className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">

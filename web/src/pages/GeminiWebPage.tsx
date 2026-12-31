@@ -8,17 +8,10 @@ import {
   type WebSidebarSessionItem,
 } from './geminiWeb/GeminiWebSidebar';
 import {
-  ASYNC_MODE_KEY,
-  AUTO_MCP_ENABLED_KEY,
-  AUTO_MCP_NAME_KEY,
   formatClock,
   isNeedReloadTabError,
-  loadStoredThreads,
-  makeThread,
   MAX_MSGS_PER_THREAD,
-  saveStoredThreads,
   type ChatMessageItem,
-  type ChatThread,
 } from './geminiWeb/geminiWebUtils';
 import {
   GeminiWebConnectionModal,
@@ -31,6 +24,7 @@ import { GeminiWebMessageFeed } from './geminiWeb/GeminiWebMessageFeed';
 import { GeminiWebComposer } from './geminiWeb/GeminiWebComposer';
 import { GeminiWebTopActions } from './geminiWeb/GeminiWebTopActions';
 import { useGeminiWebConfig } from './geminiWeb/useGeminiWebConfig';
+import { useGeminiWebLocalState } from './geminiWeb/useGeminiWebLocalState';
 import { useGeminiWebSidecarActions } from './geminiWeb/useGeminiWebSidecarActions';
 import { useGeminiWebExtSessions } from './geminiWeb/useGeminiWebExtSessions';
 import { useGeminiWebChatTransport } from './geminiWeb/useGeminiWebChatTransport';
@@ -109,28 +103,20 @@ export function GeminiWebPage() {
     setSelectedAccountId,
     setChatModel,
   });
-  const [autoMcpEnabled, setAutoMcpEnabled] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(AUTO_MCP_ENABLED_KEY);
-      return saved === null ? true : saved === 'true';
-    } catch {
-      return true;
-    }
-  });
-  const [autoMcpName, setAutoMcpName] = useState<string>(() => {
-    try {
-      return localStorage.getItem(AUTO_MCP_NAME_KEY) || 'McpHome';
-    } catch {
-      return 'McpHome';
-    }
-  });
-  const [asyncQueueMode, setAsyncQueueMode] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(ASYNC_MODE_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const {
+    autoMcpEnabled,
+    setAutoMcpEnabled,
+    autoMcpName,
+    setAutoMcpName,
+    asyncQueueMode,
+    setAsyncQueueMode,
+    setThreads,
+    setActiveThreadId,
+    modeThreads,
+    activeThread,
+    updateThreadMessages,
+    handleDeleteThread,
+  } = useGeminiWebLocalState();
   const [draft, setDraft] = useState<string>('');
   const [webSessionsByTab, setWebSessionsByTab] = useState<Record<number, WebSidebarSessionItem[]>>(
     {}
@@ -139,14 +125,6 @@ export function GeminiWebPage() {
   const [activeWebSessionId, setActiveWebSessionId] = useState<string>('');
   const [activeWebSessionTitle, setActiveWebSessionTitle] = useState<string>('新会话');
   const [webSessionMessages, setWebSessionMessages] = useState<ChatMessageItem[]>([]);
-  const [threads, setThreads] = useState<ChatThread[]>(() => {
-    const stored = loadStoredThreads();
-    return stored.length > 0 ? stored : [makeThread('sidecar', '默认会话')];
-  });
-  const [activeThreadId, setActiveThreadId] = useState<string>(() => {
-    const stored = loadStoredThreads();
-    return stored[0]?.id || '';
-  });
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -175,76 +153,9 @@ export function GeminiWebPage() {
     }
   }, [isExtMode, selectedExtTabId, extTabs, status]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(AUTO_MCP_ENABLED_KEY, String(autoMcpEnabled));
-    } catch {
-      // ignore
-    }
-  }, [autoMcpEnabled]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(AUTO_MCP_NAME_KEY, autoMcpName);
-    } catch {
-      // ignore
-    }
-  }, [autoMcpName]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(ASYNC_MODE_KEY, String(asyncQueueMode));
-    } catch {
-      // ignore
-    }
-  }, [asyncQueueMode]);
-
-  useEffect(() => {
-    saveStoredThreads(threads);
-  }, [threads]);
-
-  const modeThreads = useMemo(() => threads.filter((t) => t.mode === 'sidecar'), [threads]);
-
-  useEffect(() => {
-    if (modeThreads.length === 0) {
-      const fresh = makeThread('sidecar', '新会话');
-      setThreads((prev) => [fresh, ...prev]);
-      setActiveThreadId(fresh.id);
-    } else if (!modeThreads.some((t) => t.id === activeThreadId)) {
-      setActiveThreadId(modeThreads[0].id);
-    }
-  }, [modeThreads, activeThreadId]);
-
-  const activeThread = useMemo(
-    () => modeThreads.find((t) => t.id === activeThreadId) || modeThreads[0] || null,
-    [modeThreads, activeThreadId]
-  );
-
   const messages = useMemo(
     () => (isExtMode ? webSessionMessages : activeThread?.messages || []),
     [isExtMode, webSessionMessages, activeThread]
-  );
-
-  const updateThreadMessages = useCallback(
-    (threadId: string, updater: (prev: ChatMessageItem[]) => ChatMessageItem[], nextTitle?: string) => {
-      setThreads((prev) =>
-        prev.map((t) => {
-          if (t.id !== threadId) return t;
-          const updatedMsgs = updater(t.messages).slice(-MAX_MSGS_PER_THREAD);
-          const autoTitle =
-            nextTitle && (t.title === '新会话' || t.title === '默认会话')
-              ? nextTitle.slice(0, 20)
-              : t.title;
-          return {
-            ...t,
-            title: autoTitle,
-            updatedAt: formatClock(),
-            messages: updatedMsgs,
-          };
-        })
-      );
-    },
-    []
   );
 
   useEffect(() => {
@@ -439,10 +350,6 @@ export function GeminiWebPage() {
     activeWebSessionIdRef,
   });
 
-  const handleDeleteThread = (threadId: string) => {
-    setThreads((prev) => prev.filter((t) => t.id !== threadId));
-  };
-
   const filteredModels = useMemo(() => {
     const list = catalog?.models || [];
     const q = modelSearch.trim().toLowerCase();
@@ -470,7 +377,7 @@ export function GeminiWebPage() {
   const currentHeaderSubline = isExtMode
     ? activeExtTab
       ? `Chrome 标签页 #${activeExtTab.tab_id} · ${activeExtTab.model || 'gemini-web'} · ${activeExtTab.title || 'Gemini'}`
-      : '等待 Chrome 插件连接并打开 gemini.google.com'
+      : '等待 Chrome 插件连接并打开受支持的 Web AI 网页'
     : selectedAccountId
       ? `定向账号：${selectedAccountId} · 模型：${chatModel || status?.default_model || 'gemini-auto'}`
       : `自动轮换（${accounts.length} 个账号）· 模型：${chatModel || status?.default_model || 'gemini-auto'}`;
