@@ -895,4 +895,28 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().starts_with("RATE_LIMITED:"));
     }
+
+    #[tokio::test]
+    async fn test_sync_builtin_enabled_sync_persists_to_plugins_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let mgr = PluginManager::new(&cfg_path);
+
+        // Fresh plugins.json starts with builtin:magpie-gateway enabled (off: false).
+        assert!(mgr.is_enabled(BUILTIN_MAGPIE_GATEWAY).await);
+
+        // Reconcile to config.magpie.enabled = false -> persists off: true across restarts.
+        mgr.sync_builtin_enabled_sync(BUILTIN_MAGPIE_GATEWAY, false);
+        assert!(!mgr.is_enabled(BUILTIN_MAGPIE_GATEWAY).await);
+
+        let reloaded_off = PluginManager::new(&cfg_path);
+        assert!(!reloaded_off.is_enabled(BUILTIN_MAGPIE_GATEWAY).await);
+
+        // Reconcile back to config.magpie.enabled = true -> persists off: false across restarts.
+        reloaded_off.sync_builtin_enabled_sync(BUILTIN_MAGPIE_GATEWAY, true);
+        assert!(reloaded_off.is_enabled(BUILTIN_MAGPIE_GATEWAY).await);
+
+        let reloaded_on = PluginManager::new(&cfg_path);
+        assert!(reloaded_on.is_enabled(BUILTIN_MAGPIE_GATEWAY).await);
+    }
 }

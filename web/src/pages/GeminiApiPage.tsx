@@ -9,7 +9,7 @@ import {
   SaveOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { apiFetch, getAdminToken } from '../api';
+import { ADMIN_UNAUTHORIZED_EVENT, apiFetch, getAdminToken, isDemoMode } from '../api';
 import {
   Banner,
   CodeBlock,
@@ -146,6 +146,7 @@ export function GeminiApiPage() {
   }, [load]);
 
   const handleInstall = async () => {
+    if (installing) return;
     const nowTs = () => new Date().toTimeString().slice(0, 8);
     const defaultReleaseApi = 'https://api.github.com/repos/google-gemini/gemini-api-cli/releases/latest';
     setInstallModalOpen(true);
@@ -169,12 +170,29 @@ export function GeminiApiPage() {
       `[${nowTs()}] 等待后端完成下载、解压与 --version 冒烟验证（可能需要 10~60 秒）...`,
     ]);
 
+    if (isDemoMode()) {
+      setInstallLogs((prev) => [
+        ...prev,
+        `[${nowTs()}] Demo 模式：跳过真实网络下载，模拟安装流程完成。`,
+      ]);
+      setInstallState('success');
+      setInstalling(false);
+      return;
+    }
+
     try {
       const token = getAdminToken();
       const resp = await fetch('/api/admin/gemini-api/install', {
         method: 'POST',
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
+      if (resp.status === 401) {
+        window.dispatchEvent(new Event(ADMIN_UNAUTHORIZED_EVENT));
+        setInstallState('error');
+        setInstallMeta((prev) => ({ ...prev, error: '管理员登录已失效，请重新登录' }));
+        setInstallLogs((prev) => [...prev, `[${nowTs()}] 错误：HTTP 401 管理员会话已过期`]);
+        return;
+      }
       const data = (await resp.json().catch(() => null)) as {
         ok?: boolean;
         tag_name?: string;
@@ -293,6 +311,11 @@ export function GeminiApiPage() {
         description="托管官方 gemini-api 单文件 CLI，暴露 gemini_api_status / gemini_api_run，支持 dry-run 脱敏预演与工作区素材落盘。"
         actions={
           <>
+            {installLogs.length > 0 && !installModalOpen && (
+              <Button size="small" icon={<EyeOutlined />} onClick={() => setInstallModalOpen(true)}>
+                查看安装日志
+              </Button>
+            )}
             <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
               刷新
             </Button>

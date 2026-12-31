@@ -405,10 +405,18 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
   if (cleanPath === '/api/admin/magpie/config') {
     return {
       enabled: false,
-      base_url: 'http://127.0.0.1:8080',
-      api_key_set: false,
+      base_url: 'http://127.0.0.1:3425',
+      has_api_key: false,
       default_model: '',
       allowed_models: [],
+    };
+  }
+
+  if (cleanPath === '/api/admin/magpie/toggle') {
+    return {
+      saved: true,
+      enabled: true,
+      base_url: 'http://127.0.0.1:3425',
     };
   }
 

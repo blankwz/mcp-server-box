@@ -65,8 +65,9 @@ pub(super) async fn update_magpie_config_api(
         )
             .into_response();
     }
-    let has_api_key = {
+    let (prev_magpie, has_api_key) = {
         let mut cfg = state.config.write().await;
+        let prev = cfg.magpie.clone();
         cfg.magpie.enabled = req.enabled;
         cfg.magpie.base_url = base_url.clone();
         if req.clear_api_key {
@@ -98,25 +99,35 @@ pub(super) async fn update_magpie_config_api(
         if let Some(timeout) = req.timeout_secs {
             cfg.magpie.timeout_secs = timeout.clamp(10, 1200);
         }
-        !cfg.magpie.api_key.trim().is_empty()
+        let has_key = !cfg.magpie.api_key.trim().is_empty();
+        (prev, has_key)
     };
     if let Err(e) = state.persist_config().await {
+        let mut cfg = state.config.write().await;
+        cfg.magpie = prev_magpie;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("保存 Magpie 配置失败: {}", e) })),
         )
             .into_response();
     }
-    if let Err(e) = state
+    if state
         .plugins
-        .set_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY, req.enabled)
+        .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
         .await
+        != req.enabled
     {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("同步 Magpie 插件状态失败: {}", e) })),
-        )
-            .into_response();
+        if let Err(e) = state
+            .plugins
+            .set_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY, req.enabled)
+            .await
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("同步 Magpie 插件状态失败: {}", e) })),
+            )
+                .into_response();
+        }
     }
     {
         let mut cache = state.magpie_models_cache.lock().await;
@@ -140,28 +151,38 @@ pub(super) async fn toggle_magpie_enabled_api(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ToggleMagpieReq>,
 ) -> impl IntoResponse {
-    let base_url = {
+    let (prev_enabled, base_url) = {
         let mut cfg = state.config.write().await;
+        let prev = cfg.magpie.enabled;
         cfg.magpie.enabled = req.enabled;
-        cfg.magpie.base_url.clone()
+        (prev, cfg.magpie.base_url.clone())
     };
     if let Err(e) = state.persist_config().await {
+        let mut cfg = state.config.write().await;
+        cfg.magpie.enabled = prev_enabled;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("持久化 Magpie 开关失败: {}", e) })),
         )
             .into_response();
     }
-    if let Err(e) = state
+    if state
         .plugins
-        .set_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY, req.enabled)
+        .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
         .await
+        != req.enabled
     {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("同步 Magpie 插件开关失败: {}", e) })),
-        )
-            .into_response();
+        if let Err(e) = state
+            .plugins
+            .set_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY, req.enabled)
+            .await
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("同步 Magpie 插件开关失败: {}", e) })),
+            )
+                .into_response();
+        }
     }
     {
         let mut cache = state.magpie_models_cache.lock().await;

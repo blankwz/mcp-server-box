@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { message } from 'antd';
 import { AuditRecord, LanInterface, SystemSettings, WorkspaceItem, apiFetch } from '../../api';
 import { useNavigation } from '../../utils/navigation';
+import { toggleMagpieGateway } from '../../utils/magpiePlugins';
 import {
   ClientKind,
   buildCommandMarkdown,
@@ -252,15 +253,8 @@ export function useWizardController(existingFolders: WorkspaceItem[], mcpUrl: st
   const handleEnableMagpie = async () => {
     setEnablingMagpie(true);
     try {
-      const baseUrl = magpieCfg?.base_url || 'http://127.0.0.1:3425';
-      await apiFetch('/api/admin/magpie/config', {
-        method: 'PUT',
-        body: JSON.stringify({
-          enabled: true,
-          base_url: baseUrl,
-          default_model: magpieCfg?.default_model || '',
-        }),
-      });
+      const res = await toggleMagpieGateway(true);
+      const baseUrl = res.base_url || magpieCfg?.base_url || 'http://127.0.0.1:3425';
       setMagpieCfg((prev) => ({
         enabled: true,
         base_url: prev?.base_url || baseUrl,

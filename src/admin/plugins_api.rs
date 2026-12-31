@@ -176,11 +176,18 @@ pub(super) async fn toggle_plugin_enabled_api(
                 crate::tray::reload_quick_phrase_hotkey();
             }
             if plugin.spec == crate::plugins::BUILTIN_MAGPIE_GATEWAY {
-                {
+                let prev_enabled = {
                     let mut cfg = state.config.write().await;
+                    let prev = cfg.magpie.enabled;
                     cfg.magpie.enabled = plugin.enabled;
-                }
+                    prev
+                };
                 if let Err(e) = state.persist_config().await {
+                    {
+                        let mut cfg = state.config.write().await;
+                        cfg.magpie.enabled = prev_enabled;
+                    }
+                    let _ = state.plugins.set_enabled(&id, prev_enabled).await;
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(json!({ "error": format!("持久化 Magpie 开关失败: {}", e) })),

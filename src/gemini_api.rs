@@ -675,12 +675,17 @@ pub async fn install_latest_binary_with_logs(state: &Arc<AppState>) -> GeminiApi
         extract_binary_from_tar_gz(&bytes, &install_dir, &dest_bin).await
     } else {
         let tmp = dest_bin.with_extension("download.tmp");
-        std::fs::write(&tmp, &bytes).map_err(anyhow::Error::from).and_then(|_| {
-            if dest_bin.exists() {
-                let _ = std::fs::remove_file(&dest_bin);
-            }
-            std::fs::rename(&tmp, &dest_bin).map_err(anyhow::Error::from)
-        })
+        std::fs::write(&tmp, &bytes)
+            .map_err(anyhow::Error::from)
+            .and_then(|_| {
+                if dest_bin.exists() {
+                    let _ = std::fs::remove_file(&dest_bin);
+                }
+                std::fs::rename(&tmp, &dest_bin).map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp);
+                    anyhow::Error::from(e)
+                })
+            })
     };
 
     if let Err(e) = extract_res {
