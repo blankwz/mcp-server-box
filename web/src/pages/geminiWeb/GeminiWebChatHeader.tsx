@@ -69,7 +69,7 @@ export function GeminiWebChatHeader({
               trigger="click"
               placement="bottomLeft"
               title={
-                <div className="mb-row-between" style={{ gap: 12 }}>
+                <div className={`mb-row-between ${pageStyles.queuePopoverTitle}`}>
                   <span>异步发送队列 ({asyncQueueItems.length})</span>
                   {asyncQueueItems.some((i) => i.status !== 'queued' && i.status !== 'sending') && (
                     <Button size="small" type="link" onClick={onClearAsyncItems}>
@@ -79,37 +79,21 @@ export function GeminiWebChatHeader({
                 </div>
               }
               content={
-                <div style={{ width: 320, maxHeight: 260, overflowY: 'auto' }}>
+                <div className={pageStyles.queuePopoverBody}>
                   {asyncQueueItems.length === 0 ? (
                     <div className="mb-muted">当前无排队任务</div>
                   ) : (
-                    <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                    <Space direction="vertical" size={6} className={pageStyles.queueListStack}>
                       {asyncQueueItems.map((item) => (
-                        <div
-                          key={item.id}
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: 8,
-                            padding: '4px 6px',
-                            borderRadius: 6,
-                            border: '1px solid var(--ant-color-border-secondary, #eee)',
-                          }}
-                        >
-                          <div style={{ minWidth: 0, flex: 1 }}>
+                        <div key={item.id} className={pageStyles.queueItemRow}>
+                          <div className={pageStyles.queueItemMain}>
                             <div
-                              style={{
-                                fontSize: 12,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
+                              className={pageStyles.queueItemPreview}
                               title={item.promptPreview}
                             >
                               {item.promptPreview}
                             </div>
-                            <div style={{ fontSize: 11, opacity: 0.7 }}>
+                            <div className={pageStyles.queueItemMeta}>
                               {item.targetLabel} · {item.createdAt}
                             </div>
                           </div>
@@ -126,7 +110,7 @@ export function GeminiWebChatHeader({
                                         ? 'default'
                                         : 'warning'
                               }
-                              style={{ margin: 0 }}
+                              className={pageStyles.tagFlush}
                             >
                               {item.status === 'queued'
                                 ? '排队中'
@@ -157,7 +141,7 @@ export function GeminiWebChatHeader({
               }
             >
               <Tooltip title="点击查看异步发送队列明细并可取消未执行项">
-                <span className={pageStyles.queueBadge} style={{ cursor: 'pointer' }}>
+                <span className={pageStyles.queueBadge}>
                   {pendingAsyncCount > 0
                     ? `排队中 ${pendingAsyncCount}`
                     : `队列记录 ${asyncQueueItems.length}`}

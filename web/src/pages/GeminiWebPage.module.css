@@ -58,7 +58,7 @@
 }
 
 .tabGroupCardActive {
-  border-color: var(--mb-accent, #1677ff);
+  border-color: var(--mb-accent);
 }
 
 .tabGroupHeader {
@@ -71,7 +71,7 @@
 }
 
 .tabGroupHeader:hover {
-  background: var(--mb-bg-hover, rgba(128, 128, 128, 0.08));
+  background: var(--mb-bg-subtle, rgba(128, 128, 128, 0.08));
 }
 
 .tabGroupToggle {
@@ -104,6 +104,120 @@
   padding: 1px 6px;
   border-radius: 999px;
   background: rgba(250, 173, 20, 0.14);
-  color: #d48806;
+  color: var(--mb-warning, var(--color-warning));
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.queuePopoverTitle {
+  gap: 12px;
+}
+
+.queuePopoverBody {
+  width: 320px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.queueListStack {
+  width: 100%;
+}
+
+.queueItemRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--mb-border);
+}
+
+.queueItemMain {
+  min-width: 0;
+  flex: 1;
+}
+
+.queueItemPreview {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queueItemMeta {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.tagFlush {
+  margin: 0;
+}
+
+.tagFlushEnd {
+  margin-inline-end: 0;
+}
+
+.attachmentsBar {
+  padding: 4px 10px 0;
+}
+
+.hiddenFileInput {
+  display: none;
+}
+
+.modalHeaderRow {
+  padding-right: 24px;
+}
+
+.selectPresetWidth {
+  width: 138px;
+}
+
+.selectProbeWidth {
+  width: 170px;
+}
+
+.codeTextarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.profileTag {
+  cursor: pointer;
+  padding: 2px 8px;
+}
+
+.profileEditorScroll {
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.inputWidth150 {
+  width: 150px;
+}
+
+.inputWidth180 {
+  width: 180px;
+}
+
+.inputWidth190 {
+  width: 190px;
+}
+
+.inputWidth220 {
+  width: 220px;
+}
+
+.inputWidth260 {
+  width: 260px;
+}
+
+.inputWidth270 {
+  width: 270px;
+}
+
+.probeWinningText {
+  font-size: 12px;
 }

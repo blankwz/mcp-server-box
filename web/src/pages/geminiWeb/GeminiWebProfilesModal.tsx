@@ -27,6 +27,7 @@ import {
   type WebAiSiteProfile,
 } from './profileTemplates';
 import { ProfileVisualEditor } from './ProfileVisualEditor';
+import pageStyles from '../GeminiWebPage.module.css';
 
 interface GeminiWebProfilesModalProps {
   open: boolean;
@@ -208,7 +209,7 @@ export function GeminiWebProfilesModal({
       onCancel={onClose}
       width={860}
       title={
-        <div className="mb-row-between" style={{ paddingRight: 24 }}>
+        <div className={`mb-row-between ${pageStyles.modalHeaderRow}`}>
           <span>Web AI 站点动作配方（配置化 DOM 操控规则）</span>
           <Segmented
             size="small"
@@ -250,7 +251,7 @@ export function GeminiWebProfilesModal({
             </Tooltip>
             <Select
               size="small"
-              style={{ width: 138 }}
+              className={pageStyles.selectPresetWidth}
               value={null}
               placeholder="从预设模板添加"
               options={PRESET_SITE_TEMPLATES.map((tpl) => ({
@@ -278,7 +279,7 @@ export function GeminiWebProfilesModal({
               <>
                 <Select
                   size="small"
-                  style={{ width: 170 }}
+                  className={pageStyles.selectProbeWidth}
                   value={probeTabId ?? extTabs[0]?.tab_id}
                   options={extTabs.map((t) => ({
                     value: t.tab_id,
@@ -366,10 +367,7 @@ export function GeminiWebProfilesModal({
             }}
             rows={18}
             spellCheck={false}
-            style={{
-              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-              fontSize: 12,
-            }}
+            className={pageStyles.codeTextarea}
             placeholder="站点动作配方 JSON 数组..."
           />
         )}

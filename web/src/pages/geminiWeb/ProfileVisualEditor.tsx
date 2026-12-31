@@ -18,6 +18,7 @@ import {
   type SelectorProbeReport,
   type WebAiSiteProfile,
 } from './profileTemplates';
+import pageStyles from '../GeminiWebPage.module.css';
 
 interface ProfileVisualEditorProps {
   profiles: WebAiSiteProfile[];
@@ -45,7 +46,7 @@ export function ProfileVisualEditor({
             <Tag
               key={p.id}
               color={selected ? 'blue' : p.enabled ? 'processing' : 'default'}
-              style={{ cursor: 'pointer', padding: '2px 8px' }}
+              className={pageStyles.profileTag}
               onClick={() => onSelectProfile(p.id)}
             >
               {p.name} ({p.id}) · {p.enabled ? '已启用' : '未启用'}
@@ -55,10 +56,7 @@ export function ProfileVisualEditor({
       </div>
 
       {activeProfile && (
-        <div
-          className="mb-stack-12"
-          style={{ maxHeight: 440, overflowY: 'auto', paddingRight: 4 }}
-        >
+        <div className={`mb-stack-12 ${pageStyles.profileEditorScroll}`}>
           <div className="mb-row-between">
             <Space wrap>
               <Switch
@@ -72,7 +70,7 @@ export function ProfileVisualEditor({
               />
               <Input
                 size="small"
-                style={{ width: 150 }}
+                className={pageStyles.inputWidth150}
                 addonBefore="ID"
                 value={activeProfile.id}
                 onChange={(e) => {
@@ -83,7 +81,7 @@ export function ProfileVisualEditor({
               />
               <Input
                 size="small"
-                style={{ width: 220 }}
+                className={pageStyles.inputWidth220}
                 addonBefore="名称"
                 value={activeProfile.name}
                 onChange={(e) =>
@@ -163,7 +161,7 @@ export function ProfileVisualEditor({
           <div className="mb-row-wrap">
             <Input
               size="small"
-              style={{ width: 260 }}
+              className={pageStyles.inputWidth260}
               addonBefore="域名"
               value={(activeProfile.host_patterns || []).join(', ')}
               onChange={(e) =>
@@ -178,7 +176,7 @@ export function ProfileVisualEditor({
             />
             <Input
               size="small"
-              style={{ width: 270 }}
+              className={pageStyles.inputWidth270}
               addonBefore="会话 ID 正则"
               value={activeProfile.conversation_id_regex}
               onChange={(e) =>
@@ -190,7 +188,7 @@ export function ProfileVisualEditor({
             />
             <Input
               size="small"
-              style={{ width: 220 }}
+              className={pageStyles.inputWidth220}
               addonBefore="忽略路径正则"
               value={activeProfile.ignore_path_regex}
               onChange={(e) =>
@@ -202,7 +200,7 @@ export function ProfileVisualEditor({
           <div className="mb-row-wrap">
             <Select
               size="small"
-              style={{ width: 190 }}
+              className={pageStyles.inputWidth190}
               value={activeProfile.behavior.input_mode}
               options={[
                 { value: 'quill_paragraphs', label: '输入模式: Quill 富文本' },
@@ -218,7 +216,7 @@ export function ProfileVisualEditor({
             />
             <Select
               size="small"
-              style={{ width: 180 }}
+              className={pageStyles.inputWidth180}
               value={activeProfile.behavior.response_format}
               options={[
                 { value: 'markdown_dom', label: '回复提取: Markdown DOM' },
@@ -302,7 +300,7 @@ export function ProfileVisualEditor({
                     {probe && (
                       <Tag
                         color={probe.matched > 0 ? 'success' : 'error'}
-                        style={{ marginInlineEnd: 0 }}
+                        className={pageStyles.tagFlushEnd}
                       >
                         {probe.matched > 0 ? `命中 ${probe.matched}` : '未命中'}
                       </Tag>
@@ -312,18 +310,14 @@ export function ProfileVisualEditor({
                 children: (
                   <div className="mb-stack-8">
                     {probe && probe.winning_selector && (
-                      <div className="mb-muted" style={{ fontSize: 12 }}>
+                      <div className={`mb-muted ${pageStyles.probeWinningText}`}>
                         当前生效选择器：{probe.winning_selector}
                       </div>
                     )}
                     <Input.TextArea
                       rows={3}
                       spellCheck={false}
-                      style={{
-                        fontFamily:
-                          'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-                        fontSize: 12,
-                      }}
+                      className={pageStyles.codeTextarea}
                       placeholder="每行一个 CSS 选择器（按优先级从高到低）"
                       value={(activeProfile.selectors[item.key] || []).join('\n')}
                       onChange={(e) => {

@@ -11,6 +11,7 @@ import { QUICK_PROMPTS } from './geminiWebUtils';
 import { THINKING_OPTIONS, type ExtTabInfo } from './GeminiWebModals';
 import type { ExtChatAttachment } from './useGeminiWebChatTransport';
 import botStyles from '../bots/BotChatroomWorkspace.module.css';
+import pageStyles from '../GeminiWebPage.module.css';
 
 interface GeminiWebComposerProps {
   isExtMode: boolean;
@@ -208,13 +209,13 @@ export function GeminiWebComposer({
         )}
 
         {isExtMode && attachments.length > 0 && (
-          <div className="mb-row-wrap" style={{ padding: '4px 10px 0' }}>
+          <div className={`mb-row-wrap ${pageStyles.attachmentsBar}`}>
             {attachments.map((att, idx) => (
               <Tag
                 key={`${att.name}_${idx}`}
                 closable
                 onClose={() => onRemoveAttachment(idx)}
-                style={{ margin: 0 }}
+                className={pageStyles.tagFlush}
               >
                 {att.name}
               </Tag>
@@ -230,7 +231,7 @@ export function GeminiWebComposer({
                 type="file"
                 multiple
                 accept="image/*,.txt,.md,.pdf,.json,.csv"
-                style={{ display: 'none' }}
+                className={pageStyles.hiddenFileInput}
                 onChange={(e) => {
                   if (e.target.files && e.target.files.length > 0) {
                     onAddAttachments(e.target.files);
