@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mcp-server-box — 给你的云端 AI 装上安全可控的电脑手脚与时光机后悔药</title>
+  <meta name="description" content="单文件 Rust 编写，不用装 Python、Node.js 或 Docker。零公网 IP 接入飞书/钉钉/Telegram，改坏一键时光机回滚，让 Gemini、Claude、ChatGPT、Cursor 安全连接你的电脑。" />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-subtle: #f7f8fa;
+      --bg-card: #ffffff;
+      --text: #111827;
+      --text-2: #4b5563;
+      --text-3: #6b7280;
+      --border: #e5e7eb;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-hover: #1d4ed8;
+      --ok: #15803d;
+      --ok-soft: #f0fdf4;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --radius: 14px;
+      --radius-sm: 10px;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.05);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0f17;
+        --bg-subtle: #111827;
+        --bg-card: #131b2b;
+        --text: #f3f4f6;
+        --text-2: #9ca3af;
+        --text-3: #6b7280;
+        --border: #1f2937;
+        --accent: #3b82f6;
+        --accent-soft: rgba(59, 130, 246, 0.14);
+        --accent-hover: #60a5fa;
+        --ok: #4ade80;
+        --ok-soft: rgba(34, 197, 94, 0.12);
+        --warn: #fbbf24;
+        --warn-soft: rgba(251, 191, 36, 0.12);
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 32px rgba(0, 0, 0, 0.35);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.6; -webkit-font-smoothing: antialiased; }
+    a { color: inherit; text-decoration: none; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    header { position: sticky; top: 0; z-index: 20; backdrop-filter: blur(12px); background: color-mix(in srgb, var(--bg) 84%, transparent); border-bottom: 1px solid var(--border); }
+    .nav { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+    .brand-dot { width: 26px; height: 26px; border-radius: 8px; background: var(--accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-family: var(--mono); font-size: 13px; font-weight: 700; }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 14px; color: var(--text-2); }
+    .nav-links a:hover { color: var(--text); }
+
+    /* Buttons */
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 18px; border-radius: 10px; font-size: 14px; font-weight: 600; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); cursor: pointer; transition: all .15s ease; }
+    .btn:hover { border-color: var(--accent); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-sm { padding: 6px 12px; font-size: 13px; border-radius: 8px; }
+
+    /* Hero */
+    .hero { padding: 72px 0 48px; text-align: center; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 600; margin-bottom: 20px; }
+    h1 { margin: 0 auto 18px; max-width: 780px; font-size: clamp(32px, 5vw, 52px); line-height: 1.15; letter-spacing: -0.03em; font-weight: 800; }
+    .lead { margin: 0 auto 30px; max-width: 660px; font-size: 17px; color: var(--text-2); }
+    .hero-cta { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; margin-bottom: 32px; }
+    .pills { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+    .pill { font-size: 13px; color: var(--text-2); background: var(--bg-subtle); border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px; }
+
+    /* Sections */
+    section { padding: 48px 0; }
+    .sec-head { margin-bottom: 24px; }
+    .sec-head h2 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; }
+    .sec-head p { margin: 0; color: var(--text-2); font-size: 15px; }
+
+    /* Interactive Demo */
+    .demo-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+    .demo-tabs { display: flex; gap: 6px; padding: 12px; background: var(--bg-subtle); border-bottom: 1px solid var(--border); overflow-x: auto; }
+    .demo-tab { padding: 8px 14px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--text-2); font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .demo-tab.active { background: var(--bg-card); border-color: var(--border); color: var(--accent); box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+    .demo-body { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 20px; padding: 24px; }
+    .chat-bubble { padding: 14px 16px; border-radius: 12px; margin-bottom: 12px; font-size: 14px; }
+    .bubble-user { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); }
+    .bubble-ai { background: var(--bg-subtle); border: 1px solid var(--border); }
+    .bubble-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-3); margin-bottom: 4px; }
+    .guard-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .guard-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; width: fit-content; }
+    .badge-ok { background: var(--ok-soft); color: var(--ok); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); }
+    .guard-meta { font-family: var(--mono); font-size: 12px; color: var(--text-2); background: var(--bg-card); border: 1px solid var(--border); padding: 10px 12px; border-radius: 8px; }
+
+    /* Cards Grid */
+    .grid-4 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+    .card h3 { margin: 0; font-size: 16px; }
+    .card p { margin: 0; font-size: 14px; color: var(--text-2); }
+    .tag { font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 3px 9px; border-radius: 999px; width: fit-content; }
+    .recipe-prompt { font-size: 13px; color: var(--text-2); background: var(--bg-subtle); border: 1px solid var(--border); padding: 10px 12px; border-radius: 8px; }
+    .card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 4px; }
+
+    /* Quickstart */
+    .code-box { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .code-box code { font-family: var(--mono); font-size: 13px; color: var(--text); word-break: break-all; }
+
+    /* Table */
+    table { width: 100%; border-collapse: collapse; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; font-size: 14px; }
+    th, td { text-align: left; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+    th { background: var(--bg-subtle); font-weight: 600; color: var(--text-2); }
+    tr:last-child td { border-bottom: none; }
+
+    footer { padding: 36px 0 56px; border-top: 1px solid var(--border); color: var(--text-3); font-size: 13px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 18px; border-radius: 999px; font-size: 13px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .2s ease; z-index: 50; }
+    .toast.show { opacity: 1; }
+
+    @media (max-width: 820px) {
+      .demo-body, .grid-4 { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="#">
+        <span class="brand-dot">M</span>
+        <span>mcp-server-box</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#demo">场景演示</a>
+        <a href="#recipes">热门玩法配方</a>
+        <a href="#safety">安全边界</a>
+        <a href="#start">30 秒上手</a>
+      </nav>
+      <a class="btn btn-primary btn-sm" href="#start">立即开始</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">v0.67.1 · 单文件 Rust 零依赖</div>
+      <h1>给你的云端 AI 装上安全可控的电脑手脚与时光机</h1>
+      <p class="lead">
+        不用装 Python、Node.js 或 Docker，双击一个可执行文件，就能让 Gemini、Claude、ChatGPT、Cursor 或飞书/钉钉/Telegram 安全读写指定文件夹、远程看屏、生成临时分享链接——改坏任何文件都能一键回滚。
+      </p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="#start">下载单文件版</a>
+        <a class="btn" href="#demo">先点着看真实场景</a>
+      </div>
+      <div class="pills">
+        <span class="pill">15MB 单文件双击即用</span>
+        <span class="pill">零公网 IP 接飞书 / 钉钉 / TG</span>
+        <span class="pill">SQLite 自动快照一键撤回</span>
+        <span class="pill">日常办公安全档（隐藏命令行）</span>
+      </div>
+    </section>
+
+    <section id="demo">
+      <div class="sec-head">
+        <h2>3 秒看懂：连上之后能干什么？</h2>
+        <p>切换下方 4 个真实日常场景，看看 AI 指令、本机安全护栏与交付结果如何配合。</p>
+      </div>
+      <div class="demo-box">
+        <div class="demo-tabs" id="demoTabs"></div>
+        <div class="demo-body" id="demoBody"></div>
+      </div>
+    </section>
+
+    <section id="recipes">
+      <div class="sec-head">
+        <h2>热门玩法配方墙（一键复制，装完直接导入）</h2>
+        <p>复制任意配方分享码，在控制台首页点击「导入配方」即可变成你的一键快捷卡片。</p>
+      </div>
+      <div class="grid-4" id="recipesGrid"></div>
+    </section>
+
+    <section id="safety">
+      <div class="sec-head">
+        <h2>为什么敢把电脑文件夹交给 AI？</h2>
+        <p>100% 本地运行，数据不经过第三方中转服务器，所有边界由你掌控。</p>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>你最担心的事</th>
+            <th>mcp-server-box 的解法</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>AI 把重要文档或代码改坏了</td>
+            <td>每次写入、补丁或删除前自动保存 SQLite 快照，在首页「时光机」一键恢复原状。</td>
+          </tr>
+          <tr>
+            <td>不想让 AI 看到私密目录或乱跑命令</td>
+            <td>仅开放勾选的工作区目录；普通用户可选「日常办公安全档 (daily-office)」，彻底隐藏命令行工具。</td>
+          </tr>
+          <tr>
+            <td>AI 在后台执行高危操作我不知道</td>
+            <td>支持一次性实时审批 + 浏览器桌面弹窗提醒，也支持系统托盘一键「暂停所有 AI (Kill Switch)」。</td>
+          </tr>
+          <tr>
+            <td>没有公网 IP 和云服务器</td>
+            <td>内置内网穿透边车，且飞书/钉钉支持原生无公网 IP 长连接，在家双击即可远程遥控。</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="start">
+      <div class="sec-head">
+        <h2>30 秒快速上手</h2>
+        <p>下载对应系统的单个可执行文件，双击或运行下方命令即可打开中文控制台。</p>
+      </div>
+      <div class="code-box">
+        <code id="startCmd">mcp-server-box run --tray --open</code>
+        <button class="btn btn-primary btn-sm" id="copyStartBtn" type="button">复制启动命令</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <span>mcp-server-box · Local-First MCP Workbench</span>
+    <span>100% 本地运行 · 开源透明 · 可随时一键撤回</span>
+  </footer>
+
+  <div class="toast" id="toast">已复制到剪贴板</div>
+
+  <script>
+    const SCENARIOS = [
+      {
+        id: 'organize',
+        label: '整理杂乱目录 + 一键撤回',
+        user: '帮我看看「下载目录」里有哪些文件，按文档、图片、安装包分类整理，先给方案我确认后再动。',
+        ai: '已扫描 42 个文件，分为 3 类并自动生成 42 份修改前快照。全部移动完成，如需还原可点击控制台「时光机」一键撤回。',
+        badgeClass: 'badge-ok',
+        badgeText: '日常办公安全档 · 自动快照已留存',
+        meta: '工具档位: daily-office (隐藏命令行)\n涉及目录: Downloads (仅授权目录)\n可撤销快照: 42 项就绪',
+      },
+      {
+        id: 'im',
+        label: '地铁发飞书遥控家里电脑',
+        user: '（在飞书私聊发送）帮我截一张家里电脑的屏幕，看看视频导出了多少，顺便把导出的成品生成临时链接发我。',
+        ai: '已通过无公网 IP 飞书长连接回传当前桌面截图（进度 100%），并生成 30 分钟有效期下载链接：https://.../share/a8f2k9',
+        badgeClass: 'badge-ok',
+        badgeText: '零公网 IP 飞书长连接 · 临时外链 30 分钟过期',
+        meta: '通道模式: Feishu Protobuf WS (免服务器)\n分享模式: 单文件临时链接 (TTL 1800s)\n隐私保护: 密码窗口自动打码',
+      },
+      {
+        id: 'approve',
+        label: '高危操作桌面弹窗实时审批',
+        user: '帮我跑一下项目里的打包脚本，并把最新结果发到我的 Telegram。',
+        ai: '检测到命令不在静态白名单内，已暂停执行并向你的电脑桌面和 Telegram 弹出审批卡片，等待你点击「放行本次」。',
+        badgeClass: 'badge-warn',
+        badgeText: '实时审批门已拦截 · 等待主人确认',
+        meta: '请求来源: Gemini Web\n待审动作: 一次性命令执行\n快捷选项: [放行本次] [本会话放行] [拒绝]',
+      },
+      {
+        id: 'dev',
+        label: '手机改代码 + 网页预览验收',
+        user: '把首页的按钮间距调大一点，跑完测试后把本地开发端口临时暴露给我手机点开验收。',
+        ai: '已在隔离 Git Worktree 完成修改，20/20 测试通过。临时预览地址已生成（30 分钟后自动关闭），手机打开即可验收。',
+        badgeClass: 'badge-ok',
+        badgeText: '研发核心档 · 隔离分支 + 自动验证',
+        meta: '工具档位: coding-core (省 Token)\n验证结果: 失败自动整批回滚\n端口预览: HMAC Cookie 鉴权保护',
+      },
+    ];
+
+    const RECIPES = [
+      {
+        tag: '文件整理',
+        title: '每周自动归档杂乱目录',
+        desc: '扫描指定目录并按类型整理，改动前自动留快照，随时反悔。',
+        prompt: '帮我查看「{{workspace}}」里的文件列表，先按文件类型给我一份整理归类方案，我确认后再执行移动。',
+      },
+      {
+        tag: '临时外链',
+        title: '30 分钟公网临时分享',
+        desc: '把本地成品文件或文件夹转成限时链接，发给手机或同事即点即看。',
+        prompt: '把「{{workspace}}」里最新生成的文件创建一个 30 分钟有效期的临时分享链接发给我。',
+      },
+      {
+        tag: '远程看屏',
+        title: '出门在外看电脑进度',
+        desc: '远程截屏 + 查看 CPU/内存/运行程序，随时掌握下载或渲染进度。',
+        prompt: '帮我截一张当前电脑屏幕的图，并汇报一下现在的 CPU、内存和主要运行程序。',
+      },
+      {
+        tag: '效率日报',
+        title: '一键总结今天改了什么',
+        desc: '自动翻看项目目录最近变动，3 句话生成清晰的工作汇报。',
+        prompt: '帮我查看「{{workspace}}」今天改动过的文件内容，整理成一份简洁的工作日报发给我。',
+      },
+    ];
+
+    function showToast(text) {
+      const el = document.getElementById('toast');
+      el.textContent = text;
+      el.classList.add('show');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+    }
+
+    async function copyText(text, okMsg) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(okMsg);
+      } catch {
+        showToast('复制失败，请手动选中复制');
+      }
+    }
+
+    let activeScenario = SCENARIOS[0].id;
+    function renderDemo() {
+      const tabs = document.getElementById('demoTabs');
+      const body = document.getElementById('demoBody');
+      tabs.innerHTML = SCENARIOS.map(
+        (s) => `<button type="button" class="demo-tab ${s.id === activeScenario ? 'active' : ''}" data-id="${s.id}">${s.label}</button>`
+      ).join('');
+      const cur = SCENARIOS.find((s) => s.id === activeScenario) || SCENARIOS[0];
+      body.innerHTML = `
+        <div>
+          <div class="chat-bubble bubble-user">
+            <div class="bubble-label">你对 AI 说</div>
+            <div>${cur.user}</div>
+          </div>
+          <div class="chat-bubble bubble-ai">
+            <div class="bubble-label">AI 通过 mcp-server-box 执行</div>
+            <div>${cur.ai}</div>
+          </div>
+        </div>
+        <div class="guard-card">
+          <span class="guard-badge ${cur.badgeClass}">${cur.badgeText}</span>
+          <div class="guard-meta">${cur.meta.replace(/\n/g, '<br/>')}</div>
+        </div>
+      `;
+      tabs.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeScenario = btn.dataset.id;
+          renderDemo();
+        });
+      });
+    }
+
+    function renderRecipes() {
+      const grid = document.getElementById('recipesGrid');
+      grid.innerHTML = RECIPES.map((r, idx) => `
+        <div class="card">
+          <span class="tag">${r.tag}</span>
+          <h3>${r.title}</h3>
+          <p>${r.desc}</p>
+          <div class="recipe-prompt">${r.prompt}</div>
+          <div class="card-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-copy-share="${idx}">复制配方分享码</button>
+            <button type="button" class="btn btn-sm" data-copy-prompt="${idx}">仅复制指令</button>
+          </div>
+        </div>
+      `).join('');
+      grid.querySelectorAll('[data-copy-share]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const r = RECIPES[Number(btn.dataset.copyShare)];
+          const code = 'MCPBOX_RECIPE_V1:' + JSON.stringify({ v: 1, ...r });
+          copyText(code, `已复制「${r.title}」分享码，可在首页一键导入`);
+        });
+      });
+      grid.querySelectorAll('[data-copy-prompt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const r = RECIPES[Number(btn.dataset.copyPrompt)];
+          copyText(r.prompt, `已复制「${r.title}」指令`);
+        });
+      });
+    }
+
+    document.getElementById('copyStartBtn').addEventListener('click', () => {
+      copyText(document.getElementById('startCmd').textContent, '已复制启动命令');
+    });
+
+    renderDemo();
+    renderRecipes();
+  </script>
+</body>
+</html>

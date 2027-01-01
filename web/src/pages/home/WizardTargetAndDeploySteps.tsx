@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Button, Checkbox, Input, Segmented, message } from 'antd';
 import {
   CheckCircleOutlined,
@@ -6,10 +7,11 @@ import {
   FolderAddOutlined,
   FolderOpenOutlined,
   FolderOutlined,
+  LinkOutlined,
   LoadingOutlined,
   StopOutlined,
 } from '@ant-design/icons';
-import { WorkspaceItem } from '../../api';
+import { WorkspaceItem, apiFetch } from '../../api';
 import { Banner, CodeBlock, StatusChip } from '../../components/ui';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { CLIENT_OPTIONS, ClientKind, getClientMeta } from '../tokens/exportHelpers';
@@ -225,6 +227,13 @@ export interface WizardDeployVerifyStepProps {
   onCompleted: () => void;
 }
 
+interface WizardDetectedClient {
+  id: string;
+  name: string;
+  exists: boolean;
+  already_configured: boolean;
+}
+
 export function WizardDeployVerifyStep({
   step,
   createdConn,
@@ -250,6 +259,51 @@ export function WizardDeployVerifyStep({
   firstCallDetected,
   onCompleted,
 }: WizardDeployVerifyStepProps) {
+  const [detectedClients, setDetectedClients] = useState<WizardDetectedClient[]>([]);
+  const [syncingClientId, setSyncingClientId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (step !== 3 || createdConn.isOAuth) return;
+    let active = true;
+    apiFetch<{ clients?: WizardDetectedClient[] }>('/api/admin/clients/detect')
+      .then((res) => {
+        if (active) setDetectedClients(res.clients || []);
+      })
+      .catch(() => {
+        // ignore in demo or restricted environments
+      });
+    return () => {
+      active = false;
+    };
+  }, [step, createdConn.isOAuth]);
+
+  const handleQuickSyncClient = async (client: WizardDetectedClient) => {
+    setSyncingClientId(client.id);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        result: { config_path: string; backup_path?: string };
+      }>('/api/admin/clients/sync', {
+        method: 'POST',
+        body: JSON.stringify({
+          client_id: client.id,
+          server_name: 'mcp-server-box',
+          endpoint_url: effectiveMcpUrl,
+          token: createdConn.secret,
+        }),
+      });
+      const bak = res.result.backup_path ? '（原配置已自动备份）' : '';
+      message.success(`已一键写入 ${client.name} 配置${bak}`);
+      setDetectedClients((prev) =>
+        prev.map((c) => (c.id === client.id ? { ...c, already_configured: true } : c))
+      );
+      onAdvanceToVerify();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : `写入 ${client.name} 失败`);
+    } finally {
+      setSyncingClientId(null);
+    }
+  };
   if (step === 4) {
     return (
       <div className={styles.verifyBox}>
@@ -322,6 +376,31 @@ export function WizardDeployVerifyStep({
             { label: 'AI 在本机运行（直接写入目录）', value: 'local' },
           ]}
         />
+      )}
+
+      {!createdConn.isOAuth && detectedClients.length > 0 && (
+        <div className="mb-subtle-box mb-stack-8">
+          <div className="mb-row-between">
+            <span className="mb-text-xs mb-fw-600">
+              检测到本机 AI 客户端（点一下直接写入配置，免手动复制 JSON）
+            </span>
+          </div>
+          <div className="mb-row-wrap">
+            {detectedClients.map((c) => (
+              <Button
+                key={c.id}
+                size="small"
+                type={c.already_configured ? 'default' : 'primary'}
+                ghost={!c.already_configured}
+                icon={c.already_configured ? <CheckCircleOutlined /> : <LinkOutlined />}
+                loading={syncingClientId === c.id}
+                onClick={() => void handleQuickSyncClient(c)}
+              >
+                {c.already_configured ? `更新 ${c.name}` : `一键接入 ${c.name}`}
+              </Button>
+            ))}
+          </div>
+        </div>
       )}
 
       <CodeBlock
