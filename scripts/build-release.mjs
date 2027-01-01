@@ -37,6 +37,7 @@ function run(cmd, args) {
   execFileSync(resolvedCmd, args, {
     cwd: repoRoot,
     stdio: 'inherit',
+    shell: isWin && resolvedCmd.endsWith('.cmd'),
   });
 }
 
