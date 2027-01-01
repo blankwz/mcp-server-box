@@ -18,6 +18,7 @@ fn unix_now_secs() -> u64 {
 
 impl GeminiWebExtHub {
     /// Build a true OpenAI SSE `Response` backed by live `chat_delta` chunks from the Chrome extension.
+    #[allow(dead_code)]
     pub async fn stream_openai_sse_response(
         self: &Arc<Self>,
         prompt: &str,

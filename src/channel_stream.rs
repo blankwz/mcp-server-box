@@ -652,15 +652,13 @@ pub fn split_message_chunks(text: &str, kind: ChannelKind) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
-        let mut char_count = 0usize;
         let mut byte_end = 0usize;
         let mut last_newline_end: Option<usize> = None;
-        for (idx, ch) in rest.char_indices() {
+        for (char_count, (idx, ch)) in rest.char_indices().enumerate() {
             let next_bytes = idx + ch.len_utf8();
             if char_count + 1 > max_chars || next_bytes > max_bytes {
                 break;
             }
-            char_count += 1;
             byte_end = next_bytes;
             if ch == '\n' {
                 last_newline_end = Some(next_bytes);

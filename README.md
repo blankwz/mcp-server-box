@@ -91,7 +91,7 @@
 
 ### 第一步：下载并启动
 
-从 Releases 页面下载对应你系统的单个可执行文件（例如 Windows 的 `mcp-server-box-v0.67.0-windows-x64.exe`）。
+从 Releases 页面下载对应你系统的单个可执行文件（例如 Windows 的 `mcp-server-box-v0.67.1-windows-x64.exe`）。
 
 - **Windows 桌面用户**：直接双击运行，或在终端执行：
 
