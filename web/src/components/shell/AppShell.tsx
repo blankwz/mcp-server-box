@@ -3,6 +3,11 @@ import { Tooltip, message } from 'antd';
 import { ArrowUpOutlined } from '@ant-design/icons';
 import { LoadedPlugin, ServerStatus } from '../../api';
 import { NavParams, PageKey } from '../../utils/navigation';
+import {
+  isBridgeConsoleRouteId,
+  isChatHubRouteId,
+  normalizePluginTransitionKey,
+} from '../../utils/chatHubPluginsMeta';
 import { useMagpieGlobalUx } from '../../utils/magpieUx';
 import { useResponsive } from '../../utils/responsive';
 import { ShortcutsModal } from '../ShortcutsModal';
@@ -104,7 +109,11 @@ export function AppShell({
       page === 'folders' && params.folder
         ? `${params.folder} · 项目`
         : page === 'plugin' && params.id
-          ? `${plugins.find((p) => p.id === params.id || p.spec === params.id)?.name || params.id} · 插件`
+          ? isChatHubRouteId(params.id)
+            ? '对话工作台'
+            : isBridgeConsoleRouteId(params.id)
+              ? 'Web 桥接 · To-API'
+              : `${plugins.find((p) => p.id === params.id || p.spec === params.id)?.name || params.id} · 插件`
           : PAGE_TITLE_MAP[page] || '首页';
     const prefix = status?.kill_switch ? '[已暂停] ' : '';
     document.title = `${prefix}${baseTitle} · MCP Box`;
@@ -208,7 +217,7 @@ export function AppShell({
         ? styles.contentFull
         : styles.contentConstrained;
 
-  const transitionKey = `${page}:${params.folder || ''}:${params.id || ''}`;
+  const transitionKey = normalizePluginTransitionKey(page, params.folder, params.id);
 
   return (
     <div className={styles.shell}>

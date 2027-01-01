@@ -183,6 +183,60 @@ impl Database {
         Ok(out)
     }
 
+    pub fn latest_channel_message_per_channel(
+        &self,
+    ) -> Result<std::collections::HashMap<String, ChannelMessageRecord>> {
+        let conn = self.write_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, created_at, channel_id, channel_name, channel_kind, direction,
+                    peer_id, sender_name, content, status, error_message
+             FROM channel_messages
+             WHERE id IN (SELECT MAX(id) FROM channel_messages GROUP BY channel_id)",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ChannelMessageRecord {
+                id: row.get(0)?,
+                created_at: row.get(1)?,
+                channel_id: row.get(2)?,
+                channel_name: row.get(3)?,
+                channel_kind: row.get(4)?,
+                direction: row.get(5)?,
+                peer_id: row.get(6)?,
+                sender_name: row.get(7)?,
+                content: row.get(8)?,
+                status: row.get(9)?,
+                error_message: row.get(10)?,
+            })
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for r in rows {
+            let rec = r?;
+            map.insert(rec.channel_id.clone(), rec);
+        }
+        Ok(map)
+    }
+
+    /// Prune old `channel_messages` rows beyond `max_age_days` or exceeding `max_keep` newest rows.
+    pub fn prune_channel_messages(&self, max_keep: usize, max_age_days: i64) -> Result<usize> {
+        let conn = self.write_conn();
+        let mut removed = 0usize;
+        if max_age_days > 0 {
+            let cutoff = (Utc::now() - chrono::Duration::days(max_age_days)).to_rfc3339();
+            removed += conn.execute(
+                "DELETE FROM channel_messages WHERE created_at < ?1",
+                params![cutoff],
+            )?;
+        }
+        if max_keep > 0 {
+            removed += conn.execute(
+                "DELETE FROM channel_messages
+                 WHERE id NOT IN (SELECT id FROM channel_messages ORDER BY id DESC LIMIT ?1)",
+                params![max_keep as i64],
+            )?;
+        }
+        Ok(removed)
+    }
+
     pub fn clear_channel_messages(&self, channel_id: Option<&str>) -> Result<usize> {
         let conn = self.write_conn();
         let n = if let Some(cid) = channel_id.map(str::trim).filter(|s| !s.is_empty()) {

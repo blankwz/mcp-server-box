@@ -215,7 +215,6 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
   if (
     cleanPath === '/api/admin/audits' ||
     cleanPath === '/api/admin/inflight' ||
-    cleanPath === '/api/admin/oauth-clients' ||
     cleanPath === '/api/admin/snapshots'
   ) {
     return [];
@@ -363,22 +362,199 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
 
   if (cleanPath === '/api/admin/gemini-web/status') {
     return {
-      plugin_enabled: true,
-      running: false,
-      reachable: false,
+      installed: true,
+      running: true,
+      managed_by_sidecar: false,
+      mode: 'extension',
+      backend_mode: 'extension',
+      extension_connected: true,
+      extension_tabs: [
+        {
+          tab_id: 101,
+          url: 'https://gemini.google.com/app/demo_session_1',
+          title: 'Gemini · Demo Workspace',
+          model: '2.5 Pro',
+          busy: false,
+          connection_id: 'conn_demo_1',
+          client_id: 'chrome_demo_1',
+          browser_label: 'Chrome · Demo',
+          site_id: 'gemini',
+          queue_depth: 0,
+        },
+      ],
+      extension_token: 'demo-ext-token',
+      extension_ws_url: 'ws://127.0.0.1:8787/ws/gemini-web',
+      base_url: 'http://127.0.0.1:18007',
+      admin_ui_url: 'http://127.0.0.1:18007/admin',
+      bridge_base_path: '/v1/gemini-web',
+      bin_path: null,
+      configured_bin_path: '',
+      auth_dir: '/demo/gemini-web-auth',
       port: 18007,
       external_url: '',
-      configured_bin_path: '',
-      resolved_bin_path: null,
-      default_model: '',
-      default_thinking_level: '',
+      default_model: 'gemini-2.5-pro',
+      default_thinking_level: 'medium',
       context_limit: null,
       continue_session: true,
       auto_start: false,
       cdp_address: '127.0.0.1:9222',
       timeout_secs: 180,
-      accounts: [],
+      pid: null,
+      reachable: true,
+      total_models: 3,
+      available_models: 3,
+      unavailable_models: 0,
       last_error: null,
+    };
+  }
+
+  if (cleanPath === '/api/admin/gemini-web/models') {
+    return {
+      models: [
+        {
+          id: 'gemini-2.5-pro',
+          display_name: 'Gemini 2.5 Pro (Web)',
+          thinking_levels: ['low', 'medium', 'high'],
+          input_modalities: ['text', 'image'],
+          context_window: 1000000,
+          max_tokens: 65536,
+          available_account_count: 1,
+        },
+        {
+          id: 'gemini-2.5-flash',
+          display_name: 'Gemini 2.5 Flash (Web)',
+          thinking_levels: ['off', 'low', 'medium'],
+          input_modalities: ['text', 'image'],
+          context_window: 1000000,
+          max_tokens: 65536,
+          available_account_count: 1,
+        },
+      ],
+      unavailable: [],
+      excluded_by_limit: [],
+    };
+  }
+
+  if (cleanPath === '/api/admin/gemini-web/accounts') {
+    return {
+      total: 1,
+      available: 1,
+      accounts: [
+        {
+          account_id: 'demo_acc_1',
+          email: 'demo@example.com',
+          tier: 'Pro',
+          state: 'ready',
+          enabled: true,
+          models: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+        },
+      ],
+    };
+  }
+
+  if (cleanPath === '/api/admin/gemini-web/gems') {
+    return { items: [] };
+  }
+
+  if (cleanPath === '/api/admin/gemini-web/doctor') {
+    return {
+      ok: true,
+      drift_detected: false,
+      live_models: 3,
+      unavailable_models: 0,
+    };
+  }
+
+  if (cleanPath === '/api/admin/gemini-web/extension/profiles') {
+    return {
+      ok: true,
+      file_path: '/demo/web_ai_profiles.json',
+      profiles: [
+        {
+          id: 'gemini',
+          name: 'Google Gemini (Demo)',
+          enabled: true,
+          host_patterns: ['gemini.google.com'],
+          ignore_path_regex: '^/(settings|updates)',
+          conversation_id_regex: '/app/([a-zA-Z0-9_-]+)',
+          selectors: {
+            input: ['rich-textarea .ql-editor'],
+            send_button: ['button.send-button'],
+            stop_button: ['button.stop-button'],
+            user_query: ['user-query'],
+            model_response: ['model-response'],
+            model_label: ['[data-test-id="bard-mode-menu-button"]'],
+            model_switcher: ['[data-test-id="bard-mode-menu-button"]'],
+            model_menu_items: ['[role="menuitem"]'],
+            new_chat_button: ['[data-test-id="new-chat-button"]'],
+            sidebar_toggle: ['[data-test-id="side-nav-menu-button"]'],
+            sidebar_links: ['a[href*="/app/"]'],
+            sidebar_title: ['span', 'div'],
+            forbidden_ancestors: ['footer', '[role="contentinfo"]'],
+          },
+          behavior: {
+            input_mode: 'quill_paragraphs',
+            submit_fallback_enter: true,
+            stable_ms: 1400,
+            poll_interval_ms: 400,
+            click_verify_hit: true,
+            response_format: 'markdown_dom',
+            model_filter_regex: '',
+          },
+          notes: '演示站点配方',
+        },
+      ],
+    };
+  }
+
+  if (/^\/api\/admin\/gemini-web\/extension\/tabs\/\d+\/sessions$/.test(cleanPath)) {
+    return {
+      ok: true,
+      data: {
+        current_cid: 'demo_session_1',
+        current_url: 'https://gemini.google.com/app/demo_session_1',
+        sessions: [
+          {
+            id: 'demo_session_1',
+            title: 'Demo Gemini Web 对话',
+            url: 'https://gemini.google.com/app/demo_session_1',
+            active: true,
+          },
+          {
+            id: 'demo_session_2',
+            title: '架构评审记录',
+            url: 'https://gemini.google.com/app/demo_session_2',
+            active: false,
+          },
+        ],
+      },
+    };
+  }
+
+  if (/^\/api\/admin\/gemini-web\/extension\/tabs\/\d+\/messages$/.test(cleanPath)) {
+    return {
+      ok: true,
+      data: {
+        cid: 'demo_session_1',
+        title: 'Demo Gemini Web 对话',
+        messages: [
+          { role: 'user', content: '@McpHome 请帮我检查 demo-app 的整体状态。' },
+          {
+            role: 'assistant',
+            content: '已通过 Chrome 扩展直连读取演示状态：`demo-app` 运行正常，无阻塞告警。',
+          },
+        ],
+      },
+    };
+  }
+
+  if (/^\/api\/admin\/gemini-web\/extension\/tabs\/\d+\/models$/.test(cleanPath)) {
+    return {
+      ok: true,
+      data: {
+        current: '2.5 Pro',
+        models: ['2.5 Pro', '2.5 Flash', 'Thinking'],
+      },
     };
   }
 
@@ -421,7 +597,131 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
   }
 
   if (cleanPath === '/api/admin/chat/providers') {
-    return { providers: [], default_provider: '' };
+    return {
+      magpie_enabled: true,
+      magpie_ok: true,
+      magpie_error: null,
+      base_url: 'http://127.0.0.1:3425',
+      default_model: 'gemini-2.5-pro',
+      custom_instructions: '',
+      models: [
+        { id: 'gemini-2.5-pro', display_name: 'Gemini 2.5 Pro', magpie_label: 'Magpie' },
+        { id: 'claude-3-7-sonnet', display_name: 'Claude 3.7 Sonnet', magpie_label: 'Magpie' },
+        { id: 'gpt-4o', display_name: 'GPT-4o', magpie_label: 'Magpie' },
+      ],
+      cli_providers: [],
+    };
+  }
+
+  if (cleanPath === '/api/admin/chat/threads') {
+    return { threads: [] };
+  }
+
+  if (/^\/api\/admin\/workspaces\/[^/]+\/tasks$/.test(cleanPath)) {
+    return {
+      tasks: [
+        {
+          id: 'T-001',
+          title: '统一 Chat Hub 对话工作台验收',
+          status: 'in_progress',
+          priority: 'high',
+        },
+      ],
+    };
+  }
+
+  if (/^\/api\/admin\/workspaces\/[^/]+\/files$/.test(cleanPath)) {
+    return {
+      files: [
+        { path: 'README.md', size: 2048 },
+        { path: 'src/main.ts', size: 4096 },
+      ],
+    };
+  }
+
+  if (cleanPath === '/api/admin/oauth-clients') {
+    return [
+      {
+        client_id: 'demo_oauth_1',
+        name: 'Gemini Web AI',
+        app_name: 'Gemini 网页版',
+        account: 'demo@example.com',
+        client_secret_prefix: 'mcp_demo_****',
+        default_policy_id: 'developer',
+        allowed_workspaces: ['demo-app'],
+        redirect_uris: ['https://gemini.google.com/callback'],
+        auto_approve: false,
+        created_at: new Date(Date.now() - 86400 * 5 * 1000).toISOString(),
+        last_used_at: new Date(Date.now() - 600 * 1000).toISOString(),
+        today_calls: 12,
+        total_calls: 128,
+      },
+    ];
+  }
+
+  if (cleanPath === '/api/admin/bots/messages') {
+    const now = new Date().toISOString();
+    return {
+      items: [
+        {
+          id: 1,
+          dispatch_id: 'D-DEMO-001',
+          workspace: 'demo-app',
+          bot_id: 'BOT-DEMO-1',
+          bot_name: '项目管家',
+          stage: 'prompt',
+          sender: 'user',
+          content: '检查 demo-app 今日构建与待办任务状态',
+          status: 'done',
+          created_at: now,
+        },
+        {
+          id: 2,
+          dispatch_id: 'D-DEMO-001',
+          workspace: 'demo-app',
+          bot_id: 'BOT-DEMO-1',
+          bot_name: '项目管家',
+          stage: 'done',
+          sender: 'bot',
+          content: '演示巡检完成：demo-app 构建正常，1 项任务进行中。',
+          status: 'done',
+          created_at: now,
+        },
+      ],
+    };
+  }
+
+  if (cleanPath === '/api/admin/policies') {
+    return {
+      global_mode: 'readwrite',
+      tools: [],
+      policies: [
+        {
+          id: 'readonly',
+          name: '只读观察',
+          description: '仅允许读取和搜索文件，禁止写入和执行命令',
+          builtin: true,
+          allow_write: false,
+          allow_exec: false,
+        },
+        {
+          id: 'standard',
+          name: '标准开发',
+          description: '允许读写项目文件与常用开发命令，危险操作需审批',
+          builtin: true,
+          allow_write: true,
+          allow_exec: true,
+        },
+        {
+          id: 'developer',
+          name: '完整研发',
+          description: '允许项目读写、构建测试与自动化巡检工具',
+          builtin: true,
+          allow_write: true,
+          allow_exec: true,
+        },
+      ],
+    };
   }
 
   if (
@@ -432,18 +732,60 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
     cleanPath === '/api/admin/questions' ||
     cleanPath === '/api/admin/processes' ||
     cleanPath === '/api/admin/upstreams' ||
-    cleanPath === '/api/admin/policies' ||
     cleanPath === '/api/admin/tool-groups'
   ) {
     return [];
   }
 
   if (cleanPath === '/api/admin/bots/templates') {
-    return { templates: [] };
+    return {
+      templates: [
+        {
+          id: 'workflow-review-fix-commit',
+          name: 'Review → 修复 → 提交',
+          role: 'workflow_review_fix',
+          bot_kind: 'workflow',
+          summary: '审查最近改动、修复高优问题并跑测试',
+          autonomy_level: 'L2',
+          tool_profile: 'dev',
+          cadence_hint: '按需触发',
+          cooldown_mins: 0,
+          max_failures: 3,
+          notify_condition: '任务完成或遇到阻塞时汇报',
+        },
+      ],
+    };
+  }
+
+  if (cleanPath === '/api/admin/bots') {
+    return {
+      items: [
+        {
+          id: 'BOT-DEMO-1',
+          name: 'demo-app · 项目管家',
+          role: 'pm-guardian',
+          bot_kind: 'patrol',
+          workspace: 'demo-app',
+          tool_profile: 'readonly',
+          autonomy_level: 'L1',
+          prompt: '定时检查 demo-app 项目进度、构建健康与高优待办任务。',
+          notify_condition: '仅异常时通知',
+          cadence_hint: '每 1 小时',
+          cooldown_mins: 60,
+          memory_notes: '演示记忆：demo-app 处于稳定迭代阶段。',
+          consecutive_failures: 0,
+          max_failures: 3,
+          status: 'active',
+          owner_account: 'oauth:demo_oauth_1',
+          last_run_at: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
+          last_outcome: 'ok',
+          last_summary: '全部检查项健康',
+        },
+      ],
+    };
   }
 
   if (
-    cleanPath === '/api/admin/bots' ||
     cleanPath === '/api/admin/patrol/cards' ||
     cleanPath === '/api/admin/patrol/directives' ||
     cleanPath === '/api/admin/workers'

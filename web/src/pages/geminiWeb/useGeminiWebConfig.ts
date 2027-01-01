@@ -17,6 +17,9 @@ interface BridgeAccountsResponse {
 }
 
 interface UseGeminiWebConfigParams {
+  enabled?: boolean;
+  pollingActive?: boolean;
+  alwaysFetchSidecar?: boolean;
   setActionBusy: (busy: boolean) => void;
   setChatNewTabSession: (val: boolean) => void;
   setSelectedExtTabKey: (key: string | null) => void;
@@ -25,6 +28,9 @@ interface UseGeminiWebConfigParams {
 }
 
 export function useGeminiWebConfig({
+  enabled = true,
+  pollingActive = true,
+  alwaysFetchSidecar = false,
   setActionBusy,
   setChatNewTabSession,
   setSelectedExtTabKey,
@@ -33,12 +39,13 @@ export function useGeminiWebConfig({
 }: UseGeminiWebConfigParams) {
   const [status, setStatus] = useState<GeminiWebStatus | null>(null);
   const [catalog, setCatalog] = useState<GeminiWebCatalog | null>(null);
+  const [sidecarCatalog, setSidecarCatalog] = useState<GeminiWebCatalog | null>(null);
   const [accounts, setAccounts] = useState<BridgeAccountItem[]>([]);
   const [gems, setGems] = useState<BridgeGemItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Config form state (inside Settings Modal)
+  // Config form state (inside Settings Modal & Standalone Console)
   const [portInput, setPortInput] = useState<number>(18007);
   const [externalUrlInput, setExternalUrlInput] = useState('');
   const [binPathInput, setBinPathInput] = useState('');
@@ -50,6 +57,9 @@ export function useGeminiWebConfig({
   const [cdpAddressInput, setCdpAddressInput] = useState('127.0.0.1:9222');
   const [timeoutInput, setTimeoutInput] = useState<number>(180);
   const [cookieInput, setCookieInput] = useState('');
+  const [toApiEnabledInput, setToApiEnabledInput] = useState<boolean>(true);
+  const [toApiLoopbackNoAuthInput, setToApiLoopbackNoAuthInput] = useState<boolean>(false);
+  const [toApiSessionModeInput, setToApiSessionModeInput] = useState<string>('stateless');
 
   const syncFromStatus = useCallback(
     (data: GeminiWebStatus) => {
@@ -64,6 +74,9 @@ export function useGeminiWebConfig({
       setAutoStartInput(data.auto_start);
       setCdpAddressInput(data.cdp_address || '127.0.0.1:9222');
       setTimeoutInput(data.timeout_secs || 180);
+      setToApiEnabledInput(data.to_api_enabled ?? true);
+      setToApiLoopbackNoAuthInput(Boolean(data.to_api_allow_loopback_no_auth));
+      setToApiSessionModeInput(data.to_api_session_mode || 'stateless');
     },
     [setChatNewTabSession]
   );
@@ -80,7 +93,10 @@ export function useGeminiWebConfig({
       continueSessionInput !== status.continue_session ||
       autoStartInput !== status.auto_start ||
       cdpAddressInput.trim() !== (status.cdp_address || '127.0.0.1:9222') ||
-      timeoutInput !== (status.timeout_secs || 180)
+      timeoutInput !== (status.timeout_secs || 180) ||
+      toApiEnabledInput !== (status.to_api_enabled ?? true) ||
+      toApiLoopbackNoAuthInput !== Boolean(status.to_api_allow_loopback_no_auth) ||
+      toApiSessionModeInput !== (status.to_api_session_mode || 'stateless')
     );
   }, [
     status,
@@ -94,6 +110,9 @@ export function useGeminiWebConfig({
     autoStartInput,
     cdpAddressInput,
     timeoutInput,
+    toApiEnabledInput,
+    toApiLoopbackNoAuthInput,
+    toApiSessionModeInput,
   ]);
 
   const load = useCallback(
@@ -104,27 +123,35 @@ export function useGeminiWebConfig({
         setStatus(data);
         if (!silent) syncFromStatus(data);
 
-        if (data.reachable || data.running) {
-          const isExt = data.backend_mode !== 'sidecar';
-          const [cat, accRes, gemRes] = await Promise.all([
-            data.reachable
-              ? apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models').catch(() => null)
-              : Promise.resolve(null),
-            !isExt
-              ? apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null)
-              : Promise.resolve(null),
-            !isExt
-              ? apiFetch<{ items?: BridgeGemItem[] }>('/api/admin/gemini-web/gems').catch(() => null)
-              : Promise.resolve(null),
-          ]);
-          setCatalog(cat);
-          setAccounts(accRes?.accounts || []);
-          setGems(gemRes?.items || []);
-        } else {
-          setCatalog(null);
-          setAccounts([]);
-          setGems([]);
+        const isExt = data.backend_mode !== 'sidecar';
+        const sidecarUp = Boolean(
+          data.sidecar_reachable ?? (!isExt ? data.reachable : false)
+        );
+        const sidecarAlive = Boolean(
+          data.sidecar_running ?? (!isExt ? data.running : false)
+        );
+        const shouldFetchSidecar = !isExt ? data.reachable || data.running : alwaysFetchSidecar && (sidecarUp || sidecarAlive);
+
+        const [cat, scCat, accRes, gemRes] = await Promise.all([
+          data.reachable
+            ? apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models').catch(() => null)
+            : Promise.resolve(null),
+          alwaysFetchSidecar && sidecarUp
+            ? apiFetch<GeminiWebCatalog>('/api/admin/gemini-web/models?engine=sidecar').catch(() => null)
+            : Promise.resolve(null),
+          shouldFetchSidecar
+            ? apiFetch<BridgeAccountsResponse>('/api/admin/gemini-web/accounts').catch(() => null)
+            : Promise.resolve(null),
+          !isExt && (data.reachable || data.running)
+            ? apiFetch<{ items?: BridgeGemItem[] }>('/api/admin/gemini-web/gems').catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        setCatalog(cat);
+        if (alwaysFetchSidecar) {
+          setSidecarCatalog(scCat || (!isExt ? cat : null));
         }
+        setAccounts(accRes?.accounts || []);
+        setGems(gemRes?.items || []);
       } catch (e: unknown) {
         if (!silent) {
           message.error(e instanceof Error ? e.message : '加载 Gemini Web 桥接状态失败');
@@ -133,14 +160,15 @@ export function useGeminiWebConfig({
         if (!silent) setLoading(false);
       }
     },
-    [syncFromStatus]
+    [syncFromStatus, alwaysFetchSidecar]
   );
 
   useEffect(() => {
+    if (!enabled) return;
     void load();
-  }, [load]);
+  }, [enabled, load]);
 
-  useVisibilityPolling(() => load(true), 15_000, !isDirty);
+  useVisibilityPolling(() => load(true), 15_000, enabled && pollingActive && !isDirty);
 
   const handleSwitchBackendMode = async (nextMode: 'extension' | 'sidecar') => {
     setActionBusy(true);
@@ -203,6 +231,19 @@ export function useGeminiWebConfig({
     }
   };
 
+  const handleRotateToApiKey = async () => {
+    setActionBusy(true);
+    try {
+      await apiFetch('/api/admin/gemini-web/to-api/rotate-key', { method: 'POST' });
+      message.success('已重置 OpenAI To-API 密钥，请同步更新 Magpie 中的 API Key');
+      await load();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '重置 To-API 密钥失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleSaveConfig = async () => {
     setSaving(true);
     try {
@@ -220,9 +261,12 @@ export function useGeminiWebConfig({
           auto_start: autoStartInput,
           cdp_address: cdpAddressInput.trim(),
           timeout_secs: timeoutInput,
+          to_api_enabled: toApiEnabledInput,
+          to_api_allow_loopback_no_auth: toApiLoopbackNoAuthInput,
+          to_api_session_mode: toApiSessionModeInput,
         }),
       });
-      message.success('Gemini Web 配置已保存');
+      message.success('配置已保存');
       await load();
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '保存配置失败');
@@ -234,6 +278,7 @@ export function useGeminiWebConfig({
   return {
     status,
     catalog,
+    sidecarCatalog,
     accounts,
     gems,
     loading,
@@ -263,9 +308,16 @@ export function useGeminiWebConfig({
     setTimeoutInput,
     cookieInput,
     setCookieInput,
+    toApiEnabledInput,
+    setToApiEnabledInput,
+    toApiLoopbackNoAuthInput,
+    setToApiLoopbackNoAuthInput,
+    toApiSessionModeInput,
+    setToApiSessionModeInput,
     handleSwitchBackendMode,
     handleDoctor,
     handleRotateExtensionToken,
+    handleRotateToApiKey,
     handleSaveConfig,
   };
 }

@@ -20,6 +20,14 @@ fn default_gemini_web_backend_mode() -> String {
     "extension".to_string()
 }
 
+fn default_to_api_enabled() -> bool {
+    true
+}
+
+fn default_to_api_session_mode() -> String {
+    "stateless".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeminiWebConfig {
     /// Optional explicit path to `gemini-web2api(.exe)` binary (auto-discovered if empty)
@@ -61,6 +69,18 @@ pub struct GeminiWebConfig {
     /// Loopback WebSocket pairing token for the built-in Chrome extension
     #[serde(default)]
     pub extension_token: String,
+    /// Enable OpenAI-compatible To-API endpoints (`/v1/bridge/chrome`, `/v1/bridge/sidecar`, `/v1/gemini-web`)
+    #[serde(default = "default_to_api_enabled")]
+    pub to_api_enabled: bool,
+    /// Dedicated OpenAI To-API Bearer key (`sk-mcpbox-...`) for Magpie and OpenAI clients
+    #[serde(default)]
+    pub to_api_key: String,
+    /// Allow direct 127.0.0.1/::1 requests without Bearer auth (for local Magpie convenience)
+    #[serde(default)]
+    pub to_api_allow_loopback_no_auth: bool,
+    /// Chrome To-API session strategy: `"stateless"` (default, new chat per request), `"sticky"` (by X-Magpie-Session/user), or `"inherit"`
+    #[serde(default = "default_to_api_session_mode")]
+    pub to_api_session_mode: String,
 }
 
 impl GeminiWebConfig {
@@ -86,6 +106,10 @@ impl Default for GeminiWebConfig {
             timeout_secs: default_gemini_web_timeout_secs(),
             backend_mode: default_gemini_web_backend_mode(),
             extension_token: String::new(),
+            to_api_enabled: default_to_api_enabled(),
+            to_api_key: String::new(),
+            to_api_allow_loopback_no_auth: false,
+            to_api_session_mode: default_to_api_session_mode(),
         }
     }
 }
@@ -400,6 +424,11 @@ pub struct ChannelConfig {
     /// Enable background long-polling (Telegram getUpdates)
     #[serde(default)]
     pub poll_enabled: bool,
+    /// Optional event-type subscription filter for automatic system broadcasts.
+    /// Empty = subscribe to all events; ["none"] = mute all auto-broadcasts;
+    /// otherwise subset of: "ask_user", "approval", "bot_alert", "cli_worker", "tunnel".
+    #[serde(default)]
+    pub notify_events: Vec<String>,
     #[serde(default = "default_channel_status")]
     pub last_status: String,
     #[serde(default)]

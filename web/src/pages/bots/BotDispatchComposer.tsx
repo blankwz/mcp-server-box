@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import { Button, Input, Select, Switch } from 'antd';
+import { Button, Input, Select, Space, Switch, Tooltip } from 'antd';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import { SendOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import type { WorkspaceItem } from '../../api';
@@ -17,6 +17,8 @@ interface Props {
   botModeTargetWsList: string[];
   targetBotId: string;
   sendWakeEmail: boolean;
+  geminiWebReachable?: boolean;
+  pushToBridge?: boolean;
   draft: string;
   sending: boolean;
   replyToTask: { taskId: string; workspace: string } | null;
@@ -26,6 +28,7 @@ interface Props {
   onToggleTargetWs: (wsKey: string) => void;
   onChangeTargetBotId: (botId: string) => void;
   onChangeSendWakeEmail: (checked: boolean) => void;
+  onChangePushToBridge?: (checked: boolean) => void;
   onChangeDraft: (val: string) => void;
   onPickQuickPrompt: (prompt: string) => void;
   onCancelReplyToTask: () => void;
@@ -42,6 +45,8 @@ export function BotDispatchComposer({
   botModeTargetWsList,
   targetBotId,
   sendWakeEmail,
+  geminiWebReachable = false,
+  pushToBridge = false,
   draft,
   sending,
   replyToTask,
@@ -51,6 +56,7 @@ export function BotDispatchComposer({
   onToggleTargetWs,
   onChangeTargetBotId,
   onChangeSendWakeEmail,
+  onChangePushToBridge,
   onChangeDraft,
   onPickQuickPrompt,
   onCancelReplyToTask,
@@ -133,13 +139,26 @@ export function BotDispatchComposer({
               />
             )}
           </div>
-          <Switch
-            size="small"
-            checked={sendWakeEmail}
-            onChange={onChangeSendWakeEmail}
-            checkedChildren="唤醒邮件"
-            unCheckedChildren="仅入队"
-          />
+          <Space size={8}>
+            {geminiWebReachable && onChangePushToBridge && (
+              <Tooltip title="入队派发单后，立即通过逆向桥接（Chrome 扩展 / Sidecar）推送派发指令">
+                <Switch
+                  size="small"
+                  checked={pushToBridge}
+                  onChange={onChangePushToBridge}
+                  checkedChildren="直推逆向"
+                  unCheckedChildren="不直推"
+                />
+              </Tooltip>
+            )}
+            <Switch
+              size="small"
+              checked={sendWakeEmail}
+              onChange={onChangeSendWakeEmail}
+              checkedChildren="唤醒邮件"
+              unCheckedChildren="仅入队"
+            />
+          </Space>
         </div>
         {!draft.trim() && quickPrompts.length > 0 && (
           <div className={styles.quickPromptBar}>

@@ -706,7 +706,10 @@ pub async fn install_latest_binary_with_logs(state: &Arc<AppState>) -> GeminiApi
         let _ = std::fs::set_permissions(&dest_bin, std::fs::Permissions::from_mode(0o755));
     }
 
-    push_log(&mut logs, "5/5 执行 `gemini-api --version` 冒烟验证并写入配置".to_string());
+    push_log(
+        &mut logs,
+        "5/5 执行 `gemini-api --version` 冒烟验证并写入配置".to_string(),
+    );
     let version = probe_version(&dest_bin).await;
     push_log(
         &mut logs,
@@ -724,7 +727,10 @@ pub async fn install_latest_binary_with_logs(state: &Arc<AppState>) -> GeminiApi
     if let Err(e) = state.persist_config().await {
         push_log(&mut logs, format!("警告：写入 config.toml 失败：{}", e));
     } else {
-        push_log(&mut logs, "安装完成，已自动持久化 bin_path 至 config.toml".to_string());
+        push_log(
+            &mut logs,
+            "安装完成，已自动持久化 bin_path 至 config.toml".to_string(),
+        );
     }
 
     GeminiApiInstallResult {

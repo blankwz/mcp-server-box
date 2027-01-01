@@ -89,6 +89,8 @@ interface ChannelItem {
   model: string;
   system_prompt: string;
   poll_enabled: boolean;
+  notify_events?: string[];
+  auto_notify_ready?: boolean;
   last_status: string;
   last_error?: string | null;
   last_activity_at?: string | null;
@@ -143,6 +145,7 @@ interface ChannelFormState {
   model: string;
   system_prompt: string;
   poll_enabled: boolean;
+  notify_events: string[];
 }
 
 const DEFAULT_FORM: ChannelFormState = {
@@ -163,6 +166,7 @@ const DEFAULT_FORM: ChannelFormState = {
   model: '',
   system_prompt: '',
   poll_enabled: false,
+  notify_events: [],
 };
 
 const KIND_INFO: Record<ChannelKind, { label: string; color: string; hint: string }> = {
@@ -326,6 +330,7 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
       model: ch.model || '',
       system_prompt: ch.system_prompt || '',
       poll_enabled: ch.poll_enabled,
+      notify_events: ch.notify_events || [],
     });
     setEditOpen(true);
   };
@@ -355,6 +360,7 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
       model: form.model,
       system_prompt: form.system_prompt,
       poll_enabled: form.poll_enabled,
+      notify_events: form.notify_events,
     };
     try {
       if (editingId) {
@@ -565,6 +571,16 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
             <Tag color="purple">AI 自动回复</Tag>
           )}
           {c.kind === 'telegram' && c.poll_enabled && <Tag color="green">长轮询中</Tag>}
+          {(c.kind === 'feishu' || c.kind === 'dingtalk') && c.poll_enabled && (
+            <Tag color="green">长连接中</Tag>
+          )}
+          {c.notify_events && c.notify_events.length > 0 && (
+            <Tag color={c.notify_events.includes('none') ? 'default' : 'purple'}>
+              {c.notify_events.includes('none')
+                ? '静默广播'
+                : `定向订阅 (${c.notify_events.length})`}
+            </Tag>
+          )}
         </Space>
       ),
     },
@@ -1287,20 +1303,24 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
 
           {(form.kind === 'feishu' || form.kind === 'dingtalk' || form.kind === 'qq_onebot') && (
             <Row gutter={12}>
-              {form.kind === 'feishu' && (
+              {(form.kind === 'feishu' || form.kind === 'dingtalk') && (
                 <Col span={12}>
-                  <span className="mb-text-xs mb-muted">App ID（自建应用模式可选）</span>
+                  <span className="mb-text-xs mb-muted">
+                    {form.kind === 'dingtalk'
+                      ? 'Client ID / AppKey（Stream 长连接必填）'
+                      : 'App ID（长连接或应用 API 必填）'}
+                  </span>
                   <Input
-                    placeholder="cli_xxxxxxxx"
+                    placeholder={form.kind === 'dingtalk' ? 'dingxxxxxxxx' : 'cli_xxxxxxxx'}
                     value={form.app_id}
                     onChange={(e) => setForm((f) => ({ ...f, app_id: e.target.value }))}
                   />
                 </Col>
               )}
-              <Col span={form.kind === 'feishu' ? 12 : 24}>
+              <Col span={form.kind === 'feishu' || form.kind === 'dingtalk' ? 12 : 24}>
                 <span className="mb-text-xs mb-muted">
                   {form.kind === 'dingtalk'
-                    ? '加签密钥 (SEC...)'
+                    ? 'Client Secret / 加签密钥 (SEC...)'
                     : form.kind === 'qq_onebot'
                       ? 'OneBot Access Token（可选）'
                       : 'App Secret / Webhook 签名密钥'}{' '}
@@ -1365,9 +1385,13 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
                 />
               </div>
             </Col>
-            {form.kind === 'telegram' && (
+            {(form.kind === 'telegram' || form.kind === 'feishu' || form.kind === 'dingtalk') && (
               <Col span={7}>
-                <span className="mb-text-xs mb-muted">后台长轮询 (getUpdates)</span>
+                <span className="mb-text-xs mb-muted">
+                  {form.kind === 'telegram'
+                    ? '后台长轮询 (getUpdates)'
+                    : '免公网长连接 (WebSocket)'}
+                </span>
                 <div className={styles.mt4}>
                   <Switch
                     checked={form.poll_enabled}
@@ -1377,6 +1401,35 @@ export function ChannelsPage({ renderSandboxFrame }: ChannelsPageProps) {
               </Col>
             )}
           </Row>
+
+          <div>
+            <span className="mb-text-xs mb-muted">
+              自动推送订阅事件（留空默认接收全部系统广播，选「关闭自动广播」可静默）
+            </span>
+            <Select
+              mode="multiple"
+              allowClear
+              className={styles.fullWidth}
+              placeholder="默认接收全部：异步提问、远程审批、Bot 熔断、Worker 汇报、隧道告警"
+              value={form.notify_events}
+              onChange={(vals: string[]) => {
+                const next = vals.includes('none')
+                  ? form.notify_events.includes('none')
+                    ? vals.filter((v) => v !== 'none')
+                    : ['none']
+                  : vals;
+                setForm((f) => ({ ...f, notify_events: next }));
+              }}
+              options={[
+                { value: 'ask_user', label: '异步提问卡片 (ask_user)' },
+                { value: 'approval', label: '远程一次性审批 (approval)' },
+                { value: 'bot_alert', label: 'Bot 工厂熔断告警 (bot_alert)' },
+                { value: 'cli_worker', label: 'CLI Worker 完工汇报 (cli_worker)' },
+                { value: 'tunnel', label: '公网隧道断线/自愈 (tunnel)' },
+                { value: 'none', label: '关闭自动广播 (仅手动发信/入站回复)' },
+              ]}
+            />
+          </div>
 
           {form.access_mode === 'allowlist' && (
             <div>

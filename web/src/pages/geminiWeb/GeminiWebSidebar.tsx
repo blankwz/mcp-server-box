@@ -65,6 +65,7 @@ interface GeminiWebSidebarProps {
   gems: BridgeGemItem[];
   chatModel: string;
   onSelectGem: (gem: BridgeGemItem) => void;
+  embedded?: boolean;
 }
 
 export function GeminiWebSidebar({
@@ -94,6 +95,7 @@ export function GeminiWebSidebar({
   gems,
   chatModel,
   onSelectGem,
+  embedded = false,
 }: GeminiWebSidebarProps) {
   const [expandedTabs, setExpandedTabs] = useState<Record<string, boolean>>({});
   const multiBrowser =
@@ -128,7 +130,7 @@ export function GeminiWebSidebar({
   };
 
   return (
-    <aside className={botStyles.sidebar}>
+    <aside className={embedded ? 'mb-stack-8' : botStyles.sidebar}>
       <div className={botStyles.sidebarHeader}>
         <div className="mb-row-between">
           <div className="mb-row">
@@ -164,7 +166,7 @@ export function GeminiWebSidebar({
         <Tooltip
           title={
             isExtMode
-              ? '在当前选中的 Chrome 标签页中点击「新对话」，开启一段新的空白上下文'
+              ? '立即清空并开启新对话（后台同步点击网页端新对话，无需等待）'
               : '新建一个本地会话线程'
           }
         >
@@ -172,8 +174,7 @@ export function GeminiWebSidebar({
             size="small"
             type="primary"
             icon={<PlusOutlined />}
-            loading={actionBusy}
-            disabled={loadingTabKey !== null}
+            loading={!isExtMode && actionBusy}
             onClick={onCreateNewThread}
           >
             新建会话

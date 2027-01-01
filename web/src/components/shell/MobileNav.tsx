@@ -1,12 +1,14 @@
 import React from 'react';
 import { Button, Drawer, Segmented, Switch } from 'antd';
 import {
+  ApiOutlined,
   AppstoreOutlined,
   CheckSquareOutlined,
   EllipsisOutlined,
   FolderOutlined,
   HomeOutlined,
   LogoutOutlined,
+  MessageOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   SafetyOutlined,
@@ -20,6 +22,13 @@ import { renderPluginIcon } from '../../utils/pluginIcons';
 import { useThemeMode } from '../../theme/ThemeContext';
 import type { ThemeMode } from '../../theme/tokens';
 import { NavParams, PageKey } from '../../utils/navigation';
+import {
+  BRIDGE_CONSOLE_VIRTUAL_ID,
+  CHAT_HUB_VIRTUAL_ID,
+  aggregateNavPlugins,
+  isBridgeConsoleRouteId,
+  isChatHubRouteId,
+} from '../../utils/chatHubPluginsMeta';
 import { prefetchPage } from '../../utils/pagePrefetch';
 import { ServiceStatusPanel } from './ServiceStatusPanel';
 import styles from './shell.module.css';
@@ -233,7 +242,18 @@ export function MobileNav({
               page === 'plugins',
               () => onNavigate('plugins')
             )}
-            {enabledPlugins.map((p) => {
+            {aggregateNavPlugins(enabledPlugins).map((entry) => {
+              if (entry.kind === 'chat-hub') {
+                const active = page === 'plugin' && isChatHubRouteId(params.id);
+                return renderSheetLink(
+                  `plugin:${CHAT_HUB_VIRTUAL_ID}`,
+                  entry.label,
+                  <MessageOutlined />,
+                  active,
+                  () => onNavigate('plugin', { id: CHAT_HUB_VIRTUAL_ID })
+                );
+              }
+              const p = entry.plugin;
               const title = p.page?.titles?.zh || p.page?.title || p.name;
               const active = page === 'plugin' && (params.id === p.id || params.id === p.spec);
               return renderSheetLink(
@@ -244,6 +264,14 @@ export function MobileNav({
                 () => onNavigate('plugin', { id: p.id })
               );
             })}
+            {enabledPlugins.some((p) => p.id === 'gemini-web') &&
+              renderSheetLink(
+                `plugin:${BRIDGE_CONSOLE_VIRTUAL_ID}`,
+                'Web 桥接 · To-API',
+                <ApiOutlined />,
+                page === 'plugin' && isBridgeConsoleRouteId(params.id),
+                () => onNavigate('plugin', { id: BRIDGE_CONSOLE_VIRTUAL_ID })
+              )}
           </div>
 
           <div className={styles.sheetDivider} />

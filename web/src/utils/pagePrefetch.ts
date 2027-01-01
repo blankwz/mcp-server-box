@@ -13,8 +13,11 @@ const PAGE_LOADERS: Record<string, () => Promise<unknown>> = {
   cmd: () => import('../components/CommandPalette'),
 };
 
+const chatHubLoader = () => import('../pages/chatHub/ChatHubPage');
+
 const PLUGIN_LOADERS: Record<string, () => Promise<unknown>> = {
-  'ai-chat': () => import('../pages/ChatPage'),
+  'chat-hub': chatHubLoader,
+  'ai-chat': chatHubLoader,
   'sessions-usage': () => import('../pages/SessionsPage'),
   'magpie-gateway': () => import('../pages/settings/MagpieSettingsTab'),
   'quick-phrases': () => import('../pages/settings/QuickPhrasesSettingsTab'),
@@ -22,9 +25,10 @@ const PLUGIN_LOADERS: Record<string, () => Promise<unknown>> = {
   'protocol-bridge': () => import('../pages/ProtocolBridgePage'),
   rustxng: () => import('../pages/RustXngPage'),
   'ops-toolbox': () => import('../pages/OpsToolboxPage'),
-  'bot-factory': () => import('../pages/BotFactoryPage'),
+  'bot-factory': chatHubLoader,
   'gemini-api': () => import('../pages/GeminiApiPage'),
-  'gemini-web': () => import('../pages/GeminiWebPage'),
+  'gemini-web': chatHubLoader,
+  'gemini-web-console': () => import('../pages/geminiWeb/GeminiBridgeConsolePage'),
   channels: () => import('../pages/ChannelsPage'),
 };
 

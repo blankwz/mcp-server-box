@@ -394,9 +394,7 @@ pub fn validate_profiles(profiles: &[WebAiSiteProfile]) -> Result<()> {
         if !seen_ids.insert(id.to_ascii_lowercase()) {
             bail!("存在重复的站点配方 id: {id}");
         }
-        if p.host_patterns.is_empty()
-            || p.host_patterns.iter().all(|h| h.trim().is_empty())
-        {
+        if p.host_patterns.is_empty() || p.host_patterns.iter().all(|h| h.trim().is_empty()) {
             bail!("站点配方 '{id}' 至少需要 1 个 host_patterns 域名");
         }
         if !p.ignore_path_regex.trim().is_empty() {

@@ -13,6 +13,7 @@ import { LoadedPlugin, ServerStatus, apiFetch } from '../../api';
 import { useThemeMode } from '../../theme/ThemeContext';
 import type { ThemeMode } from '../../theme/tokens';
 import { NavParams, PageKey } from '../../utils/navigation';
+import { isBridgeConsoleRouteId, isChatHubRouteId } from '../../utils/chatHubPluginsMeta';
 import { PageHelp } from '../ui';
 import styles from './shell.module.css';
 
@@ -41,6 +42,13 @@ const SETTINGS_TAB_LABEL: Record<string, string> = {
   purge: '清理记录',
   about: '关于',
   plugin_panels: '插件面板',
+};
+
+const BRIDGE_CONSOLE_TAB_LABEL: Record<string, string> = {
+  'to-api': 'To-API 对外网关',
+  chrome: 'Chrome 同步控制',
+  sidecar: 'Go 边车引擎',
+  guide: '接入指南与体检',
 };
 
 function buildBreadcrumbs(
@@ -72,6 +80,26 @@ function buildBreadcrumbs(
   }
 
   if (page === 'plugin') {
+    if (isBridgeConsoleRouteId(params.id)) {
+      const tabLabel = BRIDGE_CONSOLE_TAB_LABEL[params.tab || 'to-api'] || 'To-API 对外网关';
+      return [
+        { label: '插件中心', onClick: () => onNavigate('plugins') },
+        { label: 'Web 桥接 · To-API' },
+        { label: tabLabel },
+      ];
+    }
+    if (isChatHubRouteId(params.id)) {
+      const crumbs: CrumbItem[] = [
+        { label: '插件中心', onClick: () => onNavigate('plugins') },
+        { label: '对话工作台' },
+      ];
+      if (params.section === 'bot' || params.id === 'bot-factory') {
+        crumbs.push({ label: '自动任务' });
+      } else if (params.section === 'direct' || params.id === 'ai-chat' || params.id === 'gemini-web') {
+        crumbs.push({ label: '对话' });
+      }
+      return crumbs;
+    }
     const active = plugins.find((p) => p.id === params.id || p.spec === params.id);
     const title = active ? active.page?.titles?.zh || active.page?.title || active.name : '插件';
     return [{ label: '插件中心', onClick: () => onNavigate('plugins') }, { label: title }];

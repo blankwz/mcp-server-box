@@ -670,6 +670,8 @@ impl McpBoxHandler {
                                     "default_target": c.default_target,
                                     "auto_reply": c.auto_reply,
                                     "poll_enabled": c.poll_enabled,
+                                    "notify_events": c.notify_events,
+                                    "auto_notify_ready": crate::channels::is_channel_auto_notify_ready(c),
                                     "last_status": c.last_status,
                                     "last_activity_at": c.last_activity_at,
                                 })
@@ -699,6 +701,18 @@ impl McpBoxHandler {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
+                    let image_path_arg = args
+                        .get("image_path")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let image_ws = args
+                        .get("workspace")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("default");
                     let ch_opt = {
                         let cfg = self.state.config.read().await;
                         cfg.channels
@@ -712,14 +726,52 @@ impl McpBoxHandler {
                         Some(ch) if !ch.enabled => {
                             Err(anyhow::anyhow!("渠道 '{}' 已禁用", ch.name))
                         }
-                        Some(ch) => crate::channels::send_channel_message(
-                            &self.state,
-                            &ch,
-                            target.as_deref(),
-                            &text,
-                        )
-                        .await
-                        .map(|rec| serde_json::to_string_pretty(&rec).unwrap_or_default()),
+                        Some(ch) => {
+                            if let Some(rel_img) = image_path_arg {
+                                let resolved_res = {
+                                    let cfg = self.state.config.read().await;
+                                    let canonical_ws = cfg
+                                        .find_workspace(image_ws)
+                                        .map(|w| w.name.clone())
+                                        .unwrap_or_else(|| image_ws.to_string());
+                                    crate::security::check_workspace_access(
+                                        &client.allowed_workspaces,
+                                        &canonical_ws,
+                                    )
+                                    .and_then(|_| {
+                                        crate::security::resolve_workspace_path(
+                                            &cfg,
+                                            &canonical_ws,
+                                            &rel_img,
+                                            false,
+                                        )
+                                    })
+                                };
+                                match resolved_res {
+                                    Ok(resolved) => crate::channel_stream::send_channel_image(
+                                        &self.state,
+                                        &ch,
+                                        target.as_deref(),
+                                        &resolved.abs_path,
+                                        &text,
+                                    )
+                                    .await
+                                    .map(|rec| {
+                                        serde_json::to_string_pretty(&rec).unwrap_or_default()
+                                    }),
+                                    Err(e) => Err(e),
+                                }
+                            } else {
+                                crate::channels::send_channel_message(
+                                    &self.state,
+                                    &ch,
+                                    target.as_deref(),
+                                    &text,
+                                )
+                                .await
+                                .map(|rec| serde_json::to_string_pretty(&rec).unwrap_or_default())
+                            }
+                        }
                     }
                 }
                 "channel_history" => {

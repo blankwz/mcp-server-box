@@ -101,6 +101,27 @@
   opacity: 1;
 }
 
+.systemNoteRow {
+  display: flex;
+  justify-content: center;
+  padding: var(--mb-space-4) 0;
+}
+
+.systemNotePill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mb-space-8);
+  padding: var(--mb-space-4) var(--mb-space-12);
+  border-radius: var(--mb-radius-chip);
+  background: var(--mb-bg-subtle);
+  border: 1px solid var(--mb-border);
+  color: var(--mb-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  max-width: 92%;
+  text-align: center;
+}
+
 .welcomeWrap {
   max-width: 780px;
   margin: var(--mb-space-24) auto;
@@ -865,6 +886,7 @@
 /* Composer bottom toolbar (Lody-style ghost controls + SendButton) */
 .composerFooterBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--mb-space-8);
@@ -874,10 +896,11 @@
 
 .composerFooterLeft {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--mb-space-4);
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
 }
 
 .composerFooterRight {
@@ -885,6 +908,7 @@
   align-items: center;
   gap: var(--mb-space-8);
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .footerDivider {

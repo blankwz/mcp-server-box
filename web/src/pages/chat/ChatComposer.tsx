@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Input, Modal, Popover, Space, Spin, Tag, Tooltip, message } from 'antd';
 import {
   ArrowUpOutlined,
@@ -98,6 +98,15 @@ export interface ChatComposerProps {
   onClearPending: () => void;
   activeChatId: string;
   sessionTotalTokens?: number;
+  // Capability-driven slots for Chat Hub multi-transport composition (keeps ChatComposer lean)
+  topSlot?: ReactNode;
+  toolbarSlot?: ReactNode;
+  hideWorkspaceControls?: boolean;
+  hideModelSelector?: boolean;
+  hideMentions?: boolean;
+  hidePendingQueue?: boolean;
+  placeholderOverride?: string;
+  onExternalAttachFiles?: (files: File[]) => void;
 }
 
 type InlineMentionCandidate =
@@ -151,6 +160,14 @@ export function ChatComposer({
   onClearPending,
   activeChatId,
   sessionTotalTokens = 0,
+  topSlot,
+  toolbarSlot,
+  hideWorkspaceControls = false,
+  hideModelSelector = false,
+  hideMentions = false,
+  hidePendingQueue = false,
+  placeholderOverride,
+  onExternalAttachFiles,
 }: ChatComposerProps) {
   const activeWorkspaceObj = useMemo(
     () => workspaces.find((w) => w.name === workspace) || null,
@@ -283,15 +300,19 @@ export function ChatComposer({
   }, [inlineAtRange, onInlineAtQueryChange]);
 
   const detectTriggers = (nextVal: string) => {
-    const m = nextVal.match(/(?:^|\s)(@([^\s@]*))$/);
-    if (m) {
-      const tokenLen = m[1].length;
-      setInlineAtRange({
-        start: nextVal.length - tokenLen,
-        end: nextVal.length,
-        query: m[2] || '',
-      });
-      setSlashOpen(false);
+    if (!hideMentions) {
+      const m = nextVal.match(/(?:^|\s)(@([^\s@]*))$/);
+      if (m) {
+        const tokenLen = m[1].length;
+        setInlineAtRange({
+          start: nextVal.length - tokenLen,
+          end: nextVal.length,
+          query: m[2] || '',
+        });
+        setSlashOpen(false);
+      } else {
+        setInlineAtRange(null);
+      }
     } else {
       setInlineAtRange(null);
     }
@@ -330,6 +351,10 @@ export function ChatComposer({
 
   const ingestLocalFiles = async (files: File[]) => {
     if (files.length === 0) return;
+    if (onExternalAttachFiles) {
+      onExternalAttachFiles(files);
+      return;
+    }
     const nextDrafts: LocalAttachmentDraft[] = [];
     for (const file of files.slice(0, 8)) {
       try {
@@ -707,60 +732,63 @@ export function ChatComposer({
         )}
 
         {/* Lody-style top context pill row: Project Switcher + Bot (@Role) Switcher */}
-        <div className={styles.composerTopRow}>
-          <div className={styles.composerTopLeft}>
-            <ComposerProjectSelector
-              workspaces={workspaces}
-              value={workspace}
-              onChange={onChangeWorkspace}
-              onManageWorkspaces={onManageWorkspaces}
-            />
-            <ComposerBotSelector
-              bots={bots}
-              value={selectedBotId}
-              onChange={onChangeBot}
-              onRunBotPrompt={onRunBotPrompt}
-              loading={loadingBots}
-              onRefresh={onRefreshBots}
-              onManageBots={onManageBots}
-            />
-            {activeWorkspaceObj?.path && (
-              <span
-                className={`mb-mono ${styles.composerTopPathHint}`}
-                title={activeWorkspaceObj.path}
+        {topSlot}
+        {!hideWorkspaceControls && (
+          <div className={styles.composerTopRow}>
+            <div className={styles.composerTopLeft}>
+              <ComposerProjectSelector
+                workspaces={workspaces}
+                value={workspace}
+                onChange={onChangeWorkspace}
+                onManageWorkspaces={onManageWorkspaces}
+              />
+              <ComposerBotSelector
+                bots={bots}
+                value={selectedBotId}
+                onChange={onChangeBot}
+                onRunBotPrompt={onRunBotPrompt}
+                loading={loadingBots}
+                onRefresh={onRefreshBots}
+                onManageBots={onManageBots}
+              />
+              {activeWorkspaceObj?.path && (
+                <span
+                  className={`mb-mono ${styles.composerTopPathHint}`}
+                  title={activeWorkspaceObj.path}
+                >
+                  {activeWorkspaceObj.path}
+                </span>
+              )}
+            </div>
+            {sessionTotalTokens > 0 ? (
+              <Tooltip
+                title={`当前会话累计上下文消耗：${fmtTokens(sessionTotalTokens)} tokens（按 128K 参考窗口估算）`}
               >
-                {activeWorkspaceObj.path}
+                <div className={styles.contextMeterWrap}>
+                  <span className="mb-mono">{fmtTokens(sessionTotalTokens)}</span>
+                  <progress
+                    max={100}
+                    value={Math.min(100, Math.round((sessionTotalTokens / 128_000) * 100))}
+                    className={[
+                      styles.contextMeterProgress,
+                      sessionTotalTokens > 100_000
+                        ? styles.contextMeterProgressDanger
+                        : sessionTotalTokens > 70_000
+                          ? styles.contextMeterProgressWarn
+                          : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                  />
+                </div>
+              </Tooltip>
+            ) : hasContextChips ? (
+              <span className="mb-text-xs mb-muted">
+                已挂载 {totalContextChips} 项上下文
               </span>
-            )}
+            ) : null}
           </div>
-          {sessionTotalTokens > 0 ? (
-            <Tooltip
-              title={`当前会话累计上下文消耗：${fmtTokens(sessionTotalTokens)} tokens（按 128K 参考窗口估算）`}
-            >
-              <div className={styles.contextMeterWrap}>
-                <span className="mb-mono">{fmtTokens(sessionTotalTokens)}</span>
-                <progress
-                  max={100}
-                  value={Math.min(100, Math.round((sessionTotalTokens / 128_000) * 100))}
-                  className={[
-                    styles.contextMeterProgress,
-                    sessionTotalTokens > 100_000
-                      ? styles.contextMeterProgressDanger
-                      : sessionTotalTokens > 70_000
-                        ? styles.contextMeterProgressWarn
-                        : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                />
-              </div>
-            </Tooltip>
-          ) : hasContextChips ? (
-            <span className="mb-text-xs mb-muted">
-              已挂载 {totalContextChips} 项上下文
-            </span>
-          ) : null}
-        </div>
+        )}
 
         {/* Lody-faithful floating elevated composer card */}
         <div
@@ -862,13 +890,15 @@ export function ChatComposer({
             disabled={disabled}
             onPaste={handlePaste}
             placeholder={
-              disabled
-                ? 'Magpie 网关未启用，请先点击上方「一键启用」或前往网关设置开启'
-                : sending
-                  ? 'AI 正在回复，你仍可继续输入并加入待发队列...'
-                  : activeBot
-                    ? `给 Bot「${activeBot.name}」发消息...（↑ 回溯历史，@ 提及，/ 指令）`
-                    : '输入消息...（↑ 回溯历史，@ 提及 Bot / 文件 / 任务，/ 快捷指令）'
+              placeholderOverride
+                ? placeholderOverride
+                : disabled
+                  ? 'Magpie 网关未启用，请先点击上方「一键启用」或前往网关设置开启'
+                  : sending
+                    ? 'AI 正在回复，你仍可继续输入并加入待发队列...'
+                    : activeBot
+                      ? `给 Bot「${activeBot.name}」发消息...（↑ 回溯历史，@ 提及，/ 指令）`
+                      : '输入消息...（↑ 回溯历史，@ 提及 Bot / 文件 / 任务，/ 快捷指令）'
             }
             className={[
               styles.lodyTextarea,
@@ -1003,39 +1033,43 @@ export function ChatComposer({
 
           <div className={styles.composerFooterBar}>
             <div className={styles.composerFooterLeft}>
-              <ComposerAddMenu
-                disabled={disabled}
-                hasWorkspace={Boolean(workspace)}
-                activeBot={activeBot}
-                onPickLocalFiles={() => fileInputRef.current?.click()}
-                onOpenMentions={() => setMentionPopoverOpen(true)}
-                onToggleSlash={() => setSlashOpen((v) => !v)}
-                onRunBotPrompt={onRunBotPrompt}
-              />
-              <Popover
-                open={mentionPopoverOpen}
-                onOpenChange={setMentionPopoverOpen}
-                content={mentionPopover}
-                trigger="click"
-                placement="topLeft"
-              >
-                <Tooltip
-                  title={
-                    workspace
-                      ? '@提及项目文件、任务或 Bot'
-                      : '请先在上方绑定项目以挂载文件或任务'
-                  }
-                >
-                  <button
-                    type="button"
-                    disabled={disabled || !workspace}
-                    className={styles.lodyGhostIconBtn}
+              {!hideMentions && (
+                <>
+                  <ComposerAddMenu
+                    disabled={disabled}
+                    hasWorkspace={Boolean(workspace)}
+                    activeBot={activeBot}
+                    onPickLocalFiles={() => fileInputRef.current?.click()}
+                    onOpenMentions={() => setMentionPopoverOpen(true)}
+                    onToggleSlash={() => setSlashOpen((v) => !v)}
+                    onRunBotPrompt={onRunBotPrompt}
+                  />
+                  <Popover
+                    open={mentionPopoverOpen}
+                    onOpenChange={setMentionPopoverOpen}
+                    content={mentionPopover}
+                    trigger="click"
+                    placement="topLeft"
                   >
-                    <FileTextOutlined />
-                    <span>@</span>
-                  </button>
-                </Tooltip>
-              </Popover>
+                    <Tooltip
+                      title={
+                        workspace
+                          ? '@提及项目文件、任务或 Bot'
+                          : '请先在上方绑定项目以挂载文件或任务'
+                      }
+                    >
+                      <button
+                        type="button"
+                        disabled={disabled || !workspace}
+                        className={styles.lodyGhostIconBtn}
+                      >
+                        <FileTextOutlined />
+                        <span>@</span>
+                      </button>
+                    </Tooltip>
+                  </Popover>
+                </>
+              )}
               <Tooltip title="快捷指令模板（/review, /fix, /refactor...）">
                 <button
                   type="button"
@@ -1047,19 +1081,24 @@ export function ChatComposer({
                   <span>/</span>
                 </button>
               </Tooltip>
-              <span className={styles.footerDivider} aria-hidden="true" />
-              <ComposerModelSelector
-                models={models}
-                value={selectedModel}
-                onChange={onChangeModel}
-                compareMode={compareMode}
-                compareModels={compareModels}
-                onChangeCompareModels={onChangeCompareModels}
-                magpieEnabled={magpieEnabled}
-                refreshing={refreshingModels}
-                onRefresh={onRefreshModels}
-                onOpenSettings={onOpenMagpieSettings}
-              />
+              {toolbarSlot}
+              {!hideModelSelector && (
+                <>
+                  <span className={styles.footerDivider} aria-hidden="true" />
+                  <ComposerModelSelector
+                    models={models}
+                    value={selectedModel}
+                    onChange={onChangeModel}
+                    compareMode={compareMode}
+                    compareModels={compareModels}
+                    onChangeCompareModels={onChangeCompareModels}
+                    magpieEnabled={magpieEnabled}
+                    refreshing={refreshingModels}
+                    onRefresh={onRefreshModels}
+                    onOpenSettings={onOpenMagpieSettings}
+                  />
+                </>
+              )}
             </div>
 
             <div className={styles.composerFooterRight}>
@@ -1085,7 +1124,7 @@ export function ChatComposer({
                   {ctrlEnterToSend ? 'Ctrl+Enter' : 'Enter'}
                 </button>
               </Tooltip>
-              {sending && canSend && (
+              {!hidePendingQueue && sending && canSend && (
                 <button
                   type="button"
                   className={styles.lodyQueueBtn}

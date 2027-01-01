@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button, Popover } from 'antd';
 import { CompassOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import { PageKey, useNavigation } from '../../utils/navigation';
+import { isChatHubRouteId } from '../../utils/chatHubPluginsMeta';
 import { StatusChip } from './StatusChip';
 import styles from './ui.module.css';
 
@@ -82,28 +83,39 @@ const HELP_CONTENT: Record<PageKey, { node: string; lines: string[] }> = {
 const STORAGE_PREFIX = 'mcp_box_help_seen_';
 
 export function PageHelp({ page }: { page: PageKey }) {
-  const { navigate } = useNavigation();
+  const { navigate, params } = useNavigation();
+  const isChatHub = page === 'plugin' && isChatHubRouteId(params.id);
+  const helpKey = isChatHub ? 'chat-hub' : page;
   const [seen, setSeen] = useState(true);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
     try {
-      setSeen(localStorage.getItem(`${STORAGE_PREFIX}${page}`) === '1');
+      setSeen(localStorage.getItem(`${STORAGE_PREFIX}${helpKey}`) === '1');
     } catch {
       setSeen(true);
     }
-  }, [page]);
+  }, [helpKey]);
 
   const markSeen = () => {
     setSeen(true);
     try {
-      localStorage.setItem(`${STORAGE_PREFIX}${page}`, '1');
+      localStorage.setItem(`${STORAGE_PREFIX}${helpKey}`, '1');
     } catch {
       // ignore
     }
   };
 
-  const info = HELP_CONTENT[page] || HELP_CONTENT.home;
+  const info = isChatHub
+    ? {
+        node: '对话工作台',
+        lines: [
+          '左栏「对话」支持两种来源：API 模型（Magpie，可读写项目并带安全审批）与免 API 网页版（Chrome 插件或本地边车，支持贴图）。',
+          '左栏「自动任务」用于给项目或 Bot 派发后台审查、修复与定时巡检任务，有待拍板事项时自动亮红点。',
+          '点顶栏「怎么用」可随时查看 15 秒上手指南；输入 @ 可挂载文件/任务，输入 / 打开快捷模板。',
+        ],
+      }
+    : HELP_CONTENT[page] || HELP_CONTENT.home;
 
   return (
     <Popover

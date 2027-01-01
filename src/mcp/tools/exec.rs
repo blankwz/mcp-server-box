@@ -737,10 +737,8 @@ pub(super) async fn tool_run_checks(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow!("checks[{}] missing required 'command'", idx))?
                 .to_string();
-            let explicit_args: Option<Vec<String>> = obj
-                .get("args")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
+            let explicit_args: Option<Vec<String>> =
+                obj.get("args").and_then(|v| v.as_array()).map(|arr| {
                     arr.iter()
                         .filter_map(|x| x.as_str().map(String::from))
                         .collect()

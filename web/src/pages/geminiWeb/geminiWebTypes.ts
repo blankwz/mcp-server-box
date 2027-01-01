@@ -66,16 +66,34 @@ export function findExtTabByKey(tabs: ExtTabInfo[], key: string | null | undefin
   return null;
 }
 
+export interface ToApiEndpoints {
+  unified: string;
+  chrome: string;
+  sidecar: string;
+}
+
 export interface GeminiWebStatus {
   installed: boolean;
   running: boolean;
   managed_by_sidecar: boolean;
   mode: string;
   backend_mode?: 'sidecar' | 'extension';
+  listen_port?: string;
   extension_connected?: boolean;
+  extension_tab_count?: number;
   extension_tabs?: ExtTabInfo[];
   extension_token?: string;
   extension_ws_url?: string;
+  sidecar_running?: boolean;
+  sidecar_reachable?: boolean;
+  sidecar_total_models?: number;
+  sidecar_available_models?: number;
+  sidecar_last_error?: string | null;
+  to_api_enabled?: boolean;
+  to_api_key?: string;
+  to_api_allow_loopback_no_auth?: boolean;
+  to_api_session_mode?: 'stateless' | 'sticky' | 'inherit' | string;
+  to_api_endpoints?: ToApiEndpoints;
   base_url: string;
   admin_ui_url: string;
   bridge_base_path: string;
@@ -133,6 +151,22 @@ export interface BridgeGemItem {
   kind: 'gem' | 'deep_research';
   predefined?: boolean;
   account_id: string;
+}
+
+export interface ExtChatAttachment {
+  name: string;
+  mime_type: string;
+  data_base64: string;
+}
+
+export interface AsyncQueueTaskItem {
+  id: string;
+  promptPreview: string;
+  targetLabel: string;
+  tabId: number | null;
+  status: 'queued' | 'sending' | 'sent' | 'error' | 'cancelled';
+  createdAt: string;
+  error?: string;
 }
 
 export const THINKING_OPTIONS = [

@@ -1163,8 +1163,8 @@ async fn test_t087_fs_batch_search_fuzzy_and_32k_inline() {
 async fn test_t087_run_checks_concurrent_and_whitelist_guard() {
     use crate::config::{AppConfig, SecurityMode, WorkspacePermission};
     use crate::db::Database;
-    use crate::mcp::tools::{all_tool_definitions, dispatch_tool};
     use crate::mcp::schema::validate_gemini_schema;
+    use crate::mcp::tools::{all_tool_definitions, dispatch_tool};
     use crate::security::AuthenticatedClient;
     use crate::state::AppState;
     use serde_json::{json, Map};
@@ -1244,7 +1244,11 @@ async fn test_t087_run_checks_concurrent_and_whitelist_guard() {
         "passing check stdout should be suppressed into compact summary, got:\n{}",
         text
     );
-    assert!(text.contains("- [FAIL] failing_check (exit="), "got:\n{}", text);
+    assert!(
+        text.contains("- [FAIL] failing_check (exit="),
+        "got:\n{}",
+        text
+    );
     assert!(
         text.contains("no such command") || text.contains("__nonexistent_subcmd_t087__"),
         "failing check should include error tail log, got:\n{}",
@@ -1266,7 +1270,11 @@ async fn test_t088_fs_read_byte_offset_pagination_and_multimodal_media() {
     let long_utf8 = "中文测试片段-".repeat(200); // ~3800 UTF-8 bytes
     std::fs::write(dir.path().join("long_utf8.txt"), &long_utf8).unwrap();
     // 2. Minimal PDF magic-byte file
-    std::fs::write(dir.path().join("sample.pdf"), b"%PDF-1.4\n%fake-body\n%%EOF").unwrap();
+    std::fs::write(
+        dir.path().join("sample.pdf"),
+        b"%PDF-1.4\n%fake-body\n%%EOF",
+    )
+    .unwrap();
     // 3. Minimal WAV magic-byte file
     std::fs::write(
         dir.path().join("sample.wav"),
@@ -1274,7 +1282,11 @@ async fn test_t088_fs_read_byte_offset_pagination_and_multimodal_media() {
     )
     .unwrap();
     // 4. Minimal MP3 magic-byte file (ID3 header)
-    std::fs::write(dir.path().join("sample.mp3"), b"ID3\x03\x00\x00\x00\x00\x00\x00").unwrap();
+    std::fs::write(
+        dir.path().join("sample.mp3"),
+        b"ID3\x03\x00\x00\x00\x00\x00\x00",
+    )
+    .unwrap();
 
     let cfg_path = dir.path().join("config.toml");
     let cfg = AppConfig::new_default("pw", "tok", dir.path());
@@ -1298,8 +1310,16 @@ async fn test_t088_fs_read_byte_offset_pagination_and_multimodal_media() {
         .await
         .unwrap();
     let p1_text = page1[0].as_text().unwrap().text.as_str();
-    assert!(p1_text.contains("bytes 3-"), "should align to UTF-8 char boundary: {}", p1_text);
-    assert!(p1_text.contains("pass byte_offset="), "should emit continuation hint: {}", p1_text);
+    assert!(
+        p1_text.contains("bytes 3-"),
+        "should align to UTF-8 char boundary: {}",
+        p1_text
+    );
+    assert!(
+        p1_text.contains("pass byte_offset="),
+        "should emit continuation hint: {}",
+        p1_text
+    );
 
     // PDF inline resource block
     let mut pdf_args = Map::new();
@@ -1380,7 +1400,10 @@ fn test_t088_skills_instructions_opt_in_and_deterministic_order() {
     let ins_on = info_on.instructions.unwrap_or_default();
     let pos_alpha = ins_on.find("alpha-skill").expect("alpha-skill injected");
     let pos_zeta = ins_on.find("zeta-skill").expect("zeta-skill injected");
-    assert!(pos_alpha < pos_zeta, "skills must be sorted deterministically");
+    assert!(
+        pos_alpha < pos_zeta,
+        "skills must be sorted deterministically"
+    );
 }
 
 #[tokio::test]
@@ -1449,7 +1472,11 @@ async fn test_t089_batch_pipeline_workflow_and_security_guards() {
         .await
         .unwrap();
     let text = res[0].as_text().unwrap().text.as_str();
-    assert!(text.contains("Pipeline: 4/4 steps succeeded, 0 failed"), "got:\n{}", text);
+    assert!(
+        text.contains("Pipeline: 4/4 steps succeeded, 0 failed"),
+        "got:\n{}",
+        text
+    );
     assert!(text.contains("hello pipeline"), "got:\n{}", text);
     assert_eq!(
         std::fs::read_to_string(dir.path().join("demo.txt")).unwrap(),
@@ -1458,7 +1485,10 @@ async fn test_t089_batch_pipeline_workflow_and_security_guards() {
 
     // Verify SQLite auto-snapshot was created for the patched file
     let snaps = state.db.list_snapshots(None, None, None, None, 10).unwrap();
-    assert!(!snaps.is_empty(), "pipeline fs_patch must record rollback snapshot");
+    assert!(
+        !snaps.is_empty(),
+        "pipeline fs_patch must record rollback snapshot"
+    );
 
     // 3. Security guard: readonly (low) policy cannot escalate via batch_pipeline
     let low_client = AuthenticatedClient {

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Popover, Switch, Tooltip } from 'antd';
 import {
+  ApiOutlined,
   AppstoreOutlined,
   CheckSquareOutlined,
   DownOutlined,
@@ -8,6 +9,7 @@ import {
   HomeOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  MessageOutlined,
   RightOutlined,
   SafetyOutlined,
   SearchOutlined,
@@ -16,12 +18,20 @@ import {
   UnorderedListOutlined,
   UpOutlined,
 } from '@ant-design/icons';
-import { LoadedPlugin, ServerStatus } from '../../api';
+import { LoadedPlugin, ServerStatus, apiFetch } from '../../api';
 import { renderPluginIcon } from '../../utils/pluginIcons';
 import { NavParams, PageKey } from '../../utils/navigation';
 import { readFoldPref, writeFoldPref } from '../../utils/magpieUx';
 import { isMagpieDependentPlugin } from '../../utils/magpiePlugins';
-import { prefetchPage } from '../../utils/pagePrefetch';
+import {
+  BRIDGE_CONSOLE_VIRTUAL_ID,
+  CHAT_HUB_VIRTUAL_ID,
+  aggregateNavPlugins,
+  isBridgeConsoleRouteId,
+  isChatHubRouteId,
+} from '../../utils/chatHubPluginsMeta';
+import { prefetchPage, prefetchPluginPage } from '../../utils/pagePrefetch';
+import { useVisibilityPolling } from '../../utils/useVisibilityPolling';
 import { ServiceStatusPanel } from './ServiceStatusPanel';
 import styles from './shell.module.css';
 
@@ -85,20 +95,51 @@ export function SideNav({
   const paused = !!status?.kill_switch;
   const enabledPlugins = plugins.filter((p) => p.enabled);
   const tunnelPluginEnabled = enabledPlugins.some((p) => p.id === 'tunnel');
+  const botFactoryEnabled = enabledPlugins.some((p) => p.id === 'bot-factory');
+  const geminiWebEnabled = enabledPlugins.some((p) => p.id === 'gemini-web');
 
+  const [needsYouCount, setNeedsYouCount] = useState(0);
+  const fetchNeedsYouCount = useCallback(async () => {
+    if (!botFactoryEnabled) return;
+    try {
+      const res = await apiFetch<{ items?: unknown[] } | unknown[]>(
+        '/api/admin/questions?status=pending&limit=20'
+      );
+      const list = Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+      setNeedsYouCount(list.length);
+    } catch {
+      // ignore transient poll error
+    }
+  }, [botFactoryEnabled]);
+
+  useEffect(() => {
+    if (!botFactoryEnabled) {
+      setNeedsYouCount(0);
+      return;
+    }
+    void fetchNeedsYouCount();
+  }, [botFactoryEnabled, fetchNeedsYouCount]);
+
+  useVisibilityPolling(fetchNeedsYouCount, 30_000, botFactoryEnabled);
+
+  const navPluginEntries = aggregateNavPlugins(enabledPlugins);
   const activePluginIndex =
     page === 'plugin' && params.id
-      ? enabledPlugins.findIndex((p) => p.id === params.id || p.spec === params.id)
+      ? navPluginEntries.findIndex((entry) =>
+          entry.kind === 'chat-hub'
+            ? isChatHubRouteId(params.id)
+            : entry.plugin.id === params.id || entry.plugin.spec === params.id
+        )
       : -1;
   const showAllPlugins =
     pluginsExpanded ||
-    enabledPlugins.length <= MAX_VISIBLE_PLUGINS ||
+    navPluginEntries.length <= MAX_VISIBLE_PLUGINS ||
     activePluginIndex >= MAX_VISIBLE_PLUGINS;
 
-  const visiblePlugins = showAllPlugins
-    ? enabledPlugins
-    : enabledPlugins.slice(0, MAX_VISIBLE_PLUGINS);
-  const hiddenPluginCount = Math.max(0, enabledPlugins.length - MAX_VISIBLE_PLUGINS);
+  const visiblePluginEntries = showAllPlugins
+    ? navPluginEntries
+    : navPluginEntries.slice(0, MAX_VISIBLE_PLUGINS);
+  const hiddenPluginCount = Math.max(0, navPluginEntries.length - MAX_VISIBLE_PLUGINS);
 
   const statusText = paused
     ? '已暂停'
@@ -118,7 +159,13 @@ export function SideNav({
     onClick: () => void,
     trailing?: React.ReactNode
   ) => {
-    const prefetchKey = key.startsWith('plugin:') ? 'plugin' : key;
+    const triggerPrefetch = () => {
+      if (key.startsWith('plugin:')) {
+        prefetchPluginPage(key.slice(7));
+      } else {
+        prefetchPage(key);
+      }
+    };
     const btn = (
       <button
         key={key}
@@ -131,8 +178,8 @@ export function SideNav({
           .filter(Boolean)
           .join(' ')}
         onClick={onClick}
-        onMouseEnter={() => prefetchPage(prefetchKey)}
-        onFocus={() => prefetchPage(prefetchKey)}
+        onMouseEnter={triggerPrefetch}
+        onFocus={triggerPrefetch}
         aria-current={active ? 'page' : undefined}
         aria-label={collapsed ? label : undefined}
       >
@@ -265,11 +312,36 @@ export function SideNav({
           )}
 
           {(collapsed || pluginsGroupOpen
-            ? visiblePlugins
-            : visiblePlugins.filter(
-                (p) => page === 'plugin' && (params.id === p.id || params.id === p.spec)
+            ? visiblePluginEntries
+            : visiblePluginEntries.filter((entry) =>
+                entry.kind === 'chat-hub'
+                  ? page === 'plugin' && isChatHubRouteId(params.id)
+                  : page === 'plugin' &&
+                    (params.id === entry.plugin.id || params.id === entry.plugin.spec)
               )
-          ).map((p) => {
+          ).map((entry) => {
+            if (entry.kind === 'chat-hub') {
+              const active = page === 'plugin' && isChatHubRouteId(params.id);
+              const badge =
+                needsYouCount > 0 ? (
+                  <span
+                    className={styles.blockedPill}
+                    title={`Bot 协作有 ${needsYouCount} 条待你确认的问题`}
+                  >
+                    <span className={styles.blockedDot} />
+                    <span>{needsYouCount}</span>
+                  </span>
+                ) : undefined;
+              return renderItem(
+                `plugin:${CHAT_HUB_VIRTUAL_ID}`,
+                entry.label,
+                <MessageOutlined />,
+                active,
+                () => onNavigate('plugin', { id: CHAT_HUB_VIRTUAL_ID }),
+                badge
+              );
+            }
+            const p = entry.plugin;
             const label = p.page?.titles?.zh || p.page?.title || p.name;
             const active = page === 'plugin' && (params.id === p.id || params.id === p.spec);
             const mgTag = isMagpieDependentPlugin(p) ? (
@@ -286,6 +358,16 @@ export function SideNav({
               mgTag
             );
           })}
+
+          {geminiWebEnabled &&
+            (collapsed || pluginsGroupOpen || (page === 'plugin' && isBridgeConsoleRouteId(params.id))) &&
+            renderItem(
+              `plugin:${BRIDGE_CONSOLE_VIRTUAL_ID}`,
+              'Web 桥接 · To-API',
+              <ApiOutlined />,
+              page === 'plugin' && isBridgeConsoleRouteId(params.id),
+              () => onNavigate('plugin', { id: BRIDGE_CONSOLE_VIRTUAL_ID })
+            )}
 
           {!collapsed && pluginsGroupOpen && hiddenPluginCount > 0 && (
             <button

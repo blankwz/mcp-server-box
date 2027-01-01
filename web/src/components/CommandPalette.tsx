@@ -13,6 +13,7 @@ import {
   FolderOutlined,
   HomeOutlined,
   InfoCircleOutlined,
+  MessageOutlined,
   MobileOutlined,
   MoonOutlined,
   PauseCircleOutlined,
@@ -27,6 +28,12 @@ import {
 import { WorkspaceItem, apiFetch } from '../api';
 import { useThemeMode } from '../theme/ThemeContext';
 import { useNavigation } from '../utils/navigation';
+import {
+  BRIDGE_CONSOLE_VIRTUAL_ID,
+  CHAT_HUB_VIRTUAL_ID,
+  computeChatHubAvailability,
+  isChatHubPlugin,
+} from '../utils/chatHubPluginsMeta';
 import { renderPluginIcon } from '../utils/pluginIcons';
 import styles from './CommandPalette.module.css';
 
@@ -282,17 +289,63 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       };
     });
 
-    const pluginItems: CommandItem[] = plugins.map((p) => ({
-      id: `plugin-${p.id}`,
-      group: '插件',
-      label: p.page?.titles?.zh || p.page?.title || p.name,
-      hint: p.builtin ? '内置' : '扩展',
-      guardLabel: p.enabled ? '已启用' : '已停用',
-      guardTone: p.enabled ? 'ok' : 'neutral',
-      keywords: `${p.id} ${p.spec} ${p.name} ${p.summary_zh}`,
-      icon: renderPluginIcon(p.icon, p.kind),
-      action: go('plugin', { id: p.id }),
-    }));
+    const hubAvailability = computeChatHubAvailability(plugins);
+    const hubItems: CommandItem[] = [];
+    if (hubAvailability.anyEnabled) {
+      hubItems.push({
+        id: 'hub-main',
+        group: '导航',
+        label: '对话工作台 (Chat Hub)',
+        hint: '直连对话 · 逆向桥接 · Bot 协作',
+        keywords: 'chat hub ai-chat gemini-web bot-factory 对话 聊天 逆向 机器人',
+        icon: <MessageOutlined />,
+        action: go('plugin', { id: CHAT_HUB_VIRTUAL_ID }),
+      });
+    }
+    if (hubAvailability.geminiWebEnabled) {
+      hubItems.push({
+        id: 'hub-bridge-console',
+        group: '导航',
+        label: 'Web 逆向桥接控制台 (To-API)',
+        hint: 'OpenAI v1 地址 · Chrome 同步 · Go 边车',
+        keywords: 'to-api toapi openai v1 bridge chrome sidecar magpie 桥接 控制台 边车 同步控制',
+        icon: <ApiOutlined />,
+        action: go('plugin', { id: BRIDGE_CONSOLE_VIRTUAL_ID }),
+      });
+    }
+
+    const pluginItems: CommandItem[] = plugins.map((p) => {
+      if (isChatHubPlugin(p)) {
+        const subTitle =
+          p.id === 'ai-chat'
+            ? '对话工作台 · AI 对话 (Magpie)'
+            : p.id === 'gemini-web'
+              ? '对话工作台 · 逆向桥接 (Gemini Web)'
+              : '对话工作台 · Bot 协作 (Bot 工厂)';
+        return {
+          id: `plugin-${p.id}`,
+          group: '插件',
+          label: subTitle,
+          hint: '工作台子入口',
+          guardLabel: p.enabled ? '已启用' : '已停用',
+          guardTone: p.enabled ? 'ok' : 'neutral',
+          keywords: `${p.id} ${p.spec} ${p.name} ${p.summary_zh} chat-hub 对话工作台`,
+          icon: renderPluginIcon(p.icon, p.kind),
+          action: go('plugin', { id: p.id }),
+        };
+      }
+      return {
+        id: `plugin-${p.id}`,
+        group: '插件',
+        label: p.page?.titles?.zh || p.page?.title || p.name,
+        hint: p.builtin ? '内置' : '扩展',
+        guardLabel: p.enabled ? '已启用' : '已停用',
+        guardTone: p.enabled ? 'ok' : 'neutral',
+        keywords: `${p.id} ${p.spec} ${p.name} ${p.summary_zh}`,
+        icon: renderPluginIcon(p.icon, p.kind),
+        action: go('plugin', { id: p.id }),
+      };
+    });
 
     const settingsItems: CommandItem[] = [
       { id: 'set-identity', group: '设置', label: '设置 · MCP 名称与图标', icon: <AppstoreOutlined />, action: go('settings', { tab: 'mcp_identity' }) },
@@ -303,7 +356,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       { id: 'set-about', group: '设置', label: '设置 · 关于', icon: <InfoCircleOutlined />, action: go('settings', { tab: 'about' }) },
     ];
 
-    return [...base, ...controls, ...pluginItems, ...wsItems, ...settingsItems];
+    return [...base, ...hubItems, ...controls, ...pluginItems, ...wsItems, ...settingsItems];
   }, [
     workspaces,
     resolved,

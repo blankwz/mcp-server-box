@@ -3,7 +3,6 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { message } from 'antd';
 import { apiFetch } from '../../api';
 import {
-  formatClock,
   makeThread,
   mapDomMessagesToItems,
   MAX_THREADS,
@@ -78,6 +77,19 @@ export function useGeminiWebExtSessions({
 }: UseGeminiWebExtSessionsParams) {
   const lastSyncedTabRef = useRef<string | null>(null);
   const lastObservedTabUrlRef = useRef<string>('');
+  const pendingNewChatByTabRef = useRef<
+    Map<
+      string,
+      {
+        seq: number;
+        originUrl: string;
+        startedAt: number;
+        status: 'pending' | 'done' | 'failed';
+        promise: Promise<boolean>;
+      }
+    >
+  >(new Map());
+  const forceNewChatOnNextSendRef = useRef<Set<string>>(new Set());
 
   const handleRefreshWebSessionsForTab = useCallback(
     async (tabKey: string, silent = false, loadCurrentMessagesIfEmpty = false) => {
@@ -241,6 +253,19 @@ export function useGeminiWebExtSessions({
     if (!activeExtTabUrl || activeExtTabUrl === lastObservedTabUrlRef.current) {
       return;
     }
+    const activeKey = getExtTabKey(activeExtTab);
+    const pendingNew = pendingNewChatByTabRef.current.get(activeKey);
+    if (pendingNew) {
+      const withinGuardWindow =
+        pendingNew.status === 'pending' ||
+        (Date.now() - pendingNew.startedAt < 5000 &&
+          activeWebSessionId === '' &&
+          pendingNew.originUrl !== '' &&
+          activeExtTabUrl === pendingNew.originUrl);
+      if (withinGuardWindow) {
+        return;
+      }
+    }
     lastObservedTabUrlRef.current = activeExtTabUrl;
     if (chatBusy || webSessionsLoading) return;
     const m = activeExtTabUrl.match(/\/(?:u\/\d+\/)?app\/([a-zA-Z0-9_-]+)/);
@@ -296,6 +321,8 @@ export function useGeminiWebExtSessions({
         setChatBusy(false);
       }
       const seq = ++sessionReqSeqRef.current;
+      pendingNewChatByTabRef.current.delete(targetKey);
+      forceNewChatOnNextSendRef.current.delete(targetKey);
       setLoadingTabKey(targetKey);
       try {
         const res = await apiFetch<{
@@ -358,6 +385,27 @@ export function useGeminiWebExtSessions({
     ]
   );
 
+  const waitPendingNewChat = useCallback(
+    async (tabKey: string | null): Promise<{ forceNewChat: boolean }> => {
+      if (!tabKey) return { forceNewChat: false };
+      const pending = pendingNewChatByTabRef.current.get(tabKey);
+      if (pending && pending.status === 'pending') {
+        try {
+          await pending.promise;
+        } catch {
+          // Handled via forceNewChatOnNextSendRef fallback
+        }
+      }
+      const needsFallback = forceNewChatOnNextSendRef.current.has(tabKey);
+      if (needsFallback) {
+        forceNewChatOnNextSendRef.current.delete(tabKey);
+      }
+      pendingNewChatByTabRef.current.delete(tabKey);
+      return { forceNewChat: needsFallback };
+    },
+    []
+  );
+
   const handleCreateNewThread = useCallback(async () => {
     if (isExtMode) {
       if (abortRef.current) {
@@ -365,43 +413,81 @@ export function useGeminiWebExtSessions({
         abortRef.current = null;
         setChatBusy(false);
       }
-      sessionReqSeqRef.current += 1;
+      const seq = ++sessionReqSeqRef.current;
+      // 0ms optimistic local reset: user can start typing immediately without waiting for Chrome DOM
       setActiveWebSessionId('');
       setActiveWebSessionTitle('新会话');
-      if (activeExtTab) {
-        const activeKey = getExtTabKey(activeExtTab);
-        setWebSessionsByTab((prev) => ({
-          ...prev,
-          [activeKey]: (prev[activeKey] || []).map((item) => ({
-            ...item,
-            active: false,
-          })),
-        }));
-        try {
-          await apiFetch(
-            `/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/new-chat${buildExtTabQuery(activeExtTab)}`,
-            {
-              method: 'POST',
-            }
-          );
-          setWebSessionMessages([
-            {
-              id: `sys_${Date.now()}`,
-              role: 'system',
-              content: `已在 Chrome 标签页 #${activeExtTab.tab_id} 开启全新对话`,
-              time: formatClock(),
-            },
-          ]);
-        } catch (e: unknown) {
-          setWebSessionMessages([]);
-          const errText = e instanceof Error ? e.message : '同步网页端新对话失败';
-          if (!promptReloadGeminiTab(errText, handleCreateNewThread)) {
-            message.warning(errText);
-          }
-        }
-      } else {
-        setWebSessionMessages([]);
+      setWebSessionMessages([]);
+
+      // Focus the composer textarea immediately so typing starts with zero friction
+      if (typeof document !== 'undefined') {
+        window.requestAnimationFrame(() => {
+          const input = document.querySelector<HTMLTextAreaElement>('textarea.ant-input:not([disabled])');
+          input?.focus();
+        });
       }
+
+      if (!activeExtTab) {
+        return;
+      }
+
+      const activeKey = getExtTabKey(activeExtTab);
+      const originUrl = activeExtTab.url || '';
+      lastObservedTabUrlRef.current = originUrl;
+      setWebSessionsByTab((prev) => ({
+        ...prev,
+        [activeKey]: (prev[activeKey] || []).map((item) => ({
+          ...item,
+          active: false,
+        })),
+      }));
+
+      // Fast-path: tab is already on a blank homepage with no conversation ID
+      const hasRemoteConversation = /\/(?:u\/\d+\/)?app\/([a-zA-Z0-9_-]+)/.test(originUrl);
+      if (!hasRemoteConversation && !activeWebSessionId) {
+        pendingNewChatByTabRef.current.delete(activeKey);
+        forceNewChatOnNextSendRef.current.delete(activeKey);
+        return;
+      }
+
+      // Fire remote new-chat asynchronously in the background without blocking UI
+      const startedAt = Date.now();
+      const bgPromise = apiFetch(
+        `/api/admin/gemini-web/extension/tabs/${activeExtTab.tab_id}/new-chat${buildExtTabQuery(activeExtTab)}`,
+        { method: 'POST' }
+      )
+        .then(() => {
+          const cur = pendingNewChatByTabRef.current.get(activeKey);
+          if (cur && cur.seq === seq) {
+            cur.status = 'done';
+          }
+          forceNewChatOnNextSendRef.current.delete(activeKey);
+          void load(true);
+          return true;
+        })
+        .catch((e: unknown) => {
+          const cur = pendingNewChatByTabRef.current.get(activeKey);
+          if (cur && cur.seq === seq) {
+            cur.status = 'failed';
+          }
+          // Mark fallback so the user's first sent prompt automatically carries new_chat=true
+          forceNewChatOnNextSendRef.current.add(activeKey);
+          if (seq === sessionReqSeqRef.current) {
+            const errText = e instanceof Error ? e.message : '同步网页端新对话失败';
+            if (!promptReloadGeminiTab(errText, handleCreateNewThread)) {
+              message.warning(`后台新建网页会话暂未响应（${errText}），发送首条消息时将自动重试新开`);
+            }
+          }
+          return false;
+        });
+
+      pendingNewChatByTabRef.current.set(activeKey, {
+        seq,
+        originUrl,
+        startedAt,
+        status: 'pending',
+        promise: bgPromise,
+      });
       return;
     }
     const fresh = makeThread('sidecar', '新会话');
@@ -415,8 +501,10 @@ export function useGeminiWebExtSessions({
     setActiveWebSessionId,
     setActiveWebSessionTitle,
     activeExtTab,
+    activeWebSessionId,
     setWebSessionsByTab,
     setWebSessionMessages,
+    load,
     promptReloadGeminiTab,
     setThreads,
     setActiveThreadId,
@@ -550,6 +638,7 @@ export function useGeminiWebExtSessions({
     handlePullWebMessages,
     handleSelectWebSessionForTab,
     handleCreateNewThread,
+    waitPendingNewChat,
     handleRefreshExtModels,
     handleSwitchExtWebModel,
     handleExtTabAction,

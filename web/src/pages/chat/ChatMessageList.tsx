@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Bubble, Prompts, ThoughtChain, Welcome } from '@ant-design/x';
 import type { ThoughtChainItem } from '@ant-design/x';
 import {
@@ -41,11 +41,33 @@ import {
 } from './chatTypes';
 import styles from './chatWorkspace.module.css';
 
+export interface ChatMessageListItem {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  reasoning?: string | null;
+  mode?: 'ask' | 'agent';
+  model?: string;
+  createdAt?: string;
+  streaming?: boolean;
+  mentions?: { files: string[]; task_ids: string[] };
+  executed_tools?: ChatTurnMessage['executed_tools'];
+  pending_mode_upgrade?: ChatTurnMessage['pending_mode_upgrade'];
+  pending_approval?: PendingApproval;
+  usage?: ChatTurnMessage['usage'];
+  finishReason?: string;
+  latencyMs?: number;
+  targetLabel?: string;
+}
+
 export interface ChatMessageListProps {
-  messages: ChatTurnMessage[];
+  messages: ChatMessageListItem[];
   sending: boolean;
   streamingToolName: string | null;
   mode: 'ask' | 'agent';
+  supportsEditAndRegenerate?: boolean;
+  supportsQuickPrompts?: boolean;
+  emptyStateNode?: ReactNode;
   onQuickPrompt: (prompt: string, targetMode: 'ask' | 'agent') => void;
   onResendUser: (prompt: string, targetMode: 'ask' | 'agent') => void;
   onEditAndResend: (msgId: string, newContent: string) => void;
@@ -165,6 +187,9 @@ export function ChatMessageList({
   sending,
   streamingToolName,
   mode,
+  supportsEditAndRegenerate = true,
+  supportsQuickPrompts = true,
+  emptyStateNode,
   onQuickPrompt,
   onResendUser,
   onEditAndResend,
@@ -178,6 +203,24 @@ export function ChatMessageList({
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
+  const [waitNowMs, setWaitNowMs] = useState<number>(() => Date.now());
+
+  const hasWaitingBubble =
+    sending &&
+    messages.some(
+      (m, i) =>
+        m.role === 'assistant' &&
+        (Boolean(m.streaming) || i === messages.length - 1) &&
+        !m.content &&
+        !m.reasoning
+    );
+
+  useEffect(() => {
+    if (!hasWaitingBubble) return;
+    setWaitNowMs(Date.now());
+    const timer = window.setInterval(() => setWaitNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [hasWaitingBubble]);
 
   const handleScroll = useCallback(() => {
     const el = stageRef.current;
@@ -198,7 +241,7 @@ export function ChatMessageList({
   };
 
   const buildThoughtItems = (
-    m: ChatTurnMessage,
+    m: ChatMessageListItem,
     isActiveStreaming: boolean
   ): ThoughtChainItem[] => {
     const items: ThoughtChainItem[] = [];
@@ -251,44 +294,57 @@ export function ChatMessageList({
   return (
     <div ref={stageRef} className={styles.messagesStage} onScroll={handleScroll}>
       {messages.length === 0 ? (
-        <div className={styles.welcomeWrap}>
-          <div className={styles.welcomeCard}>
-            <Welcome
-              variant="borderless"
-              icon={<Avatar size={44} icon={<RobotOutlined />} className={styles.avatarAssistant} />}
-              title="开始新的 AI 协作对话"
-              description="基于 Ant Design X 重构 · 支持 SSE 实时流式输出、ThoughtChain 思考与工具链追踪、@文件/任务上下文挂载与 / 快捷指令"
-            />
-          </div>
+        emptyStateNode ? (
+          <div className={styles.welcomeWrap}>{emptyStateNode}</div>
+        ) : (
+          <div className={styles.welcomeWrap}>
+            <div className={styles.welcomeCard}>
+              <Welcome
+                variant="borderless"
+                icon={<Avatar size={44} icon={<RobotOutlined />} className={styles.avatarAssistant} />}
+                title="开始新的 AI 协作对话"
+                description="支持 SSE 实时流式输出、ThoughtChain 思考与工具链追踪、@文件/任务上下文挂载与 / 快捷指令"
+              />
+            </div>
 
-          <Prompts
-            title="快速开始"
-            wrap
-            items={QUICK_PROMPTS.map((qp) => ({
-              key: qp.key,
-              icon: (
-                <Tag
-                  color={qp.mode === 'agent' ? 'purple' : 'blue'}
-                  className={styles.compactTag}
-                >
-                  {qp.mode.toUpperCase()}
-                </Tag>
-              ),
-              label: qp.title,
-              description: qp.description,
-            }))}
-            onItemClick={(info) => {
-              const target = QUICK_PROMPTS.find((q) => q.key === info.data.key);
-              if (target) onQuickPrompt(target.prompt, target.mode);
-            }}
-          />
-        </div>
+            {supportsQuickPrompts && (
+              <Prompts
+                title="快速开始"
+                wrap
+                items={QUICK_PROMPTS.map((qp) => ({
+                  key: qp.key,
+                  icon: (
+                    <Tag
+                      color={qp.mode === 'agent' ? 'purple' : 'blue'}
+                      className={styles.compactTag}
+                    >
+                      {qp.mode.toUpperCase()}
+                    </Tag>
+                  ),
+                  label: qp.title,
+                  description: qp.description,
+                }))}
+                onItemClick={(info) => {
+                  const target = QUICK_PROMPTS.find((q) => q.key === info.data.key);
+                  if (target) onQuickPrompt(target.prompt, target.mode);
+                }}
+              />
+            )}
+          </div>
+        )
       ) : (
         <div className={styles.messagesInner}>
           {messages.map((m, idx) => {
+            if (m.role === 'system') {
+              return (
+                <div key={m.id} className={styles.systemNoteRow}>
+                  <span className={styles.systemNotePill}>{m.content}</span>
+                </div>
+              );
+            }
             const isUser = m.role === 'user';
             const isLast = idx === messages.length - 1;
-            const isActiveStreaming = !isUser && isLast && sending;
+            const isActiveStreaming = !isUser && ((isLast && sending) || Boolean(m.streaming));
             const thoughtItems = !isUser ? buildThoughtItems(m, isActiveStreaming) : [];
 
             const headerNode = (
@@ -302,11 +358,19 @@ export function ChatMessageList({
                     {m.mode.toUpperCase()}
                   </Tag>
                 )}
+                {m.targetLabel && (
+                  <Tag className={styles.compactTag}>{m.targetLabel}</Tag>
+                )}
+                {!m.usage && m.latencyMs ? (
+                  <span className="mb-tertiary">{(m.latencyMs / 1000).toFixed(1)}s</span>
+                ) : null}
                 {m.usage && (
                   <Space size={4}>
-                    <Tag icon={<ThunderboltOutlined />} className={styles.compactTag}>
-                      {fmtTokens(m.usage.all_tokens)} tok
-                    </Tag>
+                    {m.usage.all_tokens ? (
+                      <Tag icon={<ThunderboltOutlined />} className={styles.compactTag}>
+                        {fmtTokens(m.usage.all_tokens)} tok
+                      </Tag>
+                    ) : null}
                     {m.usage.hit_rate !== null && m.usage.hit_rate !== undefined && (
                       <Tag color="green" className={styles.compactTag}>
                         命中 {(m.usage.hit_rate * 100).toFixed(0)}%
@@ -344,7 +408,7 @@ export function ChatMessageList({
                       />
                     </Tooltip>
                   )}
-                  {isUser && !sending && (
+                  {supportsEditAndRegenerate && isUser && !sending && (
                     <>
                       <Tooltip title="编辑并重发">
                         <Button
@@ -367,7 +431,7 @@ export function ChatMessageList({
                       </Tooltip>
                     </>
                   )}
-                  {!isUser && !sending && (
+                  {supportsEditAndRegenerate && !isUser && !sending && (
                     <Tooltip title="重新生成此回复">
                       <Button
                         size="small"
@@ -377,7 +441,7 @@ export function ChatMessageList({
                       />
                     </Tooltip>
                   )}
-                  {!sending && (
+                  {supportsEditAndRegenerate && !sending && (
                     <Popconfirm
                       title="删除这条消息？"
                       okText="删除"
@@ -453,7 +517,15 @@ export function ChatMessageList({
                     isActiveStreaming={isActiveStreaming}
                   />
                 ) : isActiveStreaming && thoughtItems.length === 0 ? (
-                  <span className="mb-text-xs mb-muted">正在思考与生成中...</span>
+                  <span className="mb-text-xs mb-muted">
+                    {(() => {
+                      const createdMs = m.createdAt ? Date.parse(m.createdAt) : NaN;
+                      const sec = Number.isFinite(createdMs)
+                        ? Math.max(0.1, (waitNowMs - createdMs) / 1000).toFixed(1)
+                        : null;
+                      return sec ? `正在思考与生成中 (${sec}s)...` : '正在思考与生成中...';
+                    })()}
+                  </span>
                 ) : null}
 
                 {m.pending_mode_upgrade && (

@@ -18,16 +18,27 @@ import { EmptyState, ErrorBoundary, ListSkeleton, StatusChip, StatusDot } from '
 import { useNavigation } from '../utils/navigation';
 import { renderPluginIcon } from '../utils/pluginIcons';
 import { isMagpieDependentPlugin } from '../utils/magpiePlugins';
+import {
+  BRIDGE_CONSOLE_VIRTUAL_ID,
+  aggregateNavPlugins,
+  isBridgeConsoleRouteId,
+  isChatHubRouteId,
+} from '../utils/chatHubPluginsMeta';
 import { ExternalPluginWorkbench } from './plugins/ExternalPluginWorkbench';
 import { MagpieSandboxFrame, type MagpieSandboxFrameProps } from './plugins/MagpieSandboxFrame';
 import styles from './plugins/plugins.module.css';
 
 const ChannelsPage = lazy(() => import('./ChannelsPage').then((m) => ({ default: m.ChannelsPage })));
-const ChatPage = lazy(() => import('./ChatPage').then((m) => ({ default: m.ChatPage })));
+const ChatHubPage = lazy(() =>
+  import('./chatHub/ChatHubPage').then((m) => ({ default: m.ChatHubPage }))
+);
 const OpsToolboxPage = lazy(() => import('./OpsToolboxPage').then((m) => ({ default: m.OpsToolboxPage })));
-const BotFactoryPage = lazy(() => import('./BotFactoryPage').then((m) => ({ default: m.BotFactoryPage })));
 const GeminiApiPage = lazy(() => import('./GeminiApiPage').then((m) => ({ default: m.GeminiApiPage })));
-const GeminiWebPage = lazy(() => import('./GeminiWebPage').then((m) => ({ default: m.GeminiWebPage })));
+const GeminiBridgeConsolePage = lazy(() =>
+  import('./geminiWeb/GeminiBridgeConsolePage').then((m) => ({
+    default: m.GeminiBridgeConsolePage,
+  }))
+);
 const ProtocolBridgePage = lazy(() => import('./ProtocolBridgePage').then((m) => ({ default: m.ProtocolBridgePage })));
 const RustXngPage = lazy(() => import('./RustXngPage').then((m) => ({ default: m.RustXngPage })));
 const SessionsPage = lazy(() => import('./SessionsPage').then((m) => ({ default: m.SessionsPage })));
@@ -50,53 +61,70 @@ export interface PluginFramePageProps {
 
 export function PluginFramePage({ pluginId }: PluginFramePageProps) {
   const { plugins, navigate, refreshPlugins, refreshStatus } = useNavigation();
-  const plugin: LoadedPlugin | undefined = plugins.find(
-    (p) => p.id === pluginId || p.spec === pluginId
-  );
+  const isConsoleRoute = isBridgeConsoleRouteId(pluginId);
+  const plugin: LoadedPlugin | undefined = isConsoleRoute
+    ? plugins.find((p) => p.id === 'gemini-web' || p.spec === 'builtin:gemini-web')
+    : plugins.find((p) => p.id === pluginId || p.spec === pluginId);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [enabling, setEnabling] = useState(false);
   const [sandboxFullscreen, setSandboxFullscreen] = useState(false);
 
   const enabledPlugins = useMemo(() => plugins.filter((p) => p.enabled), [plugins]);
-  const enabledSwitchOptions = useMemo(
-    () =>
-      enabledPlugins.map((p) => ({
-        value: p.id,
-        label: `${p.name}${p.builtin ? '' : ' (外部)'}`,
-      })),
+  const aggregatedSwitchEntries = useMemo(
+    () => aggregateNavPlugins(enabledPlugins),
     [enabledPlugins]
   );
-
-  const currentIdx = useMemo(
-    () => (plugin ? enabledPlugins.findIndex((p) => p.id === plugin.id) : -1),
-    [enabledPlugins, plugin]
+  const enabledSwitchOptions = useMemo(
+    () =>
+      aggregatedSwitchEntries.map((entry) =>
+        entry.kind === 'chat-hub'
+          ? { value: entry.id, label: entry.label }
+          : {
+              value: entry.plugin.id,
+              label: `${entry.plugin.name}${entry.plugin.builtin ? '' : ' (外部)'}`,
+            }
+      ),
+    [aggregatedSwitchEntries]
   );
 
+  const isHubRoute = isChatHubRouteId(pluginId);
+
+  const currentIdx = useMemo(() => {
+    if (isHubRoute) {
+      return aggregatedSwitchEntries.findIndex((e) => e.kind === 'chat-hub');
+    }
+    return plugin
+      ? aggregatedSwitchEntries.findIndex((e) => e.kind === 'plugin' && e.plugin.id === plugin.id)
+      : -1;
+  }, [aggregatedSwitchEntries, isHubRoute, plugin]);
+
   const switchAdjacentPlugin = (delta: -1 | 1) => {
-    if (enabledPlugins.length < 2 || currentIdx < 0) return;
-    const nextIdx = (currentIdx + delta + enabledPlugins.length) % enabledPlugins.length;
-    navigate('plugin', { id: enabledPlugins[nextIdx].id });
+    if (aggregatedSwitchEntries.length < 2 || currentIdx < 0) return;
+    const nextIdx =
+      (currentIdx + delta + aggregatedSwitchEntries.length) % aggregatedSwitchEntries.length;
+    navigate('plugin', { id: aggregatedSwitchEntries[nextIdx].id });
   };
 
   useEffect(() => {
-    if (enabledPlugins.length < 2 || currentIdx < 0) return;
+    if (aggregatedSwitchEntries.length < 2 || currentIdx < 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        const prevIdx = (currentIdx - 1 + enabledPlugins.length) % enabledPlugins.length;
-        navigate('plugin', { id: enabledPlugins[prevIdx].id });
+        const prevIdx =
+          (currentIdx - 1 + aggregatedSwitchEntries.length) % aggregatedSwitchEntries.length;
+        navigate('plugin', { id: aggregatedSwitchEntries[prevIdx].id });
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        const nextIdx = (currentIdx + 1) % enabledPlugins.length;
-        navigate('plugin', { id: enabledPlugins[nextIdx].id });
+        const nextIdx = (currentIdx + 1) % aggregatedSwitchEntries.length;
+        navigate('plugin', { id: aggregatedSwitchEntries[nextIdx].id });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enabledPlugins, currentIdx, navigate]);
+  }, [aggregatedSwitchEntries, currentIdx, navigate]);
 
   useEffect(() => {
     if (!sandboxFullscreen) return;
@@ -128,6 +156,15 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
       setEnabling(false);
     }
   };
+
+  // Pre-route unified Chat Hub BEFORE single-plugin enabled/existence guards
+  if (isHubRoute) {
+    return (
+      <Suspense fallback={<ListSkeleton rows={6} />}>
+        <ChatHubPage />
+      </Suspense>
+    );
+  }
 
   if (!plugin) {
     return (
@@ -172,11 +209,49 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
   }
 
   if (plugin.builtin) {
-    if (plugin.id === 'ai-chat') {
+    if (isConsoleRoute && plugin.id === 'gemini-web') {
       return (
-        <Suspense fallback={<ListSkeleton rows={6} />}>
-          <ChatPage />
-        </Suspense>
+        <div className={styles.builtinContainer}>
+          <div className={styles.contextBar}>
+            <div className={styles.contextBarLeft}>
+              <Tooltip title="返回插件中心">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<ArrowLeftOutlined />}
+                  onClick={() => navigate('plugins')}
+                />
+              </Tooltip>
+              <div className={styles.contextIconBox}>
+                {renderPluginIcon(plugin.icon, plugin.kind)}
+              </div>
+              <div className={styles.contextMeta}>
+                <div className={styles.contextTitleRow}>
+                  <span className={styles.contextTitle}>Web 逆向桥接 · To-API 控制台</span>
+                  <StatusDot status="ok" />
+                  <StatusChip tone="accent">内置插件 · OpenAI To-API</StatusChip>
+                  <StatusChip tone="neutral">v{plugin.version}</StatusChip>
+                </div>
+                <span className={styles.contextSub}>
+                  统一管理 Chrome 同步控制、Go 边车引擎与对外 OpenAI 兼容端点（/v1/bridge/chrome · /v1/bridge/sidecar · /v1/gemini-web）
+                </span>
+              </div>
+            </div>
+            <div className={styles.contextBarRight}>
+              <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('plugins')}>
+                管理插件
+              </Button>
+            </div>
+          </div>
+          <ErrorBoundary
+            resetKey={`${BRIDGE_CONSOLE_VIRTUAL_ID}:${reloadNonce}`}
+            onGoHome={() => navigate('plugins')}
+          >
+            <Suspense fallback={<ListSkeleton rows={5} />}>
+              <GeminiBridgeConsolePage />
+            </Suspense>
+          </ErrorBoundary>
+        </div>
       );
     }
     if (plugin.id === 'sessions-usage') {
@@ -310,25 +385,11 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
     if (plugin.id === 'ops-toolbox') {
       return renderBuiltinWrap('内置插件 · 运维工具箱', null, <OpsToolboxPage />);
     }
-    if (plugin.id === 'bot-factory') {
-      return renderBuiltinWrap(
-        '内置插件 · Bot 工厂',
-        '暴露 MCP 工具：bot_* / patrol_* / worker_*（关闭插件即保持核心极简）',
-        <BotFactoryPage />
-      );
-    }
     if (plugin.id === 'gemini-api') {
       return renderBuiltinWrap(
         '内置插件 · Gemini API CLI',
         '暴露 MCP 工具：gemini_api_status / gemini_api_run（支持一键安装、dry-run 脱敏预演与多模态素材落盘）',
         <GeminiApiPage />
-      );
-    }
-    if (plugin.id === 'gemini-web') {
-      return renderBuiltinWrap(
-        '内置插件 · Gemini Web 逆向桥接',
-        '暴露 MCP 工具：gemini_web_status / gemini_web_models / gemini_web_chat / gemini_web_keepalive，并提供 OpenAI 兼容校验端点 /v1/gemini-web/*',
-        <GeminiWebPage />
       );
     }
     if (plugin.id === 'channels') {

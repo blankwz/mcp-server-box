@@ -34,6 +34,7 @@ interface Props {
   onChangeSidebarQuery: (q: string) => void;
   onSelectWs: (ws: string) => void;
   onSelectBotId: (botKey: string) => void;
+  embedded?: boolean;
 }
 
 export function BotChatroomSidebar({
@@ -52,9 +53,10 @@ export function BotChatroomSidebar({
   onChangeSidebarQuery,
   onSelectWs,
   onSelectBotId,
+  embedded = false,
 }: Props) {
   return (
-    <aside className={styles.sidebar}>
+    <aside className={embedded ? 'mb-stack-8' : styles.sidebar}>
       <div className={styles.sidebarHeader}>
         <Segmented
           block

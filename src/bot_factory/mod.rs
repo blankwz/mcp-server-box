@@ -6,7 +6,6 @@
 //! - 3-tier Autonomy Levels (L1 Read-Only, L2 Propose & Approve via ask_user, L3 Isolated Worktree)
 //! - Per-Bot Tool Profile binding, Cooldown deduplication, Memory notes, and Circuit Breaker
 
-use crate::config::ChannelConfig;
 use crate::db::{
     AsyncQuestionRecord, BotAccountHeartbeatRecord, BotBlueprintRecord, BotDispatchMessageRecord,
     BotHeartbeatMeta, CliWorkerRecord, PatrolCardRecord, RemoteScheduleRecord,

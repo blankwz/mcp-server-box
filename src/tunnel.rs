@@ -1101,22 +1101,11 @@ impl TunnelSidecarManager {
 }
 
 async fn notify_im_watchdog(state: &std::sync::Arc<crate::state::AppState>, text: &str) {
-    if !state
-        .plugins
-        .is_enabled(crate::plugins::BUILTIN_CHANNELS)
-        .await
-    {
-        return;
-    }
-    let channels: Vec<crate::config::ChannelConfig> = {
-        let cfg = state.config.read().await;
-        cfg.channels
-            .items
-            .iter()
-            .filter(|c| c.enabled && !c.default_target.trim().is_empty())
-            .cloned()
-            .collect()
-    };
+    let channels = crate::channels::collect_auto_notify_channels_for(
+        state,
+        crate::channels::ChannelNotifyEvent::Tunnel,
+    )
+    .await;
     for ch in channels {
         let _ = crate::channels::send_channel_message(state, &ch, None, text).await;
     }

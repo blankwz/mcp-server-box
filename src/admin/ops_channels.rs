@@ -671,6 +671,8 @@ pub(super) fn mask_channel_for_ui(c: &crate::config::ChannelConfig) -> serde_jso
         "model": c.model,
         "system_prompt": c.system_prompt,
         "poll_enabled": c.poll_enabled,
+        "notify_events": c.notify_events,
+        "auto_notify_ready": crate::channels::is_channel_auto_notify_ready(c),
         "last_status": c.last_status,
         "last_error": c.last_error,
         "last_activity_at": c.last_activity_at,
@@ -757,6 +759,8 @@ pub(super) struct UpsertChannelReq {
     system_prompt: String,
     #[serde(default)]
     poll_enabled: bool,
+    #[serde(default)]
+    notify_events: Vec<String>,
 }
 
 pub(super) fn default_ch_true() -> bool {
@@ -808,6 +812,12 @@ pub(super) async fn create_channel_api(
         model: req.model.trim().to_string(),
         system_prompt: req.system_prompt.trim().to_string(),
         poll_enabled: req.poll_enabled,
+        notify_events: req
+            .notify_events
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
         last_status: "idle".to_string(),
         last_error: None,
         last_activity_at: None,
@@ -865,6 +875,12 @@ pub(super) async fn update_channel_api(
         c.model = req.model.trim().to_string();
         c.system_prompt = req.system_prompt.trim().to_string();
         c.poll_enabled = req.poll_enabled;
+        c.notify_events = req
+            .notify_events
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
         mask_channel_for_ui(c)
     };
     if let Err(e) = state.persist_config().await {

@@ -538,3 +538,149 @@
   gap: 8px;
   padding-top: 4px;
 }
+
+/* Lean Toolbox overview & exclusive File Tree view */
+.toolboxSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mb-space-8);
+  padding: var(--mb-space-12);
+  border-radius: var(--mb-radius-surface);
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-subtle);
+}
+
+.toolboxSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mb-space-8);
+}
+
+.toolboxSectionTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mb-text);
+}
+
+.toolboxEntryBtn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mb-space-8);
+  padding: var(--mb-space-12);
+  border-radius: var(--mb-radius-surface);
+  border: 1px solid var(--mb-border);
+  background: var(--mb-bg-surface);
+  color: var(--mb-text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--mb-dur-fast) var(--mb-ease),
+    background var(--mb-dur-fast) var(--mb-ease);
+}
+
+.toolboxEntryBtn:hover {
+  border-color: var(--mb-accent);
+  background: var(--mb-accent-subtle);
+}
+
+.toolboxEntryLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mb-space-8);
+  min-width: 0;
+}
+
+.toolboxEntryIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--mb-radius-control);
+  background: var(--mb-accent-subtle);
+  color: var(--mb-accent);
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.toolboxEntryText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.toolboxEntryTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mb-text);
+}
+
+.toolboxEntrySub {
+  font-size: 11px;
+  color: var(--mb-text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toolboxEntryRight {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mb-space-4);
+  flex-shrink: 0;
+}
+
+.toolboxExclusiveWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mb-space-12);
+  height: 100%;
+}
+
+.toolboxExclusiveHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mb-space-8);
+  padding-bottom: var(--mb-space-8);
+  border-bottom: 1px solid var(--mb-border);
+}
+
+.toolboxExclusiveTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mb-space-4);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mb-text);
+  min-width: 0;
+}
+
+.toolboxExclusiveBody {
+  flex: 1;
+  min-height: 0;
+}
+
+.toolboxExclusiveBody .treeScroll {
+  max-height: calc(100vh - 220px);
+}
+
+.toolboxMetricGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--mb-space-8);
+}
+
+.toolboxMetricCell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--mb-space-8);
+  border-radius: var(--mb-radius-control);
+  background: var(--mb-bg-surface);
+  border: 1px solid var(--mb-border);
+}

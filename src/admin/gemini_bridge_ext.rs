@@ -289,10 +289,7 @@ pub(super) async fn gemini_web_ext_profiles_put_api(
         )
             .into_response();
     }
-    let pushed = state
-        .gemini_web_ext
-        .broadcast_profiles(&req.profiles)
-        .await;
+    let pushed = state.gemini_web_ext.broadcast_profiles(&req.profiles).await;
     Json(json!({
         "ok": true,
         "profiles": req.profiles,

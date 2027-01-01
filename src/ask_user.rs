@@ -173,33 +173,30 @@ pub async fn create_question_and_notify(
     }
     im_text.push_str(&format!("\n\n回复方式: {}", reply_hint));
 
-    let channels_to_notify: Vec<ChannelConfig> = if state
+    let channels_to_notify: Vec<ChannelConfig> = if params.notify_channels.is_empty() {
+        crate::channels::collect_auto_notify_channels_for(
+            state,
+            crate::channels::ChannelNotifyEvent::AskUser,
+        )
+        .await
+    } else if state
         .plugins
         .is_enabled(crate::plugins::BUILTIN_CHANNELS)
         .await
     {
         let cfg = state.config.read().await;
-        if params.notify_channels.is_empty() {
-            cfg.channels
-                .items
-                .iter()
-                .filter(|c| c.enabled && !c.default_target.trim().is_empty())
-                .cloned()
-                .collect()
-        } else {
-            cfg.channels
-                .items
-                .iter()
-                .filter(|c| {
-                    c.enabled
-                        && params.notify_channels.iter().any(|want| {
-                            let w = want.trim();
-                            c.id.eq_ignore_ascii_case(w) || c.name.eq_ignore_ascii_case(w)
-                        })
-                })
-                .cloned()
-                .collect()
-        }
+        cfg.channels
+            .items
+            .iter()
+            .filter(|c| {
+                c.enabled
+                    && params.notify_channels.iter().any(|want| {
+                        let w = want.trim();
+                        c.id.eq_ignore_ascii_case(w) || c.name.eq_ignore_ascii_case(w)
+                    })
+            })
+            .cloned()
+            .collect()
     } else {
         Vec::new()
     };
@@ -246,25 +243,14 @@ pub fn spawn_approval_im_broadcast(
     timeout_secs: u64,
 ) {
     tokio::spawn(async move {
-        if !state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_CHANNELS)
-            .await
-        {
+        if !state.config.read().await.security.approval.notify_im {
             return;
         }
-        let channels_to_notify: Vec<ChannelConfig> = {
-            let cfg = state.config.read().await;
-            if !cfg.security.approval.notify_im {
-                return;
-            }
-            cfg.channels
-                .items
-                .iter()
-                .filter(|c| c.enabled && !c.default_target.trim().is_empty())
-                .cloned()
-                .collect()
-        };
+        let channels_to_notify = crate::channels::collect_auto_notify_channels_for(
+            &state,
+            crate::channels::ChannelNotifyEvent::Approval,
+        )
+        .await;
         if channels_to_notify.is_empty() {
             return;
         }
@@ -395,6 +381,7 @@ mod tests {
             allowed_senders,
             auto_reply: false,
             poll_enabled: false,
+            notify_events: vec![],
             default_target: String::new(),
             bot_token: String::new(),
             app_id: String::new(),

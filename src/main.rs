@@ -2,6 +2,7 @@ mod admin;
 mod approval;
 mod ask_user;
 mod bot_factory;
+mod channel_stream;
 mod channels;
 mod cli_remote;
 mod cli_worker;
@@ -24,7 +25,7 @@ mod gemini_web_ext;
 mod gemini_web_ext_assets;
 mod gemini_web_ext_sse;
 mod gemini_web_ext_ws;
-mod web_ai_profiles;
+mod gemini_web_to_api;
 mod hot_reload;
 mod inflight;
 mod install_skill;
@@ -58,6 +59,7 @@ mod tray;
 mod tunnel;
 mod upstream_mcp;
 mod web;
+mod web_ai_profiles;
 mod wire_diag;
 mod worktree;
 
@@ -1150,8 +1152,10 @@ async fn cmd_run(config_path: PathBuf, enable_tray: bool, open_browser: bool) ->
     // Spawn physical emergency stop monitor (Double-Esc within 800ms activates Kill Switch on Windows)
     desktop_uia::spawn_double_esc_watcher(Arc::clone(&state));
 
-    // Spawn Telegram long-polling loop for built-in Channels plugin (`builtin:channels`)
+    // Hydrate channel runtime statuses from SQLite history, then spawn Telegram long-poller & Feishu/DingTalk WS streams
+    channels::hydrate_channel_runtime_statuses(&state).await;
     channels::spawn_telegram_poller(Arc::clone(&state));
+    channel_stream::spawn_channel_stream_manager(Arc::clone(&state));
 
     let tray_shutdown_rx =
         if (cfg!(target_os = "windows") || cfg!(target_os = "macos")) && enable_tray {

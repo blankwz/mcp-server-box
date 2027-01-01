@@ -167,11 +167,22 @@ Windows、macOS 和 Linux 都支持。桌面端可以带系统托盘运行，Lin
 - **60 秒本地 Rust 哨兵 + SMTP 秒级唤醒**：后台每 60 秒零 Token 运行本地预检，触发阈值时自动复用运维工具箱 SMTP 发送带 `McpHomeWake_<项目>` 令牌的 `[McpHome-Bot-Wake]` 邮件，配合 Gemini 邮件触发器可在数秒内打破小时级定时限制并唤醒云端研判；控制台支持只读「模拟心跳体检」与「测试唤醒邮件」。
 - **滚动趋势时间线、`bot_delete` 与 `ask_user` 秒级自愈**：`bot_record_run` 支持 `memory_mode="append"` 滚动保留最近 10 条带时间戳的状态记录，并支持 `dispatch_id` / `stage` 直接向聊天室写入进展与结单气泡；新增带跨账号防误删/防篡改保护的 `bot_delete` 与 `bot_create`；`ask_user` 支持为选项绑定受控白名单快捷动作（`option_actions`），在 IM 回复对应选项后本机 1 秒内即时执行并回传结果。
 
-### 内置插件一览（v0.46.3）
+### 统一对话工作台（Chat Hub，v0.66.0）
+
+为降低学习成本并释放侧边栏空间，原内置的 **AI 对话（`ai-chat`）**、**Gemini Web 逆向桥接（`gemini-web`）** 与 **Bot 工厂（`bot-factory`）** 已在前端收敛为单一侧栏入口 **「对话工作台（Chat Hub）」**，同时保留三个插件在插件中心的独立启停开关与各自 MCP 工具：
+
+- **左栏「对话」**：在一个界面内自由切换 **API 模型（Magpie）**（支持「纯问答 / 协作执行 / 多模型对比」、文件树与 `@文件/@任务` 挂载、安全审批门）与 **免 API 网页版（Chrome 插件 / 本地边车）**（复用浏览器已登录 Gemini、支持 `Ctrl+V` 贴图、异步队列与网页真实会话同步）。
+- **左栏「自动任务」**：承接完整的项目/Bot 异步派单聊天室、NeedsYou 拍板收件箱、CLI Worker 编码记录与「管理机器人」配置抽屉，并支持一键 **「同步试聊」**（带角色与记忆切回实时对话）以及派单 **「直推逆向桥接」**。
+- **零术语上手与旧数据无损迁移**：首屏提供 3 场景白话引导卡与顶栏 **「怎么用」** 15 秒速览；旧书签（`#/chat`、`#/plugin?id=ai-chat|gemini-web|bot-factory`）自动兼容，旧版历史对话自动迁移。
+- **完整使用手册**：请查阅 [docs/CHAT_HUB_GUIDE.md](./docs/CHAT_HUB_GUIDE.md)。
+
+### 内置插件一览（v0.66.0）
 
 | 插件标识 | 中文名称 | 核心能力 |
 | --- | --- | --- |
-| `builtin:bot-factory` | Bot 工厂 | 项目 Bot 聊天室与任务下发中心：一项目一值班室隔离、5 态任务生命周期留痕、8 套角色模板、60s 本地零 Token 预检哨兵、SMTP 秒级唤醒与零打扰条件心跳（关闭即不干扰核心） |
+| `builtin:ai-chat` | AI 对话 | 汇聚至「对话工作台 -> 对话（API 模型）」：本地多模型流式对话、纯问答/协作执行/多模型对比、项目文件挂载与工具审批门 |
+| `builtin:gemini-web` | Gemini Web 逆向桥接 | 汇聚至「对话工作台 -> 对话（免 API 网页版）」：Chrome 插件直控与本地 Go 边车双模式、多浏览器标签页隔离、OpenAI 兼容端点 `/v1/gemini-web/*` 与 MCP 工具 |
+| `builtin:bot-factory` | Bot 工厂 | 汇聚至「对话工作台 -> 自动任务」：项目/Bot 派单聊天室、5 态任务生命周期、预检哨兵、SMTP 唤醒、同步试聊与定时调度（关闭即不干扰核心） |
 | `builtin:sessions-usage` | 会话与用量 | 本地留档多模型会话记录、Token 消耗、缓存命中率与估算费用 |
 | `builtin:magpie-gateway` | Magpie 网关 | 原生复用 Magpie 多模型路由网关与插件生态 |
 | `builtin:quick-phrases` | 常用短语 | 桌面快捷短语与提示词悬浮窗，断开后一键重新呼叫 AI |
@@ -179,10 +190,8 @@ Windows、macOS 和 Linux 都支持。桌面端可以带系统托盘运行，Lin
 | `builtin:protocol-bridge` | 协议桥接 | 将 MCP 工具自动转换为 OpenAPI 3.1 / REST 接口 |
 | `builtin:rustxng` | RustXNG | 免 API Key 的本地隐私元搜索引擎 |
 | `builtin:gemini-api` | Gemini API | 受控调用官方 `gemini-api` CLI 进行多模态生成与分析 |
-| `builtin:gemini-web` | Gemini Web | 本地回环桥接 Gemini Web 模型会话与账号保活 |
-| `builtin:ops-toolbox` | 运维工具箱 | 内置巡检任务与运维报告管理（Dev 模式可见） |
-| `builtin:channels` | IM 消息通道 | 接入 Telegram、飞书、钉钉、企微、Discord、Slack 等异步审批与通知（Dev 模式可见） |
-| `builtin:ai-chat` | AI 对话台 | 内置多模型对话调试工作台（Dev 模式可见） |
+| `builtin:ops-toolbox` | 运维工具箱 | 内置巡检任务与运维报告管理 |
+| `builtin:channels` | IM 消息通道 | 接入 Telegram、飞书、钉钉、企微、Discord、Slack 等异步审批与通知 |
 
 ### 安全与信任边界
 

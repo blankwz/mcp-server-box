@@ -332,6 +332,7 @@ pub async fn chat_completion_with_tools(
         .post(&url)
         .header("Content-Type", "application/json")
         .header("X-Magpie-Session", magpie_session)
+        .header(crate::gemini_web_to_api::MCPBOX_HOP_HEADER, "1")
         .header(
             "User-Agent",
             format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")),
@@ -521,6 +522,7 @@ pub async fn chat_completion_stream_with_tools(
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream, application/json")
         .header("X-Magpie-Session", magpie_session)
+        .header(crate::gemini_web_to_api::MCPBOX_HOP_HEADER, "1")
         .header(
             "User-Agent",
             format!("mcp-server-box/{}", env!("CARGO_PKG_VERSION")),

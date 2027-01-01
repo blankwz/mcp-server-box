@@ -5,7 +5,6 @@
 //! bounded stdout/stderr tail into SQLite (`cli_workers`), optionally exposes a
 //! local preview port via `port_preview`, and sends IM completion summaries.
 
-use crate::config::ChannelConfig;
 use crate::db::CliWorkerRecord;
 use crate::state::AppState;
 use anyhow::{anyhow, bail, Result};
@@ -326,40 +325,33 @@ pub async fn dispatch_worker(
             .await;
 
         // Notify enabled IM channels if requested
-        if notify_im
-            && state_bg
-                .plugins
-                .is_enabled(crate::plugins::BUILTIN_CHANNELS)
-                .await
-        {
-            let channels: Vec<ChannelConfig> = {
-                let cfg = state_bg.config.read().await;
-                cfg.channels
-                    .items
-                    .iter()
-                    .filter(|c| c.enabled && !c.default_target.trim().is_empty())
-                    .cloned()
-                    .collect()
-            };
-            let mut msg = format!(
-                "[CLI Worker {} · {}]\n项目: {} | 引擎: {}",
-                worker_id, status, workspace, engine
-            );
-            if !task_id.is_empty() {
-                msg.push_str(&format!(" | 任务: {}", task_id));
-            }
-            if !branch_for_msg.is_empty() {
-                msg.push_str(&format!("\n分支: {}", branch_for_msg));
-            }
-            if !preview_url.is_empty() {
-                msg.push_str(&format!("\n预览链接: {}", preview_url));
-            }
-            let snippet = truncate_tail(output_tail.trim(), 500);
-            if !snippet.is_empty() {
-                msg.push_str(&format!("\n\n输出摘要:\n{}", snippet));
-            }
-            for ch in channels {
-                let _ = crate::channels::send_channel_message(&state_bg, &ch, None, &msg).await;
+        if notify_im {
+            let channels = crate::channels::collect_auto_notify_channels_for(
+                &state_bg,
+                crate::channels::ChannelNotifyEvent::CliWorker,
+            )
+            .await;
+            if !channels.is_empty() {
+                let mut msg = format!(
+                    "[CLI Worker {} · {}]\n项目: {} | 引擎: {}",
+                    worker_id, status, workspace, engine
+                );
+                if !task_id.is_empty() {
+                    msg.push_str(&format!(" | 任务: {}", task_id));
+                }
+                if !branch_for_msg.is_empty() {
+                    msg.push_str(&format!("\n分支: {}", branch_for_msg));
+                }
+                if !preview_url.is_empty() {
+                    msg.push_str(&format!("\n预览链接: {}", preview_url));
+                }
+                let snippet = truncate_tail(output_tail.trim(), 500);
+                if !snippet.is_empty() {
+                    msg.push_str(&format!("\n\n输出摘要:\n{}", snippet));
+                }
+                for ch in channels {
+                    let _ = crate::channels::send_channel_message(&state_bg, &ch, None, &msg).await;
+                }
             }
         }
     });

@@ -76,10 +76,10 @@ export function useTokensController() {
         apiFetch<OAuthClientItem[]>('/api/admin/oauth-clients'),
         apiFetch<AuditRecord[]>('/api/admin/audits?limit=200').catch(() => [] as AuditRecord[]),
       ]);
-      setTokens(toks);
-      setPolicies(polOverview.policies);
-      setWorkspaces(wsList);
-      setOAuthClients(oClients);
+      setTokens(Array.isArray(toks) ? toks : []);
+      setPolicies(Array.isArray(polOverview?.policies) ? polOverview.policies : []);
+      setWorkspaces(Array.isArray(wsList) ? wsList : []);
+      setOAuthClients(Array.isArray(oClients) ? oClients : []);
       setAudits(auditList);
     } catch (e: unknown) {
       setLoadError(e instanceof Error ? e.message : '加载连接列表失败');

@@ -454,7 +454,11 @@ pub fn format_skills_instructions(
         return None;
     }
     // Stable sort guarantees deterministic prompt prefix across reconnects (Prompt Cache friendly)
-    skills.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.workspace.cmp(&b.workspace)));
+    skills.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.workspace.cmp(&b.workspace))
+    });
     let max_items = cfg.max_injected_skills.clamp(1, 40);
     let mut buf = String::from(
         "\n\nLocal & project skills available (call `skill_read(name)` when a request matches):",

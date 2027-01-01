@@ -116,7 +116,10 @@ pub(super) async fn tool_fs_read(
     let ws = workspace_arg(args);
     let rel = arg_str(args, "path").ok_or_else(|| anyhow!("missing required parameter 'path'"))?;
     let tail_lines = arg_u64(args, "tail_lines").map(|v| v.clamp(1, 2000) as usize);
-    let byte_offset_arg = args.get("byte_offset").and_then(|v| v.as_u64()).map(|v| v as usize);
+    let byte_offset_arg = args
+        .get("byte_offset")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize);
 
     let resolved = {
         let cfg = state.config.read().await;

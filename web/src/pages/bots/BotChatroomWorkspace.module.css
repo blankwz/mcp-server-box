@@ -10,6 +10,16 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
+.shellSingle {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: var(--mb-bg-surface);
+  overflow: hidden;
+}
+
 @media (max-width: 900px) {
   .shell {
     grid-template-columns: 1fr;
@@ -313,8 +323,8 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  min-width: 0;
-  flex: 1;
+  min-width: 200px;
+  flex: 1 1 220px;
 }
 
 .chatTitle {
@@ -323,6 +333,7 @@
   color: var(--mb-text);
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 

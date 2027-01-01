@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { ThoughtChain } from '@ant-design/x';
 import { Alert, Button, Card, Empty, Space, Spin, Tag, Tooltip, message } from 'antd';
 import {
@@ -14,6 +15,8 @@ import styles from './chatWorkspace.module.css';
 
 export interface CompareModelRun {
   model: string;
+  transportKind?: 'magpie' | 'gemini-sidecar';
+  startedAtMs?: number;
   status: 'idle' | 'streaming' | 'done' | 'error';
   content: string;
   reasoning: string;
@@ -35,13 +38,22 @@ export interface ChatCompareViewProps {
 }
 
 export function ChatCompareView({ prompt, runs, onAdoptRun }: ChatCompareViewProps) {
+  const hasRunning = runs.some((r) => r.status === 'streaming');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!hasRunning) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [hasRunning]);
+
   if (runs.length === 0) {
     return (
       <div className={styles.messagesStage}>
         <div className={styles.welcomeWrap}>
           <div className={styles.welcomeCard}>
             <Empty
-              description="在顶部选择 2 至 4 个 Magpie 模型，然后在下方输入一条问题，即可并行流式对比各模型的回答质量、思考链与响应耗时。"
+              description="选择 2 至 4 个模型（支持 Magpie 与 Sidecar 混合对比），在下方输入问题，即可并行对比各模型的回答质量、思考链与响应耗时。"
             />
           </div>
         </div>
@@ -66,14 +78,22 @@ export function ChatCompareView({ prompt, runs, onAdoptRun }: ChatCompareViewPro
         <div className={styles.compareGrid}>
           {runs.map((run) => {
             const isStreaming = run.status === 'streaming';
+            const isSidecar = run.transportKind === 'gemini-sidecar';
+            const elapsedSec =
+              isStreaming && run.startedAtMs
+                ? Math.max(0.1, (nowMs - run.startedAtMs) / 1000).toFixed(1)
+                : null;
             return (
               <Card
-                key={run.model}
+                key={`${run.transportKind || 'magpie'}:${run.model}`}
                 size="small"
                 className={styles.compareCard}
                 title={
                   <Space size={6}>
                     <RobotOutlined className="mb-accent" />
+                    <Tag color={isSidecar ? 'purple' : 'geekblue'} className={styles.compactTag}>
+                      {isSidecar ? 'Sidecar' : 'Magpie'}
+                    </Tag>
                     <span className="mb-mono mb-text-xs mb-truncate">{run.model}</span>
                     {isStreaming && <Spin size="small" />}
                   </Space>
@@ -161,7 +181,11 @@ export function ChatCompareView({ prompt, runs, onAdoptRun }: ChatCompareViewPro
                   {run.content ? (
                     <ChatMarkdown content={run.content} />
                   ) : isStreaming ? (
-                    <span className="mb-text-xs mb-muted">流式生成中...</span>
+                    <span className="mb-text-xs mb-muted">
+                      {isSidecar
+                        ? `Sidecar 生成中${elapsedSec ? ` (${elapsedSec}s)` : ''}...`
+                        : '流式生成中...'}
+                    </span>
                   ) : null}
                 </div>
               </Card>

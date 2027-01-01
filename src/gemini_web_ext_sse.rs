@@ -6,8 +6,15 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 impl GeminiWebExtHub {
     /// Build a true OpenAI SSE `Response` backed by live `chat_delta` chunks from the Chrome extension.
@@ -66,10 +73,26 @@ impl GeminiWebExtHub {
             .unwrap_or("gemini-web-ext")
             .to_string();
         let id = format!("chatcmpl-ext-{}", uuid::Uuid::new_v4().simple());
+        let created = unix_now_secs();
         let wait_dur = Duration::from_secs(timeout_secs.clamp(15, 600));
         let hub = Arc::clone(self);
 
         tokio::spawn(async move {
+            let role_chunk = json!({
+                "id": id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model_label,
+                "choices": [{
+                    "index": 0,
+                    "delta": { "role": "assistant" },
+                    "finish_reason": Value::Null
+                }]
+            });
+            if out_tx.send(Ok(format!("data: {role_chunk}\n\n"))).is_err() {
+                hub.cancel_pending(&req_id).await;
+                return;
+            }
             let mut accumulated = String::new();
             let mut delta_closed = false;
             let mut done_fut = Box::pin(tokio::time::timeout(wait_dur, done_rx));
@@ -82,6 +105,7 @@ impl GeminiWebExtHub {
                                 let chunk = json!({
                                     "id": id,
                                     "object": "chat.completion.chunk",
+                                    "created": created,
                                     "model": model_label,
                                     "choices": [{
                                         "index": 0,
@@ -109,6 +133,7 @@ impl GeminiWebExtHub {
                                             let chunk = json!({
                                                 "id": id,
                                                 "object": "chat.completion.chunk",
+                                                "created": created,
                                                 "model": res.model,
                                                 "choices": [{
                                                     "index": 0,
@@ -125,6 +150,7 @@ impl GeminiWebExtHub {
                                 let mut end_chunk = json!({
                                     "id": id,
                                     "object": "chat.completion.chunk",
+                                    "created": created,
                                     "model": res.model,
                                     "choices": [{
                                         "index": 0,

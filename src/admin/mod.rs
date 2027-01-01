@@ -181,6 +181,14 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
             post(gemini_web_extension_rotate_token_api),
         )
         .route(
+            "/api/admin/gemini-web/to-api/rotate-key",
+            post(gemini_web_to_api_rotate_key_api),
+        )
+        .route(
+            "/api/admin/gemini-web/to-api/test",
+            post(gemini_web_to_api_test_api),
+        )
+        .route(
             "/api/admin/gemini-web/extension/tabs/{tab_id}/stop",
             post(gemini_web_ext_tab_stop_api),
         )

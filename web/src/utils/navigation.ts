@@ -35,7 +35,7 @@ const LEGACY_MAP: Record<string, { page: PageKey; params?: NavParams }> = {
   tools: { page: 'policies' },
   audit: { page: 'activity' },
   settings: { page: 'settings' },
-  chat: { page: 'plugin', params: { id: 'ai-chat' } },
+  chat: { page: 'plugin', params: { id: 'chat-hub', section: 'direct', channel: 'magpie' } },
   sessions: { page: 'plugin', params: { id: 'sessions-usage' } },
 };
 

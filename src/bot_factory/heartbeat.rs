@@ -691,20 +691,12 @@ pub async fn record_run_and_alert_if_tripped(
         })
         .await?;
     if let Some((ref bot, true)) = res {
-        if state
-            .plugins
-            .is_enabled(crate::plugins::BUILTIN_CHANNELS)
-            .await
-        {
-            let channels: Vec<ChannelConfig> = {
-                let cfg = state.config.read().await;
-                cfg.channels
-                    .items
-                    .iter()
-                    .filter(|c| c.enabled && !c.default_target.trim().is_empty())
-                    .cloned()
-                    .collect()
-            };
+        let channels = crate::channels::collect_auto_notify_channels_for(
+            state,
+            crate::channels::ChannelNotifyEvent::BotAlert,
+        )
+        .await;
+        if !channels.is_empty() {
             let msg = format!(
                 "[Bot 熔断告警] {} ({}) 连续失败 {} 次已自动暂停(tripped)。\n最近摘要: {}",
                 bot.name, bot.id, bot.consecutive_failures, summary

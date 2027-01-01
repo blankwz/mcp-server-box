@@ -1,28 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Popconfirm, Segmented, Tag, Tooltip, message } from 'antd';
+import { createPortal } from 'react-dom';
+import { Button, Popconfirm, Segmented, Tooltip, message } from 'antd';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import {
   BookOutlined,
   CheckOutlined,
-  ClockCircleOutlined,
-  CodeOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
-  ExportOutlined,
+  MessageOutlined,
   PlusOutlined,
-  RedoOutlined,
   ReloadOutlined,
   RobotOutlined,
-  SearchOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
 import {
   AuditRecord,
   InflightRequestItem,
   InflightResponse,
-  SnapshotDiffResponse,
-  SnapshotItem,
   WorkspaceItem,
   apiFetch,
 } from '../../api';
@@ -30,7 +25,6 @@ import type { ActiveDispatchCount } from '../../components/BotControlDiagram';
 import { RelativeTime, StatusChip } from '../../components/ui';
 import { SnapshotDiffDrawer } from '../audit/SnapshotDiffDrawer';
 import { TaskEditorDrawer } from '../workspaces/TaskEditorDrawer';
-import type { TaskPriority, TaskStatus } from '../workspaces/taskTypes';
 import {
   SIMPLE_TEMPLATE_COPY,
   type AIAccountOption,
@@ -43,14 +37,14 @@ import {
   type SidebarBotEntry,
 } from './BotChatroomSidebar';
 import { BotDispatchComposer } from './BotDispatchComposer';
+import { BotDispatchFeedList } from './BotDispatchFeedList';
 import {
   BotDispatchDetailDrawer,
   type GroupedBotDispatch,
-  formatDurationMs,
-  getDispatchStatusMeta,
 } from './BotDispatchDetailDrawer';
 import { BotMemoryDrawer } from './BotMemoryDrawer';
 import { BotNeedsYouInbox, type PendingQuestionItem } from './BotNeedsYouInbox';
+import { useBotTaskAndSnapshotDrawer } from './useBotTaskAndSnapshotDrawer';
 import styles from './BotChatroomWorkspace.module.css';
 
 export interface BotDispatchMessageItem {
@@ -110,6 +104,20 @@ interface Props {
   onEditBot: (bot: BotBlueprintItem) => void;
   onOpenSettings: (tab?: 'bots' | 'schedule' | 'diagnostics' | 'cards') => void;
   onRefreshBots: () => void;
+  // Chat Hub single-sidebar, polling-gate & cross-mode extensions
+  hideInternalSidebar?: boolean;
+  sidebarPortalTarget?: HTMLElement | null;
+  pollingActive?: boolean;
+  initialBotId?: string;
+  onPendingQuestionsCountChange?: (count: number) => void;
+  onSyncTryChat?: (bot: BotBlueprintItem) => void;
+  geminiWebReachable?: boolean;
+  onPushDispatchToBridge?: (payload: {
+    prompt: string;
+    workspace: string;
+    botName: string;
+    dispatchIds: string[];
+  }) => Promise<void>;
 }
 
 function sanitizeWsWakeToken(workspace: string): string {
@@ -138,6 +146,14 @@ export function BotChatroomWorkspace({
   onEditBot,
   onOpenSettings,
   onRefreshBots,
+  hideInternalSidebar = false,
+  sidebarPortalTarget = null,
+  pollingActive = true,
+  initialBotId,
+  onPendingQuestionsCountChange,
+  onSyncTryChat,
+  geminiWebReachable = false,
+  onPushDispatchToBridge,
 }: Props) {
   const [viewMode, setViewMode] = useState<'project' | 'bot'>(() => {
     try {
@@ -174,6 +190,8 @@ export function BotChatroomWorkspace({
   const setDraft = (val: string) =>
     setDraftMap((prev) => ({ ...prev, [activeDraftKey]: val }));
   const [sendWakeEmail, setSendWakeEmail] = useState(true);
+  const [pushToBridge, setPushToBridge] = useState(false);
+  const [bridgeReceiptNote, setBridgeReceiptNote] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [copiedRoomPrompt, setCopiedRoomPrompt] = useState(false);
   const composerInputRef = useRef<TextAreaRef | null>(null);
@@ -183,21 +201,8 @@ export function BotChatroomWorkspace({
     }, 30);
   }, []);
 
-  // Embedded TaskEditorDrawer + SnapshotDiffDrawer so Bot Factory shows full task details & file diffs
-  const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
-  const [editingTask, setEditingTask] = useState<{ workspace: string; id: string } | null>(null);
-  const [taskTitle, setTaskTitle] = useState('');
-  const [taskStatus, setTaskStatus] = useState<TaskStatus>('todo');
-  const [taskPriority, setTaskPriority] = useState<TaskPriority>('medium');
-  const [taskBranch, setTaskBranch] = useState('');
-  const [taskBody, setTaskBody] = useState('');
-  const [taskNote, setTaskNote] = useState('');
-  const [savingTask, setSavingTask] = useState(false);
-  const [taskSnapshots, setTaskSnapshots] = useState<SnapshotItem[]>([]);
-  const [taskSnapshotsLoading, setTaskSnapshotsLoading] = useState(false);
-  const [diffOpen, setDiffOpen] = useState(false);
-  const [diffLoading, setDiffLoading] = useState(false);
-  const [diffData, setDiffData] = useState<SnapshotDiffResponse | null>(null);
+  // Embedded TaskEditorDrawer + SnapshotDiffDrawer hook
+  const taskDrawer = useBotTaskAndSnapshotDrawer();
   const [liveInflight, setLiveInflight] = useState<InflightRequestItem | null>(null);
   const [recentAudit, setRecentAudit] = useState<AuditRecord | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -214,92 +219,6 @@ export function BotChatroomWorkspace({
   const didAutoSelectRef = useRef(false);
   const requestSeqRef = useRef(0);
   const shouldScrollBottomRef = useRef(true);
-
-  const openTaskDrawer = async (workspace: string, taskId: string) => {
-    if (!workspace || !taskId) return;
-    try {
-      setTaskSnapshotsLoading(true);
-      const [resp, snapRes] = await Promise.all([
-        apiFetch<{
-          task?: {
-            id: string;
-            title: string;
-            status: string;
-            priority: string;
-            branch?: string;
-            body?: string;
-          };
-          id?: string;
-          title?: string;
-          status?: string;
-          priority?: string;
-          branch?: string;
-          body?: string;
-        }>(
-          `/api/admin/workspaces/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(taskId)}`
-        ),
-        apiFetch<{ snapshots?: SnapshotItem[] }>(
-          `/api/admin/workspaces/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(taskId)}/snapshots`
-        ).catch(() => ({ snapshots: [] as SnapshotItem[] })),
-      ]);
-      const detail = resp.task || resp;
-      setEditingTask({ workspace, id: detail.id || taskId });
-      setTaskTitle(detail.title || '');
-      setTaskStatus((detail.status as TaskStatus) || 'todo');
-      setTaskPriority((detail.priority as TaskPriority) || 'medium');
-      setTaskBranch(detail.branch || '');
-      setTaskBody(detail.body || '');
-      setTaskNote('');
-      setTaskSnapshots(Array.isArray(snapRes.snapshots) ? snapRes.snapshots : []);
-      setTaskDrawerOpen(true);
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : `读取任务 ${taskId} 失败`);
-    } finally {
-      setTaskSnapshotsLoading(false);
-    }
-  };
-
-  const handleOpenSnapshotDiff = async (snapId: number) => {
-    setDiffOpen(true);
-    setDiffLoading(true);
-    setDiffData(null);
-    try {
-      const res = await apiFetch<SnapshotDiffResponse>(`/api/admin/snapshots/${snapId}/diff`);
-      setDiffData(res);
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '加载文件 Diff 失败');
-    } finally {
-      setDiffLoading(false);
-    }
-  };
-
-  const handleSaveTaskDrawer = async () => {
-    if (!editingTask) return;
-    setSavingTask(true);
-    try {
-      await apiFetch(
-        `/api/admin/workspaces/${encodeURIComponent(editingTask.workspace)}/tasks/${encodeURIComponent(editingTask.id)}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({
-            title: taskTitle,
-            status: taskStatus,
-            priority: taskPriority,
-            branch: taskBranch,
-            body: taskBody,
-            progress_note: taskNote.trim() || undefined,
-          }),
-        }
-      );
-      message.success(`已保存任务 ${editingTask.id}`);
-      setTaskNote('');
-      setTaskDrawerOpen(false);
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '保存任务失败');
-    } finally {
-      setSavingTask(false);
-    }
-  };
 
   const mergedActivity = useMemo(
     () => ({ ...roomActivity, ...localActivity }),
@@ -493,23 +412,34 @@ export function BotChatroomWorkspace({
       const res = await apiFetch<{ items?: PendingQuestionItem[] }>(
         '/api/admin/questions?status=pending&limit=20'
       );
-      setPendingQuestions(Array.isArray(res.items) ? res.items : []);
+      const list = Array.isArray(res.items) ? res.items : [];
+      setPendingQuestions(list);
+      onPendingQuestionsCountChange?.(list.length);
     } catch {
       // ignore transient polling errors
     }
-  }, []);
+  }, [onPendingQuestionsCountChange]);
+
+  useEffect(() => {
+    if (initialBotId) {
+      setViewMode('bot');
+      setSelectedBotId(initialBotId);
+    }
+  }, [initialBotId]);
 
   useEffect(() => {
     setMessages([]);
     shouldScrollBottomRef.current = true;
+    if (!pollingActive) return;
     void loadMessages();
     void loadPendingQuestions();
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void loadMessages(true);
       void loadPendingQuestions();
     }, 10_000);
     return () => window.clearInterval(timer);
-  }, [loadMessages, loadPendingQuestions]);
+  }, [loadMessages, loadPendingQuestions, pollingActive]);
 
   const visiblePendingQuestions = useMemo(() => {
     if (viewMode === 'bot' || selectedWs === '__global__') {
@@ -879,6 +809,31 @@ export function BotChatroomWorkspace({
         }
         await loadMessages(true);
         onRefreshBots();
+
+        if (pushToBridge && geminiWebReachable && onPushDispatchToBridge) {
+          const bridgePrompt = [
+            `${mcpMention.trim() || '@McpHome'} 派发单 ${dispatchedIds.join(', ')} 已入队，请立即处理：`,
+            `- 目标项目：${targetWorkspaces.join(', ')}`,
+            `- 执行角色：${activeName}`,
+            `- 任务指令：${rawText || `请执行「${activeName}」全流程`}`,
+            '- 请调用 bot_heartbeat 领取上述派发单并通过 bot_record_run 回写执行进度与结果。',
+          ].join('\n');
+          try {
+            await onPushDispatchToBridge({
+              prompt: bridgePrompt,
+              workspace: targetWorkspaces[0] || '__global__',
+              botName: activeName,
+              dispatchIds: dispatchedIds,
+            });
+            setBridgeReceiptNote(
+              `已直推逆向桥接（派发单 ${dispatchedIds.join(', ')}，目标 ${targetWorkspaces.join(', ')}）`
+            );
+          } catch (bridgeErr: unknown) {
+            message.warning(
+              `派发单已入队，但直推逆向桥接失败：${bridgeErr instanceof Error ? bridgeErr.message : '未知错误'}`
+            );
+          }
+        }
       } else if (failedWs.length > 0) {
         message.error(`批量派单全部失败：${failedWs.join('、')}`);
       }
@@ -920,7 +875,7 @@ export function BotChatroomWorkspace({
 
   // Poll live MCP tool calls & recent audit activity while tasks are in flight (breaks black-box waiting)
   useEffect(() => {
-    if (!hasActiveDispatch) {
+    if (!hasActiveDispatch || !pollingActive) {
       setLiveInflight(null);
       setRecentAudit(null);
       return;
@@ -968,14 +923,6 @@ export function BotChatroomWorkspace({
       window.clearInterval(timer);
     };
   }, [hasActiveDispatch, viewMode, selectedWs]);
-
-  const formatWaitDuration = (createdAt: string): string => {
-    const secs = Math.max(0, Math.floor((nowTick - (Date.parse(createdAt) || nowTick)) / 1000));
-    if (secs < 60) return `${secs}s`;
-    const mins = Math.floor(secs / 60);
-    const rem = secs % 60;
-    return `${mins}m ${rem}s`;
-  };
 
   const handleNudge = async () => {
     setNudging(true);
@@ -1089,16 +1036,6 @@ export function BotChatroomWorkspace({
     }
   };
 
-  const formatShortClock = (iso: string): string => {
-    const ms = Date.parse(iso);
-    if (!Number.isFinite(ms)) return '--:--';
-    const dt = new Date(ms);
-    const hh = String(dt.getHours()).padStart(2, '0');
-    const mm = String(dt.getMinutes()).padStart(2, '0');
-    const ss = String(dt.getSeconds()).padStart(2, '0');
-    return `${hh}:${mm}:${ss}`;
-  };
-
   const handleClearMessages = async () => {
     try {
       const isBotMode = viewMode === 'bot' && Boolean(selectedBotId);
@@ -1156,25 +1093,37 @@ export function BotChatroomWorkspace({
   const currentWsLabel = selectedWs === '__global__' ? '全局主机值班室' : selectedWs;
   const currentWsTag = selectedWs === '__global__' ? 'global' : selectedWs;
 
+  const sidebarElement = (
+    <BotChatroomSidebar
+      embedded={hideInternalSidebar}
+      viewMode={viewMode}
+      totalChannelsCount={channelOptions.length}
+      totalBotsCount={sidebarBotEntries.length}
+      sidebarQuery={sidebarQuery}
+      channels={filteredChannelOptions}
+      botEntries={filteredSidebarBotEntries}
+      bots={bots}
+      selectedWs={selectedWs}
+      selectedBotId={selectedBotId}
+      roomActiveCounts={roomActiveCounts}
+      botActiveCounts={botActiveCounts}
+      onChangeViewMode={handleChangeViewMode}
+      onChangeSidebarQuery={setSidebarQuery}
+      onSelectWs={onSelectWs}
+      onSelectBotId={setSelectedBotId}
+    />
+  );
+
+  const syncTryBotTarget =
+    viewMode === 'bot' ? activeBotInBotMode : roomBots[0] || null;
+
   return (
-    <div className={styles.shell}>
-      <BotChatroomSidebar
-        viewMode={viewMode}
-        totalChannelsCount={channelOptions.length}
-        totalBotsCount={sidebarBotEntries.length}
-        sidebarQuery={sidebarQuery}
-        channels={filteredChannelOptions}
-        botEntries={filteredSidebarBotEntries}
-        bots={bots}
-        selectedWs={selectedWs}
-        selectedBotId={selectedBotId}
-        roomActiveCounts={roomActiveCounts}
-        botActiveCounts={botActiveCounts}
-        onChangeViewMode={handleChangeViewMode}
-        onChangeSidebarQuery={setSidebarQuery}
-        onSelectWs={onSelectWs}
-        onSelectBotId={setSelectedBotId}
-      />
+    <div className={hideInternalSidebar ? styles.shellSingle : styles.shell}>
+      {hideInternalSidebar
+        ? sidebarPortalTarget
+          ? createPortal(sidebarElement, sidebarPortalTarget)
+          : null
+        : sidebarElement}
 
       <section className={styles.chatCard}>
         <header className={styles.chatHeader}>
@@ -1240,6 +1189,17 @@ export function BotChatroomWorkspace({
               >
                 补发唤醒 ({unackedCount})
               </Button>
+            )}
+            {onSyncTryChat && syncTryBotTarget && (
+              <Tooltip title={`在直连对话中以 Bot「${syncTryBotTarget.name}」身份进行同步试聊`}>
+                <Button
+                  size="small"
+                  icon={<MessageOutlined />}
+                  onClick={() => onSyncTryChat(syncTryBotTarget)}
+                >
+                  同步试聊
+                </Button>
+              </Tooltip>
             )}
             {viewMode === 'bot' && activeBotInBotMode ? (
               <>
@@ -1358,6 +1318,15 @@ export function BotChatroomWorkspace({
           </div>
         )}
 
+        {bridgeReceiptNote && (
+          <div className={`mb-row-between ${styles.liveBar}`}>
+            <span className="mb-text-xs mb-accent">{bridgeReceiptNote}</span>
+            <Button size="small" type="text" onClick={() => setBridgeReceiptNote(null)}>
+              关闭
+            </Button>
+          </div>
+        )}
+
         <BotNeedsYouInbox
           questions={visiblePendingQuestions}
           replies={questionReplies}
@@ -1369,322 +1338,33 @@ export function BotChatroomWorkspace({
           onCancel={(qId) => void handleCancelQuestion(qId)}
         />
 
-        {groupedDispatches.length > 0 && (
-          <div className={styles.feedFilterBar}>
-            <div className={styles.filterPills}>
-              {(
-                [
-                  { key: 'all', label: `全部 ${dispatchStatusCounts.all}` },
-                  { key: 'active', label: `进行中 ${dispatchStatusCounts.active}` },
-                  { key: 'done', label: `已完成 ${dispatchStatusCounts.done}` },
-                  { key: 'failed', label: `失败/取消 ${dispatchStatusCounts.failed}` },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={`${styles.filterPill} ${
-                    statusFilter === item.key ? styles.filterPillActive : ''
-                  }`}
-                  onClick={() => setStatusFilter(item.key)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <Input
-              size="small"
-              allowClear
-              className={styles.feedSearchInput}
-              prefix={<SearchOutlined className="mb-muted" />}
-              value={feedQuery}
-              onChange={(e) => setFeedQuery(e.target.value)}
-              placeholder="搜单号 / 任务 / 内容..."
-            />
-          </div>
-        )}
-
-        <div className={styles.feed} ref={feedRef}>
-          {(() => {
-            const showDispatches = viewMode === 'bot' || feedFilter !== 'workers';
-            const showWorkers = viewMode === 'project' && feedFilter !== 'messages';
-            const visibleDispatches = showDispatches ? filteredDispatches : [];
-            const visibleWorkers = showWorkers ? roomWorkers : [];
-            if (visibleDispatches.length === 0 && visibleWorkers.length === 0) {
-              const isFilteredEmpty =
-                groupedDispatches.length > 0 && (statusFilter !== 'all' || Boolean(feedQuery.trim()));
-              return (
-                <div className={styles.emptyFeed}>
-                  {isFilteredEmpty ? (
-                    <>
-                      当前筛选条件下无匹配派单记录。
-                      <div className={styles.mt8}>
-                        <Button
-                          size="small"
-                          onClick={() => {
-                            setStatusFilter('all');
-                            setFeedQuery('');
-                          }}
-                        >
-                          重置筛选
-                        </Button>
-                      </div>
-                    </>
-                  ) : viewMode === 'bot' ? (
-                    <>
-                      这里是「
-                      {activeBotInBotMode?.name ||
-                        (activePresetInBotMode
-                          ? SIMPLE_TEMPLATE_COPY[activePresetInBotMode.id]?.title ||
-                            activePresetInBotMode.name
-                          : '流程 Bot')}
-                      」的任务列表。
-                      <br />
-                      点右上角「复制接单口令」在 Gemini 绑定 1 次，之后在下方选项目（支持多选批量派单）或输入要求回车即可。
-                    </>
-                  ) : (
-                    <>
-                      「{currentWsLabel}」暂无派单记录。
-                      <br />
-                      在下方选择 Bot 并输入任务回车，每次派单以单行卡片展示，悬停状态看全流程，点击查看详情与文件 Diff。
-                    </>
-                  )}
-                </div>
-              );
-            }
-            return (
-              <div className={styles.dispatchList}>
-                {visibleDispatches.map((d) => {
-                  const statusMeta = getDispatchStatusMeta(d.latestStatus);
-                  const isWaiting =
-                    d.latestStatus === 'pending' || d.latestStatus === 'mail_sent';
-                  const isRunning =
-                    d.latestStatus === 'received' || d.latestStatus === 'working';
-                  const isTerminal =
-                    d.latestStatus === 'done' ||
-                    d.latestStatus === 'failed' ||
-                    d.latestStatus === 'cancelled';
-                  const canCancel = isWaiting || d.latestStatus === 'queued';
-                  const startMs = Date.parse(d.createdAt);
-                  const elapsedText = Number.isFinite(startMs)
-                    ? formatDurationMs((isTerminal ? Date.parse(d.updatedAt) || nowTick : nowTick) - startMs)
-                    : '';
-                  const primaryLabel =
-                    viewMode === 'bot'
-                      ? !d.workspace || d.workspace === '__global__'
-                        ? '全局主机'
-                        : d.workspace
-                      : d.botName || d.botId || '项目 Bot';
-                  const tooltipContent = (
-                    <div className={styles.tooltipTimeline}>
-                      {d.events.map((ev) => {
-                        const evMeta = getDispatchStatusMeta(ev.stage);
-                        return (
-                          <div key={ev.id} className={styles.tooltipStep}>
-                            <span className={styles.tooltipStepTime}>
-                              {formatShortClock(ev.created_at)}
-                            </span>
-                            <span className={styles.tooltipStepLabel}>{evMeta.label}</span>
-                            {ev.content && (
-                              <span className={styles.tooltipStepText}>{ev.content}</span>
-                            )}
-                          </div>
-                        );
-                      })}
-                      {d.latestStatus === 'cancelled' &&
-                        !d.events.some((e) => e.stage === 'cancelled') && (
-                          <div className={styles.tooltipStep}>
-                            <span className={styles.tooltipStepTime}>
-                              {formatShortClock(d.updatedAt)}
-                            </span>
-                            <span className={styles.tooltipStepLabel}>已取消</span>
-                          </div>
-                        )}
-                    </div>
-                  );
-                  return (
-                    <div
-                      key={d.dispatchId}
-                      className={styles.dispatchRow}
-                      onClick={() => setDetailDispatchId(d.dispatchId)}
-                    >
-                      <div className={styles.dispatchMain}>
-                        <div className={styles.dispatchTopLine}>
-                          <span className={styles.dispatchProject} title={primaryLabel}>
-                            {primaryLabel}
-                          </span>
-                          <span className={styles.monoId}>{d.dispatchId}</span>
-                          {d.parentDispatchId && (
-                            <Tag
-                              className={`mb-mono ${styles.tagCompact}`}
-                              title={`由主任务 ${d.parentDispatchId} 委派`}
-                            >
-                              子任务 ← {d.parentDispatchId}
-                            </Tag>
-                          )}
-                          {d.taskId && d.workspace && d.workspace !== '__global__' && (
-                            <Tag
-                              className={`mb-mono ${styles.tagCompactClickable}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void openTaskDrawer(d.workspace, d.taskId);
-                              }}
-                            >
-                              {d.taskId}
-                            </Tag>
-                          )}
-                          <Tooltip title={tooltipContent} placement="topLeft">
-                            <span
-                              className={styles.inlineCenter}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <StatusChip tone={statusMeta.tone} dot>
-                                {isWaiting
-                                  ? `${statusMeta.label} · ${formatWaitDuration(d.createdAt)}`
-                                  : isRunning && elapsedText
-                                    ? `${statusMeta.label} · ${elapsedText}`
-                                    : statusMeta.label}
-                              </StatusChip>
-                            </span>
-                          </Tooltip>
-                          {isTerminal && elapsedText && (
-                            <span className={`${styles.monoId} ${styles.elapsedBadge}`} title="总耗时">
-                              <ClockCircleOutlined className={styles.iconXs} />
-                              {elapsedText}
-                            </span>
-                          )}
-                          <span className={styles.monoId}>
-                            <RelativeTime value={d.updatedAt} />
-                          </span>
-                        </div>
-                        <div className={styles.dispatchSummary} title={d.latestSummary}>
-                          {d.latestSummary || d.promptContent}
-                        </div>
-                      </div>
-                      <div
-                        className={styles.dispatchActions}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <Button
-                          size="small"
-                          type="text"
-                          onClick={() => setDetailDispatchId(d.dispatchId)}
-                        >
-                          详情
-                        </Button>
-                        <Button
-                          size="small"
-                          type="text"
-                          title="将原指令填入输入框修改后重发"
-                          onClick={() => handleFillEdit(d)}
-                        >
-                          改词
-                        </Button>
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<RedoOutlined />}
-                          loading={resendingId === d.dispatchId}
-                          title={isWaiting ? '重新发送唤醒邮件' : '用相同指令重新派单'}
-                          onClick={() => void handleResendDispatch(d)}
-                        >
-                          重发
-                        </Button>
-                        {d.taskId && d.workspace && d.workspace !== '__global__' && (
-                          <Button
-                            size="small"
-                            type="text"
-                            onClick={() => {
-                              setReplyToTask({ taskId: d.taskId, workspace: d.workspace });
-                              focusComposer();
-                            }}
-                          >
-                            追问
-                          </Button>
-                        )}
-                        {canCancel && (
-                          <Popconfirm
-                            title={`确认取消待执行任务 ${d.dispatchId}？`}
-                            okText="取消任务"
-                            cancelText="保留"
-                            onConfirm={() => void handleCancelDispatch(d.dispatchId, false)}
-                          >
-                            <Button size="small" type="text" danger>
-                              取消
-                            </Button>
-                          </Popconfirm>
-                        )}
-                        {isRunning && (
-                          <Popconfirm
-                            title={`强制终止卡住的任务 ${d.dispatchId}？`}
-                            description="将释放该项目并发锁并自动启动下一条排队任务。"
-                            okText="强制终止"
-                            okButtonProps={{ danger: true }}
-                            cancelText="保留"
-                            onConfirm={() => void handleCancelDispatch(d.dispatchId, true)}
-                          >
-                            <Button size="small" type="text" danger>
-                              强停
-                            </Button>
-                          </Popconfirm>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-                {visibleWorkers.map((w) => {
-                  const workerTone =
-                    w.status === 'completed'
-                      ? 'success'
-                      : w.status === 'running'
-                        ? 'accent'
-                        : 'danger';
-                  const workerLabel =
-                    w.status === 'completed'
-                      ? '编码完成'
-                      : w.status === 'running'
-                        ? '编码中'
-                        : '编码失败';
-                  return (
-                    <div key={`w-${w.id}`} className={`${styles.dispatchRow} ${styles.cursorDefault}`}>
-                      <div className={styles.dispatchMain}>
-                        <div className={styles.dispatchTopLine}>
-                          <CodeOutlined />
-                          <span className={styles.dispatchProject}>{w.engine}</span>
-                          <Tag className={`mb-mono ${styles.tagFlush}`}>
-                            {w.id}
-                          </Tag>
-                          <StatusChip tone={workerTone} dot>
-                            {workerLabel}
-                          </StatusChip>
-                          {w.branch && <Tag className={styles.tagFlush}>{w.branch}</Tag>}
-                          <RelativeTime value={w.created_at} />
-                        </div>
-                        <div className={styles.dispatchSummary} title={w.prompt}>
-                          {w.prompt}
-                        </div>
-                      </div>
-                      {w.preview_url && (
-                        <div className={styles.dispatchActions}>
-                          <Button
-                            size="small"
-                            type="link"
-                            icon={<ExportOutlined />}
-                            href={w.preview_url}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            预览
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })()}
-        </div>
+        <BotDispatchFeedList
+          feedRef={feedRef}
+          viewMode={viewMode}
+          feedFilter={feedFilter}
+          statusFilter={statusFilter}
+          feedQuery={feedQuery}
+          nowTick={nowTick}
+          resendingId={resendingId}
+          currentWsLabel={currentWsLabel}
+          activeBotInBotMode={activeBotInBotMode}
+          activePresetInBotMode={activePresetInBotMode}
+          groupedDispatches={groupedDispatches}
+          filteredDispatches={filteredDispatches}
+          dispatchStatusCounts={dispatchStatusCounts}
+          roomWorkers={roomWorkers}
+          onChangeStatusFilter={setStatusFilter}
+          onChangeFeedQuery={setFeedQuery}
+          onSelectDetail={setDetailDispatchId}
+          onOpenTaskDrawer={(ws, taskId) => void taskDrawer.openTaskDrawer(ws, taskId)}
+          onFillEdit={handleFillEdit}
+          onResendDispatch={(d) => void handleResendDispatch(d)}
+          onFollowUpTask={(taskId, ws) => {
+            setReplyToTask({ taskId, workspace: ws });
+            focusComposer();
+          }}
+          onCancelDispatch={(id, force) => void handleCancelDispatch(id, force)}
+        />
 
         <BotDispatchComposer
           viewMode={viewMode}
@@ -1696,6 +1376,8 @@ export function BotChatroomWorkspace({
           botModeTargetWsList={botModeTargetWsList}
           targetBotId={targetBotId}
           sendWakeEmail={sendWakeEmail}
+          geminiWebReachable={geminiWebReachable}
+          pushToBridge={pushToBridge}
           draft={draft}
           sending={sending}
           replyToTask={replyToTask}
@@ -1711,6 +1393,7 @@ export function BotChatroomWorkspace({
           }
           onChangeTargetBotId={setTargetBotId}
           onChangeSendWakeEmail={setSendWakeEmail}
+          onChangePushToBridge={setPushToBridge}
           onChangeDraft={setDraft}
           onPickQuickPrompt={(qp) => {
             setDraft(qp);
@@ -1737,8 +1420,8 @@ export function BotChatroomWorkspace({
           }
           setDetailDispatchId(null);
         }}
-        onOpenTaskCard={(ws, taskId) => void openTaskDrawer(ws, taskId)}
-        onOpenSnapshotDiff={(snapId) => void handleOpenSnapshotDiff(snapId)}
+        onOpenTaskCard={(ws, taskId) => void taskDrawer.openTaskDrawer(ws, taskId)}
+        onOpenSnapshotDiff={(snapId) => void taskDrawer.handleOpenSnapshotDiff(snapId)}
         onSelectDispatchId={(targetId, targetWs) => {
           if (groupedDispatches.some((g) => g.dispatchId === targetId)) {
             setDetailDispatchId(targetId);
@@ -1757,37 +1440,37 @@ export function BotChatroomWorkspace({
       />
 
       <TaskEditorDrawer
-        open={taskDrawerOpen}
-        onClose={() => setTaskDrawerOpen(false)}
-        editingTask={editingTask}
+        open={taskDrawer.taskDrawerOpen}
+        onClose={() => taskDrawer.setTaskDrawerOpen(false)}
+        editingTask={taskDrawer.editingTask}
         workspaces={workspaces}
-        lockedWorkspace={editingTask?.workspace}
-        formWorkspace={editingTask?.workspace || ''}
+        lockedWorkspace={taskDrawer.editingTask?.workspace}
+        formWorkspace={taskDrawer.editingTask?.workspace || ''}
         onFormWorkspaceChange={() => {}}
-        formTitle={taskTitle}
-        onFormTitleChange={setTaskTitle}
-        formStatus={taskStatus}
-        onFormStatusChange={setTaskStatus}
-        formPriority={taskPriority}
-        onFormPriorityChange={setTaskPriority}
-        formBranch={taskBranch}
-        onFormBranchChange={setTaskBranch}
-        formBody={taskBody}
-        onFormBodyChange={setTaskBody}
-        formNote={taskNote}
-        onFormNoteChange={setTaskNote}
-        saving={savingTask}
-        onSave={() => void handleSaveTaskDrawer()}
-        snapshots={taskSnapshots}
-        snapshotsLoading={taskSnapshotsLoading}
-        onOpenSnapshotDiff={(snapId) => void handleOpenSnapshotDiff(snapId)}
+        formTitle={taskDrawer.taskTitle}
+        onFormTitleChange={taskDrawer.setTaskTitle}
+        formStatus={taskDrawer.taskStatus}
+        onFormStatusChange={taskDrawer.setTaskStatus}
+        formPriority={taskDrawer.taskPriority}
+        onFormPriorityChange={taskDrawer.setTaskPriority}
+        formBranch={taskDrawer.taskBranch}
+        onFormBranchChange={taskDrawer.setTaskBranch}
+        formBody={taskDrawer.taskBody}
+        onFormBodyChange={taskDrawer.setTaskBody}
+        formNote={taskDrawer.taskNote}
+        onFormNoteChange={taskDrawer.setTaskNote}
+        saving={taskDrawer.savingTask}
+        onSave={() => void taskDrawer.handleSaveTaskDrawer()}
+        snapshots={taskDrawer.taskSnapshots}
+        snapshotsLoading={taskDrawer.taskSnapshotsLoading}
+        onOpenSnapshotDiff={(snapId) => void taskDrawer.handleOpenSnapshotDiff(snapId)}
       />
 
       <SnapshotDiffDrawer
-        open={diffOpen}
-        loading={diffLoading}
-        data={diffData}
-        onClose={() => setDiffOpen(false)}
+        open={taskDrawer.diffOpen}
+        loading={taskDrawer.diffLoading}
+        data={taskDrawer.diffData}
+        onClose={() => taskDrawer.setDiffOpen(false)}
       />
 
       <BotMemoryDrawer

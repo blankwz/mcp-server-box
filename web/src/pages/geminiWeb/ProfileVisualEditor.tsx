@@ -201,7 +201,7 @@ export function ProfileVisualEditor({
             <Select
               size="small"
               className={pageStyles.inputWidth190}
-              value={activeProfile.behavior.input_mode}
+              value={activeProfile.behavior?.input_mode || 'textarea'}
               options={[
                 { value: 'quill_paragraphs', label: '输入模式: Quill 富文本' },
                 { value: 'contenteditable_text', label: '输入模式: ContentEditable' },
@@ -210,14 +210,14 @@ export function ProfileVisualEditor({
               onChange={(val) =>
                 onUpdateActiveProfile((p) => ({
                   ...p,
-                  behavior: { ...p.behavior, input_mode: val },
+                  behavior: { ...(p.behavior || {}), input_mode: val },
                 }))
               }
             />
             <Select
               size="small"
               className={pageStyles.inputWidth180}
-              value={activeProfile.behavior.response_format}
+              value={activeProfile.behavior?.response_format || 'markdown_dom'}
               options={[
                 { value: 'markdown_dom', label: '回复提取: Markdown DOM' },
                 { value: 'inner_text', label: '回复提取: 纯文本' },
@@ -225,7 +225,7 @@ export function ProfileVisualEditor({
               onChange={(val) =>
                 onUpdateActiveProfile((p) => ({
                   ...p,
-                  behavior: { ...p.behavior, response_format: val },
+                  behavior: { ...(p.behavior || {}), response_format: val },
                 }))
               }
             />
