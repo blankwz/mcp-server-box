@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Popover, QRCode, Segmented, Tooltip, message } from 'antd';
 import {
   CheckOutlined,
+  CompassOutlined,
   CopyOutlined,
   FolderOutlined,
   MessageOutlined,
@@ -41,6 +42,7 @@ import { copyTextToClipboard } from '../utils/clipboard';
 import { hasActiveTextSelection } from '../utils/magpieUx';
 import styles from './DashboardPage.module.css';
 import { FirstTimeWizard } from './home/FirstTimeWizard';
+import { QuickRecipesStrip } from './home/QuickRecipesStrip';
 
 export interface DashboardPageProps {
   status: ServerStatus | null;
@@ -338,13 +340,21 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
           </span>
         </div>
 
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => navigate('connections', { action: 'new' })}
-        >
-          连接新的 AI
-        </Button>
+        <div className={styles.statusActions}>
+          <Button
+            icon={<CompassOutlined />}
+            onClick={() => navigate('home', { wizard: '1' })}
+          >
+            新手向导
+          </Button>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => navigate('connections', { action: 'new' })}
+          >
+            连接新的 AI
+          </Button>
+        </div>
       </div>
 
       {/* 1.5 Service Address Bar + Hover QR Code */}
@@ -589,6 +599,12 @@ export function DashboardPage({ status, onRefreshStatus }: DashboardPageProps) {
           </Section>
         </div>
       )}
+
+      <QuickRecipesStrip
+        defaultWorkspace={recentProjects[0]?.ws.name || workspaces[0]?.name}
+        pendingUndoCount={pendingUndoCount}
+        onNavigate={navigate}
+      />
 
       <AsyncQuestionsCard />
     </div>

@@ -409,6 +409,33 @@ impl PolicyProfile {
 pub fn tool_allowed_by_profile(profile: &str, tool_name: &str) -> bool {
     match profile.trim().to_ascii_lowercase().as_str() {
         "" | "full" => true,
+        "daily-office" => matches!(
+            tool_name,
+            "workspace_list"
+                | "fs_tree"
+                | "fs_read"
+                | "fs_read_batch"
+                | "fs_find_files"
+                | "fs_search"
+                | "fs_write"
+                | "fs_patch"
+                | "fs_move"
+                | "fs_undo_edit"
+                | "fs_read_image"
+                | "fs_create_transfer_url"
+                | "expose_manage"
+                | "desktop_screenshot"
+                | "desktop_open"
+                | "desktop_clipboard"
+                | "task_list"
+                | "task_get"
+                | "task_create"
+                | "task_update"
+                | "ask_user"
+                | "ask_user_status"
+                | "channel_send"
+                | "agent_log"
+        ),
         "coding-core" => matches!(
             tool_name,
             "workspace_list"

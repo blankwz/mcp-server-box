@@ -414,6 +414,7 @@ export function AdvancedSection({
                 onChange={(v) => void handleUpdateProfile(v)}
                 options={[
                   { label: '完整工具集 (full)', value: 'full' },
+                  { label: '日常办公安全档 (daily-office)', value: 'daily-office' },
                   { label: '核心研发 (coding-core)', value: 'coding-core' },
                   { label: '只读运维 (ops-readonly)', value: 'ops-readonly' },
                   { label: '巡检与 Bot (patrol-only)', value: 'patrol-only' },

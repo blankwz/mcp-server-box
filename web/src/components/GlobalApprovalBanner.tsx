@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, message } from 'antd';
-import { CheckOutlined, CloseOutlined, ExclamationCircleOutlined } from '@ant-design/icons';
+import { BellOutlined, CheckOutlined, CloseOutlined, ExclamationCircleOutlined } from '@ant-design/icons';
 import { apiFetch, isDemoMode } from '../api';
 import type { PendingApprovalItem } from './SecurityGuardsSection';
 import styles from './shell/shell.module.css';
@@ -97,6 +97,48 @@ export function GlobalApprovalBanner(props: GlobalApprovalBannerProps) {
   const decidingId = props.decidingId ?? internal.decidingId;
   const decide = props.onDecide ?? internal.decide;
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const notifiedIdsRef = useRef<Set<string>>(new Set());
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
+
+  useEffect(() => {
+    if (pending.length === 0 || notifPerm !== 'granted') return;
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    for (const item of pending) {
+      if (notifiedIdsRef.current.has(item.id)) continue;
+      notifiedIdsRef.current.add(item.id);
+      if (document.hidden) {
+        try {
+          const n = new Notification('MCP Box 待你授权', {
+            body: `${item.token_name} 请求执行 ${item.tool_name}${item.workspace ? `（${item.workspace}）` : ''}`,
+            tag: `mcpbox-approval-${item.id}`,
+          });
+          n.onclick = () => {
+            window.focus();
+            n.close();
+          };
+        } catch {
+          // ignore notification errors on restricted browsers
+        }
+      }
+    }
+  }, [pending, notifPerm]);
+
+  const handleEnableNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    try {
+      const perm = await Notification.requestPermission();
+      setNotifPerm(perm);
+      if (perm === 'granted') {
+        message.success('已开启桌面弹窗提醒，后台收到 AI 审批请求将第一时间通知你');
+      } else {
+        message.info('未开启桌面通知，可随时在浏览器地址栏重新开启');
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     if (pending.length === 0) return;
@@ -145,6 +187,15 @@ export function GlobalApprovalBanner(props: GlobalApprovalBannerProps) {
         {item.args_summary && <code className={styles.bannerCode}>{item.args_summary}</code>}
       </div>
       <div className={styles.bannerActions}>
+        {notifPerm === 'default' && (
+          <Button
+            size="small"
+            icon={<BellOutlined />}
+            onClick={() => void handleEnableNotifications()}
+          >
+            桌面提醒
+          </Button>
+        )}
         <Button
           size="small"
           type="primary"

@@ -559,6 +559,7 @@ pub(super) fn normalize_and_validate_tool_profile(raw: &str) -> Result<String, S
     let allowed = [
         "",
         "full",
+        "daily-office",
         "coding-core",
         "ops-readonly",
         "patrol-only",
@@ -566,7 +567,7 @@ pub(super) fn normalize_and_validate_tool_profile(raw: &str) -> Result<String, S
     ];
     if !allowed.contains(&norm.as_str()) {
         return Err(format!(
-            "不支持的 tool_profile '{}'（可选: full, coding-core, ops-readonly, patrol-only, desktop-rpa 或 group:<分组ID>）",
+            "不支持的 tool_profile '{}'（可选: full, daily-office, coding-core, ops-readonly, patrol-only, desktop-rpa 或 group:<分组ID>）",
             raw
         ));
     }

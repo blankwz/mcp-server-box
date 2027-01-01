@@ -1,4 +1,4 @@
-import { Button, Checkbox, Input, Segmented } from 'antd';
+import { Button, Checkbox, Input, Segmented, message } from 'antd';
 import {
   CheckCircleOutlined,
   CopyOutlined,
@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons';
 import { WorkspaceItem } from '../../api';
 import { Banner, CodeBlock, StatusChip } from '../../components/ui';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import { CLIENT_OPTIONS, ClientKind, getClientMeta } from '../tokens/exportHelpers';
 import styles from './home.module.css';
 
@@ -268,7 +269,30 @@ export function WizardDeployVerifyStep({
             <LoadingOutlined className={`${styles.verifyIcon} mb-accent`} />
             <div className="mb-section-title">等待 AI 的第一次调用…</div>
             <div className="mb-text-sm mb-muted">
-              在 AI 端试试发送：<code className="mb-mono">列出我的工作空间</code>
+              点击下方任意一句“开箱咒语”复制，直接发给刚刚连上的 AI 试试：
+            </div>
+            <div className="mb-row-wrap">
+              {[
+                { label: '查看我的项目目录', text: '列出我开放给你的工作空间，并看看第一个项目里有哪些文件' },
+                { label: '帮我总结最近进展', text: '读一下我项目里的 README 或主要文件，用 3 句话总结当前状态' },
+                { label: '体验安全只读检查', text: '检查一下我这台电脑目前的运行状态和已开放的工作空间权限' },
+              ].map((sample) => (
+                <Button
+                  key={sample.label}
+                  size="small"
+                  icon={<CopyOutlined />}
+                  onClick={async () => {
+                    const ok = await copyTextToClipboard(sample.text);
+                    if (ok) {
+                      message.success(`已复制「${sample.label}」，快去发给 AI 试试`);
+                    } else {
+                      message.error('复制失败，请手动复制');
+                    }
+                  }}
+                >
+                  {sample.label}
+                </Button>
+              ))}
             </div>
             <div className="mb-row">
               <Button onClick={onBackToDeploy}>返回查看配置</Button>

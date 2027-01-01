@@ -21,6 +21,12 @@ const BUILTIN_TOOL_SCENES: { id: string; title: string; badge?: string; desc: st
     desc: '按上方权限方案开放全部可用工具，适合全能型 AI 助手',
   },
   {
+    id: 'daily-office',
+    title: '日常办公（安全精简）',
+    badge: '大众推荐',
+    desc: '只保留文件读写、一键撤销、图片传图、临时分享与截屏，隐藏命令行与高危操作，上手最安心',
+  },
+  {
     id: 'coding-core',
     title: '纯代码开发',
     badge: '省 Token 推荐',

@@ -500,6 +500,7 @@ export function ProtocolBridgePage() {
               value={jsonlProfile}
               onChange={setJsonlProfile}
               options={[
+                { label: 'Profile: daily-office (日常办公)', value: 'daily-office' },
                 { label: 'Profile: coding-core', value: 'coding-core' },
                 { label: 'Profile: ops-readonly', value: 'ops-readonly' },
                 { label: 'Profile: patrol-only', value: 'patrol-only' },

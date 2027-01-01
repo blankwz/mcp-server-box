@@ -117,3 +117,49 @@ async fn test_collect_visible_tools_enforces_profile_and_cache_stability() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_daily_office_profile_exposes_safe_everyday_tools_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let mut cfg = crate::config::AppConfig::new_default("admin123", "tok-office", dir.path());
+    cfg.tokens[0].tool_profile = "daily-office".to_string();
+    let token_name = cfg.tokens[0].name.clone();
+    let db = Arc::new(crate::db::Database::open(&dir.path().join("office.db")).unwrap());
+    let state = crate::state::AppState::new(cfg_path, cfg, db);
+    let handler = McpBoxHandler::new(Arc::clone(&state));
+
+    let client = AuthenticatedClient {
+        token_name,
+        client_ip: "127.0.0.1".to_string(),
+        policy_id: "full".to_string(),
+        allowed_workspaces: vec![],
+    };
+    let cfg_guard = state.config.read().await;
+    let visible = handler
+        .collect_visible_tools(&client, &cfg_guard, None)
+        .await;
+    let names: Vec<&str> = visible.iter().map(|t| t.name.as_ref()).collect();
+
+    assert!(names.contains(&"workspace_list"));
+    assert!(names.contains(&"fs_read"));
+    assert!(names.contains(&"fs_undo_edit"));
+    assert!(names.contains(&"expose_manage"));
+    assert!(names.contains(&"desktop_screenshot"));
+    assert!(
+        !names.contains(&"shell_exec"),
+        "daily-office profile must exclude shell_exec"
+    );
+    assert!(
+        !names.contains(&"proc_start"),
+        "daily-office profile must exclude proc_start"
+    );
+    assert!(
+        !names.contains(&"desktop_input"),
+        "daily-office profile must exclude desktop_input"
+    );
+    assert!(
+        !names.contains(&"bot_heartbeat"),
+        "daily-office profile must exclude bot_heartbeat"
+    );
+}

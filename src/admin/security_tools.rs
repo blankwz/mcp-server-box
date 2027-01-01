@@ -397,6 +397,7 @@ pub(super) async fn list_tool_group_budgets_api(
 
     let profile_names = [
         "full",
+        "daily-office",
         "coding-core",
         "ops-readonly",
         "patrol-only",
