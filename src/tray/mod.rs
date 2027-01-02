@@ -55,6 +55,19 @@ pub fn open_browser(url: &str) {
     }
 }
 
+#[cfg_attr(test, allow(dead_code))]
+pub fn show_balloon_warning(title: &str, body: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win_tray::show_balloon_warning(title, body)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (title, body);
+        false
+    }
+}
+
 #[allow(dead_code)]
 pub fn show_first_run_dialog(title: &str, body: &str) {
     #[cfg(target_os = "windows")]

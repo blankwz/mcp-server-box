@@ -398,29 +398,19 @@ fn spawn_desktop_approval_toast(view: &PendingApprovalView) {
             160,
         );
 
-        #[cfg(target_os = "windows")]
+        #[cfg(test)]
         {
-            // Constant PowerShell script reading untrusted text strictly from environment variables
-            // (zero string interpolation -> immune to command/quote injection).
-            const PS_SCRIPT: &str = "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Warning; $n.Visible = $true; $n.ShowBalloonTip(8000, $env:MCPBOX_TOAST_TITLE, $env:MCPBOX_TOAST_BODY, [System.Windows.Forms.ToolTipIcon]::Warning); Start-Sleep -Seconds 9; $n.Dispose()";
-            tokio::spawn(async move {
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                let _ = tokio::process::Command::new("powershell")
-                    .args([
-                        "-NoProfile",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-Command",
-                        PS_SCRIPT,
-                    ])
-                    .env("MCPBOX_TOAST_TITLE", title)
-                    .env("MCPBOX_TOAST_BODY", body)
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn();
-            });
+            let _ = (&title, &body);
         }
 
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            // Use native Win32 Shell_NotifyIconW balloon tip directly on the tray icon
+            // instead of spawning hidden PowerShell (which triggers AV/HIPS false positives).
+            let _ = crate::tray::show_balloon_warning(&title, &body);
+        }
+
+        #[cfg(all(target_os = "macos", not(test)))]
         {
             const OSA_SCRIPT: &str = r#"display notification (system attribute "MCPBOX_TOAST_BODY") with title (system attribute "MCPBOX_TOAST_TITLE") sound name "Ping""#;
             tokio::spawn(async move {

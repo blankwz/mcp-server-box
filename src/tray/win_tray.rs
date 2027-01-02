@@ -77,6 +77,10 @@ const NIM_DELETE: u32 = 0x00000002;
 const NIF_MESSAGE: u32 = 0x00000001;
 const NIF_ICON: u32 = 0x00000002;
 const NIF_TIP: u32 = 0x00000004;
+#[cfg_attr(test, allow(dead_code))]
+const NIF_INFO: u32 = 0x00000010;
+#[cfg_attr(test, allow(dead_code))]
+const NIIF_WARNING: u32 = 0x00000002;
 
 const MF_STRING: u32 = 0x00000000;
 const MF_POPUP: u32 = 0x00000010;
@@ -832,6 +836,35 @@ unsafe fn update_tray_tip(hwnd: HWND, ui_url: &str, paused: bool) {
     let copy_len = tip_wide.len().min(nid.sz_tip.len() - 1);
     nid.sz_tip[..copy_len].copy_from_slice(&tip_wide[..copy_len]);
     Shell_NotifyIconW(NIM_MODIFY, &mut nid);
+}
+
+/// Show a native Win32 tray balloon notification without spawning any external process
+/// (avoids PowerShell AV/HIPS false positives). Returns `false` when tray is not active.
+#[cfg_attr(test, allow(dead_code))]
+pub fn show_balloon_warning(title: &str, body: &str) -> bool {
+    let hwnd = TRAY_HWND.load(Ordering::SeqCst) as HWND;
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.h_wnd = hwnd;
+        nid.u_id = 1;
+        nid.u_flags = NIF_INFO;
+        nid.dw_info_flags = NIIF_WARNING;
+        nid.u_timeout_or_version = 8000;
+
+        let title_wide = to_wide(title);
+        let t_len = title_wide.len().min(nid.sz_info_title.len() - 1);
+        nid.sz_info_title[..t_len].copy_from_slice(&title_wide[..t_len]);
+
+        let body_wide = to_wide(body);
+        let b_len = body_wide.len().min(nid.sz_info.len() - 1);
+        nid.sz_info[..b_len].copy_from_slice(&body_wide[..b_len]);
+
+        Shell_NotifyIconW(NIM_MODIFY, &mut nid) != 0
+    }
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
