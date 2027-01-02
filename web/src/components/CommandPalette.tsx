@@ -151,9 +151,13 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       { id: 'nav-folders', group: '导航', label: '项目', hint: '项目文件夹与工作台', keywords: 'workspace project folder', icon: <FolderOutlined />, action: go('folders') },
       { id: 'nav-tasks', group: '导航', label: '任务', hint: '跨项目任务与看板', keywords: 'kanban todo markdown task', icon: <CheckSquareOutlined />, action: go('tasks') },
       { id: 'nav-connections', group: '接入与安全', label: '连接 AI', hint: '管理 AI 应用接入', keywords: 'token oauth gemini claude cursor', icon: <ThunderboltOutlined />, action: go('connections') },
-      { id: 'nav-policies', group: '接入与安全', label: '权限方案', hint: '只看 / 可修改 / 完全控制', keywords: 'policy tools skill mcp', icon: <SafetyOutlined />, action: go('policies') },
+      { id: 'nav-policies', group: '接入与安全', label: '权限方案', hint: '只看 / 可修改 / 完全控制', keywords: 'policy tools whitelist command', icon: <SafetyOutlined />, action: go('policies') },
+      { id: 'nav-policies-guards', group: '接入与安全', label: '权限方案 · 安全与审批', hint: '高危审批、敏感信息打码与沙箱', keywords: 'approval redaction sandbox security guard', icon: <SafetyOutlined />, action: go('policies', { tab: 'guards' }) },
+      { id: 'nav-policies-skills', group: '接入与安全', label: '权限方案 · 全局 Skills', hint: '管理全局 SKILL.md 作业手册', keywords: 'skill workflow markdown', icon: <SafetyOutlined />, action: go('policies', { tab: 'skills' }) },
+      { id: 'nav-policies-pins', group: '接入与安全', label: '权限方案 · 场景裁剪与防篡改', hint: '场景裁剪包省 Token 与指纹校验', keywords: 'tool group pin sha256 token budget', icon: <SafetyOutlined />, action: go('policies', { tab: 'pins' }) },
       { id: 'nav-activity', group: '接入与安全', label: '活动记录', hint: '调用历史与撤销改动', keywords: 'audit log rollback diff', icon: <UnorderedListOutlined />, action: go('activity') },
       { id: 'nav-plugins', group: '扩展', label: '插件中心', hint: '启用或管理插件', keywords: 'plugin magpie market', icon: <AppstoreOutlined />, action: go('plugins') },
+      { id: 'nav-plugins-mcp', group: '扩展', label: '外部 MCP 服务', hint: '挂载第三方 HTTP / Stdio MCP 工具', keywords: 'upstream external mcp freefall', icon: <AppstoreOutlined />, action: go('plugins', { tab: 'mcp' }) },
       { id: 'nav-plugins-discover', group: '扩展', label: '插件发现市场', hint: '浏览并安装社区插件', keywords: 'plugin discover market install magpie', icon: <CompassOutlined />, action: go('plugins', { tab: 'discover' }) },
     ];
 
@@ -330,7 +334,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           guardLabel: p.enabled ? '已启用' : '已停用',
           guardTone: p.enabled ? 'ok' : 'neutral',
           keywords: `${p.id} ${p.spec} ${p.name} ${p.summary_zh} chat-hub 对话工作台`,
-          icon: renderPluginIcon(p.icon, p.kind),
+          icon: renderPluginIcon(p.icon, p.kind, p.id || p.spec),
           action: go('plugin', { id: p.id }),
         };
       }
@@ -342,7 +346,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         guardLabel: p.enabled ? '已启用' : '已停用',
         guardTone: p.enabled ? 'ok' : 'neutral',
         keywords: `${p.id} ${p.spec} ${p.name} ${p.summary_zh}`,
-        icon: renderPluginIcon(p.icon, p.kind),
+        icon: renderPluginIcon(p.icon, p.kind, p.id || p.spec),
         action: go('plugin', { id: p.id }),
       };
     });

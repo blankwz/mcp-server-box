@@ -32,10 +32,26 @@ export function isDevPlugin(p: LoadedPlugin): boolean {
   return p.source_type === 'local' || DEV_BUILTIN_IDS.has(p.id);
 }
 
+export type PluginsTabKey = 'installed' | 'mcp' | 'discover';
+
 export function usePluginsController() {
   const { params, navigate, plugins, refreshPlugins, refreshStatus } = useNavigation();
-  const [activeTab, setActiveTab] = useState<'installed' | 'discover'>(
-    params.tab === 'discover' ? 'discover' : 'installed'
+  const [activeTab, setActiveTabState] = useState<PluginsTabKey>(
+    params.tab === 'discover' ? 'discover' : params.tab === 'mcp' ? 'mcp' : 'installed'
+  );
+
+  useEffect(() => {
+    const next: PluginsTabKey =
+      params.tab === 'discover' ? 'discover' : params.tab === 'mcp' ? 'mcp' : 'installed';
+    setActiveTabState(next);
+  }, [params.tab]);
+
+  const setActiveTab = useCallback(
+    (next: PluginsTabKey) => {
+      setActiveTabState(next);
+      navigate('plugins', { tab: next === 'installed' ? undefined : next });
+    },
+    [navigate]
   );
   const [installedChip, setInstalledChip] = useState<InstalledChip>('all');
   const [discoverChip, setDiscoverChip] = useState<string>('all');

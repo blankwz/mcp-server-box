@@ -27,13 +27,15 @@ import {
 import { readFoldPref, writeFoldPref } from '../utils/magpieUx';
 import { isMagpieDependentPlugin } from '../utils/magpiePlugins';
 import { prefetchPluginPage } from '../utils/pagePrefetch';
-import { renderPluginIcon } from '../utils/pluginIcons';
+import { getPluginIconTone, renderPluginIcon } from '../utils/pluginIcons';
 import { useListKeyboardNav } from '../utils/useListKeyboardNav';
 import { MagpieSandboxFrame } from './plugins/MagpieSandboxFrame';
 import { PluginDetailModals } from './plugins/PluginDetailModals';
+import { PluginsExternalMcpTab } from './plugins/PluginsExternalMcpTab';
 import {
   InstalledChip,
   KIND_LABELS,
+  PluginsTabKey,
   usePluginsController,
 } from './plugins/usePluginsController';
 import styles from './plugins/plugins.module.css';
@@ -101,9 +103,10 @@ export function PluginsPage() {
             <Segmented
               size="small"
               value={ctrl.activeTab}
-              onChange={(v) => ctrl.setActiveTab(v as 'installed' | 'discover')}
+              onChange={(v) => ctrl.setActiveTab(v as PluginsTabKey)}
               options={[
                 { label: `已安装 (${ctrl.counts.all})`, value: 'installed' },
+                { label: '外部 MCP', value: 'mcp' },
                 { label: '发现市场', value: 'discover' },
               ]}
             />
@@ -241,13 +244,14 @@ export function PluginsPage() {
                         <div className={styles.cardHead}>
                           <div className={styles.cardHeadLeft}>
                             <div
+                              data-tone={getPluginIconTone(p.icon, p.kind, p.id || p.spec)}
                               className={
                                 p.enabled
                                   ? `${styles.iconBox} ${styles.iconBoxActive}`
                                   : styles.iconBox
                               }
                             >
-                              {renderPluginIcon(p.icon, p.kind)}
+                              {renderPluginIcon(p.icon, p.kind, p.id || p.spec)}
                             </div>
                             <div className={styles.cardTitleBox}>
                               <div className="mb-row-wrap">
@@ -424,8 +428,11 @@ export function PluginsPage() {
                               >
                                 <div className={styles.cardHead}>
                                   <div className={styles.cardHeadLeft}>
-                                    <div className={styles.iconBox}>
-                                      {renderPluginIcon(p.icon, p.kind)}
+                                    <div
+                                      data-tone={getPluginIconTone(p.icon, p.kind, p.id || p.spec)}
+                                      className={styles.iconBox}
+                                    >
+                                      {renderPluginIcon(p.icon, p.kind, p.id || p.spec)}
                                     </div>
                                     <div className={styles.cardTitleBox}>
                                       <div className="mb-row-wrap">
@@ -558,6 +565,8 @@ export function PluginsPage() {
             </Section>
           )}
         </>
+      ) : ctrl.activeTab === 'mcp' ? (
+        <PluginsExternalMcpTab />
       ) : (
         <>
           <FilterBar
@@ -648,8 +657,11 @@ export function PluginsPage() {
                   >
                     <div className={styles.cardHead}>
                       <div className={styles.cardHeadLeft}>
-                        <div className={styles.iconBox}>
-                          {renderPluginIcon(item.icon, item.kind)}
+                        <div
+                          data-tone={getPluginIconTone(item.icon, item.kind, item.spec)}
+                          className={`${styles.iconBox} ${styles.iconBoxActive}`}
+                        >
+                          {renderPluginIcon(item.icon, item.kind, item.spec)}
                         </div>
                         <div className={styles.cardTitleBox}>
                           <div className="mb-row-wrap">

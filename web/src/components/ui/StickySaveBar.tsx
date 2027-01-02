@@ -24,6 +24,14 @@ export function StickySaveBar({
   onDiscard,
 }: StickySaveBarProps) {
   useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    document.body.dataset.mbSavebar = '1';
+    return () => {
+      delete document.body.dataset.mbSavebar;
+    };
+  }, [open]);
+
+  useEffect(() => {
     if (!open) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();

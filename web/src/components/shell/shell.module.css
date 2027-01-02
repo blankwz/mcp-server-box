@@ -579,7 +579,7 @@
 
 /* Account Menu Popover */
 .accountMenu {
-  width: 220px;
+  width: 248px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -984,9 +984,14 @@
   cursor: pointer;
   animation: mbPageEnter 180ms var(--mb-ease) both;
   transition:
+    bottom var(--mb-dur-normal) var(--mb-ease),
     color var(--mb-dur-fast) var(--mb-ease),
     border-color var(--mb-dur-fast) var(--mb-ease),
     transform var(--mb-dur-fast) var(--mb-ease);
+}
+
+:global(body[data-mb-savebar='1']) .backToTopBtn {
+  bottom: 84px;
 }
 
 .backToTopBtn:hover {
@@ -1002,4 +1007,8 @@
 .backToTopMobile {
   right: 16px;
   bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+}
+
+:global(body[data-mb-savebar='1']) .backToTopMobile {
+  bottom: calc(136px + env(safe-area-inset-bottom, 0px));
 }

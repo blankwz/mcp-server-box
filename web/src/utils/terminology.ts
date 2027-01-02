@@ -8,7 +8,7 @@ export const POLICY_FRIENDLY_NAME: Record<string, string> = {
 
 export const POLICY_FRIENDLY_DESC: Record<string, string> = {
   low: '只能查看代码、搜索文件和排查系统，不能修改文件或运行命令',
-  medium: '可以查看并修改标记为「可修改」的文件夹，运行常用开发命令',
+  medium: '可以查看并修改标记为「可修改」的文件夹（改动自动留档可撤销），并可按需开启常用命令',
   full: '拥有完整开发与运维能力，包括持久终端、后台程序与桌面控制',
 };
 

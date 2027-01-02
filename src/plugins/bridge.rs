@@ -679,48 +679,54 @@ pub(super) fn fallback_discover_catalog(installed_specs: &[String]) -> Vec<Disco
             "@magpie-community/page-feishu-sidebar",
             "Feishu Sidebar 飞书侧边栏",
             "page",
+            "feishu",
             "Magpie 社区渠道插件：生成 AppLink 在飞书桌面端左侧边栏直接打开与使用网关。",
         ),
         (
             "@magpie-community/page-chat",
             "Magpie Chat 多模型对话",
             "page",
+            "ai-chat",
             "Magpie 社区对话页面插件：支持连接本地 MCP 工具、指令与技能进行多模型流式对话。",
         ),
         (
             "@magpie-community/page-usage",
             "Usage Glance 用量速览",
             "page",
+            "sessions-usage",
             "Magpie 官方页面插件：展示今日/7天/30天调用量、Token、费用与 Top 模型排行。",
         ),
         (
             "@magpie-community/page-free-tokens",
             "Free Tokens 免费额度",
             "page",
+            "free-tokens",
             "Magpie 社区页面插件：汇总可用免费 Token 额度与快速配置指引。",
         ),
         (
             "@magpie-community/tools-search1api",
             "Search1API 搜索工具",
             "tools",
+            "rustxng",
             "Magpie 社区工具插件：为所有 MCP 客户端提供联网搜索与网页抓取工具。",
         ),
         (
             "@magpie-community/middleware-word-guard",
             "Word Guard 敏感词过滤",
             "middleware",
+            "word-guard",
             "Magpie 网关中间件插件：对请求与响应中的敏感词和正则模式进行拦截或脱敏。",
         ),
     ];
     presets
         .iter()
-        .map(|(spec, name, kind, zh)| DiscoverPluginItem {
+        .map(|(spec, name, kind, icon, zh)| DiscoverPluginItem {
             spec: (*spec).to_string(),
             name: (*name).to_string(),
             description: (*zh).to_string(),
             summary_zh: (*zh).to_string(),
             kind: (*kind).to_string(),
-            icon: None,
+            icon: Some((*icon).to_string()),
             installed: installed_specs.iter().any(|s| s == spec),
             official: true,
             repo_url: Some("https://github.com/magpie-community/plugins".to_string()),

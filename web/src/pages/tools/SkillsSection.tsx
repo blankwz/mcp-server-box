@@ -94,6 +94,11 @@ export function SkillsSection() {
     try {
       const resp = await apiFetch<SkillsOverviewResp>('/api/admin/skills');
       setData(resp);
+      setOpenKeys((prev) => {
+        if (prev.length > 0) return prev;
+        const firstDir = resp.skills.find((s) => !s.workspace)?.source_dir;
+        return firstDir ? [firstDir] : [];
+      });
     } catch (e: unknown) {
       message.error(`加载本机 Skills 失败：${e instanceof Error ? e.message : '未知错误'}`);
     } finally {
@@ -269,8 +274,8 @@ export function SkillsSection() {
 
   return (
     <Section
-      title="本机全局 Skills"
-      description="按目录折叠管理全局 SKILL.md；项目级 Skills 在「项目」工作台中管理。"
+      title="本机全局 Skills（AI 作业手册）"
+      description="Skills 是写给 AI 看的标准操作指南（SKILL.md），开启后 AI 会按手册步骤规范干活，且不会突破你的权限方案边界。项目专属 Skills 请在「项目」中管理。"
       actions={
         <div className="mb-row-wrap">
           {data && (
@@ -337,7 +342,7 @@ export function SkillsSection() {
         {globalSkills.length > 0 && (
           <FilterBar
             searchValue={searchQuery}
-            searchPlaceholder="搜索全局 Skill 名称、描述或目录…"
+            searchPlaceholder="搜索 Skill 名称或描述…"
             onSearchChange={setSearchQuery}
             chips={[
               { key: 'all', label: '全部', count: globalSkills.length },

@@ -1,3 +1,5 @@
+import { buildDefaultDesktopPolicy, buildRecommendedPolicyReset } from './pages/tools/policyHelpers';
+
 /**
  * Synthetic-only demo data for `?demo=1` URL mode.
  * Returns zero real workspace paths, device names, tokens, or network calls.
@@ -93,7 +95,7 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
       {
         id: 'tok_demo_1',
         name: 'claude-code-demo',
-        policy_id: 'standard',
+        policy_id: 'medium',
         enabled: true,
         revoked: false,
         allow_url_token: false,
@@ -104,7 +106,7 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
       {
         id: 'tok_demo_2',
         name: 'cursor-demo',
-        policy_id: 'readonly',
+        policy_id: 'low',
         enabled: true,
         revoked: false,
         allow_url_token: true,
@@ -262,7 +264,7 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
       kind,
       builtin: true,
       enabled: true,
-      icon: null,
+      icon: id,
       page: { path: `/${id}`, title: name },
       panels: [],
       panel_urls: [],
@@ -298,7 +300,73 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
   }
 
   if (cleanPath === '/api/admin/plugins/discover') {
-    return { items: [] };
+    return {
+      source: '内置离线目录',
+      mirrors_cn: false,
+      npm_registry: '',
+      items: [
+        {
+          spec: '@magpie-community/page-feishu-sidebar',
+          name: 'Feishu Sidebar 飞书侧边栏',
+          description: '生成 AppLink 在飞书桌面端左侧边栏直接打开与使用网关。',
+          summary_zh: '生成 AppLink 在飞书桌面端左侧边栏直接打开与使用网关。',
+          kind: 'page',
+          icon: 'feishu',
+          installed: false,
+          official: true,
+        },
+        {
+          spec: '@magpie-community/page-chat',
+          name: 'Magpie Chat 多模型对话',
+          description: '支持连接本地 MCP 工具、指令与技能进行多模型流式对话。',
+          summary_zh: '支持连接本地 MCP 工具、指令与技能进行多模型流式对话。',
+          kind: 'page',
+          icon: 'ai-chat',
+          installed: false,
+          official: true,
+        },
+        {
+          spec: '@magpie-community/page-usage',
+          name: 'Usage Glance 用量速览',
+          description: '展示今日/7天/30天调用量、Token、费用与 Top 模型排行。',
+          summary_zh: '展示今日/7天/30天调用量、Token、费用与 Top 模型排行。',
+          kind: 'page',
+          icon: 'sessions-usage',
+          installed: false,
+          official: true,
+        },
+        {
+          spec: '@magpie-community/page-free-tokens',
+          name: 'Free Tokens 免费额度',
+          description: '汇总可用免费 Token 额度与快速配置指引。',
+          summary_zh: '汇总可用免费 Token 额度与快速配置指引。',
+          kind: 'page',
+          icon: 'free-tokens',
+          installed: false,
+          official: true,
+        },
+        {
+          spec: '@magpie-community/tools-search1api',
+          name: 'Search1API 搜索工具',
+          description: '为所有 MCP 客户端提供联网搜索与网页抓取工具。',
+          summary_zh: '为所有 MCP 客户端提供联网搜索与网页抓取工具。',
+          kind: 'tools',
+          icon: 'rustxng',
+          installed: false,
+          official: true,
+        },
+        {
+          spec: '@magpie-community/middleware-word-guard',
+          name: 'Word Guard 敏感词过滤',
+          description: '对请求与响应中的敏感词和正则模式进行拦截或脱敏。',
+          summary_zh: '对请求与响应中的敏感词和正则模式进行拦截或脱敏。',
+          kind: 'middleware',
+          icon: 'word-guard',
+          installed: false,
+          official: true,
+        },
+      ],
+    };
   }
 
   if (cleanPath === '/api/admin/plugins/local-magpie') {
@@ -647,7 +715,7 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
         app_name: 'Gemini 网页版',
         account: 'demo@example.com',
         client_secret_prefix: 'mcp_demo_****',
-        default_policy_id: 'developer',
+        default_policy_id: 'full',
         allowed_workspaces: ['demo-app'],
         redirect_uris: ['https://gemini.google.com/callback'],
         auto_approve: false,
@@ -692,40 +760,153 @@ export function resolveDemoApiResponse(path: string, method: string): unknown {
   }
 
   if (cleanPath === '/api/admin/policies') {
+    const mk = (id: 'low' | 'medium' | 'full', name: string, description: string) =>
+      buildRecommendedPolicyReset({
+        id,
+        name,
+        level: id,
+        description,
+        enabled_tools: {},
+        shell_whitelist: [],
+        proc_whitelist: [],
+        allowed_apps: [],
+        allowed_services: [],
+        desktop_policy: buildDefaultDesktopPolicy(id),
+        default_upstream_mode: 'deny_all',
+        upstream_rules: {},
+      });
     return {
-      global_mode: 'readwrite',
-      tools: [],
+      max_output_bytes: 32768,
+      shell_timeout_secs: 30,
+      blocked_command_patterns: ['npm publish', 'docker rm'],
       policies: [
+        mk('low', '低权限 · 只读排查', '仅允许只读文件检索、环境检查与系统排查，禁止一切写入与命令执行。'),
+        mk('medium', '中权限 · 日常开发', '开放代码读写与增量补丁（每次写入自动快照可回滚），可按需放行开发命令。'),
+        mk('full', '全权限 · 完整运维', '开放读写、白名单命令与持久终端、后台服务及受控桌面操作。'),
+      ],
+    };
+  }
+
+  if (cleanPath === '/api/admin/approvals') {
+    return { enabled: true, pending: [] };
+  }
+
+  if (cleanPath === '/api/admin/security/guards') {
+    return {
+      redaction: {
+        enabled: true,
+        redact_secrets: true,
+        redact_pii: true,
+        custom_patterns: [],
+        allowlist: [],
+      },
+      approval: {
+        enabled: true,
+        timeout_secs: 60,
+        require_approval_tools: ['fs_delete', 'desktop_input', 'sys_service_control'],
+        require_approval_keywords: ['rm -rf', '--force'],
+        desktop_notify: true,
+        webhook_url: '',
+        notify_im: true,
+        allow_oneshot_whitelist_override: true,
+      },
+      sandbox: {
+        protect_escape_paths: true,
+        allow_git_config_write: false,
+        extra_protected_paths: [],
+        structured_violation_feedback: true,
+        mode: 'off',
+        apply_to_shell: true,
+        apply_to_workers: true,
+        apply_to_upstreams: true,
+        srt_binary: 'srt',
+        deny_read_paths: ['~/.ssh', '~/.aws'],
+        allow_write_extra: [],
+        outbound_proxy: {
+          enabled: false,
+          bind_port: 0,
+          allowed_domains: ['github.com', '*.github.com', 'registry.npmjs.org'],
+          denied_domains: [],
+          block_private_ips: true,
+          ask_via_approval: true,
+        },
+      },
+      sandbox_capabilities: {
+        os: 'windows',
+        seatbelt_available: false,
+        bwrap_available: false,
+        srt_available: false,
+        srt_binary: 'srt',
+        native_recommended: false,
+        proxy_running: false,
+        proxy_addr: null,
+        notes: 'Windows 默认采用应用层高危路径防篡改与本机出站代理保护',
+      },
+      sandbox_proxy_events: [],
+      max_requests_per_minute: 0,
+      allowed_hosts: [],
+      local_nic_ips: ['127.0.0.1', '192.168.1.10'],
+      max_output_bytes: 32768,
+      desktop_blocked_window_keywords: ['网银', '支付宝', '微信支付', '密码管理', 'online banking'],
+      pending_approvals: [],
+      session_approved: [],
+    };
+  }
+
+  if (cleanPath === '/api/admin/skills') {
+    return {
+      enabled: true,
+      paths: ['~/.mcp-server-box/skills'],
+      disabled_skills: [],
+      managed_dir: '~/.mcp-server-box/skills',
+      skills: [
         {
-          id: 'readonly',
-          name: '只读观察',
-          description: '仅允许读取和搜索文件，禁止写入和执行命令',
-          builtin: true,
-          allow_write: false,
-          allow_exec: false,
+          name: 'release-checklist',
+          description: '发版前自动执行类型检查、单元测试与构建核验清单',
+          path: '~/.mcp-server-box/skills/release-checklist/SKILL.md',
+          source_dir: '~/.mcp-server-box/skills',
+          workspace: null,
+          files: ['SKILL.md'],
+          enabled: true,
+          managed: true,
+        },
+      ],
+    };
+  }
+
+  if (cleanPath === '/api/admin/security/tool-pins') {
+    return {
+      tampered_count: 0,
+      pins: [],
+    };
+  }
+
+  if (cleanPath === '/api/admin/tool-groups/budgets') {
+    return {
+      total_available_tools: 46,
+      total_estimated_tokens: 8420,
+      total_budget_level: 'healthy',
+      groups: [],
+      profiles: [
+        {
+          profile: 'coding-core',
+          tool_count: 26,
+          schema_bytes: 16200,
+          estimated_tokens: 4100,
+          budget_level: 'healthy',
         },
         {
-          id: 'standard',
-          name: '标准开发',
-          description: '允许读写项目文件与常用开发命令，危险操作需审批',
-          builtin: true,
-          allow_write: true,
-          allow_exec: true,
-        },
-        {
-          id: 'developer',
-          name: '完整研发',
-          description: '允许项目读写、构建测试与自动化巡检工具',
-          builtin: true,
-          allow_write: true,
-          allow_exec: true,
+          profile: 'ops-readonly',
+          tool_count: 15,
+          schema_bytes: 9400,
+          estimated_tokens: 2350,
+          budget_level: 'healthy',
         },
       ],
     };
   }
 
   if (
-    cleanPath === '/api/admin/approvals' ||
     cleanPath === '/api/admin/nodes' ||
     cleanPath === '/api/admin/shares' ||
     cleanPath === '/api/admin/previews' ||

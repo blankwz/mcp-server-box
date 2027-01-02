@@ -51,6 +51,13 @@ const BRIDGE_CONSOLE_TAB_LABEL: Record<string, string> = {
   guide: '接入指南与体检',
 };
 
+const POLICY_TAB_LABEL: Record<string, string> = {
+  schemes: '三档方案',
+  guards: '安全与审批',
+  skills: '全局 Skills',
+  pins: '场景裁剪',
+};
+
 function buildBreadcrumbs(
   page: PageKey,
   params: NavParams,
@@ -60,9 +67,20 @@ function buildBreadcrumbs(
   if (page === 'home') return [{ label: '首页' }];
   if (page === 'tasks') return [{ label: '任务' }];
   if (page === 'connections') return [{ label: 'AI 授权' }];
-  if (page === 'policies') return [{ label: '权限方案' }];
+  if (page === 'policies') {
+    const sub = POLICY_TAB_LABEL[params.tab || 'schemes'] || '三档方案';
+    return [{ label: '权限方案', onClick: () => onNavigate('policies') }, { label: sub }];
+  }
   if (page === 'activity') return [{ label: '活动记录' }];
-  if (page === 'plugins') return [{ label: '插件中心' }];
+  if (page === 'plugins') {
+    if (params.tab === 'mcp') {
+      return [{ label: '插件中心', onClick: () => onNavigate('plugins') }, { label: '外部 MCP' }];
+    }
+    if (params.tab === 'discover') {
+      return [{ label: '插件中心', onClick: () => onNavigate('plugins') }, { label: '发现市场' }];
+    }
+    return [{ label: '插件中心' }];
+  }
   if (page === '__ui') return [{ label: '组件库展示' }];
 
   if (page === 'folders') {

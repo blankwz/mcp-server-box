@@ -43,3 +43,9 @@
     margin: 12px auto !important;
   }
 }
+
+/* 8. Guarantee solid v3 surface background on portaled Ant Modals in light & dark themes */
+.ant-modal .ant-modal-content,
+.ant-modal .ant-modal-header {
+  background-color: var(--mb-bg-surface) !important;
+}

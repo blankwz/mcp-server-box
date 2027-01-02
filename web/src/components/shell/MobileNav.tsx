@@ -1,14 +1,12 @@
 import React from 'react';
 import { Button, Drawer, Segmented, Switch } from 'antd';
 import {
-  ApiOutlined,
   AppstoreOutlined,
   CheckSquareOutlined,
   EllipsisOutlined,
   FolderOutlined,
   HomeOutlined,
   LogoutOutlined,
-  MessageOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   SafetyOutlined,
@@ -248,7 +246,7 @@ export function MobileNav({
                 return renderSheetLink(
                   `plugin:${CHAT_HUB_VIRTUAL_ID}`,
                   entry.label,
-                  <MessageOutlined />,
+                  renderPluginIcon('chat-hub', 'page', CHAT_HUB_VIRTUAL_ID),
                   active,
                   () => onNavigate('plugin', { id: CHAT_HUB_VIRTUAL_ID })
                 );
@@ -259,7 +257,7 @@ export function MobileNav({
               return renderSheetLink(
                 `plugin:${p.id}`,
                 title,
-                renderPluginIcon(p.icon, p.kind),
+                renderPluginIcon(p.icon, p.kind, p.id || p.spec),
                 active,
                 () => onNavigate('plugin', { id: p.id })
               );
@@ -268,7 +266,7 @@ export function MobileNav({
               renderSheetLink(
                 `plugin:${BRIDGE_CONSOLE_VIRTUAL_ID}`,
                 'Web 桥接 · To-API',
-                <ApiOutlined />,
+                renderPluginIcon('gemini-web', 'page', BRIDGE_CONSOLE_VIRTUAL_ID),
                 page === 'plugin' && isBridgeConsoleRouteId(params.id),
                 () => onNavigate('plugin', { id: BRIDGE_CONSOLE_VIRTUAL_ID })
               )}

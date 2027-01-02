@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Popover, Switch, Tooltip } from 'antd';
 import {
-  ApiOutlined,
   AppstoreOutlined,
   CheckSquareOutlined,
   DownOutlined,
@@ -9,7 +8,6 @@ import {
   HomeOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  MessageOutlined,
   RightOutlined,
   SafetyOutlined,
   SearchOutlined,
@@ -335,7 +333,7 @@ export function SideNav({
               return renderItem(
                 `plugin:${CHAT_HUB_VIRTUAL_ID}`,
                 entry.label,
-                <MessageOutlined />,
+                renderPluginIcon('chat-hub', 'page', CHAT_HUB_VIRTUAL_ID),
                 active,
                 () => onNavigate('plugin', { id: CHAT_HUB_VIRTUAL_ID }),
                 badge
@@ -352,7 +350,7 @@ export function SideNav({
             return renderItem(
               `plugin:${p.id}`,
               label,
-              renderPluginIcon(p.icon, p.kind),
+              renderPluginIcon(p.icon, p.kind, p.id || p.spec),
               active,
               () => onNavigate('plugin', { id: p.id }),
               mgTag
@@ -364,7 +362,7 @@ export function SideNav({
             renderItem(
               `plugin:${BRIDGE_CONSOLE_VIRTUAL_ID}`,
               'Web 桥接 · To-API',
-              <ApiOutlined />,
+              renderPluginIcon('gemini-web', 'page', BRIDGE_CONSOLE_VIRTUAL_ID),
               page === 'plugin' && isBridgeConsoleRouteId(params.id),
               () => onNavigate('plugin', { id: BRIDGE_CONSOLE_VIRTUAL_ID })
             )}

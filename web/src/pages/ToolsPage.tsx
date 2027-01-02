@@ -1,69 +1,139 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Collapse, InputNumber, Modal, Tooltip, message } from 'antd';
-import { OAuthClientItem, PoliciesOverview, PolicyProfile, TokenItem, apiFetch } from '../api';
-import { SecurityGuardsSection } from '../components/SecurityGuardsSection';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Modal, Popconfirm, Switch, Tooltip, message } from 'antd';
+import {
+  AppstoreOutlined,
+  BookOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+  SafetyOutlined,
+} from '@ant-design/icons';
+import {
+  OAuthClientItem,
+  PoliciesOverview,
+  PolicyProfile,
+  TokenItem,
+  WorkspaceItem,
+  apiFetch,
+} from '../api';
+import {
+  SecurityGuardsSaveBridge,
+  SecurityGuardsSection,
+} from '../components/SecurityGuardsSection';
 import { ToolGroupsAndPinsSection } from '../components/ToolGroupsAndPinsSection';
 import {
   EmptyState,
   ListSkeleton,
   PageHeader,
-  Section,
-  StatusChip,
   StickySaveBar,
 } from '../components/ui';
-import { useNavigation } from '../utils/navigation';
-import { POLICY_FRIENDLY_DESC, getPolicyDisplayName } from '../utils/terminology';
-import {
-  PolicyToolGroupsSection,
-  TOOL_GROUPS,
-  TOTAL_TOOLS,
-} from './tools/PolicyToolGroupsSection';
+import { focusElementById, useNavigation } from '../utils/navigation';
+import { useResponsive } from '../utils/responsive';
+import { getPolicyDisplayName } from '../utils/terminology';
+import { buildRecommendedPolicyReset } from './tools/policyHelpers';
+import { PolicySchemesOverview } from './tools/PolicySchemesOverview';
+import { PolicyToolGroupsSection, TOOL_GROUPS } from './tools/PolicyToolGroupsSection';
 import { SkillsSection } from './tools/SkillsSection';
-import { UpstreamMcpSection } from './tools/UpstreamMcpSection';
 import styles from './tools/tools.module.css';
 
-const POLICY_SECTIONS = [
-  { id: 'presets', label: '预设方案' },
-  { id: 'capabilities', label: '能力与白名单' },
-  { id: 'guards', label: '安全与审批' },
-  { id: 'pins', label: '工具钉选' },
-  { id: 'skills', label: 'Skills' },
-  { id: 'upstream', label: '上游 MCP' },
-  { id: 'limits', label: '高级限制' },
-] as const;
+type PolicyTabKey = 'schemes' | 'guards' | 'skills' | 'pins';
 
-type PolicySectionId = (typeof POLICY_SECTIONS)[number]['id'];
+interface PolicyNavGroup {
+  title: string;
+  items: {
+    key: PolicyTabKey;
+    label: string;
+    icon: React.ReactNode;
+  }[];
+}
+
+const NAV_GROUPS: PolicyNavGroup[] = [
+  {
+    title: '权限与安全',
+    items: [
+      { key: 'schemes', label: '三档方案', icon: <SafetyOutlined /> },
+      { key: 'guards', label: '安全与审批', icon: <SafetyCertificateOutlined /> },
+    ],
+  },
+  {
+    title: '进阶配置',
+    items: [
+      { key: 'skills', label: '全局 Skills', icon: <BookOutlined /> },
+      { key: 'pins', label: '场景裁剪', icon: <AppstoreOutlined /> },
+    ],
+  },
+];
+
+function normalizePolicyTab(raw?: string, focus?: string): PolicyTabKey {
+  if (focus && TOOL_GROUPS.some((g) => g.focusId === focus)) {
+    return 'schemes';
+  }
+  if (raw === 'guards') return 'guards';
+  if (raw === 'skills') return 'skills';
+  if (raw === 'pins') return 'pins';
+  return 'schemes';
+}
 
 export function ToolsPage() {
-  const { params, navigate } = useNavigation();
+  const { params, navigate, status, setGlobalWriteMode, resumeAllAI } = useNavigation();
+  const { isMobile } = useResponsive();
+
+  const activeTab = normalizePolicyTab(params.tab, params.focus);
 
   const [overview, setOverview] = useState<PoliciesOverview | null>(null);
   const [originalSnapshot, setOriginalSnapshot] = useState<string>('');
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [oauthClients, setOAuthClients] = useState<OAuthClientItem[]>([]);
-  const [activeId, setActiveId] = useState<string>('low');
-  const [activeSection, setActiveSection] = useState<PolicySectionId>('presets');
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
-  const [limitsOpen, setLimitsOpen] = useState(false);
+  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
+  const [activeId, setActiveId] = useState<string>('medium');
+
+  const [selfCheckOpen, setSelfCheckOpen] = useState(false);
+  const [whitelistModalOpen, setWhitelistModalOpen] = useState(false);
+  const [desktopModalOpen, setDesktopModalOpen] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [switchingGlobalMode, setSwitchingGlobalMode] = useState(false);
+
+  const [guardsDirty, setGuardsDirty] = useState(false);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [tamperedPinsCount, setTamperedPinsCount] = useState(0);
+  const guardsBridgeRef = useRef<SecurityGuardsSaveBridge | null>(null);
+
+  // Legacy `#/policies?tab=upstream` seamlessly redirects to `插件中心 -> 外部 MCP`
+  useEffect(() => {
+    if (params.tab === 'upstream') {
+      navigate('plugins', { tab: 'mcp' });
+    }
+  }, [params.tab, navigate]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [polData, tokData, oaData] = await Promise.all([
+      const [polData, tokData, oaData, wsData, approvalsData, pinsData] = await Promise.all([
         apiFetch<PoliciesOverview>('/api/admin/policies'),
         apiFetch<TokenItem[]>('/api/admin/tokens'),
         apiFetch<OAuthClientItem[]>('/api/admin/oauth-clients').catch(() => []),
+        apiFetch<WorkspaceItem[]>('/api/admin/workspaces').catch(() => []),
+        apiFetch<{ pending?: unknown[] }>('/api/admin/approvals').catch(() => ({ pending: [] })),
+        apiFetch<{ tampered_count?: number }>('/api/admin/security/tool-pins').catch(() => ({
+          tampered_count: 0,
+        })),
       ]);
       setOverview(polData);
       setOriginalSnapshot(JSON.stringify(polData));
       setTokens(tokData);
       setOAuthClients(oaData);
+      setWorkspaces(wsData);
+      setPendingApprovalsCount(
+        Array.isArray(approvalsData?.pending) ? approvalsData.pending.length : 0
+      );
+      setTamperedPinsCount(pinsData?.tampered_count || 0);
       if (polData.policies.length > 0 && !polData.policies.some((p) => p.id === activeId)) {
-        setActiveId(polData.policies[0].id);
+        const preferred =
+          polData.policies.find((p) => p.id === 'medium') || polData.policies[0];
+        setActiveId(preferred.id);
       }
     } catch (e: unknown) {
       setLoadError(e instanceof Error ? e.message : '加载权限方案失败');
@@ -81,68 +151,48 @@ export function ToolsPage() {
       setActiveId(params.policy);
     }
     if (params.focus) {
-      const match = TOOL_GROUPS.find((g) => g.focusId === params.focus);
-      if (match) {
-        setExpandedGroups((prev) => ({ ...prev, [match.id]: true }));
+      focusElementById(params.focus);
+      if (params.focus === 'policy-group-exec') {
+        setWhitelistModalOpen(true);
       }
     }
   }, [params.policy, params.focus]);
 
-  useEffect(() => {
-    if (!overview) return;
-    const els = POLICY_SECTIONS.map((s) => document.getElementById(`policy-sec-${s.id}`)).filter(
-      (el): el is HTMLElement => !!el
-    );
-    if (els.length === 0 || typeof IntersectionObserver === 'undefined') return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((e) => e.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible.length > 0) {
-          const id = visible[0].target.id.replace('policy-sec-', '') as PolicySectionId;
-          setActiveSection(id);
-        }
-      },
-      { rootMargin: '-72px 0px -65% 0px', threshold: 0 }
-    );
-    els.forEach((el) => obs.observe(el));
-    return () => obs.disconnect();
-  }, [overview]);
-
-  const scrollToSection = (secId: PolicySectionId) => {
-    setActiveSection(secId);
-    if (secId === 'limits') {
-      setLimitsOpen(true);
-    }
-    const el = document.getElementById(`policy-sec-${secId}`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
-  const jumpToWhitelist = () => {
-    setActiveSection('capabilities');
-    setExpandedGroups((prev) => ({ ...prev, exec: true }));
-    window.requestAnimationFrame(() => {
-      const target =
-        document.querySelector('[data-focus-id="policy-group-exec"]') ||
-        document.getElementById('policy-sec-capabilities');
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-  };
-
-  const isDirty = useMemo(() => {
+  const isPolicyDirty = useMemo(() => {
     if (!overview || !originalSnapshot) return false;
     return JSON.stringify(overview) !== originalSnapshot;
   }, [overview, originalSnapshot]);
 
   const activePolicy = overview?.policies.find((p) => p.id === activeId) || overview?.policies[0];
 
+  const handleSelectTab = (nextTab: PolicyTabKey) => {
+    if (nextTab === activeTab) return;
+    if (activeTab === 'guards' && guardsDirty) {
+      Modal.confirm({
+        title: '安全与审批有未保存的更改',
+        content: '离开此页签前，是否放弃尚未保存的安全更改？',
+        okText: '放弃并切换',
+        cancelText: '留下先保存',
+        onOk: () => {
+          guardsBridgeRef.current?.discard();
+          setGuardsDirty(false);
+          navigate('policies', { tab: nextTab, policy: activePolicy?.id });
+        },
+      });
+      return;
+    }
+    navigate('policies', {
+      tab: nextTab === 'schemes' ? undefined : nextTab,
+      policy: activePolicy?.id,
+    });
+  };
+
   const handleSelectPolicy = (nextId: string) => {
     if (nextId === activeId) return;
-    if (isDirty) {
+    if (isPolicyDirty) {
       Modal.confirm({
-        title: '有尚未保存的更改',
-        content: '切换权限方案前，是否先放弃当前未保存的更改？',
+        title: '当前方案有尚未保存的更改',
+        content: '切换权限方案前，是否先放弃当前方案未保存的更改？',
         okText: '放弃并切换',
         cancelText: '留下继续编辑',
         onOk: () => {
@@ -165,37 +215,59 @@ export function ToolsPage() {
     });
   };
 
-  const handleSave = async () => {
-    if (!overview || !activePolicy) return;
+  const handleResetRecommended = () => {
+    if (!activePolicy) return;
+    updateActivePolicy((p) => buildRecommendedPolicyReset(p));
+    message.info(
+      `已将「${getPolicyDisplayName(activePolicy.id, activePolicy.name)}」恢复为推荐默认，点底部「保存更改」生效`
+    );
+  };
+
+  const handleToggleGlobalWrite = async (allowWrite: boolean) => {
+    setSwitchingGlobalMode(true);
+    try {
+      await setGlobalWriteMode(allowWrite ? 'readwrite' : 'readonly');
+    } finally {
+      setSwitchingGlobalMode(false);
+    }
+  };
+
+  const handleSaveAll = async () => {
     setSaving(true);
     try {
-      await apiFetch(`/api/admin/policies/${encodeURIComponent(activePolicy.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          name: activePolicy.name,
-          description: activePolicy.description,
-          enabled_tools: activePolicy.enabled_tools,
-          shell_whitelist: activePolicy.shell_whitelist,
-          proc_whitelist: activePolicy.proc_whitelist,
-          allowed_apps: activePolicy.allowed_apps || [],
-          allowed_services: activePolicy.allowed_services || [],
-          desktop_policy: activePolicy.desktop_policy,
-          default_upstream_mode: activePolicy.default_upstream_mode,
-          upstream_rules: activePolicy.upstream_rules,
-        }),
-      });
-      await apiFetch('/api/admin/limits', {
-        method: 'PUT',
-        body: JSON.stringify({
-          max_output_bytes: overview.max_output_bytes,
-          shell_timeout_secs: overview.shell_timeout_secs,
-          blocked_command_patterns: overview.blocked_command_patterns || [],
-        }),
-      });
-      setOriginalSnapshot(JSON.stringify(overview));
-      message.success(
-        `权限方案「${getPolicyDisplayName(activePolicy.id, activePolicy.name)}」已保存`
-      );
+      if (isPolicyDirty && overview && activePolicy) {
+        await apiFetch(`/api/admin/policies/${encodeURIComponent(activePolicy.id)}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            name: activePolicy.name,
+            description: activePolicy.description,
+            enabled_tools: activePolicy.enabled_tools,
+            shell_whitelist: activePolicy.shell_whitelist,
+            proc_whitelist: activePolicy.proc_whitelist,
+            allowed_apps: activePolicy.allowed_apps || [],
+            allowed_services: activePolicy.allowed_services || [],
+            desktop_policy: activePolicy.desktop_policy,
+            default_upstream_mode: activePolicy.default_upstream_mode,
+            upstream_rules: activePolicy.upstream_rules,
+          }),
+        });
+        await apiFetch('/api/admin/limits', {
+          method: 'PUT',
+          body: JSON.stringify({
+            max_output_bytes: overview.max_output_bytes,
+            shell_timeout_secs: overview.shell_timeout_secs,
+            blocked_command_patterns: overview.blocked_command_patterns || [],
+          }),
+        });
+        setOriginalSnapshot(JSON.stringify(overview));
+        message.success(
+          `权限方案「${getPolicyDisplayName(activePolicy.id, activePolicy.name)}」已保存`
+        );
+      }
+
+      if (guardsDirty && guardsBridgeRef.current) {
+        await guardsBridgeRef.current.save();
+      }
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '保存失败');
     } finally {
@@ -203,16 +275,20 @@ export function ToolsPage() {
     }
   };
 
-  const handleDiscard = () => {
-    if (originalSnapshot) {
+  const handleDiscardAll = () => {
+    if (isPolicyDirty && originalSnapshot) {
       setOverview(JSON.parse(originalSnapshot) as PoliciesOverview);
+    }
+    if (guardsDirty && guardsBridgeRef.current) {
+      guardsBridgeRef.current.discard();
+      setGuardsDirty(false);
     }
   };
 
   if (loadError) {
     return (
       <div className="mb-stack-16">
-        <PageHeader title="权限方案" description="预设三档权限方案，点击卡片调整每档包含的能力。" />
+        <PageHeader title="权限方案" description="为不同 AI 连接选择权限档位。" />
         <div className="mb-surface">
           <EmptyState
             error
@@ -228,175 +304,209 @@ export function ToolsPage() {
   if (loading && !overview) {
     return (
       <div className="mb-stack-16">
-        <PageHeader title="权限方案" description="预设三档权限方案，点击卡片调整每档包含的能力。" />
-        <ListSkeleton rows={4} />
+        <PageHeader title="权限方案" description="为不同 AI 连接选择权限档位。" />
+        <ListSkeleton rows={5} />
       </div>
     );
   }
 
   if (!overview || !activePolicy) return null;
 
+  const activePolicyLabel = getPolicyDisplayName(activePolicy.id, activePolicy.name);
+  const allowWrite = status?.mode === 'readwrite';
+  const paused = Boolean(status?.kill_switch);
+  const dirtyParts = [
+    isPolicyDirty && `方案「${activePolicyLabel}」`,
+    guardsDirty && '安全与审批',
+  ].filter(Boolean) as string[];
+
   return (
-    <div className="mb-stack-24">
+    <div className="mb-stack-16">
       <PageHeader
         title="权限方案"
-        description="规定 AI 可以使用哪些能力。实际生效时，修改与命令还受左侧「允许 AI 修改」总开关和文件夹权限约束。"
-      />
-
-      <nav className={styles.stickyNav} aria-label="权限方案页内导航">
-        {POLICY_SECTIONS.map((sec) => (
-          <button
-            key={sec.id}
-            type="button"
-            className={
-              activeSection === sec.id
-                ? `${styles.navPill} ${styles.navPillActive}`
-                : styles.navPill
-            }
-            onClick={() => scrollToSection(sec.id)}
-          >
-            {sec.label}
-          </button>
-        ))}
-        <span className={styles.navDivider} />
-        <button type="button" className={styles.navPillQuick} onClick={jumpToWhitelist}>
-          直达：命令 / 应用 / 服务白名单
-        </button>
-      </nav>
-
-      <div id="policy-sec-presets" className={styles.secAnchor}>
-      <Section title="三档预设方案" description="点击任一方案在下方精细开关工具、命令与桌面边界。">
-        <div className={styles.policyGrid}>
-          {overview.policies.map((p) => {
-            const friendly = getPolicyDisplayName(p.id, p.name);
-            const desc = POLICY_FRIENDLY_DESC[p.id] || p.description;
-            const tokenUsed = tokens.filter((t) => !t.revoked && t.policy_id === p.id).length;
-            const oauthUsed = oauthClients.filter((c) => c.default_policy_id === p.id).length;
-            const usedBy = tokenUsed + oauthUsed;
-            const coreToolNames = TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.name));
-            const enabledCount = coreToolNames.filter((name) => Boolean(p.enabled_tools[name])).length;
-            const totalToolsCount = TOTAL_TOOLS;
-            const isSelected = p.id === activePolicy.id;
-            const tone =
-              p.level === 'full' || p.level === 'high'
-                ? 'warning'
-                : p.level === 'medium'
-                  ? 'accent'
-                  : 'neutral';
-            return (
-              <div
-                key={p.id}
-                className={
-                  isSelected
-                    ? `${styles.policyCard} ${styles.policyCardActive}`
-                    : styles.policyCard
-                }
-                onClick={() => handleSelectPolicy(p.id)}
-              >
-                <div className="mb-row-between">
-                  <span className="mb-section-title">{friendly}</span>
-                  <Tooltip title="该方案已启用的内置工具数 / 全部内置工具总数（包含代码、运维、桌面及内置插件工具）">
-                    <span>
-                      <StatusChip tone={tone}>
-                        已开 {enabledCount}/{totalToolsCount}
-                      </StatusChip>
-                    </span>
-                  </Tooltip>
-                </div>
-                <div className="mb-text-xs mb-muted">{desc}</div>
-                <div>
-                  <Button
-                    type="link"
-                    size="small"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      navigate('connections', { policy: p.id });
-                    }}
-                  >
-                    已有 {usedBy} 个连接在用 →
-                  </Button>
-                </div>
+        description="点选三档方案，开关对应能力；外部 MCP 服务请在「插件中心 → 外部 MCP」管理。"
+        actions={
+          paused ? (
+            <Button size="small" type="primary" onClick={() => void resumeAllAI()}>
+              恢复所有 AI
+            </Button>
+          ) : (
+            <Tooltip title="全局总闸关闭时，所有方案均处于只读保护状态，无法改文件或跑命令">
+              <div className="mb-row">
+                <span className="mb-text-xs mb-muted">全局允许修改</span>
+                <Switch
+                  size="small"
+                  checked={allowWrite}
+                  loading={switchingGlobalMode}
+                  aria-label="全局允许 AI 修改"
+                  onChange={(c) => void handleToggleGlobalWrite(c)}
+                />
               </div>
-            );
-          })}
-        </div>
-      </Section>
-      </div>
-
-      <div id="policy-sec-capabilities" className={styles.secAnchor}>
-      <Section
-        title={`「${getPolicyDisplayName(activePolicy.id, activePolicy.name)}」包含的能力`}
-        description="展开分组可单独启停核心 5 组高频能力并配置命令/应用/服务白名单（其余内置自动化与插件工具随方案同步启用）。"
-      >
-        <PolicyToolGroupsSection
-          overview={overview}
-          activePolicy={activePolicy}
-          expandedGroups={expandedGroups}
-          onToggleExpand={(id) =>
-            setExpandedGroups((prev) => ({ ...prev, [id]: !prev[id] }))
-          }
-          onUpdatePolicy={updateActivePolicy}
-          onUpdateOverview={setOverview}
-        />
-      </Section>
-      </div>
-
-      <div id="policy-sec-guards" className={styles.secAnchor}>
-        <SecurityGuardsSection />
-      </div>
-
-      <div id="policy-sec-pins" className={styles.secAnchor}>
-        <ToolGroupsAndPinsSection />
-      </div>
-
-      <div id="policy-sec-skills" className={styles.secAnchor}>
-        <SkillsSection />
-      </div>
-
-      <div id="policy-sec-upstream" className={styles.secAnchor}>
-        <UpstreamMcpSection activePolicy={activePolicy} onUpdatePolicy={updateActivePolicy} />
-      </div>
-
-      <div id="policy-sec-limits" className={styles.secAnchor}>
-      <Collapse
-        size="small"
-        activeKey={limitsOpen || overview.shell_timeout_secs !== 30 ? ['advanced'] : []}
-        onChange={(keys) =>
-          setLimitsOpen(Array.isArray(keys) ? keys.includes('advanced') : keys === 'advanced')
+            </Tooltip>
+          )
         }
-        items={[
-          {
-            key: 'advanced',
-            label: '高级限制（命令超时）',
-            children: (
-              <div className={styles.fieldGrid2}>
-                <div>
-                  <div className={styles.fieldLabel}>命令超时自动结束 (秒)</div>
-                  <InputNumber
-                    min={1}
-                    max={300}
-                    className="mb-w-full"
-                    value={overview.shell_timeout_secs}
-                    onChange={(v) => setOverview({ ...overview, shell_timeout_secs: v || 30 })}
-                  />
-                </div>
-                <div className="mb-text-xs mb-muted">
-                  单次工具响应字节上限已统一归口至上方「安全与审批 → 传输与输出预算防护」中配置。
-                </div>
-              </div>
-            ),
-          },
-        ]}
       />
+
+      <div className={styles.policiesLayout}>
+        {isMobile ? (
+          <div className={styles.mobileNavStrip} role="tablist" aria-label="权限方案分组">
+            {NAV_GROUPS.flatMap((g) => g.items).map((item) => {
+              const active = item.key === activeTab;
+              const badgeCount =
+                item.key === 'guards'
+                  ? pendingApprovalsCount
+                  : item.key === 'pins'
+                    ? tamperedPinsCount
+                    : 0;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={
+                    active
+                      ? `${styles.mobileChip} ${styles.mobileChipActive}`
+                      : styles.mobileChip
+                  }
+                  onClick={() => handleSelectTab(item.key)}
+                >
+                  <span>{item.label}</span>
+                  {badgeCount > 0 && <span className={styles.navCountBadge}>{badgeCount}</span>}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <aside className={styles.sideNav} aria-label="权限方案二级导航">
+            {NAV_GROUPS.map((g) => (
+              <div key={g.title} className={styles.navGroup}>
+                <div className={styles.navGroupTitle}>{g.title}</div>
+                {g.items.map((item) => {
+                  const active = item.key === activeTab;
+                  const badgeCount =
+                    item.key === 'guards'
+                      ? pendingApprovalsCount
+                      : item.key === 'pins'
+                        ? tamperedPinsCount
+                        : 0;
+                  const hasDirtyDot =
+                    (item.key === 'schemes' && isPolicyDirty) ||
+                    (item.key === 'guards' && guardsDirty);
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={
+                        active ? `${styles.navItem} ${styles.navItemActive}` : styles.navItem
+                      }
+                      onClick={() => handleSelectTab(item.key)}
+                    >
+                      <span className={styles.navItemMain}>
+                        {item.icon}
+                        <span>{item.label}</span>
+                      </span>
+                      {badgeCount > 0 ? (
+                        <span className={styles.navCountBadge}>{badgeCount}</span>
+                      ) : hasDirtyDot ? (
+                        <span className={styles.navDirtyDot} title="有未保存更改" />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </aside>
+        )}
+
+        <div className={styles.contentCol}>
+          {activeTab === 'schemes' && (
+            <>
+              <PolicySchemesOverview
+                policies={overview.policies}
+                activePolicy={activePolicy}
+                tokens={tokens}
+                oauthClients={oauthClients}
+                workspaces={workspaces}
+                status={status}
+                selfCheckOpen={selfCheckOpen}
+                onOpenSelfCheck={() => setSelfCheckOpen(true)}
+                onCloseSelfCheck={() => setSelfCheckOpen(false)}
+                onSelectPolicy={handleSelectPolicy}
+                onToggleGlobalWrite={(allow) => void handleToggleGlobalWrite(allow)}
+                onResumeAllAI={() => void resumeAllAI()}
+                onNavigate={navigate}
+                onUpdatePolicy={updateActivePolicy}
+                onOpenWhitelistModal={() => setWhitelistModalOpen(true)}
+                onOpenDesktopModal={() => setDesktopModalOpen(true)}
+              />
+
+              <div className="mb-stack-12">
+                <div className={styles.sectionHeadCompact}>
+                  <span className="mb-section-title">「{activePolicyLabel}」包含的能力</span>
+                  <div className="mb-row">
+                    <Button
+                      size="small"
+                      type="link"
+                      onClick={() => navigate('plugins', { tab: 'mcp' })}
+                    >
+                      外部 MCP 权限 →
+                    </Button>
+                    <Popconfirm
+                      title={`将「${activePolicyLabel}」恢复为推荐默认设置？`}
+                      description="点底部「保存更改」后才会真正写入。"
+                      okText="恢复默认"
+                      cancelText="取消"
+                      onConfirm={handleResetRecommended}
+                    >
+                      <Button size="small" icon={<ReloadOutlined />}>
+                        恢复默认
+                      </Button>
+                    </Popconfirm>
+                  </div>
+                </div>
+
+                <PolicyToolGroupsSection
+                  overview={overview}
+                  activePolicy={activePolicy}
+                  whitelistModalOpen={whitelistModalOpen}
+                  desktopModalOpen={desktopModalOpen}
+                  onWhitelistModalOpenChange={setWhitelistModalOpen}
+                  onDesktopModalOpenChange={setDesktopModalOpen}
+                  onUpdatePolicy={updateActivePolicy}
+                  onUpdateOverview={setOverview}
+                />
+              </div>
+            </>
+          )}
+
+          {activeTab === 'guards' && (
+            <SecurityGuardsSection
+              unifiedSave
+              onDirtyChange={setGuardsDirty}
+              onPendingCountChange={setPendingApprovalsCount}
+              registerSaveBridge={(bridge) => {
+                guardsBridgeRef.current = bridge;
+              }}
+            />
+          )}
+
+          {activeTab === 'skills' && <SkillsSection />}
+
+          {activeTab === 'pins' && (
+            <ToolGroupsAndPinsSection onTamperedCountChange={setTamperedPinsCount} />
+          )}
+        </div>
       </div>
 
       <StickySaveBar
-        open={isDirty}
-        summary="当前权限方案有未保存的更改"
-        saveText="保存方案"
+        open={dirtyParts.length > 0}
+        count={dirtyParts.length}
+        summary={`尚未保存：${dirtyParts.join('、')}`}
+        saveText="保存更改"
         saving={saving}
-        onSave={() => void handleSave()}
-        onDiscard={handleDiscard}
+        onSave={() => void handleSaveAll()}
+        onDiscard={handleDiscardAll}
       />
     </div>
   );

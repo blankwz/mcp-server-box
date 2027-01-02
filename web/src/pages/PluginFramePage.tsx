@@ -223,7 +223,7 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
                 />
               </Tooltip>
               <div className={styles.contextIconBox}>
-                {renderPluginIcon(plugin.icon, plugin.kind)}
+                {renderPluginIcon(plugin.icon, plugin.kind, plugin.id || plugin.spec)}
               </div>
               <div className={styles.contextMeta}>
                 <div className={styles.contextTitleRow}>
@@ -275,7 +275,7 @@ export function PluginFramePage({ pluginId }: PluginFramePageProps) {
               />
             </Tooltip>
             <div className={styles.contextIconBox}>
-              {renderPluginIcon(plugin.icon, plugin.kind)}
+              {renderPluginIcon(plugin.icon, plugin.kind, plugin.id || plugin.spec)}
             </div>
             <div className={styles.contextMeta}>
               <div className={styles.contextTitleRow}>

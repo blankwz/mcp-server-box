@@ -77,26 +77,84 @@
 }
 
 .iconBox {
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   border-radius: var(--mb-radius-control);
   background: var(--mb-bg-subtle);
-  color: var(--mb-text-tertiary);
+  border: 1px solid var(--mb-border);
+  color: var(--mb-text-secondary);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
+  font-size: 19px;
   flex-shrink: 0;
+  transition:
+    background-color var(--mb-dur-fast) var(--mb-ease),
+    border-color var(--mb-dur-fast) var(--mb-ease),
+    color var(--mb-dur-fast) var(--mb-ease);
 }
 
-.iconBoxActive {
+.iconBoxActive,
+.iconBoxActive[data-tone='indigo'] {
   background: var(--mb-accent-subtle);
   color: var(--mb-accent);
+  border-color: color-mix(in srgb, var(--mb-accent) 26%, transparent);
+}
+
+.iconBoxActive[data-tone='violet'] {
+  background: color-mix(in srgb, hsl(265, 76%, 60%) 14%, var(--mb-bg-surface));
+  color: hsl(265, 70%, 54%);
+  border-color: color-mix(in srgb, hsl(265, 76%, 60%) 28%, transparent);
+}
+
+.iconBoxActive[data-tone='emerald'] {
+  background: var(--mb-success-subtle);
+  color: var(--mb-success-text);
+  border-color: color-mix(in srgb, var(--mb-success) 26%, transparent);
+}
+
+.iconBoxActive[data-tone='amber'] {
+  background: var(--mb-warning-subtle);
+  color: var(--mb-warning-text);
+  border-color: color-mix(in srgb, var(--mb-warning) 28%, transparent);
+}
+
+.iconBoxActive[data-tone='sky'] {
+  background: color-mix(in srgb, hsl(201, 86%, 48%) 13%, var(--mb-bg-surface));
+  color: hsl(201, 84%, 38%);
+  border-color: color-mix(in srgb, hsl(201, 86%, 48%) 28%, transparent);
+}
+
+.iconBoxActive[data-tone='teal'] {
+  background: color-mix(in srgb, hsl(174, 76%, 38%) 13%, var(--mb-bg-surface));
+  color: hsl(174, 78%, 31%);
+  border-color: color-mix(in srgb, hsl(174, 76%, 38%) 28%, transparent);
+}
+
+.iconBoxActive[data-tone='rose'] {
+  background: var(--mb-danger-subtle);
+  color: var(--mb-danger-text);
+  border-color: color-mix(in srgb, var(--mb-danger) 26%, transparent);
+}
+
+:global(html[data-theme='dark']) .iconBoxActive[data-tone='violet'] {
+  background: color-mix(in srgb, hsl(265, 84%, 72%) 18%, var(--mb-bg-surface));
+  color: hsl(265, 88%, 78%);
+}
+
+:global(html[data-theme='dark']) .iconBoxActive[data-tone='sky'] {
+  background: color-mix(in srgb, hsl(199, 90%, 64%) 18%, var(--mb-bg-surface));
+  color: hsl(199, 92%, 72%);
+}
+
+:global(html[data-theme='dark']) .iconBoxActive[data-tone='teal'] {
+  background: color-mix(in srgb, hsl(172, 74%, 56%) 18%, var(--mb-bg-surface));
+  color: hsl(172, 80%, 68%);
 }
 
 .iconImg {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: var(--mb-radius-chip);
   object-fit: contain;
   display: inline-block;
