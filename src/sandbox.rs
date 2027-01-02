@@ -261,6 +261,10 @@ fn normalize_rel_for_match(rel_path: &str) -> String {
         .replace('\\', "/")
         .trim_start_matches("./")
         .trim_start_matches('/')
+        .split('/')
+        .map(|seg| seg.trim_end_matches(['.', ' ']))
+        .collect::<Vec<_>>()
+        .join("/")
         .to_ascii_lowercase()
 }
 

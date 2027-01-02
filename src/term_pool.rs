@@ -446,12 +446,38 @@ fn resolve_shell(override_shell: Option<&str>) -> (String, Vec<String>, bool) {
 
 /// Builtin shell navigation/env commands allowed inside persistent sessions in addition to `shell_whitelist`.
 /// Note: `source` and `.` are intentionally excluded because they execute arbitrary scripts.
+/// Dangerous loader/runtime env vars (`LD_PRELOAD`, `PATH`, `NODE_OPTIONS`, etc.) and live shell
+/// expression evaluation chars (`(`, `)`, `[`, `]`, `^`, `%`) are also blocked.
 pub fn is_term_builtin_command(input: &str) -> bool {
-    let first = input
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let trimmed = input.trim();
+    if trimmed.contains(['(', ')', '[', ']', '^', '%']) {
+        return false;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let first = parts.next().unwrap_or("").to_ascii_lowercase();
+    if matches!(first.as_str(), "export" | "set") {
+        let rest_upper = trimmed.to_ascii_uppercase();
+        const BLOCKED_ENV_VARS: &[&str] = &[
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "DYLD_LIBRARY_PATH",
+            "PATH=",
+            "PATHEXT=",
+            "NODE_OPTIONS",
+            "PYTHONSTARTUP",
+            "PYTHONPATH",
+            "BASH_ENV",
+            "ENV=",
+            "GIT_SSH_COMMAND",
+            "GIT_EXEC_PATH",
+            "GIT_EXTERNAL_DIFF",
+            "COMSPEC",
+        ];
+        if BLOCKED_ENV_VARS.iter().any(|v| rest_upper.contains(v)) {
+            return false;
+        }
+    }
     matches!(
         first.as_str(),
         "cd" | "pwd"

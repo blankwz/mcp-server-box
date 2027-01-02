@@ -883,7 +883,7 @@ pub(super) async fn tool_fs_extract_zip(
     let dest_rel = arg_str(args, "dest_dir").unwrap_or(".");
     let overwrite = arg_bool(args, "overwrite").unwrap_or(false);
 
-    let (zip_resolved, dest_resolved, max_files, max_total_bytes) = {
+    let (zip_resolved, dest_resolved, sandbox_cfg, max_files, max_total_bytes) = {
         let cfg = state.config.read().await;
         let zr = resolve_workspace_path(&cfg, ws, zip_rel, true)?;
         let dr = resolve_workspace_path(&cfg, ws, dest_rel, true)?;
@@ -898,7 +898,7 @@ pub(super) async fn tool_fs_extract_zip(
         let mb = arg_u64(args, "max_total_bytes")
             .map(|n| n.clamp(1, cap_bytes))
             .unwrap_or(cap_bytes);
-        (zr, dr, mf, mb)
+        (zr, dr, cfg.security.sandbox.clone(), mf, mb)
     };
 
     let zip_abs = zip_resolved.abs_path.clone();
@@ -912,10 +912,11 @@ pub(super) async fn tool_fs_extract_zip(
     let root_abs = dest_resolved.root.clone();
 
     let summary = tokio::task::spawn_blocking(move || {
-        crate::transfer::extract_zip_safely(
+        crate::transfer::extract_zip_safely_with_sandbox(
             &zip_abs,
             &dest_abs,
             &root_abs,
+            &sandbox_cfg,
             overwrite,
             max_files,
             max_total_bytes,

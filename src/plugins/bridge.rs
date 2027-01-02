@@ -290,12 +290,14 @@ pub fn bridge_js_source(token: &str) -> String {
     }}
   }});
 
+  const PARENT_ORIGIN = window.location.origin;
+
   window.addEventListener("error", (ev) => {{
-    window.parent.postMessage({{ type: "magpie:error", token: TOKEN, message: ev.message || "Script error." }}, "*");
+    window.parent.postMessage({{ type: "magpie:error", token: TOKEN, message: ev.message || "Script error." }}, PARENT_ORIGIN);
   }});
   window.addEventListener("unhandledrejection", (ev) => {{
     const m = ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason || "Unhandled rejection");
-    window.parent.postMessage({{ type: "magpie:error", token: TOKEN, message: m }}, "*");
+    window.parent.postMessage({{ type: "magpie:error", token: TOKEN, message: m }}, PARENT_ORIGIN);
   }});
 
   window.magpie = {{
@@ -328,7 +330,7 @@ pub fn bridge_js_source(token: &str) -> String {
       }},
     }},
     openPlugin(name) {{
-      window.parent.postMessage({{ type: "magpie:openPlugin", token: TOKEN, name: String(name || "") }}, "*");
+      window.parent.postMessage({{ type: "magpie:openPlugin", token: TOKEN, name: String(name || "") }}, PARENT_ORIGIN);
     }},
   }};
 
@@ -336,12 +338,12 @@ pub fn bridge_js_source(token: &str) -> String {
   if (typeof ResizeObserver !== "undefined") {{
     const ro = new ResizeObserver(() => {{
       const h = Math.min(2400, Math.max(80, document.documentElement.scrollHeight));
-      window.parent.postMessage({{ type: "magpie:resize", token: TOKEN, height: h }}, "*");
+      window.parent.postMessage({{ type: "magpie:resize", token: TOKEN, height: h }}, PARENT_ORIGIN);
     }});
     if (document.documentElement) ro.observe(document.documentElement);
   }}
 
-  window.parent.postMessage({{ type: "magpie:hello", token: TOKEN }}, "*");
+  window.parent.postMessage({{ type: "magpie:hello", token: TOKEN }}, PARENT_ORIGIN);
 }})();
 "#,
         token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string())

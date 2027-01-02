@@ -622,6 +622,7 @@ pub(in crate::mcp::tools) async fn tool_search_start(
         .search_pool
         .start_search(
             ws.to_string(),
+            resolved.root,
             resolved.abs_path,
             pattern.to_string(),
             max_results,

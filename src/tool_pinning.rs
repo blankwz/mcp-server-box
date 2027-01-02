@@ -68,7 +68,20 @@ impl ToolPinManager {
         }
         let payload = ToolPinsFile { pins: map.clone() };
         if let Ok(json) = serde_json::to_string_pretty(&payload) {
-            let _ = std::fs::write(&self.file_path, json);
+            let tmp = self.file_path.with_extension(format!(
+                "json.tmp.{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            ));
+            if std::fs::write(&tmp, &json).is_ok()
+                && std::fs::rename(&tmp, &self.file_path).is_err()
+            {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = std::fs::remove_file(&self.file_path);
+                    let _ = std::fs::rename(&tmp, &self.file_path);
+                }
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 

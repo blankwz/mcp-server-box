@@ -23,7 +23,7 @@ export async function downloadServerAuditExport(
     if (opts.statusFilter) qs.set('status', opts.statusFilter);
     if (opts.keyword) qs.set('keyword', opts.keyword);
     const res = await fetch(`/api/admin/audits/export?${qs.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}`, 'x-admin-token': token } : {},
+      headers: token ? { 'x-admin-token': token } : {},
     });
     if (!res.ok) throw new Error(`导出失败 (${res.status})`);
     const blob = await res.blob();

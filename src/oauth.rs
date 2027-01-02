@@ -15,7 +15,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub fn oauth_router(state: Arc<AppState>) -> Router {
+/// OAuth 2.1 JSON/API & discovery endpoints (permitted cross-origin via CORS).
+pub fn oauth_api_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route(
             "/.well-known/oauth-protected-resource",
@@ -38,14 +39,20 @@ pub fn oauth_router(state: Arc<AppState>) -> Router {
             get(authorization_server_metadata),
         )
         .route("/oauth/register", post(dynamic_client_register))
-        .route("/oauth/authorize", get(authorize_get).post(authorize_post))
         .route("/oauth/device/code", post(device_code_endpoint))
+        .route("/oauth/token", post(token_endpoint))
+        .route("/oauth/revoke", post(revoke_endpoint))
+        .with_state(state)
+}
+
+/// OAuth 2.1 interactive HTML consent pages (must NOT carry wildcard CORS).
+pub fn oauth_html_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/oauth/authorize", get(authorize_get).post(authorize_post))
         .route(
             "/oauth/device",
             get(device_verify_get).post(device_verify_post),
         )
-        .route("/oauth/token", post(token_endpoint))
-        .route("/oauth/revoke", post(revoke_endpoint))
         .with_state(state)
 }
 
@@ -270,6 +277,32 @@ fn is_safe_oauth_redirect_uri(uri: &str) -> bool {
     }
 }
 
+fn check_oauth_ip_rate_limit(
+    state: &AppState,
+    extensions: &http::Extensions,
+    headers: &HeaderMap,
+    bucket: &str,
+    rpm: u32,
+) -> Result<(), Response> {
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let client_ip = crate::security::extract_client_ip(headers, &peer_ip);
+    state
+        .rate_limiter
+        .check_token_rpm(&format!("{}:{}", bucket, client_ip), rpm)
+        .map_err(|retry_secs| {
+            oauth_token_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({
+                    "error": "too_many_requests",
+                    "error_description": format!("Rate limit exceeded; retry after {}s", retry_secs)
+                }),
+            )
+        })
+}
+
 /// RFC 7591 Dynamic Client Registration
 async fn dynamic_client_register(
     State(state): State<Arc<AppState>>,
@@ -277,23 +310,8 @@ async fn dynamic_client_register(
     headers: HeaderMap,
     Json(req): Json<DcrRequest>,
 ) -> impl IntoResponse {
-    let peer_ip = extensions
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0.ip().to_string())
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    let client_ip = crate::security::extract_client_ip(&headers, &peer_ip);
-    if let Err(retry_secs) = state
-        .rate_limiter
-        .check_token_rpm(&format!("oauth_dcr:{}", client_ip), 10)
-    {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({
-                "error": "too_many_requests",
-                "error_description": format!("Dynamic client registration rate limit exceeded; retry after {}s", retry_secs)
-            })),
-        )
-            .into_response();
+    if let Err(resp) = check_oauth_ip_rate_limit(&state, &extensions, &headers, "oauth_dcr", 10) {
+        return resp;
     }
     if req.redirect_uris.len() > 10
         || req
@@ -479,8 +497,18 @@ fn redirect_uri_allowed(client: &OAuthClientConfig, uri: &str) -> bool {
             .iter()
             .any(|u| redirect_uri_matches(u, uri));
     }
-    // If no explicit redirect_uris configured, permit strictly validated HTTPS or loopback callbacks
-    is_safe_oauth_redirect_uri(uri)
+    if !is_safe_oauth_redirect_uri(uri) {
+        return false;
+    }
+    // Never allow unauthenticated auto_approve open redirects to arbitrary https:// URLs
+    // when redirect_uris is empty; restrict auto_approve empty-list fallback to loopback only.
+    if client.auto_approve {
+        return url::Url::parse(uri.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(is_loopback_host))
+            .unwrap_or(false);
+    }
+    true
 }
 
 async fn authorize_get(
@@ -924,7 +952,6 @@ fn verify_pkce(verifier: &str, challenge: &str, method: Option<&str>) -> bool {
             let computed = URL_SAFE_NO_PAD.encode(hasher.finalize());
             crate::crypto::ct_eq(computed.as_bytes(), challenge.as_bytes())
         }
-        "plain" => crate::crypto::ct_eq(verifier.as_bytes(), challenge.as_bytes()),
         _ => false,
     }
 }
@@ -962,19 +989,30 @@ fn oauth_token_error(
         description.unwrap_or(error)
     );
     let args_json = json!({ "grant_type": grant_type, "error": error }).to_string();
-    let _ = state.db.insert_audit(
-        if client_id.is_empty() {
-            "oauth_unknown"
-        } else {
-            client_id
-        },
-        "",
-        "oauth_flow",
-        &args_json,
-        0,
-        "blocked",
-        Some(err_msg.as_str()),
-    );
+    let actor = if client_id.is_empty() {
+        "oauth_unknown"
+    } else {
+        client_id
+    }
+    .to_string();
+    let state_bg = Arc::clone(state);
+    tokio::spawn(async move {
+        let _ = state_bg
+            .db
+            .insert_audit_with_context_async(
+                &actor,
+                "",
+                "oauth",
+                "",
+                "oauth_flow",
+                "oauth_flow",
+                &args_json,
+                0,
+                "blocked",
+                Some(err_msg.as_str()),
+            )
+            .await;
+    });
     let body = match description {
         Some(desc) => json!({ "error": error, "error_description": desc }),
         None => json!({ "error": error }),
@@ -984,9 +1022,13 @@ fn oauth_token_error(
 
 async fn token_endpoint(
     State(state): State<Arc<AppState>>,
+    extensions: http::Extensions,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = check_oauth_ip_rate_limit(&state, &extensions, &headers, "oauth_token", 60) {
+        return resp;
+    }
     let params: HashMap<String, String> = if headers
         .get(http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1196,6 +1238,15 @@ async fn token_endpoint(
                         Some("PKCE code_verifier mismatch"),
                     );
                 }
+            } else if client.client_secret_hash.is_none() {
+                return oauth_token_error(
+                    &state,
+                    StatusCode::BAD_REQUEST,
+                    &client.client_id,
+                    grant_type,
+                    "invalid_grant",
+                    Some("PKCE code_challenge (S256) is required for public OAuth 2.1 clients"),
+                );
             }
             (record.policy_id, record.allowed_workspaces)
         }
@@ -1433,9 +1484,15 @@ fn generate_user_code() -> String {
 
 async fn device_code_endpoint(
     State(state): State<Arc<AppState>>,
+    extensions: http::Extensions,
     headers: HeaderMap,
     Json(req): Json<DeviceCodeRequest>,
 ) -> impl IntoResponse {
+    if let Err(resp) =
+        check_oauth_ip_rate_limit(&state, &extensions, &headers, "oauth_device_code", 10)
+    {
+        return resp;
+    }
     let bind = state.config.read().await.server.bind.clone();
     let origin = infer_origin(&headers, &bind);
     let device_name = req
@@ -1750,6 +1807,18 @@ mod tests {
             "http://127.0.0.1.evil.com/cb"
         ));
         assert!(!redirect_uri_allowed(&client, "javascript:alert(1)"));
+
+        // auto_approve client with empty redirect_uris must reject arbitrary https:// (open redirect)
+        let mut auto_client = client.clone();
+        auto_client.auto_approve = true;
+        assert!(redirect_uri_allowed(
+            &auto_client,
+            "http://127.0.0.1:3000/cb"
+        ));
+        assert!(!redirect_uri_allowed(
+            &auto_client,
+            "https://example.com/cb"
+        ));
     }
 
     fn build_test_oauth_state(clients: Vec<OAuthClientConfig>) -> Arc<AppState> {
@@ -1800,7 +1869,7 @@ mod tests {
             created_at: Utc::now(),
         };
         let state = build_test_oauth_state(vec![confidential, public_dcr]);
-        let app = oauth_router(Arc::clone(&state));
+        let app = oauth_api_router(Arc::clone(&state)).merge(oauth_html_router(Arc::clone(&state)));
 
         // 1) Confidential client with valid secret succeeds without refresh_token
         let req = Request::builder()
@@ -1896,7 +1965,7 @@ mod tests {
             created_at: Utc::now(),
         };
         let state = build_test_oauth_state(vec![confidential, public_client]);
-        let app = oauth_router(Arc::clone(&state));
+        let app = oauth_api_router(Arc::clone(&state)).merge(oauth_html_router(Arc::clone(&state)));
 
         // 1) Confidential client with auto_approve=true immediately redirects with code
         let req = Request::builder()

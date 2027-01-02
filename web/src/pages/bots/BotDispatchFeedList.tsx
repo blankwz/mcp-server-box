@@ -7,6 +7,7 @@ import {
   RedoOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
+import { isSafeNavigableUrl } from '../../api';
 import { RelativeTime, StatusChip } from '../../components/ui';
 import {
   SIMPLE_TEMPLATE_COPY,
@@ -377,9 +378,9 @@ export function BotDispatchFeedList({
                         size="small"
                         type="link"
                         icon={<ExportOutlined />}
-                        href={w.preview_url}
+                        href={isSafeNavigableUrl(w.preview_url) ? w.preview_url : undefined}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                       >
                         预览
                       </Button>

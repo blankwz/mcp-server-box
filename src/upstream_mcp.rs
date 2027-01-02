@@ -76,6 +76,7 @@ impl UpstreamMcpPool {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -619,7 +620,24 @@ impl UpstreamMcpPool {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let body = resp.text().await?;
+        const MAX_UPSTREAM_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+        if let Some(len) = resp.content_length() {
+            if len > MAX_UPSTREAM_RESPONSE_BYTES {
+                bail!(
+                    "UPSTREAM_RESPONSE_TOO_LARGE: upstream response ({} bytes) exceeds 16 MiB limit",
+                    len
+                );
+            }
+        }
+        let mut resp = resp;
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if (buf.len() as u64) + (chunk.len() as u64) > MAX_UPSTREAM_RESPONSE_BYTES {
+                bail!("UPSTREAM_RESPONSE_TOO_LARGE: upstream response exceeded 16 MiB limit");
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        let body = String::from_utf8_lossy(&buf).into_owned();
 
         if !status.is_success() {
             let preview: String = body.chars().take(240).collect();

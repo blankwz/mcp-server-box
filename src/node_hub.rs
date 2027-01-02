@@ -346,6 +346,14 @@ pub async fn node_ws_handler(
         )
             .into_response();
     };
+    // Restrict /ws/node registration to device tokens or elevated (non-low) policies
+    if !client.token_name.starts_with("device:") && client.policy_id == "low" {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({ "error": "read-only 'low' tokens cannot register remote nodes" })),
+        )
+            .into_response();
+    }
     let fallback_name = client.token_name.clone();
 
     ws.on_upgrade(move |socket| handle_node_socket(state, socket, fallback_name))
@@ -380,11 +388,31 @@ async fn handle_node_socket(state: Arc<AppState>, socket: WebSocket, fallback_na
                         arch,
                         version,
                     } => {
-                        let name = if node_name.trim().is_empty() {
+                        // Bind device:* tokens strictly to their paired device name; reject hijacking an active node.
+                        let name = if let Some(bound) = fallback_name.strip_prefix("device:") {
+                            bound.trim().to_string()
+                        } else if node_name.trim().is_empty() {
                             fallback_name.clone()
                         } else {
                             node_name.trim().to_string()
                         };
+                        let mut nodes_guard = state.node_hub.nodes.write().await;
+                        if nodes_guard.len() >= 128 && !nodes_guard.contains_key(&name) {
+                            tracing::warn!(
+                                "NodeHub max connected nodes (128) reached; rejecting '{}'",
+                                name
+                            );
+                            break;
+                        }
+                        if nodes_guard.contains_key(&name)
+                            && registered_name.as_deref() != Some(name.as_str())
+                        {
+                            tracing::warn!(
+                                "Rejecting duplicate node_name '{}' hijack attempt",
+                                name
+                            );
+                            break;
+                        }
                         let conn = Arc::new(NodeConnection {
                             node_name: name.clone(),
                             os,
@@ -395,12 +423,8 @@ async fn handle_node_socket(state: Arc<AppState>, socket: WebSocket, fallback_na
                             last_rtt_ms: Mutex::new(None),
                             tx: tx.clone(),
                         });
-                        state
-                            .node_hub
-                            .nodes
-                            .write()
-                            .await
-                            .insert(name.clone(), Arc::clone(&conn));
+                        nodes_guard.insert(name.clone(), Arc::clone(&conn));
+                        drop(nodes_guard);
                         registered_name = Some(name.clone());
                         registered_conn = Some(conn);
                         tracing::info!("Remote node connected: {}", name);

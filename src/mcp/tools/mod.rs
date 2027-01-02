@@ -3,7 +3,7 @@ mod defs;
 mod desktop;
 mod exec;
 mod fs;
-mod pipeline;
+pub(crate) mod pipeline;
 mod tasks;
 
 use crate::desktop as host_desktop;
@@ -108,6 +108,7 @@ pub async fn dispatch_tool(
             | "fs_delete"
             | "fs_move"
             | "fs_apply_edits"
+            | "fs_undo_edit"
             | "sys_log_tail"
             | "shell_exec"
             | "run_checks"
@@ -214,7 +215,7 @@ pub async fn dispatch_tool(
         "net_probe" => exec::tool_net_probe(args).await?,
         "shell_exec" => exec::tool_shell_exec(state, client, args).await?,
         "run_checks" => exec::tool_run_checks(state, client, args).await?,
-        "batch_pipeline" => pipeline::tool_batch_pipeline(state, client, args).await?,
+        "batch_pipeline" => pipeline::tool_batch_pipeline(state, client, args, None).await?,
         "proc_start" => exec::tool_proc_start(state, &client.policy_id, args).await?,
         "proc_logs" => exec::tool_proc_logs(state, client, args).await?,
         "proc_stop" => exec::tool_proc_stop(state, client, args).await?,

@@ -127,16 +127,7 @@ pub fn compute_bot_webhook_token(admin_password_hash: &str, bot_id: &str) -> Str
 
 pub fn verify_bot_webhook_token(admin_password_hash: &str, bot_id: &str, provided: &str) -> bool {
     let expected = compute_bot_webhook_token(admin_password_hash, bot_id);
-    let a = expected.as_bytes();
-    let b = provided.trim().as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    crate::crypto::ct_eq(expected.as_bytes(), provided.trim().as_bytes())
 }
 
 /// Returns true if an active bot is due to run (not inside its cooldown window).

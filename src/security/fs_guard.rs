@@ -117,6 +117,7 @@ pub fn register_server_protected_paths(config_path: &Path, db_path: &Path) {
         "tool-pins.json",
         ".instance.lock",
         "fs_undo",
+        "undo_snapshots",
         "sandbox_profiles",
     ] {
         exact.push(normalize_protected_path(&config_dir.join(companion)));
@@ -144,7 +145,7 @@ pub fn is_server_secret_path(abs_path: &Path) -> bool {
     let file_name_lower = abs_path
         .file_name()
         .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
+        .map(|s| s.trim_end_matches(['.', ' ']).to_ascii_lowercase())
         .unwrap_or_default();
 
     // 1. Always-blocked mcp-server-box runtime/credential filenames anywhere
@@ -157,13 +158,16 @@ pub fn is_server_secret_path(abs_path: &Path) -> bool {
             | "mcp-server-box.db-shm"
             | "mcp-server-box.db-journal"
             | ".instance.lock"
-    ) {
+    ) || file_name_lower.starts_with("mcp-server-box.db.")
+    {
         return true;
     }
 
     // 2. Heuristic for unregistered mcp-server-box config.toml (and backups) sitting next to
     // `.master.key` or `mcp-server-box.db`
-    if file_name_lower == "config.toml" || file_name_lower.starts_with("config.toml.bak") {
+    if file_name_lower == "config.toml"
+        || (file_name_lower.starts_with("config.toml") && file_name_lower.contains(".bak"))
+    {
         if let Some(parent) = abs_path.parent() {
             if parent.join(".master.key").exists()
                 || parent.join("mcp-server-box.db").exists()
@@ -187,11 +191,19 @@ pub fn is_server_secret_path(abs_path: &Path) -> bool {
             let guard = dirs_lock.lock().unwrap_or_else(|e| e.into_inner());
             if guard.iter().any(|d| parent == d.as_path())
                 && (file_name_lower == "config.toml"
-                    || file_name_lower.starts_with("config.toml.bak")
+                    || (file_name_lower.starts_with("config.toml")
+                        && file_name_lower.contains(".bak"))
                     || file_name_lower.starts_with(".config.toml.tmp.")
+                    || file_name_lower.ends_with(".db")
+                    || file_name_lower.contains(".db-")
+                    || file_name_lower.contains(".db.")
                     || matches!(
                         file_name_lower.as_str(),
-                        "plugins.json" | "tool-pins.json" | "fs_undo" | "sandbox_profiles"
+                        "plugins.json"
+                            | "tool-pins.json"
+                            | "fs_undo"
+                            | "undo_snapshots"
+                            | "sandbox_profiles"
                     ))
             {
                 return true;
@@ -292,6 +304,17 @@ pub fn resolve_workspace_path(
                 rel
             );
         }
+        #[cfg(windows)]
+        if let Component::Normal(seg) = comp {
+            if let Some(s) = seg.to_str() {
+                if s.ends_with('.') || s.ends_with(' ') {
+                    bail!(
+                        "PATH_ESCAPE: trailing dot or space in path segment is forbidden on Windows ('{}')",
+                        rel
+                    );
+                }
+            }
+        }
     }
 
     let candidate = if rel.is_empty() || rel == "." {
@@ -299,6 +322,13 @@ pub fn resolve_workspace_path(
     } else {
         root.join(&rel_pb)
     };
+
+    // Reject dangling symlinks inside the workspace that point outside or to a non-existent target
+    if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+        if meta.file_type().is_symlink() && !candidate.exists() {
+            bail!("PATH_ESCAPE: dangling symbolic link '{}' is forbidden", rel);
+        }
+    }
 
     let resolved = if candidate.exists() {
         dunce::canonicalize(&candidate)

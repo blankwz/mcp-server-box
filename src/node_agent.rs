@@ -435,7 +435,26 @@ async fn execute_local_agent_tool(tool: &str, args: &Value) -> (bool, Value, Opt
                 return (false, Value::Null, Some("missing path".to_string()));
             };
             let path_owned = path.to_string();
-            match tokio::task::spawn_blocking(move || std::fs::read_to_string(&path_owned)).await {
+            match tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+                let cwd = std::env::current_dir()?;
+                let canon_cwd = dunce::canonicalize(&cwd)?;
+                let raw = std::path::Path::new(&path_owned);
+                let candidate = if raw.is_absolute() {
+                    raw.to_path_buf()
+                } else {
+                    canon_cwd.join(raw)
+                };
+                let canon = dunce::canonicalize(&candidate)?;
+                if !canon.starts_with(&canon_cwd) {
+                    anyhow::bail!("PATH_ESCAPE: remote fs_read is confined to agent working directory");
+                }
+                if crate::security::is_server_secret_path(&canon) {
+                    anyhow::bail!("PATH_FORBIDDEN: cannot read protected server file");
+                }
+                Ok(std::fs::read_to_string(&canon)?)
+            })
+            .await
+            {
                 Ok(Ok(content)) => {
                     let lines: Vec<&str> = content.lines().collect();
                     let preview: String =

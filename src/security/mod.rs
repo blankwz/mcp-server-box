@@ -142,6 +142,7 @@ pub fn is_mutating_or_exec_tool(tool_name: &str) -> bool {
             | "fs_delete"
             | "fs_move"
             | "fs_apply_edits"
+            | "fs_undo_edit"
             | "fs_rollback_batch"
             | "shell_exec"
             | "run_checks"
@@ -185,8 +186,13 @@ pub fn extract_client_ip(headers: &http::HeaderMap, peer_ip: &str) -> String {
         return normalized_peer.to_string();
     }
 
-    let raw = headers
-        .get("cf-connecting-ip")
+    // Only trust CF-Connecting-IP when CF-Ray is also present (prevents spoofing behind non-CF local proxies)
+    let cf_ip = if headers.contains_key("cf-ray") {
+        headers.get("cf-connecting-ip")
+    } else {
+        None
+    };
+    let raw = cf_ip
         .or_else(|| headers.get("true-client-ip"))
         .and_then(|v| v.to_str().ok())
         .map(str::trim)

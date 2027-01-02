@@ -615,10 +615,78 @@ async fn openapi_call_tool_handler(
         .unwrap_or("openapi")
         .to_string();
 
-    // Built-in tool execution with policy gate, HITL approval, and redaction
+    // Built-in tool execution with human-only, plugin, profile, policy gate, HITL approval, and redaction
+    if crate::mcp::is_human_only_operation(&tool_name) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!("HUMAN_ONLY_OPERATION: '{}' is restricted to Admin Web UI or local CLI", tool_name)
+            })),
+        )
+            .into_response();
+    }
+    if tool_name == "batch_pipeline"
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_BATCH_PIPELINE)
+            .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: builtin:batch-pipeline is disabled" })),
+        )
+            .into_response();
+    }
+    if tool_name.starts_with("gemini_api_")
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_GEMINI_API)
+            .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: builtin:gemini-api is disabled" })),
+        )
+            .into_response();
+    }
+    if tool_name.starts_with("gemini_web_")
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
+            .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: builtin:gemini-web is disabled" })),
+        )
+            .into_response();
+    }
+    if (tool_name.starts_with("bot_")
+        || tool_name.starts_with("patrol_")
+        || tool_name.starts_with("worker_"))
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
+            .await
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: builtin:bot-factory is disabled" })),
+        )
+            .into_response();
+    }
     let gate_res = {
         let cfg = state.config.read().await;
-        check_tool_gate(&cfg, &client.policy_id, &tool_name)
+        let profile = cfg.tool_profile_for_token(&client.token_name);
+        if !cfg.is_tool_allowed_by_profile(&profile, &tool_name) {
+            Err(anyhow!(
+                "TOOL_PROFILE_BLOCKED: tool '{}' is not permitted under token profile '{}'",
+                tool_name,
+                profile
+            ))
+        } else {
+            check_tool_gate(&cfg, &client.policy_id, &tool_name)
+        }
     };
     if let Err(e) = gate_res {
         let msg = e.to_string();
@@ -1178,6 +1246,16 @@ async fn authenticate_sse(
     query_token: Option<&str>,
     peer_ip: &str,
 ) -> Result<crate::security::AuthenticatedClient, (StatusCode, Json<Value>)> {
+    if !state
+        .plugins
+        .is_enabled(crate::plugins::BUILTIN_PROTOCOL_BRIDGE)
+        .await
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PLUGIN_DISABLED: builtin:protocol-bridge is disabled" })),
+        ));
+    }
     let client_ip = extract_client_ip(headers, peer_ip);
     let header_bearer = headers
         .get(http::header::AUTHORIZATION)
@@ -1186,9 +1264,29 @@ async fn authenticate_sse(
             v.strip_prefix("Bearer ")
                 .or_else(|| v.strip_prefix("bearer "))
         });
-    let token = header_bearer.or_else(|| query_token.map(str::trim).filter(|s| !s.is_empty()));
+    let (token, auth_source) = if let Some(b) = header_bearer {
+        (Some(b), crate::security::McpAuthSource::Bearer)
+    } else {
+        (
+            query_token.map(str::trim).filter(|s| !s.is_empty()),
+            crate::security::McpAuthSource::UrlToken,
+        )
+    };
+    let tunnel_url = state.tunnel.try_cached_tray_info().1;
     let cfg = state.config.read().await;
-    verify_mcp_bearer(&cfg, token, &client_ip).map_err(|e| {
+    if let Err(e) = crate::security::check_allowed_host_for_request(
+        &cfg.server.allowed_hosts,
+        &cfg.server.bind,
+        tunnel_url.as_deref(),
+        headers,
+        peer_ip,
+    ) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": e.to_string() })),
+        ));
+    }
+    crate::security::verify_mcp_credential(&cfg, token, auth_source, &client_ip).map_err(|e| {
         (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": e.to_string() })),
@@ -1253,6 +1351,14 @@ async fn sse_connect_impl(
         hub.retain(|_, s| {
             !s.tx.is_closed() && s.created_at.elapsed() < Duration::from_secs(21_600)
         });
+        const MAX_SSE_SESSIONS: usize = 128;
+        if hub.len() >= MAX_SSE_SESSIONS {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": "SSE_SESSION_LIMIT_REACHED: too many active SSE sessions" })),
+            )
+                .into_response();
+        }
         hub.insert(
             session_id.clone(),
             SseSession {
@@ -1313,6 +1419,33 @@ async fn sse_message_handler(
         };
         (sess.tx.clone(), sess.client.clone(), sess.group_id.clone())
     };
+
+    // Re-check Kill Switch and token revocation/expiry on every SSE /message request
+    {
+        let cfg = state.config.read().await;
+        if cfg.security.kill_switch {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "KILL_SWITCH_ACTIVE: server is paused by Kill Switch" })),
+            )
+                .into_response();
+        }
+        let token_still_active = cfg.tokens.iter().any(|t| {
+            t.name == client.token_name
+                && !t.revoked
+                && t.expires_at
+                    .map(|exp| exp > chrono::Utc::now())
+                    .unwrap_or(true)
+        });
+        if !token_still_active {
+            sse_sessions().lock().await.remove(&q.session_id);
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "SSE session token has been revoked or expired" })),
+            )
+                .into_response();
+        }
+    }
 
     let id = req.get("id").cloned();
     let method = req

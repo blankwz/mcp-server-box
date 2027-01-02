@@ -162,8 +162,33 @@ impl FsUndoManager {
 
     /// Undo a prior edit by `edit_id` or most recent snapshot matching `(workspace, path)`.
     /// Enforces SHA-256 conflict check unless `force == true`.
+    #[allow(dead_code)]
     pub fn undo(
         &self,
+        workspace: &str,
+        edit_id: Option<&str>,
+        rel_path: Option<&str>,
+        force: bool,
+    ) -> Result<UndoEditOutcome> {
+        self.undo_inner(None, workspace, edit_id, rel_path, force)
+    }
+
+    /// Undo a prior edit while re-validating `(workspace, path)` against active `AppConfig`
+    /// workspace sandbox and write permissions.
+    pub fn undo_with_config(
+        &self,
+        cfg: &crate::config::AppConfig,
+        workspace: &str,
+        edit_id: Option<&str>,
+        rel_path: Option<&str>,
+        force: bool,
+    ) -> Result<UndoEditOutcome> {
+        self.undo_inner(Some(cfg), workspace, edit_id, rel_path, force)
+    }
+
+    fn undo_inner(
+        &self,
+        cfg: Option<&crate::config::AppConfig>,
         workspace: &str,
         edit_id: Option<&str>,
         rel_path: Option<&str>,
@@ -203,7 +228,32 @@ impl FsUndoManager {
             }
         };
 
-        let target_abs = PathBuf::from(&target_rec.abs_path);
+        let target_abs = if let Some(app_cfg) = cfg {
+            let resolved = crate::security::resolve_workspace_path(
+                app_cfg,
+                &target_rec.workspace,
+                &target_rec.path,
+                true,
+            )?;
+            resolved.abs_path
+        } else {
+            let p = PathBuf::from(&target_rec.abs_path);
+            if crate::security::is_server_secret_path(&p) {
+                bail!(
+                    "PATH_ESCAPE: refusing to undo protected server file '{}'",
+                    target_rec.path
+                );
+            }
+            p
+        };
+        if let Ok(meta) = std::fs::symlink_metadata(&target_abs) {
+            if meta.file_type().is_symlink() {
+                bail!(
+                    "PATH_ESCAPE: refusing to restore over symbolic link '{}'",
+                    target_rec.path
+                );
+            }
+        }
         let current_bytes = std::fs::read(&target_abs)
             .with_context(|| format!("failed to read current target file '{}'", target_rec.path))?;
         let current_sha = sha256_bytes_hex(&current_bytes);
@@ -224,8 +274,34 @@ impl FsUndoManager {
                 target_rec.snapshot_file
             )
         })?;
-        std::fs::write(&target_abs, &original_bytes)
-            .with_context(|| format!("failed to restore '{}'", target_rec.path))?;
+        // Write via sibling temp file + rename to avoid following symlinks or partial writes
+        if let Some(parent) = target_abs.parent() {
+            let tmp_name = format!(
+                ".mcpbox_undo_{}.tmp",
+                &uuid::Uuid::new_v4().simple().to_string()[..10]
+            );
+            let tmp_path = parent.join(tmp_name);
+            std::fs::write(&tmp_path, &original_bytes)
+                .with_context(|| format!("failed to stage undo for '{}'", target_rec.path))?;
+            if std::fs::rename(&tmp_path, &target_abs).is_err() {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = std::fs::remove_file(&target_abs);
+                    std::fs::rename(&tmp_path, &target_abs).with_context(|| {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        format!("failed to restore '{}'", target_rec.path)
+                    })?;
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    bail!("failed to atomically restore '{}'", target_rec.path);
+                }
+            }
+        } else {
+            std::fs::write(&target_abs, &original_bytes)
+                .with_context(|| format!("failed to restore '{}'", target_rec.path))?;
+        }
 
         // Consume this snapshot from queue so repeated undo walks backwards cleanly
         {

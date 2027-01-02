@@ -1167,7 +1167,7 @@ pub async fn process_inbound_message(
     // Handle verified allowlisted slash commands (/reply Q-xxx ..., /approve <id>, /deny <id>, /bot ...)
     // even when AI auto_reply is disabled.
     if let Some(cmd_reply) =
-        crate::ask_user::try_handle_inbound_command(&state, &ch, &sender_name, &text)
+        crate::ask_user::try_handle_inbound_command(&state, &ch, &sender_name, &text).await
     {
         let _ = send_channel_message(&state, &ch, Some(peer_id.as_str()), &cmd_reply).await;
         return;
@@ -1305,9 +1305,18 @@ pub async fn inbound_webhook_handler(
             .into_response();
     }
 
-    // Verify optional verify_token
-    if !ch.verify_token.trim().is_empty() {
-        let expected = ch.verify_token.trim();
+    // Fail closed if verify_token is unconfigured to prevent unauthenticated webhook spoofing
+    let expected = ch.verify_token.trim();
+    if expected.is_empty() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "渠道未配置 verify_token，为防止伪造入站回调，请先在渠道配置中设置 verify_token"
+            })),
+        )
+            .into_response();
+    }
+    {
         let hdr_tok = headers
             .get("x-channel-token")
             .and_then(|v| v.to_str().ok())

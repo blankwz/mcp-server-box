@@ -184,11 +184,14 @@ fn load_or_create_master_key(config_path: &Path) -> [u8; 32] {
     rand::rng().fill_bytes(&mut key);
     let _ = std::fs::create_dir_all(dir);
     let encoded = hex::encode(key);
-    let final_key = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&key_path)
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+    let final_key = match open_opts.open(&key_path) {
         Ok(mut f) => {
             use std::io::Write;
             let _ = f.write_all(encoded.as_bytes());
@@ -204,11 +207,22 @@ fn load_or_create_master_key(config_path: &Path) -> [u8; 32] {
                 existing
             } else {
                 let _ = std::fs::write(&key_path, encoded);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ =
+                        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+                }
                 key
             }
         }
         Err(_) => {
             let _ = std::fs::write(&key_path, encoded);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+            }
             key
         }
     };

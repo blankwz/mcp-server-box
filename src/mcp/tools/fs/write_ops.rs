@@ -677,8 +677,15 @@ pub(super) async fn rollback_batch_snapshots(
         }
     }
     let mut restored = Vec::new();
+    let cfg_snapshot = state.config.read().await.clone();
     for (sid, snap) in snaps {
-        let target = std::path::PathBuf::from(&snap.summary.abs_path);
+        let resolved = resolve_workspace_path(
+            &cfg_snapshot,
+            &snap.summary.workspace,
+            &snap.summary.rel_path,
+            true,
+        )?;
+        let target = resolved.abs_path;
         if snap.summary.existed {
             if let Some(blob) = snap.original_blob {
                 atomic_write_bytes(&target, &blob).await?;
@@ -724,9 +731,10 @@ pub(in crate::mcp::tools) async fn tool_fs_undo_edit(
     let path = arg_str(args, "path");
     let force = arg_bool(args, "force").unwrap_or(false);
 
-    let resolved = {
+    let (resolved, cfg_snapshot) = {
         let cfg = state.config.read().await;
-        resolve_workspace_path(&cfg, ws_raw, ".", true)?
+        let r = resolve_workspace_path(&cfg, ws_raw, ".", true)?;
+        (r, cfg.clone())
     };
     let canonical_ws = resolved.workspace_name;
     let base_ws = canonical_ws
@@ -734,6 +742,9 @@ pub(in crate::mcp::tools) async fn tool_fs_undo_edit(
         .map(|(b, _)| b)
         .unwrap_or(&canonical_ws);
     check_workspace_access(&client.allowed_workspaces, base_ws)?;
-    let outcome = state.fs_undo.undo(&canonical_ws, edit_id, path, force)?;
+    let outcome =
+        state
+            .fs_undo
+            .undo_with_config(&cfg_snapshot, &canonical_ws, edit_id, path, force)?;
     Ok(serde_json::to_string_pretty(&outcome)?)
 }

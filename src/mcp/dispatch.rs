@@ -203,6 +203,36 @@ impl McpBoxHandler {
             return Ok(CallToolResult::error(vec![Content::text(msg)]));
         }
 
+        // Global Kill Switch & per-token Tool Profile gate before ANY dispatch branch
+        // (covers proxied upstreams, ops-toolbox, channels, rustxng, REST bridges, external plugins, and built-in tools)
+        let approval_args_full = {
+            let cfg = self.state.config.read().await;
+            if let Err(e) = crate::security::check_kill_switch(&cfg) {
+                return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
+            }
+            let profile = cfg.tool_profile_for_token(&client.token_name);
+            if !cfg.is_tool_allowed_by_profile(&profile, &tool_name) {
+                let msg = format!(
+                    "TOOL_PROFILE_BLOCKED [reason=profile_blocked, profile={}]: tool '{}' is not permitted under token profile '{}'. Adjust the token's tool_profile in Admin UI -> Tokens if needed.",
+                    profile, tool_name, profile
+                );
+                return Ok(CallToolResult::error(vec![Content::text(msg)]));
+            }
+            let raw_full = serde_json::to_string(&args).unwrap_or_else(|_| "{}".to_string());
+            let (redacted_summary, _) =
+                crate::redaction::redact_text(&args_summary, &cfg.security.redaction);
+            args_summary = redacted_summary;
+            if raw_full.len() <= 64 * 1024 {
+                raw_full
+            } else {
+                let mut cut = 64 * 1024;
+                while cut > 0 && !raw_full.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                raw_full[..cut].to_string()
+            }
+        };
+
         // Resolve canonical workspace name (if this tool targets a workspace) for workspace-scoped audit logs
         let audit_workspace = {
             let explicit_ws = args
@@ -456,13 +486,17 @@ impl McpBoxHandler {
                 if let Err(e) = crate::security::check_kill_switch(&cfg) {
                     return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
                 }
-                if tool_name == "ops_task_run" && cfg.security.mode == SecurityMode::Readonly {
-                    // Allow prompt analysis in readonly, block script execution in readonly
+                if tool_name == "ops_task_run"
+                    && (cfg.security.mode == SecurityMode::Readonly
+                        || (client.policy_id == "low"
+                            && !cfg.is_tool_enabled_for_policy(&client.policy_id, &tool_name)))
+                {
+                    // Allow prompt analysis in readonly, block script execution in readonly or low policy
                     let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
                     if let Some(t) = cfg.ops_toolbox.tasks.iter().find(|t| t.id == tid) {
                         if t.kind == crate::config::OpsTaskKind::ApprovedScript {
                             return Ok(CallToolResult::error(vec![Content::text(
-                                "READONLY_MODE: script ops tasks are blocked in global readonly mode",
+                                "POLICY_DENIED: script ops tasks are blocked in readonly mode or read-only policy 'low'",
                             )]));
                         }
                     }
@@ -617,10 +651,12 @@ impl McpBoxHandler {
                     return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
                 }
                 if tool_name == "channel_send"
-                    && matches!(cfg.security.mode, crate::config::SecurityMode::Readonly)
+                    && (matches!(cfg.security.mode, crate::config::SecurityMode::Readonly)
+                        || (client.policy_id == "low"
+                            && !cfg.is_tool_enabled_for_policy(&client.policy_id, &tool_name)))
                 {
                     return Ok(CallToolResult::error(vec![Content::text(
-                        "READONLY_MODE: 当前处于只读安全模式，禁止通过 MCP 发送外部渠道消息。",
+                        "POLICY_DENIED: 当前处于只读模式或只读策略 'low'，禁止通过 MCP 发送外部渠道消息。",
                     )]));
                 }
                 (
@@ -1123,15 +1159,35 @@ impl McpBoxHandler {
             }
         }
 
-        // Dispatch external Magpie/OpenCode plugin tools (before built-in policy gate)
+        // Dispatch external Magpie/OpenCode plugin tools (enforce Readonly & low-policy guard)
         let ext_tools = self.state.plugins.list_external_tools().await;
         if ext_tools.iter().any(|t| t.full_name == tool_name) {
-            let approval_cfg = self.state.config.read().await.security.approval.clone();
+            let approval_cfg = {
+                let cfg = self.state.config.read().await;
+                if let Err(e) = crate::security::check_kill_switch(&cfg) {
+                    return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
+                }
+                if cfg.security.mode == SecurityMode::Readonly {
+                    return Ok(CallToolResult::error(vec![Content::text(format!(
+                        "READONLY_MODE: external plugin tool '{}' is blocked in global Readonly mode",
+                        tool_name
+                    ))]));
+                }
+                if client.policy_id == "low"
+                    && !cfg.is_tool_enabled_for_policy(&client.policy_id, &tool_name)
+                {
+                    return Ok(CallToolResult::error(vec![Content::text(format!(
+                        "POLICY_DENIED: external plugin tool '{}' is not permitted under read-only policy 'low'",
+                        tool_name
+                    ))]));
+                }
+                cfg.security.approval.clone()
+            };
             if let Some(reason) = self.state.approvals.check_requires_approval(
                 &approval_cfg,
                 &client.token_name,
                 &tool_name,
-                &args_summary,
+                &approval_args_full,
             ) {
                 if let Err(msg) = self
                     .state
@@ -1439,7 +1495,7 @@ impl McpBoxHandler {
             &approval_cfg,
             &client.token_name,
             &tool_name,
-            &args_summary,
+            &approval_args_full,
         ) {
             let state_for_im = Arc::clone(&self.state);
             if let Err(msg) = self
@@ -1498,7 +1554,20 @@ impl McpBoxHandler {
 
         // Execute tool (includes Gate 5: path sandbox / env masking / probe host / policy cmd whitelist)
         let exec_res = tokio::select! {
-            res = tools::dispatch_tool(&self.state, &client, &tool_name, &args) => res,
+            res = async {
+                if tool_name == "batch_pipeline" {
+                    let out = tools::pipeline::tool_batch_pipeline(
+                        &self.state,
+                        &client,
+                        &args,
+                        active_group_id.as_deref(),
+                    )
+                    .await?;
+                    Ok(vec![Content::text(out)])
+                } else {
+                    tools::dispatch_tool(&self.state, &client, &tool_name, &args).await
+                }
+            } => res,
             _ = cancel_rx => Err(anyhow::anyhow!(
                 "CANCELLED_BY_ADMIN: in-flight request '{}' for tool '{}' was cancelled from Admin UI",
                 inflight_id,

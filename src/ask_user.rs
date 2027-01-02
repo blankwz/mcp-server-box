@@ -25,13 +25,8 @@ fn option_action_registry() -> &'static Mutex<HashMap<String, Vec<AskOptionActio
     REG.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn execute_bound_option_action(state: &Arc<AppState>, action: &AskOptionAction) -> String {
-    if state
-        .config
-        .try_read()
-        .map(|c| c.security.kill_switch)
-        .unwrap_or(false)
-    {
+async fn execute_bound_option_action(state: &Arc<AppState>, action: &AskOptionAction) -> String {
+    if state.config.read().await.security.kill_switch {
         return "（已跳过快捷动作：全局 Kill Switch 已启用）".to_string();
     }
     let kind = action.kind.trim().to_ascii_lowercase();
@@ -40,42 +35,60 @@ fn execute_bound_option_action(state: &Arc<AppState>, action: &AskOptionAction) 
         return "（已跳过快捷动作：target 为空）".to_string();
     }
     match kind.as_str() {
-        "bot_pause" => match state.db.upsert_bot_blueprint(
-            Some(&target),
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            None,
-            None,
-            None,
-            "paused",
-        ) {
-            Ok(_) => format!(" | 已秒执行：暂停 Bot {}", target),
-            Err(e) => format!(" | 快捷动作失败({})：{}", target, e),
-        },
-        "bot_resume" => match state.db.upsert_bot_blueprint(
-            Some(&target),
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            None,
-            None,
-            None,
-            "active",
-        ) {
-            Ok(_) => format!(" | 已秒执行：恢复 Bot {}", target),
-            Err(e) => format!(" | 快捷动作失败({})：{}", target, e),
-        },
+        "bot_pause" => {
+            let t = target.clone();
+            match state
+                .db
+                .run(move |db| {
+                    db.upsert_bot_blueprint(
+                        Some(&t),
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        None,
+                        None,
+                        None,
+                        "paused",
+                    )
+                })
+                .await
+            {
+                Ok(_) => format!(" | 已秒执行：暂停 Bot {}", target),
+                Err(e) => format!(" | 快捷动作失败({})：{}", target, e),
+            }
+        }
+        "bot_resume" => {
+            let t = target.clone();
+            match state
+                .db
+                .run(move |db| {
+                    db.upsert_bot_blueprint(
+                        Some(&t),
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        None,
+                        None,
+                        None,
+                        "active",
+                    )
+                })
+                .await
+            {
+                Ok(_) => format!(" | 已秒执行：恢复 Bot {}", target),
+                Err(e) => format!(" | 快捷动作失败({})：{}", target, e),
+            }
+        }
         "bot_clear_pending" => {
             match state
                 .db
@@ -268,7 +281,7 @@ pub fn spawn_approval_im_broadcast(
 ///
 /// Returns `Some(reply_text)` when the message matched a control command (handled),
 /// or `None` when the message should continue through normal IM chat processing.
-pub fn try_handle_inbound_command(
+pub async fn try_handle_inbound_command(
     state: &Arc<AppState>,
     ch: &ChannelConfig,
     sender_name: &str,
@@ -280,6 +293,18 @@ pub fn try_handle_inbound_command(
     }
     let mut parts = trimmed.splitn(3, char::is_whitespace);
     let cmd = parts.next()?.to_ascii_lowercase();
+    if !matches!(cmd.as_str(), "/reply" | "/r" | "/approve" | "/deny") {
+        return None;
+    }
+    // Require explicit Allowlist mode with non-empty allowed_senders for privileged IM slash commands
+    if ch.access_mode != crate::config::ChannelAccessMode::Allowlist
+        || ch.allowed_senders.is_empty()
+    {
+        return Some(
+            "安全拒绝：仅允许配置了白名单（allowlist）模式的渠道执行 /approve、/deny、/reply 指令。"
+                .to_string(),
+        );
+    }
 
     match cmd.as_str() {
         "/reply" | "/r" => {
@@ -289,7 +314,12 @@ pub fn try_handle_inbound_command(
                 return Some("用法: /reply <问题ID，如 Q-001> <答复内容或选项序号>".to_string());
             }
             let normalized_id = qid.to_ascii_uppercase();
-            let existing = match state.db.get_async_question(&normalized_id) {
+            let qid_lookup = normalized_id.clone();
+            let existing = match state
+                .db
+                .run(move |db| db.get_async_question(&qid_lookup))
+                .await
+            {
                 Ok(Some(q)) => q,
                 Ok(None) => return Some(format!("未找到异步提问 '{}'", normalized_id)),
                 Err(e) => return Some(format!("查询提问失败: {}", e)),
@@ -311,12 +341,16 @@ pub fn try_handle_inbound_command(
                 answer_raw.to_string()
             };
             let by = format!("im:{}:{}", ch.kind.as_str(), sender_name);
+            let qid_ans = normalized_id.clone();
+            let ans_clone = resolved_answer.clone();
+            let by_clone = by.clone();
             match state
                 .db
-                .answer_async_question(&normalized_id, &resolved_answer, &by)
+                .run(move |db| db.answer_async_question(&qid_ans, &ans_clone, &by_clone))
+                .await
             {
                 Ok(Some(updated)) => {
-                    let action_note = option_action_registry()
+                    let bound_act = option_action_registry()
                         .lock()
                         .ok()
                         .and_then(|mut reg| reg.remove(&normalized_id))
@@ -324,9 +358,11 @@ pub fn try_handle_inbound_command(
                             actions.into_iter().find(|a| {
                                 a.option.trim().eq_ignore_ascii_case(resolved_answer.trim())
                             })
-                        })
-                        .map(|act| execute_bound_option_action(state, &act))
-                        .unwrap_or_default();
+                        });
+                    let action_note = match bound_act {
+                        Some(act) => execute_bound_option_action(state, &act).await,
+                        None => String::new(),
+                    };
                     Some(format!(
                         "已记录答复 [{}]：{}{}",
                         updated.id,
@@ -426,7 +462,9 @@ mod tests {
 
         // Reply via IM command with numeric option shortcut "2" -> "清空"
         let ch = sample_channel(vec!["user_ok".to_string()]);
-        let reply = try_handle_inbound_command(&state, &ch, "Alice", "/reply Q-001 2").unwrap();
+        let reply = try_handle_inbound_command(&state, &ch, "Alice", "/reply Q-001 2")
+            .await
+            .unwrap();
         assert!(reply.contains("清空"));
 
         let loaded = state.db.get_async_question("Q-001").unwrap().unwrap();
@@ -435,7 +473,9 @@ mod tests {
         assert_eq!(loaded.answered_by.as_deref(), Some("im:telegram:Alice"));
 
         // Duplicate reply rejected cleanly
-        let dup = try_handle_inbound_command(&state, &ch, "Alice", "/reply Q-001 1").unwrap();
+        let dup = try_handle_inbound_command(&state, &ch, "Alice", "/reply Q-001 1")
+            .await
+            .unwrap();
         assert!(dup.contains("无法重复答复"));
 
         // Bound whitelisted option_action executes immediately on /reply
@@ -479,6 +519,7 @@ mod tests {
             "Alice",
             &format!("/reply {} 1", q2.question.id),
         )
+        .await
         .unwrap();
         assert!(exec_reply.contains("已秒执行：暂停 Bot"));
         let bot_after = state.db.get_bot_blueprint(&bot.id).unwrap().unwrap();

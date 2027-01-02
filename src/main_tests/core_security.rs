@@ -170,11 +170,24 @@ fn test_extract_client_ip_and_windows_path_and_workspace_aliases() {
         "cf-connecting-ip",
         HeaderValue::from_static("198.51.100.42"),
     );
+    h.insert("cf-ray", HeaderValue::from_static("8a1b2c3d4e5f-SJC"));
     h.insert(
         "x-forwarded-for",
         HeaderValue::from_static("203.0.113.9, 10.0.0.1"),
     );
     assert_eq!(extract_client_ip(&h, "127.0.0.1"), "198.51.100.42");
+
+    // Spoofed CF-Connecting-IP without CF-Ray must not override X-Forwarded-For
+    let mut spoofed_cf = HeaderMap::new();
+    spoofed_cf.insert(
+        "cf-connecting-ip",
+        HeaderValue::from_static("198.51.100.42"),
+    );
+    spoofed_cf.insert(
+        "x-forwarded-for",
+        HeaderValue::from_static("203.0.113.9, 10.0.0.1"),
+    );
+    assert_eq!(extract_client_ip(&spoofed_cf, "127.0.0.1"), "203.0.113.9");
 
     let mut xff = HeaderMap::new();
     xff.insert(

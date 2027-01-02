@@ -382,7 +382,7 @@ export function SessionsPage() {
       qs.set('format', 'csv');
       const token = getAdminToken();
       const resp = await fetch(`/api/admin/usage/requests?${qs.toString()}`, {
-        headers: token ? { Authorization: `Bearer ${token}`, 'x-admin-token': token } : {},
+        headers: token ? { 'x-admin-token': token } : {},
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const blob = await resp.blob();

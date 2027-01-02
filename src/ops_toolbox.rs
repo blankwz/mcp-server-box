@@ -551,6 +551,12 @@ Return ONLY a valid JSON object matching this exact schema (no Markdown prose ou
         ops_cfg.smtp.default_to.trim().to_string()
     };
 
+    let redaction_cfg = state.config.read().await.security.redaction.clone();
+    let (redacted_summary, _) = crate::redaction::redact_text(&summary, &redaction_cfg);
+    let (redacted_raw, _) = crate::redaction::redact_text(&raw_output, &redaction_cfg);
+    let summary = redacted_summary;
+    let raw_output = redacted_raw;
+
     let draft_report = OpsReportRecord {
         id: 0,
         created_at: Utc::now().to_rfc3339(),

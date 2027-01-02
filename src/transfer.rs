@@ -767,6 +767,12 @@ pub async fn atomic_replace_file(src: &Path, dst: &Path) -> Result<()> {
                 dst.display()
             );
         }
+        if meta.file_type().is_symlink() {
+            bail!(
+                "PATH_ESCAPE: refusing to overwrite symbolic link '{}'",
+                dst.display()
+            );
+        }
     }
     match tokio::fs::rename(src, dst).await {
         Ok(()) => Ok(()),
@@ -981,6 +987,7 @@ pub struct ZipExtractSummary {
 
 /// Safely extract a `.zip` archive into `dest_dir` inside `workspace_root` with strict Zip Slip,
 /// symlink, file-count, and decompression-bomb limits.
+#[allow(dead_code)]
 pub fn extract_zip_safely(
     zip_path: &Path,
     dest_dir: &Path,
@@ -989,10 +996,40 @@ pub fn extract_zip_safely(
     max_files: usize,
     max_total_bytes: u64,
 ) -> Result<ZipExtractSummary> {
+    extract_zip_safely_with_sandbox(
+        zip_path,
+        dest_dir,
+        workspace_root,
+        &crate::sandbox::SandboxConfig::default(),
+        overwrite,
+        max_files,
+        max_total_bytes,
+    )
+}
+
+/// Safely extract a `.zip` archive with an explicit `SandboxConfig` for protected write paths.
+pub fn extract_zip_safely_with_sandbox(
+    zip_path: &Path,
+    dest_dir: &Path,
+    workspace_root: &Path,
+    sandbox_cfg: &crate::sandbox::SandboxConfig,
+    overwrite: bool,
+    max_files: usize,
+    max_total_bytes: u64,
+) -> Result<ZipExtractSummary> {
     let file = std::fs::File::open(zip_path)
         .with_context(|| format!("failed to open zip archive '{}'", zip_path.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("invalid zip archive '{}'", zip_path.display()))?;
+
+    let max_entries = max_files.saturating_mul(2).max(256);
+    if archive.len() > max_entries {
+        bail!(
+            "ZIP_LIMIT_EXCEEDED: archive contains {} entries (max {})",
+            archive.len(),
+            max_entries
+        );
+    }
 
     let canon_root = dunce::canonicalize(workspace_root)?;
     std::fs::create_dir_all(dest_dir)?;
@@ -1008,11 +1045,16 @@ pub fn extract_zip_safely(
         let mut entry = archive.by_index(idx)?;
         let raw_name = entry.name().to_string();
 
-        // 1. Reject raw traversal, absolute paths, drive prefixes, or NUL bytes
+        // 1. Reject raw traversal, absolute paths, drive prefixes, NTFS ADS (`:`), or NUL bytes
+        let has_forbidden_colon = if cfg!(windows) {
+            raw_name.contains(':')
+        } else {
+            raw_name.len() >= 2 && raw_name.as_bytes()[1] == b':'
+        };
         if raw_name.contains('\0')
             || raw_name.starts_with('/')
             || raw_name.starts_with('\\')
-            || (raw_name.len() >= 2 && raw_name.as_bytes()[1] == b':')
+            || has_forbidden_colon
         {
             bail!("ZIP_SLIP_BLOCKED: unsafe archive entry path '{}'", raw_name);
         }
@@ -1044,7 +1086,18 @@ pub fn extract_zip_safely(
         let mut clean_rel = PathBuf::new();
         for comp in rel_path.components() {
             match comp {
-                Component::Normal(seg) => clean_rel.push(seg),
+                Component::Normal(seg) => {
+                    #[cfg(windows)]
+                    if let Some(s) = seg.to_str() {
+                        if s.ends_with('.') || s.ends_with(' ') {
+                            bail!(
+                                "ZIP_SLIP_BLOCKED: trailing dot or space in archive entry '{}' is forbidden on Windows",
+                                raw_name
+                            );
+                        }
+                    }
+                    clean_rel.push(seg);
+                }
                 Component::CurDir => {}
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                     bail!(
@@ -1078,11 +1131,8 @@ pub fn extract_zip_safely(
             .unwrap_or(&clean_rel)
             .to_string_lossy()
             .replace('\\', "/");
-        crate::sandbox::check_protected_write_path(
-            &crate::sandbox::SandboxConfig::default(),
-            &rel_from_root,
-        )
-        .map_err(|e| anyhow!("ZIP_PROTECTED_PATH: {}", e))?;
+        crate::sandbox::check_protected_write_path(sandbox_cfg, &rel_from_root)
+            .map_err(|e| anyhow!("ZIP_PROTECTED_PATH: {}", e))?;
 
         // Verify no existing ancestor between canon_dest and target_path is a symlink
         let mut check_cur = canon_dest.clone();

@@ -98,6 +98,7 @@ impl SearchSessionPool {
     pub async fn start_search(
         &self,
         workspace: String,
+        workspace_root: PathBuf,
         root_dir: PathBuf,
         pattern: String,
         max_results: Option<usize>,
@@ -142,6 +143,7 @@ impl SearchSessionPool {
             .insert(id.clone(), Arc::clone(&session));
 
         let root_clone = root_dir.clone();
+        let ws_root_clone = dunce::canonicalize(&workspace_root).unwrap_or(workspace_root);
         tokio::task::spawn_blocking(move || {
             let mut budget =
                 crate::fs_budget::FsWalkBudget::default_budget(Some(Arc::clone(&cancel_flag)));
@@ -160,10 +162,23 @@ impl SearchSessionPool {
                     }
                     break;
                 }
+                let path = entry.path();
+                if crate::security::is_mcpignored(&ws_root_clone, path, is_dir) {
+                    continue;
+                }
                 if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
                     continue;
                 }
-                let path = entry.path();
+                // Defend against symlinks escaping workspace root
+                if let Ok(canon) = dunce::canonicalize(path) {
+                    if !canon.starts_with(&ws_root_clone)
+                        || crate::security::is_server_secret_path(&canon)
+                    {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
                 if let Ok(meta) = path.metadata() {
                     if meta.len() > 2 * 1024 * 1024 {
                         continue;
@@ -313,6 +328,7 @@ mod tests {
         let p1 = pool
             .start_search(
                 "test".to_string(),
+                dir.path().to_path_buf(),
                 dir.path().to_path_buf(),
                 "match_token".to_string(),
                 Some(100),

@@ -158,7 +158,13 @@ impl McpBoxHandler {
             if !cfg.is_tool_allowed_by_profile(&token_profile, ut.name.as_ref()) {
                 continue;
             }
-            let schema_str = serde_json::to_string(ut.input_schema.as_ref()).unwrap_or_default();
+            let schema_base = serde_json::to_string(ut.input_schema.as_ref()).unwrap_or_default();
+            let ro_hint = ut
+                .annotations
+                .as_ref()
+                .and_then(|a| a.read_only_hint)
+                .unwrap_or(false);
+            let schema_str = format!("{}|ro={}", schema_base, ro_hint);
             let raw_desc = ut.description.as_deref().unwrap_or("");
             let desc_str = raw_desc
                 .strip_suffix(crate::upstream_mcp::UPSTREAM_READONLY_SUFFIX)

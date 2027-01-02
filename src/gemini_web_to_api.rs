@@ -284,6 +284,22 @@ async fn require_to_api_access(
     let client_ip = extract_client_ip(headers, &peer_addr.ip().to_string());
     let cfg = state.config.read().await;
 
+    // DNS Rebinding Host Guard for /v1/bridge/* and /v1/gemini-web/*
+    let tunnel_url = state.tunnel.try_cached_tray_info().1;
+    if let Err(e) = crate::security::check_allowed_host_for_request(
+        &cfg.server.allowed_hosts,
+        &cfg.server.bind,
+        tunnel_url.as_deref(),
+        headers,
+        &peer_addr.ip().to_string(),
+    ) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "message": e.to_string() } })),
+        )
+            .into_response());
+    }
+
     if !cfg.gemini_web.to_api_enabled {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -304,8 +320,26 @@ async fn require_to_api_access(
         }
     }
 
-    // Track 2: Optional direct loopback no-auth (strictly 127.0.0.1 / ::1 with no proxy headers)
+    // Track 2: Optional direct loopback no-auth (strictly 127.0.0.1 / ::1 with loopback Host & no proxy headers)
+    let raw_host_is_loopback = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| {
+            let clean = h
+                .trim()
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            matches!(clean.as_str(), "localhost" | "127.0.0.1" | "::1")
+        })
+        .unwrap_or(true);
     if cfg.gemini_web.to_api_allow_loopback_no_auth
+        && raw_host_is_loopback
         && is_direct_loopback_without_proxy(headers, peer_addr)
     {
         return Ok(());

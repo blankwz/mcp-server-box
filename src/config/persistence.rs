@@ -196,15 +196,47 @@ impl AppConfig {
         } else if !cfg.magpie.api_key.is_empty() {
             had_plaintext_secrets = true;
         }
+        if cfg.gemini_web.to_api_key.starts_with("enc:v1:") {
+            let dec = crate::crypto::decrypt_secret(path, &cfg.gemini_web.to_api_key);
+            if !dec.is_empty() {
+                cfg.gemini_web.to_api_key = dec;
+            }
+        } else if !cfg.gemini_web.to_api_key.is_empty() {
+            had_plaintext_secrets = true;
+        }
+        if cfg.ops_toolbox.webhook_url.starts_with("enc:v1:") {
+            let dec = crate::crypto::decrypt_secret(path, &cfg.ops_toolbox.webhook_url);
+            if !dec.is_empty() {
+                cfg.ops_toolbox.webhook_url = dec;
+            }
+        } else if !cfg.ops_toolbox.webhook_url.is_empty() {
+            had_plaintext_secrets = true;
+        }
         if !cfg.ops_toolbox.smtp.password.is_empty()
             && !cfg.ops_toolbox.smtp.password.starts_with("enc:v1:")
         {
             had_plaintext_secrets = true;
         }
-        for ch in &cfg.channels.items {
+        for ch in &mut cfg.channels.items {
             if (!ch.bot_token.is_empty() && !ch.bot_token.starts_with("enc:v1:"))
                 || (!ch.app_secret.is_empty() && !ch.app_secret.starts_with("enc:v1:"))
             {
+                had_plaintext_secrets = true;
+            }
+            if ch.verify_token.starts_with("enc:v1:") {
+                let dec = crate::crypto::decrypt_secret(path, &ch.verify_token);
+                if !dec.is_empty() {
+                    ch.verify_token = dec;
+                }
+            } else if !ch.verify_token.is_empty() {
+                had_plaintext_secrets = true;
+            }
+            if ch.webhook_url.starts_with("enc:v1:") {
+                let dec = crate::crypto::decrypt_secret(path, &ch.webhook_url);
+                if !dec.is_empty() {
+                    ch.webhook_url = dec;
+                }
+            } else if !ch.webhook_url.is_empty() {
                 had_plaintext_secrets = true;
             }
         }
@@ -307,6 +339,14 @@ impl AppConfig {
         if !to_save.magpie.api_key.is_empty() {
             to_save.magpie.api_key = crate::crypto::encrypt_secret(path, &to_save.magpie.api_key);
         }
+        if !to_save.gemini_web.to_api_key.is_empty() {
+            to_save.gemini_web.to_api_key =
+                crate::crypto::encrypt_secret(path, &to_save.gemini_web.to_api_key);
+        }
+        if !to_save.ops_toolbox.webhook_url.is_empty() {
+            to_save.ops_toolbox.webhook_url =
+                crate::crypto::encrypt_secret(path, &to_save.ops_toolbox.webhook_url);
+        }
         if !to_save.ops_toolbox.smtp.password.is_empty() {
             to_save.ops_toolbox.smtp.password =
                 crate::crypto::encrypt_secret(path, &to_save.ops_toolbox.smtp.password);
@@ -317,6 +357,12 @@ impl AppConfig {
             }
             if !ch.app_secret.is_empty() {
                 ch.app_secret = crate::crypto::encrypt_secret(path, &ch.app_secret);
+            }
+            if !ch.verify_token.is_empty() {
+                ch.verify_token = crate::crypto::encrypt_secret(path, &ch.verify_token);
+            }
+            if !ch.webhook_url.is_empty() {
+                ch.webhook_url = crate::crypto::encrypt_secret(path, &ch.webhook_url);
             }
         }
         let content =
@@ -334,8 +380,22 @@ impl AppConfig {
             uuid::Uuid::new_v4().simple()
         );
         let tmp_path = path.with_file_name(tmp_name);
-        std::fs::write(&tmp_path, &content)
-            .with_context(|| format!("failed to write temp config file {}", tmp_path.display()))?;
+        {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp_path).with_context(|| {
+                format!("failed to create temp config file {}", tmp_path.display())
+            })?;
+            f.write_all(content.as_bytes()).with_context(|| {
+                format!("failed to write temp config file {}", tmp_path.display())
+            })?;
+        }
         if let Err(_rename_err) = std::fs::rename(&tmp_path, path) {
             // On Windows, rename over an existing file can fail if concurrently opened; fall back safely
             let write_res = std::fs::write(path, &content)
@@ -369,7 +429,7 @@ impl AppConfig {
                 .iter()
                 .find(|g| g.id == gid && g.enabled)
                 .map(|g| g.matches_tool(tool_name))
-                .unwrap_or(true);
+                .unwrap_or(false);
         }
         tool_allowed_by_profile(p, tool_name)
     }

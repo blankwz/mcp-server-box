@@ -6,7 +6,7 @@ import {
   ExportOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
-import { apiFetch } from '../api';
+import { apiFetch, isSafeNavigableUrl } from '../api';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { Section, StatusChip } from './ui';
 
@@ -140,7 +140,7 @@ export function ExposeSharesCard() {
                 <Button
                   size="small"
                   icon={<ExportOutlined />}
-                  href={item.share_url}
+                  href={isSafeNavigableUrl(item.share_url) ? item.share_url : undefined}
                   target="_blank"
                   rel="noopener noreferrer"
                 >

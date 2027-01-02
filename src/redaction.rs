@@ -120,6 +120,19 @@ fn secret_rules() -> &'static [BuiltinRule] {
                 .unwrap(),
                 keep_group1: true,
             },
+            BuiltinRule {
+                tag: "TELEGRAM_BOT_TOKEN",
+                regex: Regex::new(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b").unwrap(),
+                keep_group1: false,
+            },
+            BuiltinRule {
+                tag: "WEBHOOK_SECRET_URL",
+                regex: Regex::new(
+                    r"https://(?:discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]+|hooks\.slack\.com/services/[A-Za-z0-9/_-]+|open\.feishu\.cn/open-apis/bot/v2/hook/[A-Za-z0-9_-]+|oapi\.dingtalk\.com/robot/send\?access_token=[A-Za-z0-9_-]+|qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?key=[A-Za-z0-9_-]+)",
+                )
+                .unwrap(),
+                keep_group1: false,
+            },
         ]
     })
 }

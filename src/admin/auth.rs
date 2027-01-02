@@ -125,7 +125,14 @@ pub(super) async fn admin_origin_guard_middleware(req: Request, next: Next) -> R
     if let Err(reason) = validate_admin_write_origin_headers(req.method(), origin_hdr, host_hdr) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": reason }))).into_response();
     }
-    next.run(req).await
+    let mut res = next.run(req).await;
+    if !res.headers().contains_key(http::header::CACHE_CONTROL) {
+        res.headers_mut().insert(
+            http::header::CACHE_CONTROL,
+            http::HeaderValue::from_static("no-store"),
+        );
+    }
+    res
 }
 
 pub(super) async fn admin_auth_middleware(

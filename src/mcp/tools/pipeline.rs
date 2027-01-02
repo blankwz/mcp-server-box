@@ -86,10 +86,11 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
 /// Collapses multi-step search -> read -> edit -> check workflows into a single MCP round-trip
 /// while enforcing every security gate (Kill Switch, Readonly mode, tool_profile, policy_id,
 /// workspace ACL, command whitelist, and SQLite auto-snapshots) on every individual step.
-pub(super) async fn tool_batch_pipeline(
+pub(crate) async fn tool_batch_pipeline(
     state: &Arc<AppState>,
     client: &AuthenticatedClient,
     args: &JsonObject,
+    active_group_id: Option<&str>,
 ) -> Result<String> {
     let default_ws = workspace_arg(args).to_string();
     let stop_on_error = arg_bool(args, "stop_on_error").unwrap_or(true);
@@ -191,6 +192,72 @@ pub(super) async fn tool_batch_pipeline(
                     client.policy_id
                 );
             }
+            if let Some(gid) = active_group_id {
+                let in_group = cfg
+                    .tool_groups
+                    .iter()
+                    .find(|g| g.id == gid && g.enabled)
+                    .map(|g| g.matches_tool(&tool))
+                    .unwrap_or(false);
+                if !in_group {
+                    bail!(
+                        "GROUP_DENIED: step '{}' tool '{}' is not permitted in Tool Group '{}'",
+                        id,
+                        tool,
+                        gid
+                    );
+                }
+            }
+        }
+
+        // Enforce builtin plugin enablement gates per step
+        if matches!(tool.as_str(), "model_list" | "model_ask" | "session_list")
+            && !state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+                .await
+        {
+            bail!(
+                "PLUGIN_DISABLED: step '{}' tool '{}' requires builtin:magpie-gateway",
+                id,
+                tool
+            );
+        }
+        if tool.starts_with("gemini_api_")
+            && !state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_GEMINI_API)
+                .await
+        {
+            bail!(
+                "PLUGIN_DISABLED: step '{}' tool '{}' requires builtin:gemini-api",
+                id,
+                tool
+            );
+        }
+        if tool.starts_with("gemini_web_")
+            && !state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
+                .await
+        {
+            bail!(
+                "PLUGIN_DISABLED: step '{}' tool '{}' requires builtin:gemini-web",
+                id,
+                tool
+            );
+        }
+        if (tool.starts_with("bot_") || tool.starts_with("patrol_") || tool.starts_with("worker_"))
+            && !state
+                .plugins
+                .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
+                .await
+        {
+            bail!(
+                "PLUGIN_DISABLED: step '{}' tool '{}' requires builtin:bot-factory",
+                id,
+                tool
+            );
         }
 
         steps.push(PipelineStep {
@@ -234,13 +301,78 @@ pub(super) async fn tool_batch_pipeline(
             step_args.insert("workspace".to_string(), Value::String(default_ws.clone()));
         }
 
+        // Enforce real-time HITL approval per step on full resolved step arguments
+        let (approval_cfg, redaction_cfg) = {
+            let cfg = state.config.read().await;
+            (
+                cfg.security.approval.clone(),
+                cfg.security.redaction.clone(),
+            )
+        };
+        let step_args_full = serde_json::to_string(&step_args).unwrap_or_else(|_| "{}".to_string());
+        let step_args_bounded = truncate_utf8_bytes(&step_args_full, 64 * 1024);
+        if let Some(reason) = state.approvals.check_requires_approval(
+            &approval_cfg,
+            &client.token_name,
+            &step.tool,
+            &step_args_bounded,
+        ) {
+            let step_ws = step_args
+                .get("workspace")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&default_ws)
+                .to_string();
+            let (redacted_summary, _) = crate::redaction::redact_text(
+                &truncate_utf8_bytes(&step_args_full, 240),
+                &redaction_cfg,
+            );
+            let state_for_im = Arc::clone(state);
+            if let Err(msg) = state
+                .approvals
+                .request_approval_with_hook(
+                    &approval_cfg,
+                    &client.token_name,
+                    &client.client_ip,
+                    &step_ws,
+                    &step.tool,
+                    &redacted_summary,
+                    &reason,
+                    move |view, timeout_secs| {
+                        crate::ask_user::spawn_approval_im_broadcast(
+                            state_for_im,
+                            view,
+                            timeout_secs,
+                        );
+                    },
+                )
+                .await
+            {
+                fail_count += 1;
+                step_outputs.insert(step.id.clone(), format!("ERROR: {}", msg));
+                report_sections.push(format!(
+                    "### Step {} [{}] `{}` -> BLOCKED (approval)\n{}\n",
+                    idx + 1,
+                    step.id,
+                    step.tool,
+                    msg
+                ));
+                if stop_on_error && !step.continue_on_error {
+                    aborted_reason =
+                        Some(format!("stopped after approval-blocked step '{}'", step.id));
+                    break;
+                }
+                continue;
+            }
+        }
+
         let step_start = Instant::now();
         let fut = Box::pin(dispatch_tool(state, client, &step.tool, &step_args));
         let step_res = tokio::time::timeout(remaining, fut).await;
         let step_ms = step_start.elapsed().as_millis();
 
         match step_res {
-            Ok(Ok(contents)) => {
+            Ok(Ok(mut contents)) => {
+                crate::redaction::redact_contents(&mut contents, &redaction_cfg);
                 let text = flatten_contents_text(&contents);
                 step_outputs.insert(step.id.clone(), text.clone());
                 ok_count += 1;

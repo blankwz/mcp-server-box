@@ -135,24 +135,8 @@ impl ApprovalManager {
         if !cfg.enabled {
             return None;
         }
-        {
-            let approved = self
-                .session_approved
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if approved.contains(&(token_name.to_string(), tool_name.to_string())) {
-                return None;
-            }
-        }
-        if cfg
-            .require_approval_tools
-            .iter()
-            .any(|t| t.trim().eq_ignore_ascii_case(tool_name))
-        {
-            return Some(format!("工具 '{}' 已列入实时审批清单", tool_name));
-        }
-        // Keyword triggers only apply to mutating/exec or external/upstream/rest tools
-        // so read-only search/read tools (e.g. fs_search for "drop ") are never false-positived.
+        // Keyword triggers always take precedence over `ApproveSession` exemption so a prior
+        // session-wide approval cannot silently allow future dangerous arguments.
         let is_readonly_builtin = matches!(
             tool_name,
             "workspace_list"
@@ -199,6 +183,22 @@ impl ApprovalManager {
                     return Some(format!("调用参数命中高危关键词 '{}'", kw.trim()));
                 }
             }
+        }
+        {
+            let approved = self
+                .session_approved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if approved.contains(&(token_name.to_string(), tool_name.to_string())) {
+                return None;
+            }
+        }
+        if cfg
+            .require_approval_tools
+            .iter()
+            .any(|t| t.trim().eq_ignore_ascii_case(tool_name))
+        {
+            return Some(format!("工具 '{}' 已列入实时审批清单", tool_name));
         }
         None
     }
@@ -263,6 +263,13 @@ impl ApprovalManager {
         let (tx, rx) = oneshot::channel();
         {
             let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, e| e.view.expires_at > now);
+            const MAX_PENDING_APPROVALS: usize = 128;
+            if map.len() >= MAX_PENDING_APPROVALS {
+                return Err(
+                    "APPROVAL_QUEUE_FULL: too many pending approval requests (max 128)".to_string(),
+                );
+            }
             map.insert(id.clone(), PendingEntry { view, tx });
         }
 

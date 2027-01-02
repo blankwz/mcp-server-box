@@ -1557,10 +1557,14 @@ pub(crate) fn build_http_app(state: Arc<state::AppState>) -> Router {
                 .layer(mcp_cors),
         )
         .merge(
-            oauth::oauth_router(Arc::clone(&state))
+            oauth::oauth_api_router(Arc::clone(&state))
                 .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
                 .layer(middleware::from_fn(add_corp_cross_origin_header))
                 .layer(CorsLayer::permissive()),
+        )
+        .merge(
+            oauth::oauth_html_router(Arc::clone(&state))
+                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
         )
         .route(
             "/robots.txt",

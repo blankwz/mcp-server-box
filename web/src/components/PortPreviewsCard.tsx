@@ -7,7 +7,7 @@ import {
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
-import { PortPreviewItem, apiFetch } from '../api';
+import { PortPreviewItem, apiFetch, isSafeNavigableUrl } from '../api';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { Section, StatusChip } from './ui';
 
@@ -141,7 +141,7 @@ export function PortPreviewsCard() {
                   <Button
                     size="small"
                     icon={<ExportOutlined />}
-                    href={item.preview_url}
+                    href={isSafeNavigableUrl(item.preview_url) ? item.preview_url : undefined}
                     target="_blank"
                     rel="noopener noreferrer"
                   >

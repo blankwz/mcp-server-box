@@ -389,6 +389,12 @@ async fn run_feishu_ws_once(state: &Arc<AppState>, ch: &ChannelConfig) -> Result
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("飞书长连接响应缺少 data.URL"))?
         .to_string();
+    if !ws_url.starts_with("wss://") {
+        return Err(anyhow!(
+            "SSRF_BLOCKED: 飞书长连接仅允许 wss:// 协议 (got '{}')",
+            ws_url
+        ));
+    }
     let mut ping_secs = val
         .pointer("/data/ClientConfig/PingInterval")
         .and_then(|v| v.as_u64())

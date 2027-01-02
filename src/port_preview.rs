@@ -421,6 +421,43 @@ async fn handle_preview_request(
 
     let orig_query = req.uri().query().map(String::from);
     if is_ws {
+        // CSWSH defense: when Origin is present on a cookie-authenticated WS upgrade,
+        // verify its host matches the request's trusted host.
+        if let Some(origin_str) = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+        {
+            let peer_ip = req
+                .extensions()
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|ci| ci.0.ip().to_string())
+                .unwrap_or_else(|| "127.0.0.1".to_string());
+            let trusted = crate::security::extract_trusted_request_host(req.headers(), &peer_ip);
+            let req_host = trusted
+                .trim()
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let origin_host = url::Url::parse(origin_str.trim())
+                .ok()
+                .and_then(|u| {
+                    u.host_str().map(|h| {
+                        h.trim_start_matches('[')
+                            .trim_end_matches(']')
+                            .to_ascii_lowercase()
+                    })
+                })
+                .unwrap_or_default();
+            if origin_host.is_empty() || (!req_host.is_empty() && origin_host != req_host) {
+                return (StatusCode::FORBIDDEN, "WebSocket Origin mismatch").into_response();
+            }
+        }
         let raw_target_path = build_upstream_path(&rest, orig_query.as_deref());
         let target_path = match sanitize_ws_path(&raw_target_path) {
             Ok(p) => p,

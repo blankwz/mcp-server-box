@@ -453,6 +453,7 @@ pub fn shared_http_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
+            .dns_resolver(Arc::new(crate::security::SsrfSafeDnsResolver))
             .pool_max_idle_per_host(16)
             .tcp_keepalive(std::time::Duration::from_secs(60))
             .connect_timeout(std::time::Duration::from_secs(10))
@@ -479,6 +480,7 @@ pub fn shared_no_redirect_http_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
+            .dns_resolver(Arc::new(crate::security::SsrfSafeDnsResolver))
             .pool_max_idle_per_host(16)
             .tcp_keepalive(std::time::Duration::from_secs(60))
             .connect_timeout(std::time::Duration::from_secs(10))

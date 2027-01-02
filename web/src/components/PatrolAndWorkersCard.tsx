@@ -20,7 +20,7 @@ import {
   RocketOutlined,
   SendOutlined,
 } from '@ant-design/icons';
-import { apiFetch } from '../api';
+import { apiFetch, isSafeNavigableUrl } from '../api';
 import { Section, StatusChip } from './ui';
 
 interface PatrolCardItem {
@@ -503,7 +503,7 @@ export function PatrolAndWorkersCard({ onChanged }: { onChanged?: () => void } =
                             <Button
                               size="small"
                               icon={<ExportOutlined />}
-                              href={w.preview_url}
+                              href={isSafeNavigableUrl(w.preview_url) ? w.preview_url : undefined}
                               target="_blank"
                               rel="noopener noreferrer"
                             >

@@ -1,6 +1,6 @@
 import { Button, Input, Popconfirm, Select, Switch, Tag } from 'antd';
 import { DeleteOutlined, ExportOutlined, PlusOutlined } from '@ant-design/icons';
-import type { WorkspaceItem } from '../../api';
+import { isSafeNavigableUrl, type WorkspaceItem } from '../../api';
 import { StatusChip } from '../../components/ui';
 import styles from '../BotFactoryPage.module.css';
 import type { CliWorkerItem, PatrolCardItem } from './botFactoryTypes';
@@ -136,7 +136,7 @@ export function BotPatrolAndWorkersSection({
                     size="small"
                     type="link"
                     icon={<ExportOutlined />}
-                    href={w.preview_url}
+                    href={isSafeNavigableUrl(w.preview_url) ? w.preview_url : undefined}
                     target="_blank"
                     rel="noopener noreferrer"
                   >

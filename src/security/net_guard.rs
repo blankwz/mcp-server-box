@@ -167,7 +167,14 @@ pub fn extract_trusted_request_host(headers: &http::HeaderMap, peer_ip: &str) ->
 
     if is_loopback_peer(peer_ip) || raw_host_is_local_ip {
         if let Some(h) = extract_forwarded_host(headers) {
-            return h;
+            let norm_fwd = normalize_host_without_port(&h);
+            let fwd_is_local = matches!(norm_fwd.as_str(), "localhost" | "127.0.0.1" | "::1")
+                || is_private_or_loopback_ip(&norm_fwd);
+            // Never let a non-local raw Host (e.g. browser DNS rebinding `Host: attacker.example`)
+            // downgrade/spoof itself to a loopback/private host via `X-Forwarded-Host: localhost`.
+            if raw_host_is_local_ip || !fwd_is_local {
+                return h;
+            }
         }
     }
     raw_host
@@ -299,7 +306,32 @@ pub fn check_allowed_host_for_request(
         }
     }
     if has_reverse_proxy_headers(headers) {
-        return Ok(());
+        // Defend against browser HTTP DNS-rebinding requests that attach spoofed proxy headers
+        // (e.g. `CF-Ray: 1` or `X-Forwarded-Host`) while carrying a non-loopback `http://` Origin.
+        let suspicious_browser_origin = headers
+            .get(http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|o| url::Url::parse(o.trim()).ok())
+            .map(|u| {
+                let h = u
+                    .host_str()
+                    .unwrap_or("")
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .to_ascii_lowercase();
+                let is_local_origin = matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1")
+                    || is_private_or_loopback_ip(&h);
+                let xf_proto_https = headers
+                    .get("x-forwarded-proto")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|p| p.trim().eq_ignore_ascii_case("https"))
+                    .unwrap_or(false);
+                u.scheme() == "http" && !is_local_origin && !xf_proto_https
+            })
+            .unwrap_or(false);
+        if !suspicious_browser_origin {
+            return Ok(());
+        }
     }
 
     bail!(
@@ -372,6 +404,8 @@ pub fn is_non_global_ip(ip: std::net::IpAddr) -> bool {
                 || v4.is_documentation()
                 || v4.is_unspecified()
                 || v4.is_multicast()
+                // "This network" 0.0.0.0/8 (routes to loopback on Unix)
+                || o[0] == 0
                 // CGNAT 100.64.0.0/10
                 || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
                 // Benchmarking 198.18.0.0/15
@@ -383,25 +417,40 @@ pub fn is_non_global_ip(ip: std::net::IpAddr) -> bool {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_non_global_ip(std::net::IpAddr::V4(mapped));
             }
+            // Deprecated IPv4-compatible IPv6 ::/96
+            #[allow(deprecated)]
+            if let Some(compat) = v6.to_ipv4() {
+                return is_non_global_ip(std::net::IpAddr::V4(compat));
+            }
             let segs = v6.segments();
             let is_ula = (segs[0] & 0xfe00) == 0xfc00;
             let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
-            // NAT64 well-known prefix 64:ff9b::/96
-            let is_nat64 = segs[0] == 0x0064
+            // Deprecated site-local fec0::/10
+            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
+            // NAT64 well-known prefix 64:ff9b::/96 & local NAT64 64:ff9b:1::/48
+            let is_nat64 = (segs[0] == 0x0064
                 && segs[1] == 0xff9b
                 && segs[2] == 0
                 && segs[3] == 0
                 && segs[4] == 0
-                && segs[5] == 0;
-            // 6to4 2002::/16
+                && segs[5] == 0)
+                || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001);
+            // 6to4 2002::/16, Teredo 2001:0000::/32, Documentation 2001:db8::/32, Discard 100::/64
             let is_6to4 = segs[0] == 0x2002;
+            let is_teredo = segs[0] == 0x2001 && segs[1] == 0;
+            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
+            let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || is_ula
                 || is_link_local
+                || is_site_local
                 || is_nat64
                 || is_6to4
+                || is_teredo
+                || is_doc
+                || is_discard
         }
     }
 }
@@ -495,6 +544,74 @@ pub async fn validate_outbound_url_resolved(
         }
     }
     Ok(parsed)
+}
+
+/// Custom `reqwest::dns::Resolve` implementation that validates every resolved IP against
+/// `is_non_global_ip` before returning `SocketAddr`s to hyper/reqwest.
+/// Eliminates DNS Rebinding TOCTOU and redirect-hop DNS bypasses.
+#[derive(Debug, Default)]
+pub struct SsrfSafeDnsResolver;
+
+impl reqwest::dns::Resolve for SsrfSafeDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let lower = host.trim_end_matches('.').to_ascii_lowercase();
+            if lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+            {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "SSRF_BLOCKED: local/internal hostname '{}' is forbidden",
+                        host
+                    ),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let lookup = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                tokio::net::lookup_host((host.as_str(), 0)),
+            )
+            .await
+            .map_err(|_| {
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("SSRF_DNS_TIMEOUT: DNS lookup timed out for '{}'", host),
+                )) as Box<dyn std::error::Error + Send + Sync>
+            })?
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+
+            let mut addrs: Vec<std::net::SocketAddr> = Vec::new();
+            for addr in lookup {
+                if is_non_global_ip(addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "SSRF_BLOCKED: domain '{}' resolved to non-global IP '{}'",
+                            host,
+                            addr.ip()
+                        ),
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+                addrs.push(addr);
+            }
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "SSRF_DNS_ERROR: domain '{}' resolved to zero addresses",
+                        host
+                    ),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 /// Enforce a global UTF-8 safe output byte budget across MCP text contents (preserves images untouched).

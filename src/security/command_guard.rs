@@ -218,9 +218,54 @@ pub fn check_dangerous_command(command: &str, custom_blocked: &[String]) -> Resu
         bail!("DANGEROUS_COMMAND_BLOCKED: 'git branch -D' (force branch deletion) is blocked");
     }
 
-    // 3. Guard dangerous inline interpreter one-liners (python -c / node -e)
+    // Guard git argument-injection flags that execute arbitrary commands or override hooks/ssh/fsmonitor
+    if exe_name == "git" {
+        for (idx, arg) in lower_args.iter().enumerate() {
+            if arg == "-c"
+                || arg.starts_with("-c=")
+                || arg == "--config-env"
+                || arg.starts_with("--config-env=")
+                || arg == "--upload-pack"
+                || arg.starts_with("--upload-pack=")
+                || arg == "--receive-pack"
+                || arg.starts_with("--receive-pack=")
+                || arg == "--exec-path"
+                || arg.starts_with("--exec-path=")
+            {
+                bail!(
+                    "DANGEROUS_COMMAND_BLOCKED: git execution/config-override flag '{}' is blocked",
+                    arg
+                );
+            }
+            if arg == "config" {
+                let tail = &lower_args[idx + 1..];
+                if tail.iter().any(|t| {
+                    t.contains("core.fsmonitor")
+                        || t.contains("core.sshcommand")
+                        || t.contains("core.hookspath")
+                        || t.contains("core.pager")
+                        || t.contains("core.editor")
+                        || t.contains("credential.helper")
+                        || t.starts_with("alias.")
+                }) {
+                    bail!(
+                        "DANGEROUS_COMMAND_BLOCKED: modifying dangerous git config key via 'git config' is blocked"
+                    );
+                }
+            }
+        }
+    }
+
+    // 3. Guard dangerous inline interpreter one-liners (python -c / node -e, including attached forms like -c"...")
     let is_inline_script = matches!(exe_name.as_str(), "python" | "python3" | "py" | "node")
-        && (lower.contains(" -c ") || lower.contains(" -e ") || lower.contains("--eval"));
+        && lower_args.iter().any(|a| {
+            a == "-c"
+                || a == "-e"
+                || a == "--eval"
+                || a.starts_with("-c")
+                || a.starts_with("-e")
+                || a.starts_with("--eval=")
+        });
     if is_inline_script {
         const DANGEROUS_INLINE: &[&str] = &[
             "rmtree",
@@ -363,6 +408,19 @@ pub fn validate_command_with_context(
             .ok_or_else(|| anyhow!("EMPTY_COMMAND"))?
             .to_string(),
     };
+    let has_path_sep =
+        first_token.contains('/') || first_token.contains('\\') || first_token.contains(':');
+    if has_path_sep {
+        // Path-qualified executables (e.g. `./git.exe`, `.\cargo.exe`, `/tmp/node`) must never
+        // match bare basename whitelist entries like `git` — only an explicit full-path entry.
+        if !whitelist.iter().any(|allowed| allowed == &first_token) {
+            bail!(
+                "COMMAND_NOT_WHITELISTED: path-qualified executable '{}' is forbidden unless explicitly whitelisted by exact path",
+                first_token
+            );
+        }
+        return Ok(());
+    }
     let exe_name = Path::new(&first_token)
         .file_name()
         .and_then(|s| s.to_str())
@@ -421,17 +479,20 @@ pub fn check_script_file_safety(
                 .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
                 .collect(),
         ),
-        None => {
-            let mut parts = command.split_whitespace();
-            let first = match parts.next() {
-                Some(tok) => tok.trim_matches(|c| c == '"' || c == '\'').to_string(),
-                None => return Ok(()),
-            };
-            let rest = parts
-                .map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())
-                .collect();
-            (first, rest)
-        }
+        None => match crate::proc_pool::split_command_argv(command.trim()) {
+            Ok((prog, args)) => (prog, args),
+            Err(_) => {
+                let mut parts = command.split_whitespace();
+                let first = match parts.next() {
+                    Some(tok) => tok.trim_matches(|c| c == '"' || c == '\'').to_string(),
+                    None => return Ok(()),
+                };
+                let rest = parts
+                    .map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())
+                    .collect();
+                (first, rest)
+            }
+        },
     };
 
     let exe_name = Path::new(&exe_token)
@@ -634,6 +695,18 @@ pub fn check_script_file_safety(
             .or_else(|| lower_tok.strip_prefix("-e="))
             .or_else(|| lower_tok.strip_prefix("--print="))
             .or_else(|| lower_tok.strip_prefix("-p="))
+            .or_else(|| {
+                if lower_tok.len() > 2
+                    && (lower_tok.starts_with("-c")
+                        || lower_tok.starts_with("-e")
+                        || lower_tok.starts_with("-p"))
+                    && !lower_tok.starts_with("--")
+                {
+                    Some(&lower_tok[2..])
+                } else {
+                    None
+                }
+            })
         {
             scan_inline_payload(&lower_tok[..lower_tok.len() - rest.len()], rest)?;
             continue;
