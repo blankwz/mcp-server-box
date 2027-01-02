@@ -427,3 +427,216 @@ fn test_mcp_sessions_and_magpie_usage_aggregation() {
     assert_eq!(c_del, 1);
     assert!(db.get_mcp_session_detail("sess-cached").unwrap().is_none());
 }
+
+#[test]
+fn test_security_audit_command_and_term_regressions() {
+    use crate::security::{
+        check_dangerous_command, check_script_file_safety, validate_command_with_denylist,
+    };
+    use crate::term_pool::is_term_builtin_command;
+
+    let wl = vec!["git".to_string(), "cargo".to_string(), "node".to_string()];
+    // Path-qualified workspace binary cannot hijack bare basename whitelist
+    assert!(validate_command_with_denylist("./git.exe status", &wl, &[]).is_err());
+    assert!(validate_command_with_denylist(".\\cargo.exe test", &wl, &[]).is_err());
+    assert!(validate_command_with_denylist("git status", &wl, &[]).is_ok());
+
+    // git -C (change dir) and subcommand -c allowed; git -c / attached -c / hooks blocked
+    assert!(check_dangerous_command("git -C sub status", &[]).is_ok());
+    assert!(check_dangerous_command("git grep -c pattern", &[]).is_ok());
+    assert!(check_dangerous_command("git -c core.sshCommand=evil fetch", &[]).is_err());
+    assert!(check_dangerous_command("git -ccore.sshCommand=evil fetch", &[]).is_err());
+    assert!(check_dangerous_command("git --upload-pack=evil fetch", &[]).is_err());
+    assert!(check_dangerous_command("git config core.fsmonitor evil", &[]).is_err());
+
+    // Interpreter inline flags: case-sensitive & interpreter-specific
+    assert!(check_dangerous_command("python -c\"import os; os.system('id')\"", &[]).is_err());
+    assert!(check_dangerous_command("node -c src/unlink.js", &[]).is_ok());
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("evil.py"),
+        "import shutil\nshutil.rmtree('/tmp/x')\n",
+    )
+    .unwrap();
+    // python -E must NOT be misparsed as inline -e and skip static scanning of evil.py
+    assert!(check_script_file_safety(dir.path(), "python -E evil.py", None).is_err());
+
+    // term_pool env var & live expression guards
+    assert!(is_term_builtin_command("cd src"));
+    assert!(is_term_builtin_command("export APP_ENV=dev"));
+    assert!(!is_term_builtin_command("export LD_PRELOAD=/tmp/x.so"));
+    assert!(!is_term_builtin_command("export \"PATH\"=/tmp"));
+    assert!(!is_term_builtin_command("export PATH+=:/tmp"));
+    assert!(!is_term_builtin_command("export PA\\TH=/tmp"));
+    assert!(!is_term_builtin_command(
+        "echo ([System.Diagnostics.Process]::Start('calc'))"
+    ));
+}
+
+#[test]
+fn test_security_audit_fs_zip_approval_and_redaction_regressions() {
+    use crate::approval::{ApprovalConfig, ApprovalDecision, ApprovalManager};
+    use crate::redaction::{redact_text, RedactionConfig};
+    use crate::sandbox::{check_protected_write_path, SandboxConfig};
+    use crate::security::{
+        is_mutating_or_exec_tool, is_server_secret_path, register_server_protected_paths,
+    };
+
+    assert!(is_mutating_or_exec_tool("fs_undo_edit"));
+
+    // Protected server paths including undo_snapshots & trailing dot/space normalization
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let db_path = dir.path().join("mcp-server-box.db");
+    register_server_protected_paths(&cfg_path, &db_path);
+    assert!(is_server_secret_path(&dir.path().join("undo_snapshots")));
+    assert!(is_server_secret_path(
+        &dir.path().join("undo_snapshots").join("index.jsonl")
+    ));
+    assert!(is_server_secret_path(
+        &dir.path().join("config.toml.bak.2027")
+    ));
+    assert!(is_server_secret_path(&dir.path().join("plugin-auth.json.")));
+
+    // Protected write paths block Windows trailing dot/space evasions
+    let sb = SandboxConfig::default();
+    assert!(check_protected_write_path(&sb, ".git/config.").is_err());
+    assert!(check_protected_write_path(&sb, ".mcp.json ").is_err());
+
+    // ZIP extraction blocks Windows ADS `::$DATA` and trailing dot entries
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        let zip_path = dir.path().join("ads.zip");
+        let f = std::fs::File::create(&zip_path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("config.toml::$DATA", opts).unwrap();
+        zw.write_all(b"evil").unwrap();
+        zw.finish().unwrap();
+        let out_dir = dir.path().join("out");
+        assert!(crate::transfer::extract_zip_safely(
+            &zip_path,
+            &out_dir,
+            dir.path(),
+            true,
+            100,
+            1024 * 1024
+        )
+        .is_err());
+    }
+
+    // Approval keywords take precedence over ApproveSession
+    let mgr = ApprovalManager::new();
+    let acfg = ApprovalConfig {
+        enabled: true,
+        require_approval_tools: vec!["shell_exec".to_string()],
+        require_approval_keywords: vec!["reset --hard".to_string()],
+        ..Default::default()
+    };
+    // Grant session approval for shell_exec via a quick runtime task
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mgr_arc = std::sync::Arc::new(mgr);
+        let mgr_bg = std::sync::Arc::clone(&mgr_arc);
+        let acfg_c = acfg.clone();
+        let wait_fut = tokio::spawn(async move {
+            mgr_bg
+                .request_approval(&acfg_c, "tok1", "127.0.0.1", "ws", "shell_exec", "{}", "r")
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let pending = mgr_arc.list_pending();
+        assert_eq!(pending.len(), 1);
+        mgr_arc
+            .decide(&pending[0].id, ApprovalDecision::ApproveSession)
+            .unwrap();
+        assert!(wait_fut.await.unwrap().is_ok());
+
+        // Safe args exempted by session approval, but keyword trigger still requires approval
+        assert!(mgr_arc
+            .check_requires_approval(&acfg, "tok1", "shell_exec", "git status")
+            .is_none());
+        assert!(mgr_arc
+            .check_requires_approval(&acfg, "tok1", "shell_exec", "git reset --hard HEAD~1")
+            .is_some());
+    });
+
+    // Redaction covers Telegram bot tokens and IM webhook URLs
+    let rcfg = RedactionConfig::default();
+    let (redacted_tg, hits_tg) =
+        redact_text("bot=123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi", &rcfg);
+    assert!(hits_tg >= 1 && !redacted_tg.contains("ABCDEFG"));
+    let (redacted_wh, hits_wh) = redact_text(
+        "url=https://open.feishu.cn/open-apis/bot/v2/hook/secret-hook-token-12345",
+        &rcfg,
+    );
+    assert!(hits_wh >= 1 && !redacted_wh.contains("secret-hook-token-12345"));
+}
+
+#[test]
+fn test_security_audit_net_guard_ipv6_and_dns_rebinding_regressions() {
+    use crate::security::{
+        check_allowed_host_for_request, extract_trusted_request_host, is_non_global_ip,
+        normalize_host_without_port,
+    };
+    use http::{HeaderMap, HeaderValue};
+    use std::net::IpAddr;
+
+    assert_eq!(normalize_host_without_port("[::1]:8765"), "::1");
+    assert_eq!(normalize_host_without_port("localhost:8787"), "localhost");
+
+    // Non-local Host must not be downgraded to localhost via spoofed X-Forwarded-Host
+    let mut spoof = HeaderMap::new();
+    spoof.insert(
+        http::header::HOST,
+        HeaderValue::from_static("attacker.example:8787"),
+    );
+    spoof.insert("x-forwarded-host", HeaderValue::from_static("localhost"));
+    assert_eq!(
+        extract_trusted_request_host(&spoof, "127.0.0.1"),
+        "attacker.example:8787"
+    );
+
+    // Browser HTTP DNS rebinding with spoofed CF-Ray + X-Forwarded-Proto: https is still rejected
+    let mut rebind = HeaderMap::new();
+    rebind.insert(
+        http::header::HOST,
+        HeaderValue::from_static("attacker.example:8787"),
+    );
+    rebind.insert(
+        http::header::ORIGIN,
+        HeaderValue::from_static("http://attacker.example:8787"),
+    );
+    rebind.insert("cf-ray", HeaderValue::from_static("1"));
+    rebind.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    let defaults = vec![
+        "127.0.0.1".to_string(),
+        "localhost".to_string(),
+        "::1".to_string(),
+    ];
+    assert!(check_allowed_host_for_request(
+        &defaults,
+        "127.0.0.1:8787",
+        None,
+        &rebind,
+        "127.0.0.1"
+    )
+    .is_err());
+
+    // Extended non-global IPv4/IPv6 SSRF ranges
+    for ip_str in [
+        "0.0.0.1",
+        "fec0::1",
+        "64:ff9b:1::1",
+        "2001:db8::1",
+        "100::1",
+    ] {
+        let ip: IpAddr = ip_str.parse().unwrap();
+        assert!(is_non_global_ip(ip), "expected {} to be non-global", ip_str);
+    }
+}
