@@ -1022,7 +1022,8 @@ pub async fn send_channel_message(
                                 json!({ "user_id": uid_num, "message": text }),
                             )
                         };
-                        let mut req = client.post(&endpoint).json(&payload);
+                        let local_client = crate::state::shared_local_http_client();
+                        let mut req = local_client.post(&endpoint).json(&payload);
                         if !app_secret.trim().is_empty() {
                             req = req.bearer_auth(app_secret.trim());
                         }

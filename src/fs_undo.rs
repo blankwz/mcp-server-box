@@ -235,6 +235,20 @@ impl FsUndoManager {
                 &target_rec.path,
                 true,
             )?;
+            crate::sandbox::check_protected_write_path(
+                &app_cfg.security.sandbox,
+                &resolved.rel_path,
+            )?;
+            // Check symlink on the pre-canonicalized path inside workspace root
+            let raw_target = resolved.root.join(&target_rec.path);
+            if let Ok(meta) = std::fs::symlink_metadata(&raw_target) {
+                if meta.file_type().is_symlink() {
+                    bail!(
+                        "PATH_ESCAPE: refusing to restore over symbolic link '{}'",
+                        target_rec.path
+                    );
+                }
+            }
             resolved.abs_path
         } else {
             let p = PathBuf::from(&target_rec.abs_path);

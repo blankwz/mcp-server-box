@@ -207,7 +207,7 @@ pub async fn execute_rest_bridge_tool_detailed(
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|_| anyhow!("invalid HTTP method '{}'", method_str))?;
 
-    let client = crate::state::shared_http_client();
+    let client = crate::state::shared_local_http_client();
 
     let mut req = client
         .request(method, &url)
@@ -305,7 +305,20 @@ async fn authenticate_openapi(
             v.strip_prefix("Bearer ")
                 .or_else(|| v.strip_prefix("bearer "))
         });
+    let tunnel_url = state.tunnel.try_cached_tray_info().1;
     let cfg = state.config.read().await;
+    if let Err(e) = crate::security::check_allowed_host_for_request(
+        &cfg.server.allowed_hosts,
+        &cfg.server.bind,
+        tunnel_url.as_deref(),
+        headers,
+        peer_ip,
+    ) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": e.to_string() })),
+        ));
+    }
     verify_mcp_bearer(&cfg, bearer, &client_ip).map_err(|e| {
         (
             StatusCode::UNAUTHORIZED,
@@ -1664,10 +1677,27 @@ async fn execute_sse_tool_call(
     if tool_name.is_empty() {
         return Err("INVALID_ARGUMENT: tool name is required".to_string());
     }
+    if crate::mcp::is_human_only_operation(tool_name) {
+        return Err(format!(
+            "HUMAN_ONLY_OPERATION: '{}' is restricted to Admin Web UI or local CLI",
+            tool_name
+        ));
+    }
     let started = Instant::now();
     let args_summary = serde_json::to_string(args).unwrap_or_else(|_| "{}".to_string());
 
-    let rpm_limit = state.config.read().await.security.max_requests_per_minute;
+    let rpm_limit = {
+        let cfg = state.config.read().await;
+        crate::security::check_kill_switch(&cfg).map_err(|e| e.to_string())?;
+        let profile = cfg.tool_profile_for_token(&client.token_name);
+        if !cfg.is_tool_allowed_by_profile(&profile, tool_name) {
+            return Err(format!(
+                "TOOL_PROFILE_BLOCKED: tool '{}' is not permitted under token profile '{}'",
+                tool_name, profile
+            ));
+        }
+        cfg.security.max_requests_per_minute
+    };
     if let Err(retry_secs) = state
         .rate_limiter
         .check_token_rpm(&client.token_name, rpm_limit)
@@ -1703,8 +1733,12 @@ async fn execute_sse_tool_call(
         {
             let cfg = state.config.read().await;
             crate::security::check_kill_switch(&cfg).map_err(|e| e.to_string())?;
-            if cfg.security.mode == SecurityMode::Readonly && !rb.read_only_hint {
-                return Err("READONLY_MODE: mutating REST bridge blocked".to_string());
+            if !rb.read_only_hint
+                && (cfg.security.mode == SecurityMode::Readonly
+                    || (client.policy_id == "low"
+                        && !cfg.is_tool_enabled_for_policy(&client.policy_id, tool_name)))
+            {
+                return Err("POLICY_DENIED: mutating REST bridge blocked".to_string());
             }
         }
         let raw = execute_rest_bridge_tool(&rb, args)
@@ -1749,6 +1783,50 @@ async fn execute_sse_tool_call(
         let redaction_cfg = state.config.read().await.security.redaction.clone();
         crate::redaction::redact_contents(&mut contents, &redaction_cfg);
         return serde_json::to_value(contents).map_err(|e| e.to_string());
+    }
+
+    // Enforce builtin plugin enablement gates before built-in dispatch
+    if matches!(tool_name, "model_list" | "model_ask" | "session_list")
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_MAGPIE_GATEWAY)
+            .await
+    {
+        return Err("PLUGIN_DISABLED: builtin:magpie-gateway is disabled".to_string());
+    }
+    if tool_name == "batch_pipeline"
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_BATCH_PIPELINE)
+            .await
+    {
+        return Err("PLUGIN_DISABLED: builtin:batch-pipeline is disabled".to_string());
+    }
+    if tool_name.starts_with("gemini_api_")
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_GEMINI_API)
+            .await
+    {
+        return Err("PLUGIN_DISABLED: builtin:gemini-api is disabled".to_string());
+    }
+    if tool_name.starts_with("gemini_web_")
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_GEMINI_WEB)
+            .await
+    {
+        return Err("PLUGIN_DISABLED: builtin:gemini-web is disabled".to_string());
+    }
+    if (tool_name.starts_with("bot_")
+        || tool_name.starts_with("patrol_")
+        || tool_name.starts_with("worker_"))
+        && !state
+            .plugins
+            .is_enabled(crate::plugins::BUILTIN_BOT_FACTORY)
+            .await
+    {
+        return Err("PLUGIN_DISABLED: builtin:bot-factory is disabled".to_string());
     }
 
     // Built-in tool execution with policy gate + HITL approval + redaction + audit

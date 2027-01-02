@@ -337,6 +337,15 @@ pub fn resolve_workspace_path(
         let mut existing = candidate.as_path();
         let mut missing_parts = Vec::new();
         while !existing.exists() {
+            if std::fs::symlink_metadata(existing)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                bail!(
+                    "PATH_ESCAPE: dangling symbolic link ancestor in '{}' is forbidden",
+                    rel
+                );
+            }
             if let Some(name) = existing.file_name() {
                 missing_parts.push(name.to_os_string());
                 existing = existing

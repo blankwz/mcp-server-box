@@ -456,26 +456,38 @@ pub fn is_term_builtin_command(input: &str) -> bool {
     let mut parts = trimmed.split_whitespace();
     let first = parts.next().unwrap_or("").to_ascii_lowercase();
     if matches!(first.as_str(), "export" | "set") {
-        let rest_upper = trimmed.to_ascii_uppercase();
         const BLOCKED_ENV_VARS: &[&str] = &[
             "LD_PRELOAD",
             "LD_LIBRARY_PATH",
             "DYLD_INSERT_LIBRARIES",
             "DYLD_LIBRARY_PATH",
-            "PATH=",
-            "PATHEXT=",
+            "PATH",
+            "PATHEXT",
             "NODE_OPTIONS",
             "PYTHONSTARTUP",
             "PYTHONPATH",
             "BASH_ENV",
-            "ENV=",
+            "ENV",
             "GIT_SSH_COMMAND",
             "GIT_EXEC_PATH",
             "GIT_EXTERNAL_DIFF",
             "COMSPEC",
         ];
-        if BLOCKED_ENV_VARS.iter().any(|v| rest_upper.contains(v)) {
-            return false;
+        for tok in parts {
+            // Reject backslash-escaped variable names (e.g. `export PA\TH=...`)
+            if tok.contains('\\') {
+                return false;
+            }
+            let var_name = tok
+                .split_once('=')
+                .map(|(k, _)| k)
+                .unwrap_or(tok)
+                .trim_end_matches('+')
+                .trim_matches(|c| c == '"' || c == '\'')
+                .to_ascii_uppercase();
+            if BLOCKED_ENV_VARS.contains(&var_name.as_str()) {
+                return false;
+            }
         }
     }
     matches!(

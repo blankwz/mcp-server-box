@@ -491,6 +491,24 @@ pub fn shared_no_redirect_http_client() -> &'static reqwest::Client {
     })
 }
 
+/// Shared pooled HTTP client with redirects disabled and standard OS DNS resolution,
+/// intended strictly for admin-configured local/LAN/Tailscale endpoints (e.g. OneBot 11,
+/// local REST bridges, and `doctor --public-url`).
+pub fn shared_local_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(concat!("mcp-server-box/", env!("CARGO_PKG_VERSION")))
+            .pool_max_idle_per_host(16)
+            .tcp_keepalive(std::time::Duration::from_secs(60))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// Shared loopback-only HTTP client (`no_proxy` + no redirects) for `local_http_probe` and local bridges.
 pub fn shared_loopback_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();

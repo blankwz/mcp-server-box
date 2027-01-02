@@ -220,10 +220,34 @@ pub fn check_dangerous_command(command: &str, custom_blocked: &[String]) -> Resu
 
     // Guard git argument-injection flags that execute arbitrary commands or override hooks/ssh/fsmonitor
     if exe_name == "git" {
+        // 1) Case-sensitive global pre-subcommand scan for `-c` / `-c<key>=<val>` (allows `git -C <dir>` and subcommand `-c` like `git grep -c`)
+        let mut skip_val = false;
+        for raw in &arg_tokens {
+            if skip_val {
+                skip_val = false;
+                continue;
+            }
+            if matches!(
+                raw.as_str(),
+                "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix"
+            ) {
+                skip_val = true;
+                continue;
+            }
+            if raw == "-c" || raw.starts_with("-c") {
+                bail!(
+                    "DANGEROUS_COMMAND_BLOCKED: git config-override flag '{}' is blocked",
+                    raw
+                );
+            }
+            if !raw.starts_with('-') {
+                // Reached git subcommand
+                break;
+            }
+        }
+        // 2) Full-argv scan for execution-hook flags and dangerous `git config` keys
         for (idx, arg) in lower_args.iter().enumerate() {
-            if arg == "-c"
-                || arg.starts_with("-c=")
-                || arg == "--config-env"
+            if arg == "--config-env"
                 || arg.starts_with("--config-env=")
                 || arg == "--upload-pack"
                 || arg.starts_with("--upload-pack=")
@@ -256,16 +280,23 @@ pub fn check_dangerous_command(command: &str, custom_blocked: &[String]) -> Resu
         }
     }
 
-    // 3. Guard dangerous inline interpreter one-liners (python -c / node -e, including attached forms like -c"...")
-    let is_inline_script = matches!(exe_name.as_str(), "python" | "python3" | "py" | "node")
-        && lower_args.iter().any(|a| {
-            a == "-c"
-                || a == "-e"
+    // 3. Guard dangerous inline interpreter one-liners (interpreter-specific & case-sensitive)
+    let is_inline_script = match exe_name.as_str() {
+        "python" | "python3" | "py" => arg_tokens
+            .iter()
+            .any(|a| a == "-c" || (a.starts_with("-c") && !a.starts_with("--") && a.len() > 2)),
+        "node" => arg_tokens.iter().any(|a| {
+            a == "-e"
                 || a == "--eval"
-                || a.starts_with("-c")
-                || a.starts_with("-e")
                 || a.starts_with("--eval=")
-        });
+                || a == "-p"
+                || a == "--print"
+                || a.starts_with("--print=")
+                || (a.starts_with("-e") && !a.starts_with("--") && a.len() > 2)
+                || (a.starts_with("-p") && !a.starts_with("--") && a.len() > 2)
+        }),
+        _ => false,
+    };
     if is_inline_script {
         const DANGEROUS_INLINE: &[&str] = &[
             "rmtree",
@@ -690,31 +721,45 @@ pub fn check_script_file_safety(
             continue;
         }
         let lower_tok = tok.to_ascii_lowercase();
-        if let Some(rest) = lower_tok
-            .strip_prefix("--eval=")
-            .or_else(|| lower_tok.strip_prefix("-e="))
-            .or_else(|| lower_tok.strip_prefix("--print="))
-            .or_else(|| lower_tok.strip_prefix("-p="))
-            .or_else(|| {
-                if lower_tok.len() > 2
-                    && (lower_tok.starts_with("-c")
-                        || lower_tok.starts_with("-e")
-                        || lower_tok.starts_with("-p"))
-                    && !lower_tok.starts_with("--")
-                {
-                    Some(&lower_tok[2..])
+        let attached_inline: Option<(&str, &str)> = match exe_name {
+            "python" | "python3" | "py" | "bash" | "sh" => {
+                if tok.len() > 2 && tok.starts_with("-c") && !tok.starts_with("--") {
+                    Some(("-c", &tok[2..]))
                 } else {
                     None
                 }
-            })
-        {
-            scan_inline_payload(&lower_tok[..lower_tok.len() - rest.len()], rest)?;
+            }
+            "node" => {
+                if let Some(rest) = tok.strip_prefix("--eval=") {
+                    Some(("--eval=", rest))
+                } else if let Some(rest) = tok.strip_prefix("-e=") {
+                    Some(("-e=", rest))
+                } else if let Some(rest) = tok.strip_prefix("--print=") {
+                    Some(("--print=", rest))
+                } else if let Some(rest) = tok.strip_prefix("-p=") {
+                    Some(("-p=", rest))
+                } else if tok.len() > 2 && tok.starts_with("-e") && !tok.starts_with("--") {
+                    Some(("-e", &tok[2..]))
+                } else if tok.len() > 2 && tok.starts_with("-p") && !tok.starts_with("--") {
+                    Some(("-p", &tok[2..]))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((flag, rest)) = attached_inline {
+            scan_inline_payload(flag, rest)?;
             continue;
         }
-        if matches!(
-            lower_tok.as_str(),
-            "-c" | "-e" | "--eval" | "-p" | "--print" | "-command" | "/c" | "/k"
-        ) {
+        let is_inline_flag = match exe_name {
+            "python" | "python3" | "py" | "bash" | "sh" => tok == "-c",
+            "node" => matches!(tok.as_str(), "-e" | "--eval" | "-p" | "--print"),
+            "pwsh" | "powershell" => lower_tok == "-command" || lower_tok == "-c",
+            "cmd" => lower_tok == "/c" || lower_tok == "/k",
+            _ => false,
+        };
+        if is_inline_flag {
             if explicit_args.is_some() {
                 if let Some(payload) = arg_tokens.get(idx + 1) {
                     scan_inline_payload(&lower_tok, payload)?;

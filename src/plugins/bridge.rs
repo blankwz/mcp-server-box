@@ -290,7 +290,10 @@ pub fn bridge_js_source(token: &str) -> String {
     }}
   }});
 
-  const PARENT_ORIGIN = window.location.origin;
+  const PARENT_ORIGIN =
+    window.location.origin && window.location.origin !== "null"
+      ? window.location.origin
+      : "*";
 
   window.addEventListener("error", (ev) => {{
     window.parent.postMessage({{ type: "magpie:error", token: TOKEN, message: ev.message || "Script error." }}, PARENT_ORIGIN);

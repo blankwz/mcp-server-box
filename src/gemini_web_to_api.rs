@@ -325,16 +325,7 @@ async fn require_to_api_access(
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok())
         .map(|h| {
-            let clean = h
-                .trim()
-                .trim_start_matches('[')
-                .split(']')
-                .next()
-                .unwrap_or("")
-                .split(':')
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
+            let clean = crate::security::normalize_host_without_port(h);
             matches!(clean.as_str(), "localhost" | "127.0.0.1" | "::1")
         })
         .unwrap_or(true);

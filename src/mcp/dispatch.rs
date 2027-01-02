@@ -337,7 +337,7 @@ impl McpBoxHandler {
                 &approval_cfg,
                 &client.token_name,
                 &tool_name,
-                &args_summary,
+                &approval_args_full,
             ) {
                 if let Err(msg) = self
                     .state
@@ -492,13 +492,22 @@ impl McpBoxHandler {
                             && !cfg.is_tool_enabled_for_policy(&client.policy_id, &tool_name)))
                 {
                     // Allow prompt analysis in readonly, block script execution in readonly or low policy
-                    let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
-                    if let Some(t) = cfg.ops_toolbox.tasks.iter().find(|t| t.id == tid) {
-                        if t.kind == crate::config::OpsTaskKind::ApprovedScript {
-                            return Ok(CallToolResult::error(vec![Content::text(
-                                "POLICY_DENIED: script ops tasks are blocked in readonly mode or read-only policy 'low'",
-                            )]));
-                        }
+                    let tid = args
+                        .get("task_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let is_allowed_prompt_only = cfg
+                        .ops_toolbox
+                        .tasks
+                        .iter()
+                        .find(|t| t.id == tid)
+                        .map(|t| t.kind == crate::config::OpsTaskKind::PromptAnalysis)
+                        .unwrap_or(false);
+                    if !is_allowed_prompt_only {
+                        return Ok(CallToolResult::error(vec![Content::text(
+                            "POLICY_DENIED: script ops tasks are blocked in readonly mode or read-only policy 'low'",
+                        )]));
                     }
                 }
                 (
@@ -512,7 +521,7 @@ impl McpBoxHandler {
                     &approval_cfg,
                     &client.token_name,
                     &tool_name,
-                    &args_summary,
+                    &approval_args_full,
                 ) {
                     if let Err(msg) = self
                         .state
@@ -669,7 +678,7 @@ impl McpBoxHandler {
                 &approval_cfg,
                 &client.token_name,
                 &tool_name,
-                &args_summary,
+                &approval_args_full,
             ) {
                 if let Err(msg) = self
                     .state
@@ -928,7 +937,7 @@ impl McpBoxHandler {
                 &approval_cfg,
                 &client.token_name,
                 &tool_name,
-                &args_summary,
+                &approval_args_full,
             ) {
                 if let Err(msg) = self
                     .state
@@ -1058,9 +1067,13 @@ impl McpBoxHandler {
                     if let Err(e) = crate::security::check_kill_switch(&cfg) {
                         return Ok(CallToolResult::error(vec![Content::text(e.to_string())]));
                     }
-                    if cfg.security.mode == SecurityMode::Readonly && !rb.read_only_hint {
+                    if !rb.read_only_hint
+                        && (cfg.security.mode == SecurityMode::Readonly
+                            || (client.policy_id == "low"
+                                && !cfg.is_tool_enabled_for_policy(&client.policy_id, &tool_name)))
+                    {
                         return Ok(CallToolResult::error(vec![Content::text(format!(
-                            "READONLY_MODE: REST bridge tool '{}' is blocked in global readonly mode",
+                            "POLICY_DENIED: mutating REST bridge tool '{}' is blocked in readonly mode or read-only policy 'low'",
                             tool_name
                         ))]));
                     }
@@ -1070,7 +1083,7 @@ impl McpBoxHandler {
                     &approval_cfg,
                     &client.token_name,
                     &tool_name,
-                    &args_summary,
+                    &approval_args_full,
                 ) {
                     if let Err(msg) = self
                         .state

@@ -182,7 +182,7 @@ pub fn extract_trusted_request_host(headers: &http::HeaderMap, peer_ip: &str) ->
 
 /// Normalize a `Host` / `X-Forwarded-Host` header value by stripping port (handling IPv6 `[::1]:8787`),
 /// trailing FQDN dot, and lowercasing.
-fn normalize_host_without_port(raw: &str) -> String {
+pub fn normalize_host_without_port(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
         return String::new();
@@ -321,12 +321,9 @@ pub fn check_allowed_host_for_request(
                     .to_ascii_lowercase();
                 let is_local_origin = matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1")
                     || is_private_or_loopback_ip(&h);
-                let xf_proto_https = headers
-                    .get("x-forwarded-proto")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|p| p.trim().eq_ignore_ascii_case("https"))
-                    .unwrap_or(false);
-                u.scheme() == "http" && !is_local_origin && !xf_proto_https
+                // Never allow a spoofable `X-Forwarded-Proto: https` header to override an
+                // `http://` non-local browser Origin (classic HTTP DNS rebinding signature).
+                u.scheme() == "http" && !is_local_origin
             })
             .unwrap_or(false);
         if !suspicious_browser_origin {

@@ -1359,27 +1359,15 @@ async fn handle_tunnel_proxy_request(
                 .map(|ci| ci.0.ip().to_string())
                 .unwrap_or_else(|| "127.0.0.1".to_string());
             let trusted = crate::security::extract_trusted_request_host(req.headers(), &peer_ip);
-            let req_host = trusted
-                .trim()
-                .trim_start_matches('[')
-                .split(']')
-                .next()
-                .unwrap_or("")
-                .split(':')
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
+            let req_host = crate::security::normalize_host_without_port(&trusted);
             let origin_host = url::Url::parse(origin_str.trim())
                 .ok()
                 .and_then(|u| {
-                    u.host_str().map(|h| {
-                        h.trim_start_matches('[')
-                            .trim_end_matches(']')
-                            .to_ascii_lowercase()
-                    })
+                    u.host_str()
+                        .map(crate::security::normalize_host_without_port)
                 })
                 .unwrap_or_default();
-            if origin_host.is_empty() || (!req_host.is_empty() && origin_host != req_host) {
+            if origin_host.is_empty() || req_host.is_empty() || origin_host != req_host {
                 return (StatusCode::FORBIDDEN, "WebSocket Origin mismatch").into_response();
             }
         }

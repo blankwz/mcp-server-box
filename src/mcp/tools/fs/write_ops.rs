@@ -685,6 +685,10 @@ pub(super) async fn rollback_batch_snapshots(
             &snap.summary.rel_path,
             true,
         )?;
+        crate::sandbox::check_protected_write_path(
+            &cfg_snapshot.security.sandbox,
+            &resolved.rel_path,
+        )?;
         let target = resolved.abs_path;
         if snap.summary.existed {
             if let Some(blob) = snap.original_blob {

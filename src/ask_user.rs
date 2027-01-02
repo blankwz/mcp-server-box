@@ -90,9 +90,11 @@ async fn execute_bound_option_action(state: &Arc<AppState>, action: &AskOptionAc
             }
         }
         "bot_clear_pending" => {
+            let t = target.clone();
             match state
                 .db
-                .update_bot_blueprint_patrol_state(&target, None, None, Some(""))
+                .run(move |db| db.update_bot_blueprint_patrol_state(&t, None, None, Some("")))
+                .await
             {
                 Ok(_) => format!(" | 已秒执行：清空 Bot {} 暂存发布", target),
                 Err(e) => format!(" | 快捷动作失败({})：{}", target, e),
