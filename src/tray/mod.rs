@@ -55,7 +55,7 @@ pub fn open_browser(url: &str) {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(any(test, not(target_os = "windows")), allow(dead_code))]
 pub fn show_balloon_warning(title: &str, body: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
